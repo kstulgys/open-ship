@@ -126,6 +126,16 @@ People with write access can comment these Commands on a pull request, also in a
 
 Open Ship reads the Repo config from the base branch, so a pull request cannot change how it is itself reviewed. When a pull request changes `.open-ship/config.yml`, Open Ship posts a comment that lists each error in the new file.
 
+### Review instructions
+
+A Review follows `REVIEW.md` and the agent instruction files `AGENTS.md` and `CLAUDE.md`. Open Ship reads them from the base branch, at the root and in each parent folder of a changed file. A file in a folder applies to the files in that folder and below it. Write in them what the Review must check, what it must skip, and how to rate Severity. A pull request that changes one of these files does not change its own Review.
+
+Open Ship reads at most 20,000 characters from one file and 60,000 characters from all files together, from the root down. It also reads only the 30 folders nearest the root. When a limit cuts text, the review summary and the Check details say which file was cut.
+
+### Earlier Findings
+
+Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again.
+
 ## VPS with Docker Compose
 
 `compose.yaml` runs one Instance with the data folder `./data` on the host.
