@@ -25,6 +25,8 @@ export interface FakePullRequest {
 	readonly diff: string;
 }
 
+export type HeldOperation = "createCheck" | "updateCheck" | "postReview";
+
 export interface FakeCheck extends CheckRun {
 	readonly repo: string;
 }
@@ -62,6 +64,7 @@ export class FakeForge implements Forge {
 	readonly #reviews: FakeReview[] = [];
 	#nextId = 1;
 	#waiters: (() => void)[] = [];
+	#holds = new Map<HeldOperation, { reached: () => void; released: Promise<void> }>();
 
 	addPullRequest(pr: Partial<FakePullRequest> & { repo: string; number: number }): FakePullRequest {
 		const full: FakePullRequest = {
@@ -108,6 +111,31 @@ export class FakeForge implements Forge {
 		}
 	}
 
+	/**
+	 * The next call of `operation` writes at once, then does not return until `release()`. It simulates a crash
+	 * after a Forge write landed and before the Instance recorded it. `reached` resolves once the write is done.
+	 */
+	holdNext(operation: HeldOperation): { reached: Promise<void>; release: () => void } {
+		let reached!: () => void;
+		let release!: () => void;
+		const reachedPromise = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const released = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		this.#holds.set(operation, { reached, released });
+		return { reached: reachedPromise, release };
+	}
+
+	async #afterWrite(operation: HeldOperation): Promise<void> {
+		const hold = this.#holds.get(operation);
+		if (!hold) return;
+		this.#holds.delete(operation);
+		hold.reached();
+		await hold.released;
+	}
+
 	#changed(): void {
 		const waiters = this.#waiters;
 		this.#waiters = [];
@@ -141,6 +169,7 @@ export class FakeForge implements Forge {
 		};
 		this.#checks.push(created);
 		this.#changed();
+		await this.#afterWrite("createCheck");
 		return created;
 	}
 
@@ -155,6 +184,7 @@ export class FakeForge implements Forge {
 		};
 		this.#checks[index] = updated;
 		this.#changed();
+		await this.#afterWrite("updateCheck");
 		return updated;
 	}
 
@@ -175,6 +205,7 @@ export class FakeForge implements Forge {
 		};
 		this.#reviews.push(posted);
 		this.#changed();
+		await this.#afterWrite("postReview");
 		return { id: posted.id, body: posted.body };
 	}
 }
