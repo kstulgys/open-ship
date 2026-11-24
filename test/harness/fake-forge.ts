@@ -9,6 +9,7 @@ import type {
 	Forge,
 	IssueComment,
 	Permission,
+	PostApproval,
 	PostedReview,
 	PostReview,
 	PullRequest,
@@ -16,6 +17,8 @@ import type {
 	PushCommits,
 	RepoRef,
 	ReviewComment,
+	SubmittedReview,
+	SubmittedReviewState,
 	UpdateCheck,
 } from "../../src/forge/forge.ts";
 import { PushRejected, repoFullName } from "../../src/forge/forge.ts";
@@ -43,9 +46,28 @@ export interface FakePullRequest {
 	readonly files: Readonly<Record<string, FakeFile>>;
 }
 
-export type HeldOperation = "createCheck" | "updateCheck" | "postReview" | "postComment" | "editComment";
+export type HeldOperation =
+	| "createCheck"
+	| "updateCheck"
+	| "postReview"
+	| "postComment"
+	| "editComment"
+	| "postApproval"
+	| "dismissReview";
+
+/** The login the fake Forge gives everything the Instance writes. */
+export const OPEN_SHIP_LOGIN = "open-ship[bot]";
+
+/** A review that a person or bot submitted, or an approval the Instance posted. */
+export interface FakeSubmittedReview extends SubmittedReview {
+	readonly repo: string;
+	readonly pullNumber: number;
+	/** The message the Instance gave when it dismissed the review. */
+	readonly dismissMessage?: string;
+}
 
 export const REPO_CONFIG_PATH = ".open-ship/config.yml";
+export const POLICY_PATH = ".open-ship/approvals.yml";
 
 export interface FakeComment extends IssueComment {
 	readonly repo: string;
@@ -114,6 +136,12 @@ export class FakeForge implements Forge {
 	readonly #files = new Map<string, string>();
 	readonly #permissions = new Map<string, Permission>();
 	readonly #failures = new Map<string, CheckFailure[]>();
+	readonly #submitted: FakeSubmittedReview[] = [];
+	readonly #defaultBranches = new Map<string, string>();
+	readonly #teams = new Map<string, readonly string[]>();
+	readonly #commitAuthors = new Map<string, readonly string[]>();
+	/** How many times the Instance read the members of each team (`org/team`). */
+	readonly teamReads = new Map<string, number>();
 	#gitRoot: Promise<string> | undefined;
 	readonly #bares = new Map<string, Promise<string>>();
 	#nextId = 1;
@@ -156,6 +184,53 @@ export class FakeForge implements Forge {
 	/** Write `.open-ship/config.yml` at a ref (default `main`). An object is written as YAML. */
 	setRepoConfig(repo: string, config: string | Record<string, unknown>, ref = "main"): void {
 		this.setFile(repo, ref, REPO_CONFIG_PATH, typeof config === "string" ? config : stringify(config));
+	}
+
+	/** Write `.open-ship/approvals.yml` at a ref (default `main`). An object is written as YAML. */
+	setPolicy(repo: string, policy: string | Record<string, unknown>, ref = "main"): void {
+		this.setFile(repo, ref, POLICY_PATH, typeof policy === "string" ? policy : stringify(policy));
+	}
+
+	/** Set the default branch of a Repo. Without one it is `main`. */
+	setDefaultBranch(repo: string, branch: string): void {
+		this.#defaultBranches.set(repo, branch);
+	}
+
+	/** Set the members of a team, named `org/team`. */
+	setTeam(team: string, members: readonly string[]): void {
+		this.#teams.set(team.toLowerCase(), members);
+	}
+
+	/** Set the logins of a pull request's commit authors. Without them, the pull request author wrote every commit. */
+	setCommitAuthors(repo: string, pullNumber: number, logins: readonly string[]): void {
+		this.#commitAuthors.set(`${repo}#${pullNumber}`, logins);
+	}
+
+	/** A person or bot submits a review on a pull request; the default commit is the head commit. */
+	addSubmittedReview(
+		pr: FakePullRequest,
+		review: { author: string; state: SubmittedReviewState; authorType?: "User" | "Bot"; commitId?: string; body?: string },
+	): FakeSubmittedReview {
+		const pull = this.#pull({ repo: parseRepo(pr.repo), number: pr.number });
+		const added: FakeSubmittedReview = {
+			id: this.#nextId++,
+			repo: pull.repo,
+			pullNumber: pull.number,
+			author: review.author,
+			authorIsBot: review.authorType === "Bot",
+			mine: false,
+			state: review.state,
+			commitId: review.commitId ?? pull.headSha,
+			body: review.body ?? "",
+		};
+		this.#submitted.push(added);
+		this.#changed();
+		return added;
+	}
+
+	/** Every approving review the Instance posted on a pull request, with its state now. */
+	approvals(repo: string, pullNumber: number): readonly FakeSubmittedReview[] {
+		return this.#submitted.filter((r) => r.mine && r.repo === repo && r.pullNumber === pullNumber);
 	}
 
 	checks(repo?: string): readonly FakeCheck[] {
@@ -449,6 +524,69 @@ export class FakeForge implements Forge {
 		this.#changed();
 		await this.#afterWrite("editComment");
 		return { id: edited.id, body, author: edited.author };
+	}
+
+	async getDefaultBranch(repo: RepoRef): Promise<string> {
+		return this.#defaultBranches.get(repoFullName(repo)) ?? "main";
+	}
+
+	async listSubmittedReviews(pr: PullRequestRef): Promise<readonly SubmittedReview[]> {
+		const name = repoFullName(pr.repo);
+		const comments: SubmittedReview[] = this.reviews(name, pr.number).map((r) => ({
+			id: r.id,
+			author: OPEN_SHIP_LOGIN,
+			authorIsBot: true,
+			mine: true,
+			state: "commented",
+			commitId: r.commitId,
+			body: r.body,
+		}));
+		const submitted = this.#submitted.filter((r) => r.repo === name && r.pullNumber === pr.number);
+		return [...comments, ...submitted]
+			.sort((a, b) => a.id - b.id)
+			.map(({ id, author, authorIsBot, mine, state, commitId, body }) => ({ id, author, authorIsBot, mine, state, commitId, body }));
+	}
+
+	async postApproval(pr: PullRequestRef, approval: PostApproval): Promise<SubmittedReview> {
+		const pull = this.#pull(pr);
+		const posted: FakeSubmittedReview = {
+			id: this.#nextId++,
+			repo: pull.repo,
+			pullNumber: pull.number,
+			author: OPEN_SHIP_LOGIN,
+			authorIsBot: true,
+			mine: true,
+			state: "approved",
+			commitId: approval.commitId,
+			body: approval.body,
+		};
+		this.#submitted.push(posted);
+		this.#changed();
+		await this.#afterWrite("postApproval");
+		return posted;
+	}
+
+	async dismissReview(pr: PullRequestRef, reviewId: number, message: string): Promise<void> {
+		const index = this.#submitted.findIndex((r) => r.id === reviewId && r.repo === repoFullName(pr.repo));
+		if (index < 0) throw new Error(`FakeForge: no review ${reviewId}`);
+		const review = this.#submitted[index]!;
+		if (review.state !== "approved" && review.state !== "changes_requested") {
+			throw new Error(`FakeForge: review ${reviewId} is ${review.state} and cannot be dismissed`);
+		}
+		this.#submitted[index] = { ...review, state: "dismissed", dismissMessage: message };
+		this.#changed();
+		await this.#afterWrite("dismissReview");
+	}
+
+	async listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]> {
+		const pull = this.#pull(pr);
+		return this.#commitAuthors.get(`${pull.repo}#${pull.number}`) ?? [pull.author];
+	}
+
+	async listTeamMembers(org: string, team: string): Promise<readonly string[]> {
+		const key = `${org}/${team}`.toLowerCase();
+		this.teamReads.set(key, (this.teamReads.get(key) ?? 0) + 1);
+		return this.#teams.get(key) ?? [];
 	}
 
 	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {

@@ -5,9 +5,12 @@ import { stringify } from "yaml";
 import { loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
 import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
-import { FakeForge, type FakePullRequest } from "./fake-forge.ts";
+import type { SubmittedReviewState } from "../../src/forge/forge.ts";
+import { type FakeCheck, FakeForge, type FakePullRequest } from "./fake-forge.ts";
 import { candidateOf, findingsMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
-import { issueCommentPayload, pullRequestPayload, signPayload } from "./webhooks.ts";
+import { issueCommentPayload, pullRequestPayload, pullRequestReviewPayload, signPayload } from "./webhooks.ts";
+
+export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
 
@@ -225,6 +228,48 @@ export class TestInstance {
 	async sendComment(pr: FakePullRequest, body: string, options: CommentOptions = {}): Promise<{ status: number }> {
 		const commenter = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
 		return this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, ++commentIds), options);
+	}
+
+	/** A person (or bot) submits a review on the head commit: the fake Forge records it and the Instance gets the webhook. */
+	async sendReview(
+		pr: FakePullRequest,
+		review: { author: string; state: SubmittedReviewState; authorType?: "User" | "Bot" },
+		options: SendOptions = {},
+	): Promise<{ status: number }> {
+		const added = this.forge.addSubmittedReview(pr, review);
+		const authorType = review.authorType ?? "User";
+		const state = review.state.toUpperCase();
+		const payload = pullRequestReviewPayload("submitted", pr, {
+			id: added.id,
+			author: review.author,
+			authorType,
+			state,
+			commitId: added.commitId,
+		});
+		return this.sendWebhook("pull_request_review", payload, options);
+	}
+
+	/**
+	 * Wait until the Open Ship Approvals check on the pull request's head commit has a title that matches `title`
+	 * (any title when it is left out), and return the check. An evaluation writes the check last.
+	 */
+	async approvalsCheck(pr: FakePullRequest, title?: string | RegExp): Promise<FakeCheck> {
+		const find = (f: FakeForge) =>
+			f.checks(pr.repo).find((c) => c.headSha === pr.headSha && c.name === APPROVALS_CHECK_NAME);
+		const matches = (c: FakeCheck | undefined) => {
+			const t = c?.output?.title;
+			if (t === undefined) return false;
+			if (title === undefined) return true;
+			return typeof title === "string" ? t === title : title.test(t);
+		};
+		try {
+			await this.forge.waitFor((f) => matches(find(f)));
+		} catch (error) {
+			throw new Error(`No Approvals check titled ${String(title)}; the check is ${JSON.stringify(find(this.forge)?.output?.title)}`, {
+				cause: error,
+			});
+		}
+		return find(this.forge)!;
 	}
 
 	/**

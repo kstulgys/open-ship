@@ -2,6 +2,7 @@
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createApprovalsEngine } from "./approvals/approvals.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
 import { openDurableRuntime } from "./durable/durable.ts";
 import { type Forge, type PullRequestRef, repoFullName } from "./forge/forge.ts";
@@ -62,12 +63,13 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		roles: new Set(config.modelRoles.keys()),
 	});
 	const configCheck = createRepoConfigCheck(forge);
+	const approvals = createApprovalsEngine(forge);
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
 	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir });
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
-		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows],
+		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows, ...approvals.workflows],
 		outputs: [...review.outputs, ...steward.outputs],
 		tools: steward.tools,
 		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
@@ -81,6 +83,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		targets: {
 			startReview: (request) => review.start(runtime, request),
 			checkRepoConfig: (request) => configCheck.start(runtime, request),
+			evaluateApprovals: (request) => approvals.start(runtime, request),
 			reviewSubscribed: async (pr) => (await runtime.readRecord(subscriptionKey(pr))) === true,
 			setReviewSubscription: (pr, subscribed) => runtime.writeRecord(subscriptionKey(pr), subscribed),
 			startSteward: (event) =>
