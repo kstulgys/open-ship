@@ -1,0 +1,153 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { stringify } from "yaml";
+import { bootInstance, type Instance } from "../../src/instance.ts";
+import { FakeForge, type FakePullRequest } from "./fake-forge.ts";
+import { ScriptedRole } from "./scripted-models.ts";
+import { pullRequestPayload, signPayload } from "./webhooks.ts";
+
+export const WEBHOOK_SECRET = "test-webhook-secret";
+
+// biome-ignore lint: the config is free-form YAML that tests edit.
+export type ConfigObject = Record<string, any>;
+
+export interface TestInstanceOptions {
+	/** Edit the Instance config before boot. The default connects `acme/app` and maps the lens role to a scripted model. */
+	readonly config?: (config: ConfigObject) => void;
+	/** Extra or replaced environment variables for boot. `undefined` removes one. */
+	readonly env?: Record<string, string | undefined>;
+}
+
+export interface SendOptions {
+	readonly deliveryId?: string;
+	/** Replace the computed `X-Hub-Signature-256` header. */
+	readonly signature?: string;
+}
+
+let deliveries = 0;
+
+/**
+ * The Instance test harness: a real Instance, booted in-process with the fake Forge, scripted models on the pi-ai faux
+ * provider and SQLite storage in a temporary folder. Tests send webhooks and read the fake Forge.
+ */
+export class TestInstance {
+	readonly forge = new FakeForge();
+	/** Scripted models, one per Model role. The default config maps each role to its own. */
+	readonly lens = new ScriptedRole("scripted-lens");
+	readonly verifier = new ScriptedRole("scripted-verifier");
+	readonly steward = new ScriptedRole("scripted-steward");
+	readonly classifier = new ScriptedRole("scripted-classifier");
+	readonly folder: string;
+	readonly configPath: string;
+	readonly env: Record<string, string | undefined>;
+	#instance: Instance | undefined;
+
+	private constructor(folder: string, configPath: string, env: Record<string, string | undefined>) {
+		this.folder = folder;
+		this.configPath = configPath;
+		this.env = env;
+	}
+
+	static defaultConfig(): ConfigObject {
+		return {
+			data_dir: "./data",
+			server: { host: "127.0.0.1", port: 0 },
+			github: { app_id: 1, private_key_env: "GITHUB_APP_PRIVATE_KEY", webhook_secret_env: "GITHUB_WEBHOOK_SECRET" },
+			credentials: { scripted: { type: "api_key", env: "SCRIPTED_API_KEY" } },
+			model_roles: Object.fromEntries(
+				["lens", "verifier", "steward", "classifier"].map((role) => [
+					role,
+					{ provider: `scripted-${role}`, model: "scripted", credential: "scripted" },
+				]),
+			),
+			repos: ["acme/app"],
+		};
+	}
+
+	static async start(options: TestInstanceOptions = {}): Promise<TestInstance> {
+		const folder = await mkdtemp(join(tmpdir(), "open-ship-test-"));
+		const config = TestInstance.defaultConfig();
+		options.config?.(config);
+		const configPath = join(folder, "open-ship.yml");
+		await writeFile(configPath, stringify(config));
+		const env: Record<string, string | undefined> = {
+			GITHUB_APP_PRIVATE_KEY: "unused-in-tests",
+			GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+			SCRIPTED_API_KEY: "scripted-key",
+			...options.env,
+		};
+		const harness = new TestInstance(folder, configPath, env);
+		try {
+			await harness.boot();
+		} catch (error) {
+			await rm(folder, { recursive: true, force: true });
+			throw error;
+		}
+		return harness;
+	}
+
+	get url(): string {
+		if (!this.#instance) throw new Error("The Instance is stopped");
+		return this.#instance.url;
+	}
+
+	async boot(): Promise<void> {
+		if (this.#instance) throw new Error("The Instance is already running");
+		this.#instance = await bootInstance({
+			configPath: this.configPath,
+			env: this.env,
+			forge: this.forge,
+			extraProviders: [this.lens, this.verifier, this.steward, this.classifier].map((r) => r.faux.provider),
+		});
+	}
+
+	/** Stop the Instance as a crash or a deploy would, keeping its storage. */
+	async stop(): Promise<void> {
+		const instance = this.#instance;
+		this.#instance = undefined;
+		await instance?.close();
+	}
+
+	/** Stop the Instance and boot it again on the same storage. */
+	async restart(): Promise<void> {
+		await this.stop();
+		await this.boot();
+	}
+
+	async close(): Promise<void> {
+		await this.stop();
+		await rm(this.folder, { recursive: true, force: true });
+	}
+
+	/** POST a webhook delivery to the Instance, signed with the webhook secret. */
+	async sendWebhook(event: string, payload: unknown, options: SendOptions = {}): Promise<{ status: number }> {
+		const body = JSON.stringify(payload);
+		const deliveryId = options.deliveryId ?? `delivery-${++deliveries}-${Date.now()}`;
+		const signature = options.signature ?? (await signPayload(WEBHOOK_SECRET, body));
+		const response = await fetch(new URL("/webhooks/github", this.url), {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				"x-github-event": event,
+				"x-github-delivery": deliveryId,
+				"x-hub-signature-256": signature,
+			},
+			body,
+		});
+		await response.arrayBuffer();
+		return { status: response.status };
+	}
+
+	/** Send a `pull_request` webhook for a pull request held by the fake Forge. */
+	async sendPullRequest(action: string, pr: FakePullRequest, options: SendOptions = {}): Promise<{ status: number }> {
+		return this.sendWebhook("pull_request", pullRequestPayload(action, pr), options);
+	}
+
+	/** Wait until the Open Ship Review check on this pull request's head commit has completed. */
+	async reviewCompleted(pr: FakePullRequest): Promise<void> {
+		await this.forge.waitFor((f) =>
+			f.checks(pr.repo).some((c) => c.headSha === pr.headSha && c.name === "Open Ship Review" && c.status === "completed"),
+		);
+	}
+}

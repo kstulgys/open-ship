@@ -1,0 +1,33 @@
+{
+  "name": "open-ship",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Self-hosted Review, Steward and Approvals agents for GitHub pull requests",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "open-ship": "src/cli.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.6.0",
+    "@earendil-works/pi-ai": "1.6.0",
+    "@earendil-works/pi-durable": "1.6.0",
+    "@earendil-works/pi-schema": "1.6.0",
+    "@octokit/app": "16.1.4",
+    "@octokit/rest": "22.0.1",
+    "@octokit/webhooks-methods": "6.0.0",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.19",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

@@ -1,0 +1,99 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
+import { TestInstance } from "./harness/test-instance.ts";
+
+describe("Instance config at boot", () => {
+	let instance: TestInstance | undefined;
+	let modelServer: OpenAICompatibleServer | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		await modelServer?.close();
+		instance = undefined;
+		modelServer = undefined;
+	});
+
+	it("stops boot when the environment variable of an API key is not set", async () => {
+		await expect(TestInstance.start({ env: { SCRIPTED_API_KEY: undefined } })).rejects.toThrow(
+			"credentials.scripted.env: the environment variable SCRIPTED_API_KEY is not set",
+		);
+	});
+
+	it("stops boot when the webhook secret is not set", async () => {
+		await expect(TestInstance.start({ env: { GITHUB_WEBHOOK_SECRET: undefined } })).rejects.toThrow(
+			"github.webhook_secret_env: the environment variable GITHUB_WEBHOOK_SECRET is not set",
+		);
+	});
+
+	it("stops boot when a Model role names a provider that pi-ai does not know", async () => {
+		await expect(
+			TestInstance.start({ config: (c) => (c.model_roles.lens.provider = "no-such-provider") }),
+		).rejects.toThrow("model_roles.lens.provider: unknown provider no-such-provider");
+	});
+
+	it("stops boot when a Model role names a model that its provider does not have", async () => {
+		await expect(
+			TestInstance.start({
+				config: (c) => (c.model_roles.lens = { provider: "anthropic", model: "no-such-model", credential: "scripted" }),
+			}),
+		).rejects.toThrow("model_roles.lens.model: provider anthropic has no model no-such-model");
+	});
+
+	it("lists every problem of an invalid config, each with its key", async () => {
+		const error = await TestInstance.start({
+			config: (c) => {
+				c.colour = "blue";
+				delete c.model_roles.lens;
+				c.model_roles.verifier = { provider: "scripted-lens", model: "scripted", credential: "missing" };
+				c.repos = ["not a repo"];
+			},
+		}).catch((e: unknown) => e as Error);
+
+		expect(error).toBeInstanceOf(Error);
+		expect((error as Error).message).toMatch(/^Invalid Instance config .*open-ship\.yml:/);
+		for (const issue of [
+			"colour: unknown key",
+			"model_roles.lens: is required",
+			"model_roles.verifier.credential: names no credential",
+			"repos[0]: must look like owner/name",
+		]) {
+			expect((error as Error).message).toContain(issue);
+		}
+	});
+
+	it("boots with a Model role on a built-in pi-ai provider", async () => {
+		instance = await TestInstance.start({
+			config: (c) => (c.model_roles.lens = { provider: "anthropic", model: "claude-haiku-4-5", credential: "scripted", thinking: "low" }),
+		});
+		expect(instance.url).toMatch(/^http:/);
+	});
+
+	it("runs the lens role on an OpenAI-compatible server named by base URL, with the API key from its variable", async () => {
+		modelServer = new OpenAICompatibleServer();
+		const baseUrl = await modelServer.start();
+		instance = await TestInstance.start({
+			config: (c) => {
+				c.credentials.local = { type: "api_key", env: "LOCAL_MODEL_KEY" };
+				c.providers = { local: { base_url: baseUrl, api: "openai-completions" } };
+				c.model_roles.lens = { provider: "local", model: "llama3.1:8b", credential: "local" };
+			},
+			env: { LOCAL_MODEL_KEY: "local-secret" },
+		});
+		modelServer.replyWithToolCall("submit_findings", {
+			findings: [{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }],
+		});
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 21 });
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.reviewCompleted(pr);
+
+		expect(modelServer.requests).toHaveLength(1);
+		expect(modelServer.requests[0]).toMatchObject({
+			path: "/v1/chat/completions",
+			authorization: "Bearer local-secret",
+			body: { model: "llama3.1:8b" },
+		});
+		expect(instance.forge.reviews("acme/app", 21)[0]!.comments).toEqual([
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1." },
+		]);
+	});
+});
