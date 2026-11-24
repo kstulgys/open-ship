@@ -2,7 +2,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Usage } from "@earendil-works/pi-ai";
 import { reviewRunName } from "../src/review/review.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+
+const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
+
+/** Map the lens role to the scripted model behind a Subscription sign-in. */
+function lensOnSubscription(c: ConfigObject): void {
+	c.credentials.sub = { type: "subscription", provider: "scripted-sub" };
+	c.model_roles.lens = { provider: "scripted-sub", model: "scripted", credential: "sub" };
+}
 
 const PRICES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
 
@@ -54,5 +62,23 @@ describe("Spend ledger", () => {
 		const month = instance.spend.total({ month: "2026-11", repo: "acme/app", agent: "review" });
 		expect(month).toEqual(run);
 		expect(instance.spend.total({ month: "2026-11", repo: "acme/app", agent: "steward" }).totalTokens).toBe(0);
+	});
+
+	it("records tokens and no cost estimate for a Run on a Subscription sign-in", async () => {
+		instance = await TestInstance.start({ boot: false, config: lensOnSubscription, env: SIGN_IN_KEY });
+		await instance.login("scripted-sub");
+		await instance.boot();
+		// The model catalog has a price, but a subscription does not bill per token.
+		instance.subscription.prices = PRICES;
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 2 });
+		instance.subscription.replyWithFindings([]);
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.reviewCompleted(pr);
+
+		const expected = reported(instance.subscription.usages);
+		expect(expected.cost).toBeGreaterThan(0);
+		expect(instance.spend.run(runOf(pr))).toEqual({ ...expected, cost: null });
 	});
 });
