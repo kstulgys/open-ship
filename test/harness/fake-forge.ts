@@ -80,6 +80,21 @@ export interface FakeThread extends ReviewThread {
 	readonly pullNumber: number;
 }
 
+/** A review comment that a person or another app left on a line of a pull request. */
+export interface FakeReviewComment {
+	readonly id: number;
+	readonly threadId: string;
+	readonly repo: string;
+	readonly pullNumber: number;
+	readonly author: string;
+	readonly authorType: "User" | "Bot";
+	readonly path: string;
+	readonly line: number;
+	readonly body: string;
+	/** The first comment of the thread, for a reply. */
+	readonly inReplyTo: number | undefined;
+}
+
 export interface FakeReview {
 	readonly id: number;
 	readonly repo: string;
@@ -193,6 +208,59 @@ export class FakeForge implements Forge {
 	/** Every review thread on a pull request, in posting order. */
 	threads(repo: string, pullNumber: number): readonly FakeThread[] {
 		return this.#threads.filter((t) => t.repo === repo && t.pullNumber === pullNumber);
+	}
+
+	/**
+	 * A person (or another app) leaves a review comment: a new thread on a line, or a reply to the first comment of
+	 * a thread with `inReplyTo`. Send it to the Instance with `TestInstance.sendReviewComment`.
+	 */
+	addReviewComment(
+		pr: FakePullRequest,
+		comment: { author: string; authorType?: "User" | "Bot"; path: string; line: number; body: string; inReplyTo?: number },
+	): FakeReviewComment {
+		const id = this.#nextId++;
+		let threadId: string;
+		if (comment.inReplyTo === undefined) {
+			threadId = `thread-${this.#nextId++}`;
+			this.#threads.push({
+				id: threadId,
+				repo: pr.repo,
+				pullNumber: pr.number,
+				path: comment.path,
+				line: comment.line,
+				resolved: false,
+				comments: [{ id, author: comment.author, body: comment.body }],
+			});
+		} else {
+			const thread = this.#threadOfComment(comment.inReplyTo);
+			threadId = thread.id;
+			this.#appendToThread(threadId, { id, author: comment.author, body: comment.body });
+		}
+		this.#changed();
+		return {
+			id,
+			threadId,
+			repo: pr.repo,
+			pullNumber: pr.number,
+			author: comment.author,
+			authorType: comment.authorType ?? "User",
+			path: comment.path,
+			line: comment.line,
+			body: comment.body,
+			inReplyTo: comment.inReplyTo,
+		};
+	}
+
+	#threadOfComment(commentId: number): FakeThread {
+		const thread = this.#threads.find((t) => t.comments.some((c) => c.id === commentId));
+		if (!thread) throw new Error(`FakeForge: no review comment ${commentId}`);
+		return thread;
+	}
+
+	#appendToThread(threadId: string, comment: { id: number; author: string; body: string }): void {
+		const index = this.#threads.findIndex((t) => t.id === threadId);
+		const thread = this.#threads[index]!;
+		this.#threads[index] = { ...thread, comments: [...thread.comments, comment] };
 	}
 
 	/** A person replies in a review thread. */
@@ -469,7 +537,7 @@ export class FakeForge implements Forge {
 				path: c.path,
 				line: c.line,
 				resolved: false,
-				comments: [{ author: "open-ship[bot]", body: c.body }],
+				comments: [{ id: this.#nextId++, author: "open-ship[bot]", body: c.body }],
 			});
 		}
 		this.#changed();
@@ -550,6 +618,14 @@ export class FakeForge implements Forge {
 			resolved,
 			comments: [...comments],
 		}));
+	}
+
+	async replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void> {
+		const thread = this.#threadOfComment(commentId);
+		if (thread.repo !== repoFullName(pr.repo) || thread.pullNumber !== pr.number) throw new Error(`FakeForge: comment ${commentId} is not on this pull request`);
+		if (thread.comments[0]?.id !== commentId) throw new Error("FakeForge: GitHub takes replies only to the first comment of a thread");
+		this.#appendToThread(thread.id, { id: this.#nextId++, author: "open-ship[bot]", body });
+		this.#changed();
 	}
 
 	async resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void> {

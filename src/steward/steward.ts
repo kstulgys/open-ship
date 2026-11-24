@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { bool, obj, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import {
 	defineAgentOutput,
 	defineHostTool,
@@ -56,6 +56,7 @@ export type StewardEvent =
 	| { readonly type: "push" }
 	| { readonly type: "look" }
 	| { readonly type: "instruction"; readonly text: string; readonly author: string }
+	| ({ readonly type: "review-comment" } & ReviewCommentWork)
 	| { readonly type: "stop"; readonly reason: StewardStop };
 
 export interface StewardEngine {
@@ -93,6 +94,20 @@ type StewardInput = {
 
 type Failure = { name: string; summary: string; log: string };
 
+/** A person's review comment that the next round answers. */
+type ReviewCommentWork = {
+	readonly id: number;
+	/** The first comment of its thread: the Forge takes replies to that one. */
+	readonly replyTo: number;
+	readonly author: string;
+	readonly body: string;
+	readonly path: string;
+	readonly line: number | null;
+};
+
+/** The longest review comment text that a round reads. */
+const REVIEW_COMMENT_CHARS = 8_000;
+
 /** A merge conflict between the head commit and the base branch at `baseSha`. */
 type Conflict = { baseRef: string; baseSha: string; headSha: string };
 
@@ -124,6 +139,8 @@ type StewardState = {
 	/** Ask the Forge again at this time whether the pull request conflicts; it did not know yet. */
 	recheckAt?: number | null;
 	mergeChecks?: number;
+	/** People's review comments that the next round answers. */
+	reviewComments?: ReviewCommentWork[];
 };
 
 /** What the push tool reads and updates: the pull request and the head commit that the next push builds on. */
@@ -139,6 +156,8 @@ type StewardScope = {
 	stopsAtStart: number;
 	/** Files with merge conflicts when the round started. A push that leaves a conflict marker in them is refused. */
 	conflictFiles?: string[];
+	/** The review comments of the round, by comment ID: the comment that a reply goes to. */
+	replyTo?: Record<string, number>;
 };
 
 const StewardDone = defineAgentOutput<{ summary: string }>({
@@ -154,6 +173,8 @@ const STEWARD_INSTRUCTIONS = `You are the Open Ship Steward. You keep one pull r
 Your working folder is a git checkout of the pull request head branch. Use read, edit, write and bash to find and fix the cause of each failure. Fix a failure only when its cause is in code that this pull request touches. Make small, specific changes. Do not change unrelated code, tests that are correct, or the CI configuration to hide a failure.
 
 When your change is ready, call push with a short commit message. The push tool commits your changes and pushes them to the pull request head branch. It is the only way to push: the checkout has no Forge credentials. It pushes only to the head branch, and it refuses force-pushes, tag pushes and pushes to any other branch. You cannot approve or merge the pull request.
+
+When a review comment from a person asks for a large change, a design change, or a decision that the author should make, do not change code for it: reply in its thread with reply_to_review_comment and leave the decision to the people on the pull request.
 
 At the end, call finish_steward once with a short summary.`;
 
@@ -291,6 +312,36 @@ export function createStewardEngine(options: {
 		},
 	});
 
+	const reply = defineHostTool<{ comment_id: number; body: string }>({
+		name: "reply_to_review_comment",
+		description:
+			"Reply in the thread of a review comment that this round answers. Say what you changed and pushed, or, for a large or design change, why you changed nothing and what the author could decide.",
+		parameters: obj({
+			comment_id: int({ description: "The ID of the review comment, as the prompt gives it" }),
+			body: str({ description: "Your reply, in Markdown" }),
+		}),
+		async execute(args, call) {
+			const scope = call.scope as StewardScope;
+			const replyTo = scope.replyTo?.[String(args.comment_id)];
+			if (replyTo === undefined) {
+				throw new Error(`Refused: ${args.comment_id} is not a review comment that this round answers. Use an ID from the prompt.`);
+			}
+			if (!args.body?.trim()) throw new Error("The reply is empty.");
+			const repo = { owner: scope.owner, name: scope.repo };
+			const pr = { repo, number: scope.number };
+			const stops = Number((await call.readRecord(stopsKey(repo, scope.number))) ?? 0);
+			if (stops > (scope.stopsAtStart ?? 0) || !(await forge.getPullRequest(pr)).open) {
+				throw new Error("Refused: the Steward session has ended. Nothing was posted. Call finish_steward.");
+			}
+			// A call that a restart cut off may have posted already.
+			const marker = `<!-- ${MARKER}: ${scope.runName} reply ${args.comment_id} -->`;
+			const threads = await forge.listReviewThreads(pr);
+			if (threads.some((t) => t.comments.some((c) => c.body.includes(marker)))) return "You replied to this comment already.";
+			await forge.replyToReviewComment(pr, replyTo, `${args.body.trim()}\n\n${marker}`);
+			return "Replied in the thread.";
+		},
+	});
+
 	const session = defineWorkflow<StewardInput, StewardState>({
 		name: "openship.steward",
 		version: 2,
@@ -349,7 +400,8 @@ export function createStewardEngine(options: {
 				const checks = state.mergeChecks ?? 0;
 				const recheck = pull.mergeable === null && checks < MERGE_CHECKS;
 				const mergeChecks = recheck ? checks + 1 : 0;
-				if (failures.length > 0 || conflict !== null || state.instructions.length > 0) {
+				const comments = state.reviewComments ?? [];
+				if (failures.length > 0 || conflict !== null || state.instructions.length > 0 || comments.length > 0) {
 					// A session that starts with work says what it did after the round, not that it waits.
 					return { next: "fix", state: { ...state, head, failures, conflict, announced: true, recheckAt: null, mergeChecks } };
 				}
@@ -358,7 +410,7 @@ export function createStewardEngine(options: {
 						run,
 						input,
 						"waiting",
-						`**Open Ship Steward** is on this pull request. No check failed on ${pull.headSha.slice(0, 7)}, so there is nothing to fix now. It waits for a failing check, a merge conflict or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.`,
+						`**Open Ship Steward** is on this pull request. No check failed on ${pull.headSha.slice(0, 7)}, so there is nothing to fix now. It waits for a failing check, a merge conflict, a review comment, an Important Finding or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.`,
 					);
 				}
 				const recheckAt = recheck ? run.now() + MERGE_CHECK_MS : null;
@@ -378,11 +430,16 @@ export function createStewardEngine(options: {
 					return { next: "wait", state };
 				}
 				const instructions = [...state.instructions];
+				const reviewComments = [...(state.reviewComments ?? [])];
 				for (const event of events) {
 					if (event.type === "stop") return { next: "end", state: { ...state, end: { reason: event.reason, detail: null } } };
 					if (event.type === "instruction") instructions.push({ text: event.text, author: event.author });
+					if (event.type === "review-comment") {
+						const { type: _, ...comment } = event;
+						reviewComments.push(comment);
+					}
 				}
-				return { next: "look", state: { ...state, instructions } };
+				return { next: "look", state: { ...state, instructions, reviewComments } };
 			},
 
 			async fix(input, state, run) {
@@ -410,21 +467,26 @@ export function createStewardEngine(options: {
 					runName: roundName,
 					stopsAtStart: state.stopsAtStart,
 					conflictFiles,
+					replyTo: Object.fromEntries((state.reviewComments ?? []).map((c) => [String(c.id), c.replyTo])),
 				};
 				const key = `steward/round-${state.round}`;
 				const result = await run.agent(key, {
 					role: "steward",
 					instructions: STEWARD_INSTRUCTIONS + (await projectInstructions(repo, pull.baseRef)),
-					prompt: roundPrompt(pull, head, state.failures, state.instructions, triggerPhrase, conflict && { ...conflict, files: conflictFiles }),
+					prompt: roundPrompt(pull, head, state.failures, state.instructions, triggerPhrase, conflict && { ...conflict, files: conflictFiles }, state.reviewComments ?? []),
 					output: StewardDone,
 					workspace: { sandboxId, scope: scope as unknown as Json },
-					tools: [push],
+					tools: [push, reply],
 					maxTurns: 60,
 				});
 
 				const pr = prOf(input);
 				const pushed = (await forge.listComments(pr)).some((c) => c.body.includes(`<!-- ${MARKER}: ${roundName} push `));
-				if (!pushed) {
+				// A round that only answered review comments in their threads says nothing more on the pull request.
+				const replied =
+					!pushed &&
+					(await forge.listReviewThreads(pr)).some((t) => t.comments.some((c) => c.body.includes(`<!-- ${MARKER}: ${roundName} reply `)));
+				if (!pushed && !replied) {
 					const why = result?.summary ?? "The Steward ended without a summary.";
 					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}`);
 				}
@@ -448,6 +510,7 @@ export function createStewardEngine(options: {
 					head: null,
 					failures: [],
 					conflict: null,
+					reviewComments: [],
 				};
 				const total = sum(byRound);
 				if (limit !== undefined && total >= limit) {
@@ -524,7 +587,7 @@ export function createStewardEngine(options: {
 	return {
 		workflows: [session],
 		outputs: [StewardDone],
-		tools: [push],
+		tools: [push, reply],
 		async request(runtime, request) {
 			const pull = await forge.getPullRequest(request.pr);
 			if (!pull.open) return "refused";
@@ -617,6 +680,7 @@ function roundPrompt(
 	instructions: readonly { text: string; author: string }[],
 	triggerPhrase: string,
 	conflict: (Conflict & { files: readonly string[] }) | null,
+	reviewComments: readonly ReviewCommentWork[],
 ): string {
 	const parts = [`Pull request #${pull.number}: ${pull.title}`, `Head branch: ${head.ref} at ${head.sha}`];
 	if (failures.length > 0) {
@@ -636,6 +700,16 @@ function roundPrompt(
 			);
 		} else {
 			parts.push("The merge had no conflicts in your working folder and is committed. Call push to push it.");
+		}
+	}
+	if (reviewComments.length > 0) {
+		parts.push(
+			`\n## Review comments\nPeople with write access left ${reviewComments.length === 1 ? "this review comment" : "these review comments"}. Answer each one with reply_to_review_comment and its comment ID:\n- When it asks for a small, specific change, make the change and call push, then reply with what you changed.\n- When it asks for a large change, a design change, or a decision that the author should make, change nothing for it. Reply with your view and what the author could decide.\n- When it asks a question, answer it in the reply.`,
+		);
+		for (const c of reviewComments) {
+			const where = c.line === null ? c.path : `${c.path} line ${c.line}`;
+			const text = c.body.length > REVIEW_COMMENT_CHARS ? `${c.body.slice(0, REVIEW_COMMENT_CHARS)} [cut]` : c.body;
+			parts.push(`\n### Comment ${c.id} by @${c.author} on ${where}\n${text.split("\n").map((l) => `> ${l}`).join("\n")}`);
 		}
 	}
 	if (instructions.length > 0) {

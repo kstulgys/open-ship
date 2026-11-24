@@ -1,5 +1,5 @@
 import { sign } from "@octokit/webhooks-methods";
-import type { FakePullRequest } from "./fake-forge.ts";
+import type { FakePullRequest, FakeReviewComment } from "./fake-forge.ts";
 
 /** A GitHub-shaped `pull_request` webhook payload for a pull request held by the fake Forge. */
 export function pullRequestPayload(action: string, pr: FakePullRequest): Record<string, unknown> {
@@ -88,6 +88,32 @@ export function checkRunPayload(
 		repository,
 		installation: { id: 42 },
 		sender: { login: "github-actions[bot]", type: "Bot" },
+	};
+}
+
+/** A GitHub-shaped `pull_request_review_comment` webhook payload for a new review comment. */
+export function reviewCommentPayload(pr: FakePullRequest, comment: FakeReviewComment): Record<string, unknown> {
+	const base = pullRequestPayload("created", pr);
+	const user = { login: comment.author, type: comment.authorType };
+	return {
+		action: "created",
+		comment: {
+			id: comment.id,
+			pull_request_review_id: comment.id + 100_000,
+			body: comment.body,
+			path: comment.path,
+			line: comment.line,
+			original_line: comment.line,
+			side: "RIGHT",
+			commit_id: pr.headSha,
+			...(comment.inReplyTo !== undefined && { in_reply_to_id: comment.inReplyTo }),
+			user,
+			author_association: "MEMBER",
+		},
+		pull_request: base.pull_request,
+		repository: base.repository,
+		installation: { id: 42 },
+		sender: user,
 	};
 }
 

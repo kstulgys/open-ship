@@ -49,6 +49,23 @@ export type CheckRunEvent = {
 	readonly pullRequests: readonly number[];
 };
 
+/** A new review comment on a line of a pull request: a new thread, or a reply in one. */
+export type ReviewCommentEvent = {
+	readonly kind: "pull_request_review_comment.created";
+	readonly deliveryId: string;
+	readonly repo: RepoRef;
+	readonly number: number;
+	readonly comment: ReviewCommentInfo;
+};
+
+export interface ReviewCommentInfo extends CommentInfo {
+	readonly path: string;
+	/** The line on the new side of the diff; `null` when the comment is on the file or on a removed line. */
+	readonly line: number | null;
+	/** The first comment of the thread, for a reply. */
+	readonly inReplyTo: number | undefined;
+}
+
 /** A push to a branch of the Repo. */
 export type PushEvent = {
 	readonly kind: "push";
@@ -69,6 +86,7 @@ export type ForgeEvent =
 	| LabelEvent
 	| CheckRunEvent
 	| PushEvent
+	| ReviewCommentEvent
 	| {
 			readonly kind: "issue_comment.created";
 			readonly deliveryId: string;
@@ -180,6 +198,24 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 			headSha: String(check.head_sha ?? ""),
 			conclusion: String(check.conclusion ?? ""),
 			pullRequests: (check.pull_requests ?? []).map((p: { number: number }) => Number(p.number)),
+		};
+	}
+	if (name === "pull_request_review_comment" && payload.action === "created") {
+		const comment = payload.comment;
+		return {
+			kind: "pull_request_review_comment.created",
+			deliveryId,
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
+			number: payload.pull_request.number,
+			comment: {
+				id: comment.id,
+				body: comment.body ?? "",
+				author: comment.user?.login ?? "",
+				authorIsBot: comment.user?.type === "Bot",
+				path: String(comment.path ?? ""),
+				line: typeof comment.line === "number" ? comment.line : null,
+				inReplyTo: typeof comment.in_reply_to_id === "number" ? comment.in_reply_to_id : undefined,
+			},
 		};
 	}
 	if (name === "push" && typeof payload.ref === "string" && payload.ref.startsWith("refs/heads/") && payload.deleted !== true) {

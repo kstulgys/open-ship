@@ -106,6 +106,8 @@ export interface CheckFailure {
 
 /** One comment of a review thread. */
 export interface ReviewThreadComment {
+	/** The Forge's ID of the comment (a REST ID on GitHub), when the Forge gives it. */
+	readonly id?: number;
 	readonly author: string;
 	readonly body: string;
 }
@@ -179,6 +181,8 @@ export interface Forge {
 	editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment>;
 	/** The review threads of a pull request: each inline review comment and its replies. */
 	listReviewThreads(pr: PullRequestRef): Promise<readonly ReviewThread[]>;
+	/** Reply in the thread of a review comment. `commentId` is the first comment of the thread. */
+	replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void>;
 	/** Mark a review thread as resolved. Resolving a resolved thread does nothing. */
 	resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void>;
 }

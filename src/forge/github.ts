@@ -409,6 +409,17 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			}
 		},
 
+		async replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			await octokit.rest.pulls.createReplyForReviewComment({
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				comment_id: commentId,
+				body,
+			});
+		},
+
 		async listReviewThreads(pr: PullRequestRef): Promise<readonly ReviewThread[]> {
 			const octokit = await client(pr.repo);
 			const threads: ReviewThread[] = [];

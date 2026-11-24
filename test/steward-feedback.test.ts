@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import type { ToolResultSeen } from "./harness/scripted-models.ts";
+import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
+import { type ToolResultSeen, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
@@ -30,6 +31,14 @@ async function waiting(instance: TestInstance, pr: FakePullRequest): Promise<voi
 
 function pause(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function toolCall(name: string, args: JsonObject) {
+	return fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+}
+
+function threadOf(instance: TestInstance, pr: FakePullRequest, threadId: string) {
+	return instance.forge.threads(pr.repo, pr.number).find((t) => t.id === threadId)!;
 }
 
 function mergeable(instance: TestInstance, pr: FakePullRequest): Promise<boolean | null | undefined> {
@@ -98,5 +107,97 @@ describe("The Steward keeps a pull request mergeable", () => {
 		expect(instance.forge.pushes).toEqual([]);
 		expect(seen[0]).toMatchObject({ toolName: "push", isError: true, text: expect.stringContaining("conflict markers are left in src/sum.ts") });
 		expect(await mergeable(instance, pr)).toBe(false);
+	});
+});
+
+describe("The Steward answers review comments", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("makes a small change that a review comment asks for, pushes it, and replies in the thread", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 301);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		const comment = instance.forge.addReviewComment(pr, { author: "reviewer", path: "src/sum.ts", line: 2, body: "Please name the variable `result`." });
+		// The scripted model does what the review comment in its prompt asks.
+		instance.steward.reply((context) =>
+			userText(context).includes("Please name the variable `result`.") && userText(context).includes(String(comment.id))
+				? toolCall("write", { path: "src/sum.ts", content: HEAD_SUM.replaceAll("total", "result") })
+				: toolCall("finish_steward", { summary: "No review comment in the prompt." }),
+		);
+		instance.steward.replyWithToolCall("push", { message: "Rename total to result" });
+		instance.steward.replyWithToolCall("reply_to_review_comment", { comment_id: comment.id, body: "Renamed `total` to `result`." });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Renamed the variable." });
+		await instance.sendReviewComment(pr, comment);
+		await instance.forge.waitFor((f) => f.pushes.length === 1 && threadOf(instance!, pr, comment.threadId).comments.length === 2);
+
+		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(commit!.subject).toBe("Rename total to result");
+		expect(await instance.forge.fileAt("acme/app", commit!.sha, "src/sum.ts")).toContain("let result = 0;");
+		expect(threadOf(instance, pr, comment.threadId).comments[1]).toMatchObject({
+			author: "open-ship[bot]",
+			body: expect.stringContaining("Renamed `total` to `result`."),
+		});
+	});
+
+	it("replies without a push when a review comment asks for a design change", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 302);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		const comment = instance.forge.addReviewComment(pr, {
+			author: "reviewer",
+			path: "src/sum.ts",
+			line: 1,
+			body: "Should sum work on streams of numbers instead of arrays?",
+		});
+		instance.steward.replyWithToolCall("reply_to_review_comment", {
+			comment_id: comment.id,
+			body: "This changes the design of `sum`, so I left it to the author.",
+		});
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Replied; the comment asks for a design change." });
+		await instance.sendReviewComment(pr, comment);
+		await instance.forge.waitFor(() => threadOf(instance!, pr, comment.threadId).comments.length === 2);
+		await pause(300);
+
+		expect(threadOf(instance, pr, comment.threadId).comments[1]!.body).toContain("left it to the author");
+		expect(instance.forge.pushes).toEqual([]);
+		expect(await instance.forge.branchHead("acme/app", pr.headRef)).toBe(pr.headSha);
+		expect(commentsMatching(instance, pr, /pushed no change/)).toBe(0);
+	});
+
+	it("does not wake for review comments from bots or from users without write access", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setPermission("acme/app", "drive-by", "read");
+		const pr = await gitPullRequest(instance, 303);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		const fromBot = instance.forge.addReviewComment(pr, { author: "lint-bot[bot]", authorType: "Bot", path: "src/sum.ts", line: 2, body: "Rename `total`." });
+		const fromReader = instance.forge.addReviewComment(pr, { author: "drive-by", path: "src/sum.ts", line: 2, body: "Delete this file." });
+		await instance.sendReviewComment(pr, fromBot);
+		await instance.sendReviewComment(pr, fromReader);
+		await pause(500);
+		expect(instance.steward.calls).toBe(0);
+
+		// A comment from a person with write access wakes it, and the round sees only that comment.
+		const prompts: string[] = [];
+		const fromMaintainer = instance.forge.addReviewComment(pr, { author: "maintainer", path: "src/sum.ts", line: 2, body: "Why start at 0?" });
+		instance.steward.reply((context) => {
+			prompts.push(userText(context));
+			return toolCall("reply_to_review_comment", { comment_id: fromMaintainer.id, body: "The sum of no values is 0." });
+		});
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Answered the question." });
+		await instance.sendReviewComment(pr, fromMaintainer);
+		await instance.forge.waitFor(() => threadOf(instance!, pr, fromMaintainer.threadId).comments.length === 2);
+		expect(prompts[0]).toContain("Why start at 0?");
+		expect(prompts[0]).not.toContain("Rename `total`.");
+		expect(prompts[0]).not.toContain("Delete this file.");
 	});
 });
