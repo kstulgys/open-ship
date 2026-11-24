@@ -115,4 +115,41 @@ describe("Spend limits", () => {
 		expect(comment!.body).toContain("Review Spend limit of this Repo for November 2026 is reached");
 		expect(comment!.body).toContain("`spend_limits.review`");
 	});
+
+	it("stops every Agent when the Instance Spend limit is reached", async () => {
+		instance = await TestInstance.start({ config: (c) => (c.spend_limit = 0.1) });
+		instance.now = new Date("2026-11-20T10:00:00Z");
+		instance.lens.prices = HIGH_PRICES;
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const first = instance.forge.addPullRequest({ repo: "acme/app", number: 5 });
+		instance.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+
+		// The Lens spends past the limit, so the Review stops before its verify step.
+		await instance.sendPullRequest("opened", first);
+		await instance.reviewCompleted(first);
+
+		expect(instance.verifier.calls).toBe(0);
+		expect(instance.forge.reviews("acme/app", 5)).toEqual([]);
+		expect(instance.forge.checks("acme/app")).toMatchObject([
+			{ headSha: first.headSha, status: "completed", conclusion: "neutral", output: { title: "Stopped: Spend limit reached" } },
+		]);
+		const [stopped] = instance.forge.comments("acme/app", 5);
+		expect(stopped!.body).toContain("stopped this Review");
+		expect(stopped!.body).toContain("Instance Spend limit for November 2026 is reached");
+		expect(stopped!.body).toContain("`spend_limit`");
+
+		// No other Agent starts on any pull request.
+		const second = instance.forge.addPullRequest({ repo: "acme/app", number: 6 });
+		await instance.sendPullRequest("opened", second);
+		await instance.sendComment(second, "@open-ship steward");
+		await instance.forge.waitFor((f) => f.comments("acme/app", 6).length >= 2);
+
+		expect(instance.steward.calls).toBe(0);
+		expect(instance.forge.checks("acme/app").filter((c) => c.headSha === second.headSha)).toEqual([]);
+		const bodies = instance.forge.comments("acme/app", 6).map((c) => c.body);
+		expect(bodies).toEqual([
+			expect.stringContaining("did not start a Review: the Instance Spend limit"),
+			expect.stringContaining("did not start the Steward: the Instance Spend limit"),
+		]);
+	});
 });

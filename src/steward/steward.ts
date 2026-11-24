@@ -195,6 +195,11 @@ export function createStewardEngine(options: {
 				pullRequest: input.number,
 				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
 			}),
+			free: ["start", "finish"],
+			async stop(input, _state, run, message) {
+				await postOnce(run, input, "spend", `**Open Ship Steward** stopped: ${message}`);
+				await disposeWorkspace(run);
+			},
 		},
 		steps: {
 			async start(input, state, run) {
@@ -238,14 +243,18 @@ export function createStewardEngine(options: {
 					const why = state.summary ?? "The Steward ended without a summary.";
 					await postOnce(run, input, "done", `**Open Ship Steward** pushed no change.\n\n${why}`);
 				}
-				const sandboxId = sandboxIdOf(run.runName);
-				run.releaseWorkspace(sandboxId);
-				await (await sandboxes.open(sandboxId))?.dispose();
-				await rm(mirrorOf(sandboxId), { recursive: true, force: true });
+				await disposeWorkspace(run);
 				return { done: true };
 			},
 		},
 	});
+
+	async function disposeWorkspace(run: RunContext): Promise<void> {
+		const sandboxId = sandboxIdOf(run.runName);
+		run.releaseWorkspace(sandboxId);
+		await (await sandboxes.open(sandboxId))?.dispose();
+		await rm(mirrorOf(sandboxId), { recursive: true, force: true });
+	}
 
 	async function postOnce(run: RunContext, input: StewardInput, key: string, body: string): Promise<void> {
 		const pr = { repo: { owner: input.owner, name: input.repo }, number: input.number };

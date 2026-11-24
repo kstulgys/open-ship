@@ -140,6 +140,26 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				pullRequest: input.number,
 				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
 			}),
+			free: ["start", "checkout", "post"],
+			async stop(input, state, run, message) {
+				const repo = { owner: input.owner, name: input.repo };
+				const pr: PullRequestRef = { repo, number: input.number };
+				const marker = `<!-- open-ship-run: ${run.runName} spend -->`;
+				if (!(await forge.listComments(pr)).some((c) => c.body.includes(marker))) {
+					await forge.postComment(pr, `**Open Ship** stopped this Review: ${message}\n\n${marker}`);
+				}
+				if (state.checkout !== null) {
+					await rm(state.checkout, { recursive: true, force: true });
+					await rm(`${state.checkout}.ready`, { force: true });
+				}
+				if (state.checkId !== null) {
+					await forge.updateCheck(repo, state.checkId, {
+						status: "completed",
+						conclusion: "neutral",
+						output: { title: "Stopped: Spend limit reached", summary: `Open Ship stopped this Review: ${message}` },
+					});
+				}
+			},
 		},
 		steps: {
 			async start(input, state, run) {

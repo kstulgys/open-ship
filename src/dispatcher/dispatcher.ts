@@ -115,13 +115,20 @@ export function createDispatcher(options: {
 		if (command.name === "review" && mode === undefined) return;
 		// Commands from users who cannot push are ignored, so outside text cannot start work that pushes code.
 		if (!canWrite(await forge.getPermission(event.repo, event.comment.author))) return;
+		const ref: PullRequestRef = { repo: event.repo, number: event.number };
+		const pr = await forge.getPullRequest(ref);
 		if (command.name === "steward") {
+			const account: SpendAccount = {
+				agent: "steward",
+				repo: repoFullName(event.repo),
+				pullRequest: event.number,
+				baseRef: pr.baseRef,
+			};
+			if (await spendStopped(account, undefined, pr.headSha, "the Steward")) return;
 			await targets.startSteward(event);
 			return;
 		}
 
-		const ref: PullRequestRef = { repo: event.repo, number: event.number };
-		const pr = await forge.getPullRequest(ref);
 		if (!pr.open) return;
 		if (mode === "stop") {
 			await targets.setReviewSubscription(ref, false);

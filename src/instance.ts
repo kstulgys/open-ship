@@ -90,7 +90,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		tools: steward.tools,
 		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
 		onError: (report) => log("Durable runtime report", report),
-		spend: { record: (entry) => ledger.record(entry) },
+		spend: { record: (entry) => ledger.record(entry), check: (account) => spendGuard.check(account) },
 	});
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({

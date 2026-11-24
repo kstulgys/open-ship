@@ -24,7 +24,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import type { InstanceModels } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
-import type { SpendAccount, SpendEntry } from "../spend/spend.ts";
+import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
 import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
 import { CODING_TOOLS, type HostTool, SANDBOX_TOOLS, WorkspaceDoc, workspaceEnvs } from "./workspace.ts";
 
@@ -128,13 +128,22 @@ export interface Workflow<I extends Json, S extends Json> {
 	readonly spend?: WorkflowSpend<I, S>;
 }
 
+/**
+ * Before each step that is not `free`, the Durable runtime asks whether the Run may continue. At a Spend limit it runs
+ * `stop` instead of the step, and the Run ends. `stop` may run again after a restart, so its writes must be idempotent.
+ */
 export interface WorkflowSpend<I, S> {
 	account(input: I): SpendAccount;
+	/** Steps that make no model call, so a Spend limit does not stop them. */
+	readonly free?: readonly string[];
+	/** Clean up and tell the pull request why the Run stopped. `message` names the Spend limit. */
+	stop(input: I, state: S, run: RunContext, message: string): Promise<void>;
 }
 
-/** Where the Durable runtime reports the Spend of each subagent. */
+/** Where the Durable runtime reports the Spend of each subagent, and asks whether a Run may continue. */
 export interface DurableSpend {
 	record(entry: SpendEntry): void | Promise<void>;
+	check(account: SpendAccount): Promise<SpendStop | undefined>;
 }
 
 export function defineWorkflow<I extends Json, S extends Json>(workflow: Workflow<I, S>): Workflow<I, S> {
@@ -350,6 +359,13 @@ function workflowTask(
 			const checkpoint = task.state.checkpoint as TaskState;
 			const account = workflow.spend?.account(input.input);
 			const run = runContext(input.runName, rt, c, models, workspaces, spend && account && { ...spend, account });
+			const stop =
+				spend && account && workflow.spend && !workflow.spend.free?.includes(name) ? await spend.check(account) : undefined;
+			if (stop && workflow.spend) {
+				await workflow.spend.stop(input.input, checkpoint.state, run, stop.message);
+				await rt.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), c);
+				return;
+			}
 			const result = await step(input.input, checkpoint.state, run);
 			await rt.commit(
 				() =>
