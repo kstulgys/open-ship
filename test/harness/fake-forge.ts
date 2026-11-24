@@ -20,7 +20,7 @@ import type {
 	UpdateCheck,
 } from "../../src/forge/forge.ts";
 import { PushRejected, repoFullName } from "../../src/forge/forge.ts";
-import { git, gitBytes, isAncestor } from "../../src/git/git.ts";
+import { git, GitError, gitBytes, isAncestor } from "../../src/git/git.ts";
 
 /** A file of a commit: its text, or a symlink to `symlink`. */
 export type FakeFile = string | { readonly symlink: string };
@@ -123,6 +123,7 @@ export class FakeForge implements Forge {
 	readonly #files = new Map<string, string>();
 	readonly #permissions = new Map<string, Permission>();
 	readonly #failures = new Map<string, CheckFailure[]>();
+	readonly #mergeable = new Map<string, boolean | null>();
 	#gitRoot: Promise<string> | undefined;
 	readonly #bares = new Map<string, Promise<string>>();
 	#nextId = 1;
@@ -246,6 +247,40 @@ export class FakeForge implements Forge {
 		await git(["push", "-q", bare, baseRef, headRef], opts);
 		await rm(work, { recursive: true, force: true });
 		return this.addPullRequest({ ...pr, baseRef, headRef, baseSha, headSha, diff: `${diff}\n` });
+	}
+
+	/**
+	 * Commit `files` on top of `branch` of a fake git repository, as a person's push does, and return the new commit.
+	 * Pull requests whose base or head branch it is follow it.
+	 */
+	async commitToBranch(repo: string, branch: string, files: Readonly<Record<string, string>>, message: string): Promise<string> {
+		const bare = await this.#bare(repo);
+		const work = await mkdtemp(join(await this.#root(), "work-"));
+		const opts = { cwd: work, env: GIT_IDENTITY };
+		await git(["clone", "-q", "--branch", branch, bare, "."], opts);
+		for (const [path, content] of Object.entries(files)) {
+			await mkdir(dirname(join(work, path)), { recursive: true });
+			await writeFile(join(work, path), content);
+		}
+		await git(["add", "-A"], opts);
+		await git(["commit", "-q", "-m", message], opts);
+		const sha = await git(["rev-parse", "HEAD"], opts);
+		await git(["push", "-q", "origin", branch], opts);
+		await rm(work, { recursive: true, force: true });
+		for (const [key, pull] of this.#pulls) {
+			if (pull.repo !== repo) continue;
+			if (pull.baseRef === branch) this.#pulls.set(key, { ...pull, baseSha: sha });
+			if (pull.headRepo === repo && pull.headRef === branch) this.#pulls.set(key, { ...pull, headSha: sha });
+		}
+		this.#changed();
+		return sha;
+	}
+
+	/** Make `getPullRequest` report this mergeable state, such as `null` while GitHub computes it; `undefined` undoes it. */
+	setMergeable(pr: FakePullRequest, mergeable: boolean | null | undefined): void {
+		const key = `${pr.repo}#${pr.number}`;
+		if (mergeable === undefined) this.#mergeable.delete(key);
+		else this.#mergeable.set(key, mergeable);
 	}
 
 	/** The commit a branch of a fake git repository points at. */
@@ -444,7 +479,10 @@ export class FakeForge implements Forge {
 
 	async getPullRequest(pr: PullRequestRef): Promise<PullRequest> {
 		const p = this.#pull(pr);
+		const key = `${p.repo}#${p.number}`;
+		const mergeable = this.#mergeable.has(key) ? this.#mergeable.get(key)! : await this.#mergesCleanly(p);
 		return {
+			mergeable,
 			number: p.number,
 			title: p.title,
 			body: p.body,
@@ -458,6 +496,19 @@ export class FakeForge implements Forge {
 			baseRef: p.baseRef,
 			baseSha: p.baseSha,
 		};
+	}
+
+	/** Whether the head commit merges into the base branch with no conflict. A pull request with no git repository does. */
+	async #mergesCleanly(p: FakePullRequest): Promise<boolean> {
+		const bare = this.#bares.get(p.repo);
+		if (!bare) return true;
+		try {
+			await git(["merge-tree", "--write-tree", "--no-messages", `refs/heads/${p.baseRef}`, p.headSha], { cwd: await bare });
+			return true;
+		} catch (error) {
+			if (error instanceof GitError && error.exitCode === 1) return false;
+			throw error;
+		}
 	}
 
 	async getPermission(repo: RepoRef, login: string): Promise<Permission> {
@@ -512,6 +563,10 @@ export class FakeForge implements Forge {
 
 	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
 		return this.#files.get(`${repoFullName(repo)}@${ref}:${path}`);
+	}
+
+	async getBranchSha(repo: RepoRef, branch: string): Promise<string> {
+		return this.branchHead(repoFullName(repo), branch);
 	}
 
 	async exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array> {

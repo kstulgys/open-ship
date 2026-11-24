@@ -46,6 +46,8 @@ export interface Sandbox {
 	commitAll(message: string): Promise<boolean>;
 	/** The commit the workspace has checked out. */
 	head(): Promise<string>;
+	/** Fetch the `refs/open-ship/*` refs of a git bundle (see `Forge.exportBranch`) into the workspace. */
+	fetch(bundle: Uint8Array): Promise<void>;
 	/** A git bundle of the commits after `sinceSha` up to the checked-out commit; `undefined` when there are none. */
 	exportCommits(sinceSha: string): Promise<Uint8Array | undefined>;
 	/** Remove the Sandbox and everything in it. */
@@ -79,6 +81,7 @@ function sandboxOf(parts: {
 	target: ExecTarget;
 	run(argv: readonly string[]): Promise<RunResult>;
 	readBytes(path: string): Promise<Uint8Array>;
+	writeBytes(path: string, bytes: Uint8Array): Promise<void>;
 	tmp: string;
 	dispose(): Promise<void>;
 }): Sandbox {
@@ -98,6 +101,15 @@ function sandboxOf(parts: {
 			return true;
 		},
 		head: () => must(["git", "rev-parse", "HEAD"]),
+		async fetch(bundle) {
+			const path = `${parts.tmp}/open-ship-fetch.bundle`;
+			await parts.writeBytes(path, bundle);
+			try {
+				await must(["git", "fetch", "-q", "--no-tags", path, "+refs/open-ship/*:refs/open-ship/*"]);
+			} finally {
+				await parts.run(["rm", "-f", path]);
+			}
+		},
 		async exportCommits(sinceSha) {
 			const path = `${parts.tmp}/open-ship-export.bundle`;
 			const result = await parts.run(["git", "bundle", "create", "-q", path, `${sinceSha}..HEAD`]);
@@ -171,6 +183,7 @@ function localBackend(root: string): SandboxBackend {
 			target: { kind: "host", id: `sandbox:local:${id}`, cwd: p.workspace, env },
 			run,
 			readBytes: (path) => readFile(path),
+			writeBytes: (path, bytes) => writeFile(path, bytes),
 			tmp: p.tmp,
 			dispose: () => rm(p.base, { recursive: true, force: true }),
 		});
@@ -271,6 +284,15 @@ function dockerBackend(settings: SandboxSettings): SandboxBackend {
 				const r = await docker(["exec", container, "cat", path]);
 				if (r.exitCode !== 0) throw new Error(`Cannot read ${path} in the Sandbox: ${r.stderr.trim()}`);
 				return r.stdout;
+			},
+			async writeBytes(path, bytes) {
+				const host = await mkdtemp(join(tmpdir(), "open-ship-bundle-"));
+				try {
+					await writeFile(join(host, "data"), bytes);
+					await dockerMust(["cp", join(host, "data"), `${container}:${path}`]);
+				} finally {
+					await rm(host, { recursive: true, force: true });
+				}
 			},
 			tmp: "/tmp",
 			async dispose() {

@@ -25,6 +25,8 @@ export interface DispatchTargets {
 	startSteward(request: StewardRequest): Promise<unknown>;
 	/** Send an event to the Steward session of a pull request, when one runs. */
 	signalSteward(pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<unknown>;
+	/** A branch moved: the Steward sessions of pull requests with this base branch look for a merge conflict. */
+	stewardBaseMoved?(repo: RepoRef, branch: string, deliveryId: string): Promise<unknown>;
 }
 
 export interface Dispatcher {
@@ -85,6 +87,7 @@ export function createDispatcher(options: {
 			if (!connected.has(repoFullName(event.repo).toLowerCase())) return;
 			if (event.kind === "issue_comment.created") await dispatchComment(event);
 			else if (event.kind === "check_run.completed") await dispatchCheckRun(event);
+			else if (event.kind === "push") await targets.stewardBaseMoved?.(event.repo, event.branch, event.deliveryId);
 			else if ("label" in event) await dispatchLabel(event);
 			else if (event.kind === "pull_request.closed") {
 				const ref = { repo: event.repo, number: event.pullRequest.number };

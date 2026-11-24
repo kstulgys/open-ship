@@ -110,6 +110,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			setReviewSubscription: (pr, subscribed) => runtime.writeRecord(subscriptionKey(pr), subscribed),
 			startSteward: (request) => steward.request(runtime, request),
 			signalSteward: (pr, deliveryId, event) => steward.signal(runtime, pr, deliveryId, event),
+			stewardBaseMoved: (repo, branch, deliveryId) => steward.baseMoved(runtime, repo, branch, deliveryId),
 		},
 	});
 

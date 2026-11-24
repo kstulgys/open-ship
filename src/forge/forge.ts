@@ -90,6 +90,11 @@ export interface PullRequest {
 	readonly headRepo: string;
 	readonly baseRef: string;
 	readonly baseSha: string;
+	/**
+	 * Whether the head merges into the base branch with no conflict: `false` for a conflict, `null` while the Forge
+	 * still computes it, `undefined` when the Forge did not say.
+	 */
+	readonly mergeable?: boolean | null;
 }
 
 /** A check on a head commit that ended in failure, with the end of its log. */
@@ -160,6 +165,8 @@ export interface Forge {
 	listCheckFailures(repo: RepoRef, headSha: string): Promise<readonly CheckFailure[]>;
 	listComments(pr: PullRequestRef): Promise<readonly IssueComment[]>;
 	postComment(pr: PullRequestRef, body: string): Promise<IssueComment>;
+	/** The commit that a branch of the Repo points at now. */
+	getBranchSha(repo: RepoRef, branch: string): Promise<string>;
 	/** A git bundle with the history of `sha`, a commit on `branch`. Its refs are under `refs/open-ship/`. */
 	exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array>;
 	/**

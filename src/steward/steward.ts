@@ -1,6 +1,6 @@
 // The Steward: it keeps one pull request green. A Steward session is one long-lived Run for each pull request. It
 // sleeps between events with no model calls; Forge events and Commands wake it. Each time it has work (a failing check
-// it has not tried, or an instruction from `@open-ship <instruction>`), it runs one round: a model fixes the pull
+// it has not tried, a merge conflict with the base branch, or an instruction from `@open-ship <instruction>`), it runs one round: a model fixes the pull
 // request in a fresh Sandbox and asks the Instance to push. The session ends at `@open-ship stop`, when the label is
 // removed, when the pull request closes, at its Spend limit, or after 7 days with no activity.
 //
@@ -30,7 +30,7 @@ import {
 	type RepoRef,
 	repoFullName,
 } from "../forge/forge.ts";
-import { git, isAncestor, isFullSha } from "../git/git.ts";
+import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import { loadRepoConfig } from "../repo-config/repo-config.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 
@@ -69,6 +69,8 @@ export interface StewardEngine {
 	request(runtime: DurableRuntime, request: StewardRequest): Promise<StewardRequestResult>;
 	/** Send an event to the session of a pull request; `no-run` when no session runs. */
 	signal(runtime: DurableRuntime, pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<SignalRunResult>;
+	/** A branch moved: each session whose pull request has this base branch looks for a merge conflict. */
+	baseMoved(runtime: DurableRuntime, repo: RepoRef, branch: string, deliveryId: string): Promise<void>;
 }
 
 /** Each comment the Steward posts ends with a marker, so a Run that resumes edits nothing twice. */
@@ -91,6 +93,13 @@ type StewardInput = {
 
 type Failure = { name: string; summary: string; log: string };
 
+/** A merge conflict between the head commit and the base branch at `baseSha`. */
+type Conflict = { baseRef: string; baseSha: string; headSha: string };
+
+/** How often, and how far apart, a session asks again while the Forge computes whether a pull request conflicts. */
+const MERGE_CHECKS = 5;
+const MERGE_CHECK_MS = 30_000;
+
 type EndReason = StewardStop | "idle" | "spend";
 
 type StewardState = {
@@ -110,6 +119,11 @@ type StewardState = {
 	/** The session said once that it waits. */
 	announced: boolean;
 	end: { reason: EndReason; detail: string | null } | null;
+	/** The merge conflict that the round that runs resolves. Sessions from before ticket 09 lack the fields below. */
+	conflict?: Conflict | null;
+	/** Ask the Forge again at this time whether the pull request conflicts; it did not know yet. */
+	recheckAt?: number | null;
+	mergeChecks?: number;
 };
 
 /** What the push tool reads and updates: the pull request and the head commit that the next push builds on. */
@@ -123,6 +137,8 @@ type StewardScope = {
 	/** Names the round in the markers of push comments. */
 	runName: string;
 	stopsAtStart: number;
+	/** Files with merge conflicts when the round started. A push that leaves a conflict marker in them is refused. */
+	conflictFiles?: string[];
 };
 
 const StewardDone = defineAgentOutput<{ summary: string }>({
@@ -133,7 +149,7 @@ const StewardDone = defineAgentOutput<{ summary: string }>({
 	}),
 });
 
-const STEWARD_INSTRUCTIONS = `You are the Open Ship Steward. You keep one pull request green: you fix the checks that fail on it, and you follow the instructions that maintainers give you in pull request comments.
+const STEWARD_INSTRUCTIONS = `You are the Open Ship Steward. You keep one pull request green and mergeable: you fix the checks that fail on it, you resolve merge conflicts with its base branch, and you follow the instructions that maintainers give you in pull request comments.
 
 Your working folder is a git checkout of the pull request head branch. Use read, edit, write and bash to find and fix the cause of each failure. Fix a failure only when its cause is in code that this pull request touches. Make small, specific changes. Do not change unrelated code, tests that are correct, or the CI configuration to hide a failure.
 
@@ -149,6 +165,15 @@ export function stewardRunName(repo: RepoRef, number: number): string {
 /** How many times a session of this pull request was stopped. The push tool refuses after a stop. */
 function stopsKey(repo: RepoRef, number: number): string {
 	return `${repoFullName(repo)}#${number}/steward-stops`;
+}
+
+/** The running sessions of a Repo: pull request number to base branch, so a push to a base branch reaches them. */
+function sessionsKey(repo: RepoRef): string {
+	return `${repoFullName(repo)}/steward-sessions`;
+}
+
+function mergeKey(conflict: Conflict): string {
+	return `merge:${conflict.headSha}:${conflict.baseSha}`;
 }
 
 /** The Steward Spend of a pull request in a calendar month (UTC), by round. */
@@ -213,6 +238,11 @@ export function createStewardEngine(options: {
 			}
 			const sandbox = await sandboxes.open(scope.sandboxId);
 			if (!sandbox) throw new Error("The Sandbox is gone. Nothing was pushed.");
+			const conflictFiles = scope.conflictFiles ?? [];
+			if (conflictFiles.length > 0) {
+				const found = await sandbox.run(["git", "grep", "-l", "-E", CONFLICT_MARKER, "--", ...conflictFiles]);
+				if (found.exitCode === 0) throw markersLeft(found.stdout.split("\n").filter(Boolean));
+			}
 			await sandbox.commitAll(args.message?.trim() || "Fix failing checks");
 			const bundle = await sandbox.exportCommits(scope.headSha);
 			if (!bundle) return `Nothing to push: there are no new commits after ${scope.headSha}.`;
@@ -226,12 +256,20 @@ export function createStewardEngine(options: {
 					`Refused: this push would rewrite the history of \`${scope.headRef}\` (a force-push). Make new commits on top of ${scope.headSha} instead.`,
 				);
 			}
-			const commits = (await git(["log", "--format=%H%x09%s", `${scope.headSha}..${newSha}`], { cwd: mirror }))
+			// Checked again on the host, because the Sandbox's own answers are not trusted.
+			if (conflictFiles.length > 0) {
+				const left = await markersIn(mirror, newSha, conflictFiles);
+				if (left.length > 0) throw markersLeft(left);
+			}
+			// A merge commit brings the base branch commits; the push comment lists only the commits on the head branch.
+			const commits = (
+				await git(["log", "--first-parent", "--format=%H%x09%P%x09%s", `${scope.headSha}..${newSha}`], { cwd: mirror })
+			)
 				.split("\n")
 				.filter(Boolean)
 				.map((line) => {
-					const [sha, subject = ""] = line.split("\t") as [string, string?];
-					return { sha, subject };
+					const [sha, parents = "", subject = ""] = line.split("\t") as [string, string?, string?];
+					return { sha, subject, merge: parents.split(" ").filter(Boolean).length > 1 };
 				});
 			const files = (await git(["diff", "--numstat", scope.headSha, newSha], { cwd: mirror })).split("\n").filter(Boolean);
 
@@ -278,6 +316,7 @@ export function createStewardEngine(options: {
 			// Only a round makes model calls.
 			free: ["start", "look", "wait", "wake", "end"],
 			async stop(input, state, run, message) {
+				await unregister(run, input);
 				await postOnce(run, input, "end spend", `**Open Ship Steward** stopped: ${message}`);
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			},
@@ -285,10 +324,15 @@ export function createStewardEngine(options: {
 		steps: {
 			async start(input, state, run) {
 				const stopsAtStart = Number((await run.readRecord(stopsKey(repoOf(input), input.number))) ?? 0);
+				const baseRef = input.baseRef ?? (await forge.getPullRequest(prOf(input))).baseRef;
+				await run.updateRecord(sessionsKey(repoOf(input)), (value) => ({ ...asObject(value), [String(input.number)]: baseRef }));
 				return { next: "look", state: { ...state, stopsAtStart } };
 			},
 
-			/** Decide whether a round has work: a failing check no round tried yet, or an instruction. */
+			/**
+			 * Decide whether a round has work: a failing check no round tried yet, a merge conflict with the base branch,
+			 * or an instruction.
+			 */
 			async look(input, state, run) {
 				const pull = await forge.getPullRequest(prOf(input));
 				if (!pull.open) return { next: "end", state: { ...state, end: { reason: "closed", detail: null } } };
@@ -296,29 +340,41 @@ export function createStewardEngine(options: {
 					.filter((f) => !state.attempted.includes(`${pull.headSha}:${f.name}`))
 					.map(tail);
 				const head = { ref: pull.headRef, sha: pull.headSha };
-				if (failures.length > 0 || state.instructions.length > 0) {
+				let conflict: Conflict | null = null;
+				if (pull.mergeable === false) {
+					const found = { baseRef: pull.baseRef, baseSha: await forge.getBranchSha(repoOf(input), pull.baseRef), headSha: pull.headSha };
+					if (!state.attempted.includes(mergeKey(found))) conflict = found;
+				}
+				// The Forge computes the mergeable state after a push; ask again a few times while it does not know.
+				const checks = state.mergeChecks ?? 0;
+				const recheck = pull.mergeable === null && checks < MERGE_CHECKS;
+				const mergeChecks = recheck ? checks + 1 : 0;
+				if (failures.length > 0 || conflict !== null || state.instructions.length > 0) {
 					// A session that starts with work says what it did after the round, not that it waits.
-					return { next: "fix", state: { ...state, head, failures, announced: true } };
+					return { next: "fix", state: { ...state, head, failures, conflict, announced: true, recheckAt: null, mergeChecks } };
 				}
 				if (!state.announced) {
 					await postOnce(
 						run,
 						input,
 						"waiting",
-						`**Open Ship Steward** is on this pull request. No check failed on ${pull.headSha.slice(0, 7)}, so there is nothing to fix now. It waits for a failing check or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.`,
+						`**Open Ship Steward** is on this pull request. No check failed on ${pull.headSha.slice(0, 7)}, so there is nothing to fix now. It waits for a failing check, a merge conflict or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.`,
 					);
 				}
-				return { next: "wait", state: { ...state, announced: true, idleUntil: run.now() + STEWARD_IDLE_MS } };
+				const recheckAt = recheck ? run.now() + MERGE_CHECK_MS : null;
+				return { next: "wait", state: { ...state, announced: true, idleUntil: run.now() + STEWARD_IDLE_MS, recheckAt, mergeChecks } };
 			},
 
 			async wait(_input, state) {
-				return { next: "wake", state, sleep: { until: state.idleUntil } };
+				const until = state.recheckAt ? Math.min(state.idleUntil, state.recheckAt) : state.idleUntil;
+				return { next: "wake", state, sleep: { until } };
 			},
 
 			async wake(_input, state, run) {
 				const events = (await run.events()) as StewardEvent[];
 				if (events.length === 0) {
 					if (run.now() >= state.idleUntil) return { next: "end", state: { ...state, end: { reason: "idle", detail: null } } };
+					if (state.recheckAt && run.now() >= state.recheckAt) return { next: "look", state: { ...state, recheckAt: null } };
 					return { next: "wait", state };
 				}
 				const instructions = [...state.instructions];
@@ -342,6 +398,8 @@ export function createStewardEngine(options: {
 				const roundName = `${run.runName} round ${state.round}`;
 				const sandboxId = sandboxIdOf(roundName);
 				await ensureWorkspace(repo, head, sandboxId);
+				const conflict = state.conflict ?? null;
+				const conflictFiles = conflict ? await startMerge(repo, head, sandboxId, conflict) : [];
 				const scope: StewardScope = {
 					owner: input.owner,
 					repo: input.repo,
@@ -351,12 +409,13 @@ export function createStewardEngine(options: {
 					sandboxId,
 					runName: roundName,
 					stopsAtStart: state.stopsAtStart,
+					conflictFiles,
 				};
 				const key = `steward/round-${state.round}`;
 				const result = await run.agent(key, {
 					role: "steward",
 					instructions: STEWARD_INSTRUCTIONS + (await projectInstructions(repo, pull.baseRef)),
-					prompt: roundPrompt(pull, head, state.failures, state.instructions, triggerPhrase),
+					prompt: roundPrompt(pull, head, state.failures, state.instructions, triggerPhrase, conflict && { ...conflict, files: conflictFiles }),
 					output: StewardDone,
 					workspace: { sandboxId, scope: scope as unknown as Json },
 					tools: [push],
@@ -380,10 +439,15 @@ export function createStewardEngine(options: {
 				const next: StewardState = {
 					...state,
 					round: state.round + 1,
-					attempted: [...state.attempted, ...state.failures.map((f) => `${head.sha}:${f.name}`)],
+					attempted: [
+						...state.attempted,
+						...state.failures.map((f) => `${head.sha}:${f.name}`),
+						...(conflict ? [mergeKey(conflict)] : []),
+					],
 					instructions: [],
 					head: null,
 					failures: [],
+					conflict: null,
 				};
 				const total = sum(byRound);
 				if (limit !== undefined && total >= limit) {
@@ -393,6 +457,7 @@ export function createStewardEngine(options: {
 			},
 
 			async end(input, state, run) {
+				await unregister(run, input);
 				const reason = state.end?.reason ?? "idle";
 				const text: Record<EndReason, string | undefined> = {
 					command: `**Open Ship Steward** stopped: \`${triggerPhrase} stop\` ended the session. It pushes nothing more. Comment \`${triggerPhrase} steward\` to start a new session.`,
@@ -407,6 +472,32 @@ export function createStewardEngine(options: {
 			},
 		},
 	});
+
+	/**
+	 * Start a merge of the base branch into the head branch in the Sandbox of a round, and return the files with
+	 * conflicts. A step that a restart repeats finds the merge started or done, and does not start it again.
+	 */
+	async function startMerge(repo: RepoRef, head: { ref: string; sha: string }, sandboxId: string, conflict: Conflict): Promise<string[]> {
+		const sandbox = await sandboxes.open(sandboxId);
+		if (!sandbox) throw new Error(`The Sandbox ${sandboxId} is gone`);
+		const merging = (await sandbox.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0;
+		const merged = (await sandbox.run(["git", "merge-base", "--is-ancestor", conflict.baseSha, "HEAD"])).exitCode === 0;
+		if (!merging && !merged) {
+			await sandbox.fetch(await forge.exportBranch(repo, conflict.baseRef, conflict.baseSha));
+			const message = `Merge branch '${conflict.baseRef}' into ${head.ref}`;
+			// A conflict ends the merge with a nonzero exit; the files with conflicts are listed below.
+			await sandbox.run(["git", "merge", "--no-ff", "--no-edit", "-m", message, conflict.baseSha]);
+		}
+		const unmerged = await sandbox.run(["git", "diff", "--name-only", "--diff-filter=U"]);
+		return unmerged.stdout.split("\n").filter(Boolean);
+	}
+
+	async function unregister(run: RunContext, input: StewardInput): Promise<void> {
+		await run.updateRecord(sessionsKey(repoOf(input)), (value) => {
+			const { [String(input.number)]: _, ...rest } = asObject(value);
+			return rest;
+		});
+	}
 
 	async function postOnce(run: RunContext, input: StewardInput, key: string, body: string): Promise<void> {
 		const pr = prOf(input);
@@ -461,7 +552,18 @@ export function createStewardEngine(options: {
 			}
 			return runtime.signalRun(stewardRunName(pr.repo, pr.number), deliveryId, event as unknown as Json);
 		},
+		async baseMoved(runtime, repo, branch, deliveryId) {
+			const sessions = asObject(await runtime.readRecord(sessionsKey(repo)));
+			for (const [number, baseRef] of Object.entries(sessions)) {
+				if (baseRef !== branch) continue;
+				await runtime.signalRun(stewardRunName(repo, Number(number)), `${deliveryId}/${number}`, { type: "look" });
+			}
+		},
 	};
+}
+
+function asObject(value: Json): Record<string, Json> {
+	return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
 function repoOf(input: StewardInput): RepoRef {
@@ -514,6 +616,7 @@ function roundPrompt(
 	failures: readonly Failure[],
 	instructions: readonly { text: string; author: string }[],
 	triggerPhrase: string,
+	conflict: (Conflict & { files: readonly string[] }) | null,
 ): string {
 	const parts = [`Pull request #${pull.number}: ${pull.title}`, `Head branch: ${head.ref} at ${head.sha}`];
 	if (failures.length > 0) {
@@ -522,11 +625,47 @@ function roundPrompt(
 	} else {
 		parts.push("\nNo check that you have not looked at fails now.");
 	}
+	if (conflict) {
+		parts.push(
+			`\n## Merge conflict\nThe pull request conflicts with its base branch \`${conflict.baseRef}\`. The Instance started a merge of \`${conflict.baseRef}\` at ${conflict.baseSha} into the head branch in your working folder.`,
+		);
+		if (conflict.files.length > 0) {
+			parts.push(`These files have conflicts:\n${conflict.files.map((f) => `- ${f}`).join("\n")}`);
+			parts.push(
+				"Resolve each conflict: keep the intent of both sides, remove every conflict marker, and make sure that the code still builds. Then call push: it commits the merge. Do not abort the merge, rebase, or reset the branch.",
+			);
+		} else {
+			parts.push("The merge had no conflicts in your working folder and is committed. Call push to push it.");
+		}
+	}
 	if (instructions.length > 0) {
 		parts.push(`\nA maintainer gave you ${instructions.length === 1 ? "an instruction" : "instructions"} with \`${triggerPhrase}\`. Do what ${instructions.length === 1 ? "it asks" : "they ask"} in this round:`);
 		for (const i of instructions) parts.push(`\nFrom @${i.author}:\n${i.text.split("\n").map((l) => `> ${l}`).join("\n")}`);
 	}
 	return parts.join("\n");
+}
+
+/** A line that starts or ends a conflict, as `git grep -E` reads it. */
+const CONFLICT_MARKER = "^(<{7}|>{7})( |$)";
+
+function markersLeft(files: readonly string[]): Error {
+	return new Error(
+		`Refused: conflict markers are left in ${files.join(", ")}. Resolve each conflict and remove every marker, then call push again. Nothing was pushed.`,
+	);
+}
+
+/** The files among `paths` that still hold a conflict marker at `sha`. */
+async function markersIn(mirror: string, sha: string, paths: readonly string[]): Promise<string[]> {
+	try {
+		const out = await git(["grep", "-l", "-E", CONFLICT_MARKER, sha, "--", ...paths], { cwd: mirror });
+		return out
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => line.slice(sha.length + 1));
+	} catch (error) {
+		if (error instanceof GitError && error.exitCode === 1) return [];
+		throw error;
+	}
 }
 
 /** Fetch a bundle into the host mirror and return the commit it brings as HEAD. Throws when it is not a valid push. */
@@ -561,7 +700,7 @@ async function withFile<T>(dir: string, bytes: Uint8Array, use: (file: string) =
 
 function pushComment(
 	scope: StewardScope,
-	commits: readonly { sha: string; subject: string }[],
+	commits: readonly { sha: string; subject: string; merge: boolean }[],
 	numstat: readonly string[],
 	newSha: string,
 ): string {
@@ -575,8 +714,12 @@ function pushComment(
 			lines.push(`- \`${path}\` (+${added} -${removed})`);
 		}
 	}
-	const revert =
-		commits.length === 1 ? `git revert ${newSha}` : `git revert --no-edit ${scope.headSha}..${newSha}`;
-	lines.push("", "To undo this push, run:", "", "```sh", revert, "```");
+	// A merge commit is reverted against its first parent, the head branch before the push.
+	const revert = !commits.some((c) => c.merge)
+		? [commits.length === 1 ? `git revert ${newSha}` : `git revert --no-edit ${scope.headSha}..${newSha}`]
+		: commits.length === 1
+			? [`git revert -m 1 ${newSha}`]
+			: commits.map((c) => `git revert --no-edit ${c.merge ? "-m 1 " : ""}${c.sha}`);
+	lines.push("", "To undo this push, run:", "", "```sh", ...revert, "```");
 	return lines.join("\n");
 }

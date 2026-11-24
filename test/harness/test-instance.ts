@@ -8,7 +8,7 @@ import { type CredentialCheck, checkCredentials, signIn } from "../../src/models
 import { FakeForge, type FakePullRequest } from "./fake-forge.ts";
 import { TestClock } from "./test-clock.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
-import { checkRunPayload, issueCommentPayload, labelPayload, pullRequestPayload, signPayload } from "./webhooks.ts";
+import { checkRunPayload, issueCommentPayload, labelPayload, pullRequestPayload, pushPayload, signPayload } from "./webhooks.ts";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
 
@@ -261,6 +261,12 @@ export class TestInstance {
 	): Promise<{ status: number }> {
 		const sender = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
 		return this.sendWebhook("pull_request", labelPayload(action, pr, label, sender), options);
+	}
+
+	/** Send a `push` webhook for a branch of a fake git repository, at the commit the branch points at now. */
+	async sendPush(repo: string, branch: string, options: SendOptions = {}): Promise<{ status: number }> {
+		const after = await this.forge.branchHead(repo, branch);
+		return this.sendWebhook("push", pushPayload(repo, branch, "0".repeat(40), after), options);
 	}
 
 	/**

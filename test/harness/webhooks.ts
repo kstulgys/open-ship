@@ -91,6 +91,24 @@ export function checkRunPayload(
 	};
 }
 
+/** A GitHub-shaped `push` webhook payload: `branch` moved from `before` to `after`. */
+export function pushPayload(repo: string, branch: string, before: string, after: string): Record<string, unknown> {
+	const [owner, name] = repo.split("/") as [string, string];
+	const repository = { id: 1000, name, full_name: repo, owner: { login: owner, name: owner, type: "Organization" }, private: true };
+	return {
+		ref: `refs/heads/${branch}`,
+		before,
+		after,
+		created: false,
+		deleted: false,
+		forced: false,
+		repository,
+		installation: { id: 42 },
+		pusher: { name: "developer" },
+		sender: { login: "developer", type: "User" },
+	};
+}
+
 export async function signPayload(secret: string, body: string): Promise<string> {
 	return sign(secret, body);
 }

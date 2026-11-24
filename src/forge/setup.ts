@@ -31,6 +31,7 @@ export const APP_EVENTS = [
 	"check_run",
 	"check_suite",
 	"status",
+	"push",
 ] as const;
 
 export const WEBHOOK_PATH = "/webhooks/github";

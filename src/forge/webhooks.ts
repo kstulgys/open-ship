@@ -49,6 +49,14 @@ export type CheckRunEvent = {
 	readonly pullRequests: readonly number[];
 };
 
+/** A push to a branch of the Repo. */
+export type PushEvent = {
+	readonly kind: "push";
+	readonly deliveryId: string;
+	readonly repo: RepoRef;
+	readonly branch: string;
+};
+
 /** A verified webhook delivery. `deliveryId` is the exactly-once key. */
 export type ForgeEvent =
 	| PullRequestEvent
@@ -60,6 +68,7 @@ export type ForgeEvent =
 	  }
 	| LabelEvent
 	| CheckRunEvent
+	| PushEvent
 	| {
 			readonly kind: "issue_comment.created";
 			readonly deliveryId: string;
@@ -171,6 +180,14 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 			headSha: String(check.head_sha ?? ""),
 			conclusion: String(check.conclusion ?? ""),
 			pullRequests: (check.pull_requests ?? []).map((p: { number: number }) => Number(p.number)),
+		};
+	}
+	if (name === "push" && typeof payload.ref === "string" && payload.ref.startsWith("refs/heads/") && payload.deleted !== true) {
+		return {
+			kind: "push",
+			deliveryId,
+			repo: { owner: payload.repository.owner.login ?? payload.repository.owner.name, name: payload.repository.name },
+			branch: payload.ref.slice("refs/heads/".length),
 		};
 	}
 	if (name === "issue_comment" && payload.action === "created") {
