@@ -105,7 +105,7 @@ export class FakeForge implements Forge {
 	}
 
 	/** A new head commit on a pull request, as a push does. The diff stays the same unless `diff` is given. */
-	push(pr: FakePullRequest, change: { headSha: string; diff?: string }): FakePullRequest {
+	push(pr: FakePullRequest, change: { headSha: string; diff?: string; baseSha?: string }): FakePullRequest {
 		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), ...change });
 	}
 

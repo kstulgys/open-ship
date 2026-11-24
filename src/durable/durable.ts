@@ -259,7 +259,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			}, ctx);
 		},
 		async readRecord(key) {
-			return harness.commit(async (tx) => (await tx.doc(Records, key, null)).value, ctx);
+			return harness.commit(async (tx) => copyJson((await tx.doc(Records, key, null)).value), ctx);
 		},
 		async writeRecord(key, value) {
 			await harness.commit(async (tx) => {
@@ -303,7 +303,7 @@ function runContext(runName: string, rt: any, c: Context, models: InstanceModels
 		async readRecord(key) {
 			let value: Json = null;
 			await rt.commit(async (tx: any) => {
-				value = (await tx.doc(Records, key, null)).value;
+				value = copyJson((await tx.doc(Records, key, null)).value);
 				return undefined;
 			}, c);
 			return value;
@@ -340,4 +340,8 @@ function runContext(runName: string, rt: any, c: Context, models: InstanceModels
 			return (output?.value ?? undefined) as T | undefined;
 		},
 	};
+}
+/** A plain copy of a document value. A document value read in a commit cannot be used after the commit ends. */
+function copyJson(value: Json): Json {
+	return value === null || typeof value !== "object" ? value : (JSON.parse(JSON.stringify(value)) as Json);
 }

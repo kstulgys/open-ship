@@ -1,5 +1,6 @@
 // The Review engine. In this first version a Review runs one general Lens on the diff and posts what it finds:
 // one inline comment per Finding, a summary in the review body, and an "Open Ship Review" Check that ends neutral.
+import { createHash } from "node:crypto";
 import { arr, int, obj, str } from "@earendil-works/pi-schema";
 import { defineAgentOutput, defineWorkflow, type DurableRuntime, type StartRunResult } from "../durable/durable.ts";
 import type { Forge, PullRequestRef, RepoRef } from "../forge/forge.ts";
@@ -39,11 +40,20 @@ type ReviewInput = {
 	body: string;
 	headSha: string;
 	level: ReviewLevel;
+	/** Reuse the last Review of the pull request when the diff is the same. */
+	reuse: boolean;
 };
+
+type CheckText = { title: string; summary: string; text?: string };
+
+/** The last finished Review of a pull request, kept as a record. */
+type LastReview = { headSha: string; diffHash: string; output: CheckText };
 
 type ReviewState = {
 	checkId: number | null;
 	findings: Finding[] | null;
+	diffHash: string | null;
+	reused: LastReview | null;
 };
 
 export interface ReviewRequest {
@@ -73,7 +83,7 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 		name: "openship.review",
 		version: 1,
 		start: "start",
-		initial: () => ({ checkId: null, findings: null }),
+		initial: () => ({ checkId: null, findings: null, diffHash: null, reused: null }),
 		steps: {
 			async start(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
@@ -95,18 +105,40 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 			async find(input, state, run) {
 				const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
 				const diff = await forge.getPullRequestDiff(pr);
+				const diffHash = hashDiff(diff);
+				if (input.reuse) {
+					const last = (await run.readRecord(lastReviewKey(pr))) as LastReview | null;
+					if (last && last.diffHash === diffHash && last.headSha !== input.headSha) {
+						return { next: "post", state: { ...state, diffHash, reused: last } };
+					}
+				}
 				const result = await run.agent("lens/general", {
 					role: "lens",
 					instructions: GENERAL_LENS,
 					prompt: lensPrompt(input, diff),
 					output: LensFindings,
 				});
-				return { next: "post", state: { ...state, findings: result?.findings ?? null } };
+				return { next: "post", state: { ...state, diffHash, findings: result?.findings ?? null } };
 			},
 
 			async post(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
 				const pr: PullRequestRef = { repo, number: input.number };
+				if (state.reused) {
+					const commit = state.reused.headSha.slice(0, 7);
+					if (state.checkId !== null) {
+						await forge.updateCheck(repo, state.checkId, {
+							status: "completed",
+							conclusion: "neutral",
+							output: {
+								title: `Same diff as ${commit}: earlier Review reused`,
+								summary: `The diff did not change since ${commit}, so Open Ship reused that Review.\n\n${state.reused.output.summary}`,
+								...(state.reused.output.text !== undefined && { text: state.reused.output.text }),
+							},
+						});
+					}
+					return { done: true };
+				}
 				const findings = state.findings;
 				if (findings !== null) {
 					const marker = `<!-- open-ship-run: ${run.runName} -->`;
@@ -119,12 +151,13 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 						});
 					}
 				}
+				const output = checkOutput(findings);
 				if (state.checkId !== null) {
-					await forge.updateCheck(repo, state.checkId, {
-						status: "completed",
-						conclusion: "neutral",
-						output: checkOutput(findings),
-					});
+					await forge.updateCheck(repo, state.checkId, { status: "completed", conclusion: "neutral", output });
+				}
+				if (findings !== null && state.diffHash !== null) {
+					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
+					await run.writeRecord(lastReviewKey(pr), last);
 				}
 				return { done: true };
 			},
@@ -148,10 +181,27 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 					body: pr.body,
 					headSha: pr.headSha,
 					level: request.level,
+					reuse: request.trigger === "automatic",
 				},
 			});
 		},
 	};
+}
+
+function lastReviewKey(pr: PullRequestRef): string {
+	return `${pr.repo.owner}/${pr.repo.name}#${pr.number}/last-review`;
+}
+
+/**
+ * A hash of what the diff changes. Index lines and hunk line numbers are left out, so an empty commit or a clean
+ * rebase gives the same hash.
+ */
+function hashDiff(diff: string): string {
+	const lines = diff
+		.split("\n")
+		.filter((line) => !line.startsWith("index "))
+		.map((line) => (line.startsWith("@@") ? line.replace(/^@@ [^@]* @@/, "@@") : line));
+	return createHash("sha256").update(lines.join("\n")).digest("hex");
 }
 
 function levelName(level: ReviewLevel): string {
