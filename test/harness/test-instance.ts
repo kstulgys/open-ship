@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
@@ -17,6 +17,12 @@ export interface TestInstanceOptions {
 	readonly config?: (config: ConfigObject) => void;
 	/** Extra or replaced environment variables for boot. `undefined` removes one. */
 	readonly env?: Record<string, string | undefined>;
+	/** The fake Forge to use, such as the one of an earlier Instance. The default is a new one. */
+	readonly forge?: FakeForge;
+	/** A folder that `backupData` made. Its content becomes the data folder before boot, as a restored volume would. */
+	readonly restoreData?: string;
+	/** Runs before the first boot, for example to script a model reply that a resumed Run needs. */
+	readonly prepare?: (instance: TestInstance) => void;
 }
 
 export interface SendOptions {
@@ -32,7 +38,7 @@ let deliveries = 0;
  * provider and SQLite storage in a temporary folder. Tests send webhooks and read the fake Forge.
  */
 export class TestInstance {
-	readonly forge = new FakeForge();
+	readonly forge: FakeForge;
 	/** Scripted models, one per Model role. The default config maps each role to its own. */
 	readonly lens = new ScriptedRole("scripted-lens");
 	readonly verifier = new ScriptedRole("scripted-verifier");
@@ -43,7 +49,8 @@ export class TestInstance {
 	readonly env: Record<string, string | undefined>;
 	#instance: Instance | undefined;
 
-	private constructor(folder: string, configPath: string, env: Record<string, string | undefined>) {
+	private constructor(folder: string, configPath: string, env: Record<string, string | undefined>, forge: FakeForge) {
+		this.forge = forge;
 		this.folder = folder;
 		this.configPath = configPath;
 		this.env = env;
@@ -77,14 +84,29 @@ export class TestInstance {
 			SCRIPTED_API_KEY: "scripted-key",
 			...options.env,
 		};
-		const harness = new TestInstance(folder, configPath, env);
+		const harness = new TestInstance(folder, configPath, env, options.forge ?? new FakeForge());
 		try {
+			if (options.restoreData) await cp(options.restoreData, harness.dataDir, { recursive: true });
+			options.prepare?.(harness);
 			await harness.boot();
 		} catch (error) {
 			await rm(folder, { recursive: true, force: true });
 			throw error;
 		}
 		return harness;
+	}
+
+	/** The data folder, from `data_dir` in the default config. */
+	get dataDir(): string {
+		return join(this.folder, "data");
+	}
+
+	/** Copy the data folder of the stopped Instance to a new temporary folder, as an offline backup; return its path. */
+	async backupData(): Promise<string> {
+		if (this.#instance) throw new Error("Stop the Instance before a backup");
+		const backup = await mkdtemp(join(tmpdir(), "open-ship-backup-"));
+		await cp(this.dataDir, backup, { recursive: true });
+		return backup;
 	}
 
 	get url(): string {
