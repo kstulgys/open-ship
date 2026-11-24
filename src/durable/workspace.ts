@@ -5,9 +5,10 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
+import { createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
+import { READ_TOOL } from "./checkout-tools.ts";
 import type { Json } from "./durable.ts";
 
 /** The Sandbox a conversation's coding tools work in, and the data its host tools read and update. */
@@ -21,13 +22,15 @@ export const WorkspaceDoc = defineDoc<{ sandboxId: string | null; scope: Json }>
 	checkpointWhen: () => true,
 });
 
-/** read, write, edit and bash, on the conversation's Sandbox. `read` is safe to run again after a restart. */
-export const CODING_TOOLS: readonly ToolRegistration[] = [
-	{ ...createReadTool(), replay: "safe" } as ToolRegistration,
+/** The tools that only a Sandbox agent gets: write, edit and bash. */
+export const SANDBOX_TOOLS: readonly ToolRegistration[] = [
 	createWriteTool() as ToolRegistration,
 	createEditTool() as ToolRegistration,
 	createBashTool() as ToolRegistration,
 ];
+
+/** read, write, edit and bash, on the conversation's Sandbox. `read` is the same tool that checkout agents get. */
+export const CODING_TOOLS: readonly ToolRegistration[] = [READ_TOOL, ...SANDBOX_TOOLS];
 
 export interface HostToolCall {
 	/** The scope the Run gave this conversation's workspace. */

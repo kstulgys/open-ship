@@ -23,7 +23,8 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import type { InstanceModels } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
-import { CODING_TOOLS, type HostTool, WorkspaceDoc, workspaceEnvs } from "./workspace.ts";
+import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
+import { CODING_TOOLS, type HostTool, SANDBOX_TOOLS, WorkspaceDoc, workspaceEnvs } from "./workspace.ts";
 
 export { defineHostTool, type HostTool, type HostToolCall } from "./workspace.ts";
 
@@ -85,6 +86,11 @@ export interface AgentRequest<T> {
 	readonly prompt: string;
 	readonly output: AgentOutput<T>;
 	readonly maxTurns?: number;
+	/**
+	 * A folder that the agent may read with read, grep, find and ls tools, confined to the folder. It gets no shell and
+	 * no write tool. Without it (and without `workspace`), the agent has only its output tool.
+	 */
+	readonly checkout?: string;
 	/**
 	 * Give the model the coding tools (read, write, edit, bash) in this Sandbox. `scope` is the data that host tools
 	 * of this conversation read and update.
@@ -195,7 +201,12 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 	registry.install(
 		defineExtension({
 			name: "open-ship",
-			tools: [...options.outputs.map((o) => o.tool), ...(options.tools ?? []).map((t) => t.tool), ...CODING_TOOLS],
+			tools: [
+				...options.outputs.map((o) => o.tool),
+				...CHECKOUT_TOOLS,
+				...(options.tools ?? []).map((t) => t.tool),
+				...SANDBOX_TOOLS,
+			],
 			tasks: [...tasks.values()],
 		}),
 	);
@@ -207,7 +218,8 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			models: () => models.collection,
 			registry,
 			identity: { attribution: null },
-			env: (target, c) => workspaces.env(target, c),
+			// An agent with a checkout sees that folder and nothing else; an agent with a workspace works in its Sandbox.
+			env: async (target, c) => (target.cwd ? checkoutEnv(target.cwd) : workspaces.env(target, c)),
 			onReport: (report) => options.onError?.(report),
 		},
 		ctx,
@@ -291,10 +303,12 @@ function runContext(runName: string, rt: any, c: Context, models: InstanceModels
 						...(model.thinking !== undefined && { thinkingLevel: model.thinking }),
 						instructions: request.instructions,
 						tools: [
+							...(request.checkout ? CHECKOUT_TOOLS : []),
 							request.output.tool,
 							...(request.workspace ? CODING_TOOLS : []),
 							...(request.tools ?? []).map((t) => t.tool),
 						],
+						...(request.checkout !== undefined && { cwd: request.checkout }),
 						maxTurns: request.maxTurns ?? 20,
 					});
 					if (request.workspace) {

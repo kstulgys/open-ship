@@ -1,0 +1,130 @@
+// Candidate findings and Findings: merging duplicates, ranking by Severity, and the text Open Ship posts.
+
+export const SEVERITIES = ["important", "nit", "pre_existing"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+const MARKER: Readonly<Record<Severity, string>> = { important: "🔴", nit: "🟡", pre_existing: "🟣" };
+const LABEL: Readonly<Record<Severity, string>> = { important: "Important", nit: "Nit", pre_existing: "Pre-existing" };
+
+/** What one Lens reports. */
+export type LensFinding = { path: string; line: number; severity: Severity; body: string };
+
+/** A problem one or more Lenses reported, before verification. */
+export type Candidate = LensFinding & { lenses: string[] };
+
+/** A Candidate finding that verification did not disprove. `inline` is false when no diff line can carry it. */
+export type Finding = LensFinding & { inline: boolean };
+
+export type SeverityCounts = { important: number; nit: number; pre_existing: number };
+
+function rank(severity: Severity): number {
+	return SEVERITIES.indexOf(severity);
+}
+
+/**
+ * Merge Candidate findings that point at the same line of the same file into one. The most severe report wins and
+ * keeps its text; the merged Candidate lists every Lens that reported it.
+ */
+export function mergeDuplicates(reports: readonly { lens: string; findings: readonly LensFinding[] }[]): Candidate[] {
+	const byLine = new Map<string, Candidate>();
+	for (const { lens, findings } of reports) {
+		for (const f of findings) {
+			const key = `${f.path}:${f.line}`;
+			const found = byLine.get(key);
+			if (!found) {
+				byLine.set(key, { path: f.path, line: f.line, severity: f.severity, body: f.body, lenses: [lens] });
+				continue;
+			}
+			if (!found.lenses.includes(lens)) found.lenses.push(lens);
+			if (rank(f.severity) < rank(found.severity)) {
+				found.severity = f.severity;
+				found.body = f.body;
+			}
+		}
+	}
+	return [...byLine.values()];
+}
+
+/** Sort Findings by Severity (Important first), then by file and line. */
+export function sortFindings<T extends LensFinding>(findings: readonly T[]): T[] {
+	return [...findings].sort(
+		(a, b) => rank(a.severity) - rank(b.severity) || a.path.localeCompare(b.path) || a.line - b.line,
+	);
+}
+
+export function countBySeverity(findings: readonly LensFinding[]): SeverityCounts {
+	const counts: SeverityCounts = { important: 0, nit: 0, pre_existing: 0 };
+	for (const f of findings) counts[f.severity]++;
+	return counts;
+}
+
+function plural(n: number): string {
+	return n === 1 ? "1 finding" : `${n} findings`;
+}
+
+function breakdown(counts: SeverityCounts): string {
+	return SEVERITIES.filter((s) => counts[s] > 0)
+		.map((s) => `${counts[s]} ${LABEL[s]}`)
+		.join(", ");
+}
+
+function firstLine(body: string): string {
+	return body.trim().split("\n")[0]!;
+}
+
+/** The body of an inline comment: the Severity marker, then the Finding. */
+export function inlineComment(finding: LensFinding): string {
+	return `${MARKER[finding.severity]} **${LABEL[finding.severity]}**\n\n${finding.body.trim()}`;
+}
+
+/** The review body: a summary line, then every Finding that no diff line can carry. */
+export function reviewBody(findings: readonly Finding[], headSha: string): string {
+	const commit = headSha.slice(0, 7);
+	if (findings.length === 0) return `**Open Ship Review**: no findings in ${commit}.`;
+	const counts = countBySeverity(findings);
+	const outside = findings.filter((f) => !f.inline);
+	const parts = [
+		`**Open Ship Review**: ${plural(findings.length)} in ${commit} (${breakdown(counts)}).` +
+			(outside.length < findings.length ? " Findings on lines of the diff are inline comments." : ""),
+	];
+	if (outside.length > 0) {
+		parts.push("### Findings outside the diff");
+		for (const f of outside) {
+			parts.push(`${MARKER[f.severity]} **${LABEL[f.severity]}** \`${f.path}:${f.line}\`\n\n${f.body.trim()}`);
+		}
+	}
+	return parts.join("\n\n");
+}
+
+/** The last line of the Check details: the Severity counts, for CI workflows to read. */
+export function severityLine(counts: SeverityCounts): string {
+	return `<!-- open-ship-severity: ${JSON.stringify(counts)} -->`;
+}
+
+/** The Check title and details. `null` Findings means the Review has no result, so the Severity line is left out. */
+export function checkOutput(findings: readonly Finding[] | null, headSha: string): { title: string; summary: string } {
+	if (findings === null) {
+		return {
+			title: "Review did not finish",
+			summary: "No Lens gave a result, so Open Ship posted no Findings for this commit.",
+		};
+	}
+	const counts = countBySeverity(findings);
+	const commit = headSha.slice(0, 7);
+	if (findings.length === 0) {
+		return {
+			title: "No findings",
+			summary: `Open Ship found no problems in ${commit}.\n\n${severityLine(counts)}`,
+		};
+	}
+	const parts = [`Open Ship found ${plural(findings.length)} in ${commit}.`];
+	for (const severity of SEVERITIES) {
+		const group = findings.filter((f) => f.severity === severity);
+		if (group.length === 0) continue;
+		const items = group.map((f) => `- \`${f.path}:${f.line}\` ${firstLine(f.body)}`).join("\n");
+		parts.push(`### ${MARKER[severity]} ${LABEL[severity]} (${group.length})\n\n${items}`);
+	}
+	parts.push(severityLine(counts));
+	const title = plural(findings.length);
+	return { title: `${title[0]!.toUpperCase()}${title.slice(1)}: ${breakdown(counts)}`, summary: parts.join("\n\n") };
+}

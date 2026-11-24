@@ -1,4 +1,5 @@
 // The Instance: one running Open Ship process. It wires the modules together and serves webhooks over HTTP.
+import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
@@ -54,7 +55,11 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		extraProviders: options.extraProviders,
 		source: options.configSource,
 	});
-	const review = createReviewEngine(forge);
+	const review = createReviewEngine(forge, {
+		checkoutDir: join(config.dataDir, "checkouts"),
+		level: config.review.level,
+		roles: new Set(config.modelRoles.keys()),
+	});
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
 	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir });
 	const runtime = await openDurableRuntime({
