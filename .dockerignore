@@ -1,0 +1,11 @@
+.git
+.github
+.scratch
+node_modules
+data
+dist
+docs
+test
+*.sqlite
+*.sqlite-*
+.env
