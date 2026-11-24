@@ -8,6 +8,7 @@ import { readWebhook } from "./forge/webhooks.ts";
 import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createReviewEngine } from "./review/review.ts";
+import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import { createStewardEngine } from "./steward/steward.ts";
 
 export const WEBHOOK_PATH = "/webhooks/github";
@@ -54,12 +55,15 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		source: options.configSource,
 	});
 	const review = createReviewEngine(forge);
-	const steward = createStewardEngine({ forge });
+	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
+	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir });
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
-		workflows: review.workflows,
-		outputs: review.outputs,
+		workflows: [...review.workflows, ...steward.workflows],
+		outputs: [...review.outputs, ...steward.outputs],
+		tools: steward.tools,
+		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
 		onError: (report) => log("Durable runtime report", report),
 	});
 	const dispatcher = createDispatcher({

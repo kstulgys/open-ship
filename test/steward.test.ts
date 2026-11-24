@@ -1,5 +1,97 @@
 import { afterEach, describe, expect, it } from "vitest";
+import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
+
+const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
+const BROKEN_SUM =
+	"export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
+
+/** A pull request on a real git repository whose \`test\` check fails. */
+async function failingPullRequest(instance: TestInstance, number: number): Promise<FakePullRequest> {
+	const pr = await instance.forge.addGitPullRequest(
+		{ repo: "acme/app", number },
+		{ base: { "src/sum.ts": BASE_SUM, "README.md": "# app\n" }, head: { "src/sum.ts": BROKEN_SUM } },
+	);
+	instance.forge.addCheckFailure("acme/app", pr.headSha, {
+		name: "test",
+		log: "FAIL test/sum.test.ts > sum of no values\nexpected 1 to be 0",
+	});
+	return pr;
+}
+
+/** Wait until the Steward session has used every scripted reply and posted a comment. */
+async function stewardSettled(instance: TestInstance, pr: FakePullRequest): Promise<void> {
+	await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).length > 0 && instance.steward.pending === 0);
+	await new Promise((resolve) => setTimeout(resolve, 300));
+}
+
+describe("Steward fixes a failing check", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("ends a scripted fix in the local Sandbox as one new commit on the head branch", async () => {
+		instance = await TestInstance.start();
+		const pr = await failingPullRequest(instance, 31);
+		instance.steward.replyWithToolCall("bash", { command: "cat src/sum.ts" });
+		instance.steward.replyWithToolCall("edit", {
+			path: "src/sum.ts",
+			edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }],
+		});
+		instance.steward.replyWithToolCall("push", { message: "Start the sum at 0" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "The total started at 1. It starts at 0 now." });
+
+		const response = await instance.sendComment(pr, "@open-ship steward");
+		expect(response.status).toBe(202);
+		await stewardSettled(instance, pr);
+
+		const commits = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(commits).toHaveLength(1);
+		expect(commits[0]).toMatchObject({ subject: "Start the sum at 0", parents: [pr.headSha] });
+		expect(await instance.forge.fileAt("acme/app", commits[0]!.sha, "src/sum.ts")).toContain("let total = 0;");
+		expect(await instance.forge.branchHead("acme/app", "main")).toBe(pr.baseSha);
+		expect(await instance.forge.refs("acme/app")).toEqual(["refs/heads/feature-31", "refs/heads/main"]);
+	});
+
+	it("posts a comment after the push that names the commit and gives the exact revert command", async () => {
+		instance = await TestInstance.start();
+		const pr = await failingPullRequest(instance, 32);
+		instance.steward.replyWithToolCall("edit", {
+			path: "src/sum.ts",
+			edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }],
+		});
+		instance.steward.replyWithToolCall("push", { message: "Start the sum at 0" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed the start value." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		const comments = instance.forge.comments("acme/app", 32);
+		expect(comments).toHaveLength(1);
+		expect(comments[0]!.body).toContain(commit!.sha.slice(0, 7));
+		expect(comments[0]!.body).toContain("Start the sum at 0");
+		expect(comments[0]!.body).toContain("src/sum.ts");
+		expect(comments[0]!.body).toContain(`git revert ${commit!.sha}`);
+	});
+
+	it("says so in a comment, with no Sandbox and no model call, when no check fails", async () => {
+		instance = await TestInstance.start();
+		const pr = await instance.forge.addGitPullRequest(
+			{ repo: "acme/app", number: 33 },
+			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
+		);
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor((f) => f.comments("acme/app", 33).length > 0);
+
+		expect(instance.forge.comments("acme/app", 33)[0]!.body).toMatch(/no check failed/i);
+		expect(instance.steward.calls).toBe(0);
+		expect(await instance.forge.branchHead("acme/app", pr.headRef)).toBe(pr.headSha);
+	});
+});
+
 
 describe("Steward refuses pull requests that outside text could steer", () => {
 	let instance: TestInstance | undefined;

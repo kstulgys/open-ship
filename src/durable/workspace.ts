@@ -1,0 +1,126 @@
+// Workspaces for model Runs that change code: the pi coding tools (read, write, edit, bash) bound to a Sandbox, and
+// host tools that act for the model on the Instance side. Part of the Durable runtime module, so pi-durable and
+// pi-env stay behind it.
+import type { Context } from "@earendil-works/chord/context";
+import { defineDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
+import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
+import type { ExecTarget } from "../sandbox/sandbox.ts";
+import type { Json } from "./durable.ts";
+
+/** The Sandbox a conversation's coding tools work in, and the data its host tools read and update. */
+export const WorkspaceDoc = defineDoc<{ sandboxId: string | null; scope: Json }>({
+	kind: "openship.workspace",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ sandboxId: null, scope: null }),
+	checkpointWhen: () => true,
+});
+
+/** read, write, edit and bash, on the conversation's Sandbox. `read` is safe to run again after a restart. */
+export const CODING_TOOLS: readonly ToolRegistration[] = [
+	{ ...createReadTool(), replay: "safe" } as ToolRegistration,
+	createWriteTool() as ToolRegistration,
+	createEditTool() as ToolRegistration,
+	createBashTool() as ToolRegistration,
+];
+
+export interface HostToolCall {
+	/** The scope the Run gave this conversation's workspace. */
+	readonly scope: Json;
+	/** Replace the scope, for example after a push moved the head commit. */
+	update(scope: Json): Promise<void>;
+}
+
+/** A tool that runs on the Instance, not in the Sandbox. A thrown error becomes an error result for the model. */
+export interface HostTool {
+	readonly name: string;
+	readonly tool: ToolRegistration;
+}
+
+type ToolParameters = Parameters<typeof defineTool>[0]["parameters"];
+
+/**
+ * Define a host tool. It is not safe to replay: when a restart cuts a call off, the model gets an "interrupted" result
+ * and decides again, so `execute` must be safe to call again with the same arguments.
+ */
+export function defineHostTool<A>(spec: {
+	readonly name: string;
+	readonly description: string;
+	readonly parameters: ToolParameters;
+	execute(args: A, call: HostToolCall): Promise<string>;
+}): HostTool {
+	const tool = defineTool({
+		name: spec.name,
+		description: spec.description,
+		parameters: spec.parameters,
+		executionMode: "sequential",
+		async execute(args, api, c) {
+			// A plain copy: the document object is only valid inside its commit.
+			const scope = await api.commit(
+				async (tx) => JSON.parse(JSON.stringify((await tx.doc(WorkspaceDoc, api.conversationId)).scope)) as Json,
+				c,
+			);
+			const text = await spec.execute(args as A, {
+				scope,
+				update: (next) =>
+					api.commit(async (tx) => {
+						(await tx.doc(WorkspaceDoc, api.conversationId)).scope = next;
+					}, c),
+			});
+			return { output: [{ type: "text", text }] };
+		},
+	});
+	return { name: spec.name, tool: tool as ToolRegistration };
+}
+
+/**
+ * The Harness `env` option: each tool call gets the ExecutionEnv of its conversation's Sandbox, with the Sandbox's
+ * fixed environment in place of the Instance environment.
+ */
+export function workspaceEnvs(resolve: (sandboxId: string) => Promise<ExecTarget | undefined>) {
+	const envs = new Map<string, { env: ExecutionEnv; close(): void }>();
+	return {
+		async env(target: { conversationId: number; read: any }, c: Context): Promise<ExecutionEnv | undefined> {
+			const doc = (await target.read.snapshot(WorkspaceDoc, target.conversationId, c)) as { sandboxId: string | null } | undefined;
+			const id = doc?.sandboxId;
+			if (!id) return undefined;
+			const cached = envs.get(id);
+			if (cached) return cached.env;
+			const exec = await resolve(id);
+			if (!exec) return undefined;
+			const made = build(exec);
+			envs.set(id, made);
+			return made.env;
+		},
+		release(sandboxId: string): void {
+			envs.get(sandboxId)?.close();
+			envs.delete(sandboxId);
+		},
+		closeAll(): void {
+			for (const e of envs.values()) e.close();
+			envs.clear();
+		},
+	};
+}
+
+function build(target: ExecTarget): { env: ExecutionEnv; close(): void } {
+	if (target.kind === "host") {
+		return { env: fixedEnvironment(new NodeExecutionEnv({ cwd: target.cwd }), target.env), close() {} };
+	}
+	const connection = new Connection({ command: target.command });
+	const env = new RemoteExecutionEnv({ connection, id: target.id, cwd: target.cwd });
+	return { env: fixedEnvironment(env, target.env), close: () => connection.close() };
+}
+
+/** Every command gets exactly `env`: nothing of the Instance process environment is inherited. */
+function fixedEnvironment(base: ExecutionEnv, env: Readonly<Record<string, string>>): ExecutionEnv {
+	const wrapped = Object.create(base) as ExecutionEnv;
+	wrapped.exec = (command, options, c) =>
+		base.exec(command, { ...options, inheritEnv: false, env: { ...env, ...options?.env } }, c);
+	return wrapped;
+}

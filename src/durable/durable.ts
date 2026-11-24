@@ -22,6 +22,10 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import type { InstanceModels } from "../models/models.ts";
+import type { ExecTarget } from "../sandbox/sandbox.ts";
+import { CODING_TOOLS, type HostTool, WorkspaceDoc, workspaceEnvs } from "./workspace.ts";
+
+export { defineHostTool, type HostTool, type HostToolCall } from "./workspace.ts";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -81,6 +85,13 @@ export interface AgentRequest<T> {
 	readonly prompt: string;
 	readonly output: AgentOutput<T>;
 	readonly maxTurns?: number;
+	/**
+	 * Give the model the coding tools (read, write, edit, bash) in this Sandbox. `scope` is the data that host tools
+	 * of this conversation read and update.
+	 */
+	readonly workspace?: { readonly sandboxId: string; readonly scope: Json };
+	/** Host tools the model may call besides `output`. Register each one with `openDurableRuntime`. */
+	readonly tools?: readonly HostTool[];
 }
 
 export interface RunContext {
@@ -90,6 +101,8 @@ export interface RunContext {
 	 * without one. After a restart the same key finds the same subagent and its earlier result.
 	 */
 	agent<T>(key: string, request: AgentRequest<T>): Promise<T | undefined>;
+	/** Drop the connection to a Sandbox that this Run is about to remove. */
+	releaseWorkspace(sandboxId: string): void;
 }
 
 export type Step<I, S> = (input: I, state: S, run: RunContext) => Promise<StepResult<S>>;
@@ -164,6 +177,10 @@ export interface OpenDurableOptions {
 	readonly models: InstanceModels;
 	readonly workflows: readonly Workflow<any, any>[];
 	readonly outputs: readonly AgentOutput<unknown>[];
+	/** Host tools that agents may get through `AgentRequest.tools`. */
+	readonly tools?: readonly HostTool[];
+	/** Finds the Sandbox of a workspace; without it, no agent can have a workspace. */
+	readonly workspaces?: (sandboxId: string) => Promise<ExecTarget | undefined>;
 	readonly onError?: (error: unknown) => void;
 }
 
@@ -172,10 +189,15 @@ type TaskState = { phase: string; state: Json };
 
 export async function openDurableRuntime(options: OpenDurableOptions): Promise<DurableRuntime> {
 	const { models } = options;
-	const tasks = new Map(options.workflows.map((w) => [w.name, workflowTask(w, models)] as const));
+	const workspaces = workspaceEnvs(options.workspaces ?? (async () => undefined));
+	const tasks = new Map(options.workflows.map((w) => [w.name, workflowTask(w, models, workspaces)] as const));
 	const registry = createRegistry();
 	registry.install(
-		defineExtension({ name: "open-ship", tools: options.outputs.map((o) => o.tool), tasks: [...tasks.values()] }),
+		defineExtension({
+			name: "open-ship",
+			tools: [...options.outputs.map((o) => o.tool), ...(options.tools ?? []).map((t) => t.tool), ...CODING_TOOLS],
+			tasks: [...tasks.values()],
+		}),
 	);
 	await mkdir(options.dataDir, { recursive: true });
 	const storage = await openNodeSqliteStorage(join(options.dataDir, "state.sqlite"));
@@ -185,6 +207,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			models: () => models.collection,
 			registry,
 			identity: { attribution: null },
+			env: (target, c) => workspaces.env(target, c),
 			onReport: (report) => options.onError?.(report),
 		},
 		ctx,
@@ -220,17 +243,20 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 		},
 		async close() {
 			await harness.close(ctx);
+			workspaces.closeAll();
 		},
 	};
 }
 
-function workflowTask(workflow: Workflow<Json, Json>, models: InstanceModels) {
+type Workspaces = ReturnType<typeof workspaceEnvs>;
+
+function workflowTask(workflow: Workflow<Json, Json>, models: InstanceModels, workspaces: Workspaces) {
 	const phases: Record<string, (task: any, runtime: any, context: Context) => Promise<void>> = {};
 	for (const [name, step] of Object.entries(workflow.steps)) {
 		phases[name] = async (task, rt, c) => {
 			const input = task.input as TaskInput;
 			const checkpoint = task.state.checkpoint as TaskState;
-			const result = await step(input.input, checkpoint.state, runContext(input.runName, rt, c, models));
+			const result = await step(input.input, checkpoint.state, runContext(input.runName, rt, c, models, workspaces));
 			await rt.commit(
 				() =>
 					"done" in result
@@ -249,9 +275,10 @@ function workflowTask(workflow: Workflow<Json, Json>, models: InstanceModels) {
 	});
 }
 
-function runContext(runName: string, rt: any, c: Context, models: InstanceModels): RunContext {
+function runContext(runName: string, rt: any, c: Context, models: InstanceModels, workspaces: Workspaces): RunContext {
 	return {
 		runName,
+		releaseWorkspace: (sandboxId) => workspaces.release(sandboxId),
 		async agent<T>(key: string, request: AgentRequest<T>): Promise<T | undefined> {
 			const model = models.role(request.role);
 			let childId: ConversationId | undefined;
@@ -263,9 +290,18 @@ function runContext(runName: string, rt: any, c: Context, models: InstanceModels
 						model: { provider: model.provider, modelId: model.modelId },
 						...(model.thinking !== undefined && { thinkingLevel: model.thinking }),
 						instructions: request.instructions,
-						tools: [request.output.tool],
+						tools: [
+							request.output.tool,
+							...(request.workspace ? CODING_TOOLS : []),
+							...(request.tools ?? []).map((t) => t.tool),
+						],
 						maxTurns: request.maxTurns ?? 20,
 					});
+					if (request.workspace) {
+						const workspace = await tx.doc(WorkspaceDoc, child.id);
+						workspace.sandboxId = request.workspace.sandboxId;
+						workspace.scope = request.workspace.scope;
+					}
 					index.conversationId = child.id;
 				}
 				childId = index.conversationId as ConversationId;
