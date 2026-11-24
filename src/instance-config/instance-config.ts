@@ -1,5 +1,6 @@
 // The Instance config module loads and validates the Instance config file. Secrets never live in the file:
 // it names the environment variables that hold them, and this module reads those variables at load time.
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
@@ -156,6 +157,27 @@ class Validator {
 		return value;
 	}
 
+	/**
+	 * A secret from `<key>_env` (the environment variable that holds it) or `<key>_file` (a file that holds it, relative to
+	 * the config file). `open-ship setup` writes the GitHub App keys as files.
+	 */
+	secretOf(path: string, raw: Raw, key: string, baseDir: string): string | undefined {
+		const envKey = `${key}_env`;
+		const fileKey = `${key}_file`;
+		if (raw[fileKey] === undefined) return this.secret(join(path, envKey), raw[envKey])?.value;
+		if (raw[envKey] !== undefined) return this.fail(join(path, fileKey), `set ${envKey} or ${fileKey}, not both`);
+		const file = this.string(join(path, fileKey), raw[fileKey]);
+		if (file === undefined) return undefined;
+		let value: string;
+		try {
+			value = readFileSync(resolve(baseDir, file), "utf8");
+		} catch (error) {
+			return this.fail(join(path, fileKey), `cannot read the file: ${(error as Error).message}`);
+		}
+		if (value.trim() === "") return this.fail(join(path, fileKey), "the file is empty");
+		return value;
+	}
+
 	/** The value of the environment variable that `path` names. */
 	secret(path: string, value: unknown): { env: string; value: string } | undefined {
 		const name = this.string(path, value);
@@ -191,7 +213,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const dataDir = resolve(baseDir, v.string("data_dir", top.data_dir ?? "./data") ?? ".");
 	const triggerPhrase = v.string("trigger_phrase", top.trigger_phrase ?? "@open-ship") ?? "@open-ship";
 	const server = readServer(v, top.server ?? {});
-	const github = readGitHub(v, top.github);
+	const github = readGitHub(v, top.github, baseDir);
 	const credentials = readCredentials(v, top.credentials ?? {});
 	const providers = readProviders(v, top.providers ?? {});
 	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers);
@@ -214,17 +236,24 @@ function readReview(v: Validator, raw: unknown): InstanceConfig["review"] {
 	return { level: v.oneOf("review.level", review.level ?? "standard", REVIEW_LEVELS) ?? "standard" };
 }
 
-function readGitHub(v: Validator, raw: unknown): GitHubSettings | undefined {
+function readGitHub(v: Validator, raw: unknown, baseDir: string): GitHubSettings | undefined {
 	if (raw === undefined) return v.fail("github", "is required");
-	const gh = v.object("github", raw, ["app_id", "private_key_env", "webhook_secret_env", "base_url"]);
+	const gh = v.object("github", raw, [
+		"app_id",
+		"private_key_env",
+		"private_key_file",
+		"webhook_secret_env",
+		"webhook_secret_file",
+		"base_url",
+	]);
 	if (!gh) return undefined;
 	const appId =
 		typeof gh.app_id === "number" && Number.isInteger(gh.app_id) ? String(gh.app_id) : v.string("github.app_id", gh.app_id);
-	const privateKey = v.secret("github.private_key_env", gh.private_key_env);
-	const webhookSecret = v.secret("github.webhook_secret_env", gh.webhook_secret_env);
+	const privateKey = v.secretOf("github", gh, "private_key", baseDir);
+	const webhookSecret = v.secretOf("github", gh, "webhook_secret", baseDir)?.trim();
 	const baseUrl = v.optionalString("github.base_url", gh.base_url);
 	if (!appId || !privateKey || !webhookSecret) return undefined;
-	return { appId, privateKey: privateKey.value, webhookSecret: webhookSecret.value, baseUrl };
+	return { appId, privateKey, webhookSecret, baseUrl };
 }
 
 function readCredentials(v: Validator, raw: unknown): Map<string, Credential> {
