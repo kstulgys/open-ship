@@ -1,0 +1,247 @@
+# Open Ship
+
+Open Ship is a self-hosted service that reviews, fixes and approves pull requests on a team's GitHub repos, with the team's own model Credentials. One running deployment is an Instance, and one Instance serves one team.
+
+This README is the hosting guide for an Operator. An Instance is one Docker image with one data volume, so it runs on any host that has Docker and a persistent disk: a VPS with Docker Compose, Fly, Railway or Kubernetes.
+
+## What an Instance needs
+
+- One container of the image in this repository (`Dockerfile`). It runs Node 22 as the non-root user `node` (uid 1000).
+- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the GitHub App keys that `setup` writes, and later the encrypted Subscription sign-ins. The image can run with a read-only root file system.
+- A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
+- The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
+- The environment variables that the Instance config names, such as the model API keys. `open-ship.example.env` lists the ones that the example config needs.
+
+## Run one replica only
+
+An Instance must run as exactly one container. Do not scale it out, and do not let a deploy start the new container before the old one stops.
+
+The reason is storage. All Run state is in pi-durable on one SQLite file, and pi-durable allows one writer for each storage (ADR 0001). Two containers on the same volume compete for the same Runs. Two containers on two copies of the volume each handle every webhook, so each pull request gets two Reviews, two Checks and two sets of comments.
+
+The settings below keep one replica on each platform: `replicas: 1` in Compose, one Machine with `--ha=false` on Fly, one replica on Railway, and a StatefulSet with `replicas: 1` on Kubernetes.
+
+## Create the GitHub App with `setup`
+
+The `setup` command creates the GitHub App from a manifest, so you do not set permissions, events and the webhook URL by hand. It serves a local page. The page sends you to GitHub with the app settings filled in. After you select **Create GitHub App**, GitHub sends you back to the local page, and `setup`:
+
+- writes the private key, the webhook secret and the OAuth client secret to `<data_dir>/github-app/` (mode 0600), and the app ID, slug and client ID to `<data_dir>/github-app/app.json`;
+- sets `github.app_id`, `github.private_key_file` and `github.webhook_secret_file` in the Instance config, and keeps the comments in the file. When the Instance config does not exist yet, `setup` creates it from the example;
+- prints the link that installs the app on your Repos.
+
+The app gets these permissions: contents write, pull requests write, checks write, issues write, statuses read, members read (organization) and metadata read. It subscribes to these events: `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `issue_comment`, `check_run`, `check_suite` and `status`.
+
+Options:
+
+| Option | Meaning |
+|---|---|
+| `--url <URL>` | Required. The public HTTPS URL of the Instance. |
+| `--org <org>` | Create the app in this organization. Without it, the app belongs to your personal account. |
+| `--name <name>` | The app name. GitHub lets you change it on its page before you create the app. |
+| `--config <path>` | The Instance config to update. The default is `$OPEN_SHIP_CONFIG`, then `./open-ship.yml`. |
+| `--github-url <URL>` | The web URL of GitHub Enterprise Server. `setup` then also sets `github.base_url`. |
+| `--host`, `--port` | Where the local page listens. The defaults are `127.0.0.1` and `3000`. In a container, use `--host 0.0.0.0`. |
+
+The browser must reach the local page at `http://localhost:<port>`, because GitHub sends the browser back to that address. When `setup` runs on a remote host, open an SSH tunnel first: `ssh -L 3000:localhost:3000 <host>`.
+
+After `setup`, install the app on each Repo from the printed link, and add each Repo to `repos:` in the Instance config.
+
+## VPS with Docker Compose
+
+`compose.yaml` runs one Instance with the data folder `./data` on the host.
+
+1. Clone this repository on the VPS and build the image:
+
+   ```sh
+   git clone https://github.com/kstulgys/open-ship.git && cd open-ship
+   docker compose build
+   ```
+
+2. Make the data folder, owned by uid 1000 (the `node` user in the image):
+
+   ```sh
+   mkdir data && sudo chown 1000:1000 data
+   ```
+
+3. Put the model API keys in `.env`:
+
+   ```sh
+   cp open-ship.example.env .env    # then edit .env
+   ```
+
+4. Create the GitHub App. Open an SSH tunnel for port 3000 from your computer, then run this on the VPS and open `http://localhost:3000` in your browser:
+
+   ```sh
+   docker compose run --rm -p 3000:3000 open-ship setup --url https://open-ship.example.com --host 0.0.0.0 --org acme
+   ```
+
+   `setup` creates `data/open-ship.yml` from the example. Edit it: set the Model roles, the Credentials and `repos:`.
+
+5. Start the Instance:
+
+   ```sh
+   docker compose up -d
+   docker compose logs -f open-ship    # "Open Ship listening on http://0.0.0.0:3000"
+   ```
+
+6. Put a reverse proxy with HTTPS (Caddy, nginx, Traefik) in front of port 3000, at the URL that you gave to `setup`.
+
+To deploy a new version, run `git pull && docker compose up -d --build`. Compose stops the old container before it starts the new one.
+
+## Fly
+
+On Fly, keep the Instance config in your own copy of this repository as `open-ship.yml`. The image build copies it to `/app/open-ship.yml`. Use `private_key_env` and `webhook_secret_env` for the GitHub App keys, and store the keys as Fly secrets.
+
+1. Create the GitHub App on your own computer with Docker. A named volume keeps the keys until you copy them:
+
+   ```sh
+   docker build -t open-ship .
+   docker run --rm -p 3000:3000 -v open-ship-setup:/data open-ship setup --url https://<app>.fly.dev --host 0.0.0.0 --org acme
+   ```
+
+   Copy `github.app_id` from the output into `open-ship.yml`.
+
+2. Add `fly.toml`:
+
+   ```toml
+   app = "<app>"
+   primary_region = "ams"
+
+   [env]
+     OPEN_SHIP_CONFIG = "/app/open-ship.yml"
+
+   [[mounts]]
+     source = "open_ship_data"
+     destination = "/data"
+
+   [http_service]
+     internal_port = 3000
+     force_https = true
+     auto_stop_machines = "off"
+     auto_start_machines = false
+     min_machines_running = 1
+   ```
+
+   Keep the Machine running (`auto_stop_machines = "off"`): a Run continues in the background after the webhook that started it.
+
+3. Create the volume, set the secrets and deploy one Machine:
+
+   ```sh
+   fly volumes create open_ship_data --size 1
+   fly secrets set ANTHROPIC_API_KEY=<key> \
+     GITHUB_APP_PRIVATE_KEY="$(docker run --rm -v open-ship-setup:/data --entrypoint cat open-ship /data/github-app/private-key.pem)" \
+     GITHUB_WEBHOOK_SECRET="$(docker run --rm -v open-ship-setup:/data --entrypoint cat open-ship /data/github-app/webhook-secret)"
+   fly deploy --ha=false
+   docker volume rm open-ship-setup
+   ```
+
+A Fly volume can mount with root as its owner. If the log says that `/data` is not writable, set the owner once with `fly ssh console -C "chown -R 1000:1000 /data"`.
+
+## Railway
+
+1. Create the GitHub App on your own computer as in Fly step 1, with `--url https://<service>.up.railway.app`. Commit `open-ship.yml` with `private_key_env` and `webhook_secret_env` to your copy of this repository.
+2. Create a service from your repository. Railway builds the `Dockerfile`.
+3. Add a volume to the service, mounted at `/data`.
+4. Set the variables: `OPEN_SHIP_CONFIG=/app/open-ship.yml`, the model API keys, `GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET`. Railway mounts volumes with root as the owner, so also set `RAILWAY_RUN_UID=0`. The container then runs as root on Railway.
+5. Keep the replica count at 1, and generate a public domain for port 3000.
+
+## Kubernetes
+
+Run one Pod with a persistent volume: a StatefulSet with `replicas: 1`. A StatefulSet stops the old Pod before it starts the new one, so two Instances never write to the volume at the same time. Put the Instance config in a ConfigMap and the keys in a Secret. Create the GitHub App as in Fly step 1.
+
+```yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: open-ship
+spec:
+  replicas: 1 # One replica only. See "Run one replica only".
+  serviceName: open-ship
+  selector:
+    matchLabels: { app: open-ship }
+  template:
+    metadata:
+      labels: { app: open-ship }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: open-ship
+          image: <registry>/open-ship:<tag>
+          ports: [{ containerPort: 3000 }]
+          env:
+            - { name: OPEN_SHIP_CONFIG, value: /config/open-ship.yml }
+          envFrom:
+            - secretRef: { name: open-ship } # ANTHROPIC_API_KEY, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: config, mountPath: /config, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: open-ship } # key: open-ship.yml
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 1Gi }
+```
+
+Add a Service for port 3000 and an Ingress with TLS at the public URL.
+
+## Back up and restore the data volume
+
+The data volume holds all state of the Instance: the Runs, the GitHub App keys that `setup` wrote, and the encrypted Subscription sign-ins. A copy of the volume moves the Instance to a new host. On the new host, the Runs that were in progress when the Instance stopped continue from where they stopped.
+
+Stop the Instance before you copy the volume. A copy of a running SQLite file can be inconsistent.
+
+With a Docker volume (CI runs these steps on every push, in `test/image/smoke.sh`):
+
+```sh
+# Back up
+docker stop open-ship
+docker run --rm -v open-ship-data:/data:ro -v "$PWD":/backup alpine tar czf /backup/open-ship-data.tgz -C /data .
+
+# Restore on the new host
+docker volume create open-ship-data
+docker run --rm -v open-ship-data:/data -v "$PWD":/backup:ro alpine tar xzpf /backup/open-ship-data.tgz -C /data
+docker run -d --name open-ship -p 3000:3000 --env-file .env -v open-ship-data:/data open-ship
+```
+
+With Docker Compose and the `./data` folder:
+
+```sh
+# Back up
+docker compose stop
+sudo tar czf open-ship-data.tgz -C data .
+docker compose start
+
+# Restore on the new host, in a clone of this repository
+mkdir data && sudo tar xzpf open-ship-data.tgz -C data && sudo chown -R 1000:1000 data
+docker compose up -d
+```
+
+On Fly, use volume snapshots (`fly volumes snapshots create <volume id>`, then `fly volumes create open_ship_data --snapshot-id <snapshot id>`). On Railway, use the volume backups of the service. On Kubernetes, scale the StatefulSet to 0, then copy the volume or take a VolumeSnapshot.
+
+Start the restored Instance only after the old one has stopped for good, and move the public URL to the new host. Two Instances that run at the same time on copies of the volume both answer each webhook.
+
+## Development
+
+Node 22.19 or later runs the TypeScript source directly.
+
+```sh
+npm ci
+npm test
+npm run typecheck
+node src/cli.ts serve --config open-ship.yml
+bash test/image/smoke.sh open-ship    # needs Docker and an image built as open-ship
+```
+
+## License
+
+MIT
