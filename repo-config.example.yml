@@ -14,10 +14,15 @@ review:
   level: standard
 
 steward:
-  # off, manual, on or on-drafts.
+  # off: no Steward sessions.
+  # manual: a session starts on the open-ship-steward label or on
+  #   "@open-ship steward".
+  # on: as manual, and also when a pull request opens, reopens or is
+  #   ready for review.
+  # on-drafts: as on, and also on drafts.
   mode: off
-  # Author filters, as GitHub logins. An empty include list lets every
-  # author in.
+  # Author filters for the sessions that on and on-drafts start, as GitHub
+  # logins. An empty include list lets every author in.
   authors:
     include: []
     exclude: []

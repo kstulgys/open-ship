@@ -126,6 +126,26 @@ People with write access can comment these Commands on a pull request, also in a
 
 Open Ship reads the Repo config from the base branch, so a pull request cannot change how it is itself reviewed. When a pull request changes `.open-ship/config.yml`, Open Ship posts a comment that lists each error in the new file.
 
+## Turn on the Steward in a Repo
+
+The Steward keeps a pull request green. It fixes failing checks in a Sandbox and pushes new commits to the head branch. One Steward session runs for each pull request. Between events it sleeps and makes no model calls.
+
+`steward.mode` in the Repo config sets when a session starts:
+
+- `off` (default): never. A person who asks gets one comment that says the Steward is off.
+- `manual`: when a person with write access adds the `open-ship-steward` label or comments `@open-ship steward`.
+- `on`: as `manual`, and also when a pull request opens, reopens or is marked ready for review.
+- `on-drafts`: as `on`, and also on draft pull requests.
+
+`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. In a Repo without a Repo config, the label and the Command still start a session.
+
+A session wakes on a failing check, a push and a Command. It works on each failing check of the head commit once. People with write access can steer it:
+
+- `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`.
+- `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused.
+
+A session also ends when the pull request closes, after 7 days with no activity, and when the pull request reaches `spend_limits.steward_per_pull_request` for the month. It posts a comment that says why, except on a closed pull request. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
+
 ## VPS with Docker Compose
 
 `compose.yaml` runs one Instance with the data folder `./data` on the host.
