@@ -50,6 +50,12 @@ describe("Instance config at boot", () => {
 		);
 	});
 
+	it("stops boot when the Instance Spend limit is not a number of US dollars", async () => {
+		await expect(TestInstance.start({ config: (c) => (c.spend_limit = "100 USD") })).rejects.toThrow(
+			"spend_limit: must be a number of US dollars, 0 or more",
+		);
+	});
+
 	it("lists every problem of an invalid config, each with its key", async () => {
 		const error = await TestInstance.start({
 			config: (c) => {
