@@ -120,7 +120,7 @@ describe("Spend limits", () => {
 		instance = await TestInstance.start({ config: (c) => (c.spend_limit = 0.1) });
 		instance.now = new Date("2026-11-20T10:00:00Z");
 		instance.lens.prices = HIGH_PRICES;
-		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" }, steward: { mode: "manual" } });
 		const first = instance.forge.addPullRequest({ repo: "acme/app", number: 5 });
 		instance.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
 
@@ -175,7 +175,7 @@ describe("Spend limits", () => {
 
 	it("starts no Steward session when the Steward Spend limit of the pull request is reached", async () => {
 		instance = await TestInstance.start();
-		instance.forge.setRepoConfig("acme/app", { spend_limits: { steward_per_pull_request: 0 } });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0 } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 9 });
 
 		await instance.sendComment(pr, "@open-ship steward");

@@ -176,7 +176,7 @@ describe("A Steward session ends", () => {
 		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
 
 		await instance.sendComment(pr, "@open-ship steward");
-		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /reached its Steward Spend limit/) === 1);
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /Steward Spend limit of this pull request is reached/) === 1);
 		expect(instance.steward.calls).toBe(0);
 	});
 });
