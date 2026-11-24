@@ -23,7 +23,18 @@ import {
 	type Severity,
 	sortFindings,
 } from "./findings.ts";
-import { LEVEL_LENSES, lensInstructions, VERIFIER_INSTRUCTIONS } from "./lenses.ts";
+import {
+	type EarlierFinding,
+	earlierFinding,
+	earlierFindingsPrompt,
+	type FollowUpStatus,
+	followUpFindingPrompt,
+	matchEarlier,
+	openFindingThreads,
+	resolvedNotes,
+} from "./continuity.ts";
+import { instructionsPrompt, readReviewInstructions, type ReviewInstructions } from "./instructions.ts";
+import { FOLLOW_UP_INSTRUCTIONS, LEVEL_LENSES, lensInstructions, VERIFIER_INSTRUCTIONS } from "./lenses.ts";
 
 export const REVIEW_CHECK_NAME = "Open Ship Review";
 
@@ -42,6 +53,19 @@ const LensFindings = defineAgentOutput<{ findings: LensFinding[] }>({
 				body: str({ description: "What the problem is, what triggers it, and how to fix it, in a few sentences" }),
 			}),
 		),
+	}),
+});
+
+type FollowUp = { status: FollowUpStatus; reason: string };
+
+const FollowUpOutput = defineAgentOutput<FollowUp>({
+	name: "submit_follow_up",
+	description: "Submit what happened to the earlier Finding, then stop. Call it exactly once.",
+	parameters: obj({
+		status: oneOf(["fixed", "disproved", "open"] as const, {
+			description: "fixed, disproved (by a reply or the code) or open",
+		}),
+		reason: str({ description: "One sentence that says why" }),
 	}),
 });
 
@@ -66,6 +90,8 @@ type ReviewInput = {
 	title: string;
 	body: string;
 	headSha: string;
+	/** The base branch, where the Review instructions are read. Runs started before it existed have none. */
+	baseRef?: string;
 	level: ReviewLevel;
 	/** Reuse the last Review of the pull request when the diff is the same. */
 	reuse: boolean;
@@ -85,6 +111,10 @@ type ReviewState = {
 	findings: Finding[] | null;
 	diffHash: string | null;
 	reused: LastReview | null;
+	/** The Review instructions from the base branch; missing in Runs that started before they existed. */
+	instructions?: ReviewInstructions | null;
+	/** The Findings of earlier Reviews whose threads were open, with their follow-up status. */
+	earlier?: EarlierFinding[] | null;
 };
 
 export interface ReviewRequest {
@@ -112,7 +142,7 @@ export interface ReviewEngineOptions {
 
 export interface ReviewEngine {
 	readonly workflows: readonly ReturnType<typeof defineWorkflow<any, any>>[];
-	readonly outputs: readonly (typeof LensFindings | typeof VerifierVerdict)[];
+	readonly outputs: readonly (typeof LensFindings | typeof VerifierVerdict | typeof FollowUpOutput)[];
 	start(runtime: DurableRuntime, request: ReviewRequest): Promise<StartRunResult>;
 }
 
@@ -130,7 +160,16 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		name: "openship.review",
 		version: 2,
 		start: "start",
-		initial: () => ({ checkId: null, checkout: null, candidates: null, findings: null, diffHash: null, reused: null }),
+		initial: () => ({
+			checkId: null,
+			checkout: null,
+			candidates: null,
+			findings: null,
+			diffHash: null,
+			reused: null,
+			instructions: null,
+			earlier: null,
+		}),
 		steps: {
 			async start(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
@@ -166,7 +205,42 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await forge.downloadCommit({ owner: input.owner, name: input.repo }, input.headSha, folder);
 					await writeFile(ready, input.headSha);
 				}
-				return { next: "find", state: { ...state, checkout: folder } };
+				return { next: "instructions", state: { ...state, checkout: folder } };
+			},
+
+			async instructions(input, state) {
+				if (input.baseRef === undefined) return { next: "find", state };
+				const repo = { owner: input.owner, name: input.repo };
+				const diff = await forge.getPullRequestDiff({ repo, number: input.number });
+				const instructions = await readReviewInstructions(forge, repo, input.baseRef, diff);
+				return { next: "followUp", state: { ...state, instructions } };
+			},
+
+			async followUp(input, state, run) {
+				const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
+				const threads = openFindingThreads(await forge.listReviewThreads(pr));
+				if (threads.length === 0) return { next: "find", state: { ...state, earlier: [] } };
+				const diff = await forge.getPullRequestDiff(pr);
+				const role = verifierRole(input.level);
+				const found = threads.map(earlierFinding);
+				const results = await Promise.all(
+					found.map((finding) =>
+						run.agent(`follow-up/${finding.threadId}`, {
+							role,
+							instructions: FOLLOW_UP_INSTRUCTIONS,
+							prompt: followUpPrompt(input, finding, diff, state.instructions),
+							output: FollowUpOutput,
+							checkout: state.checkout ?? undefined,
+							maxTurns: 30,
+						}),
+					),
+				);
+				// A follow-up that gives no status leaves the Finding open.
+				const earlier = found.map((finding, index) => ({ ...finding, status: results[index]?.status ?? "open" }));
+				for (const finding of earlier) {
+					if (finding.status === "fixed") await forge.resolveReviewThread(pr, finding.threadId);
+				}
+				return { next: "find", state: { ...state, earlier } };
 			},
 
 			async find(input, state, run) {
@@ -178,7 +252,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						const result = await run.agent(`lens/${lens}`, {
 							role: "lens",
 							instructions: lensInstructions(lens),
-							prompt: lensPrompt(input, diff),
+							prompt: lensPrompt(input, diff, state.instructions, state.earlier),
 							output: LensFindings,
 							checkout: state.checkout ?? undefined,
 							maxTurns: 40,
@@ -204,7 +278,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 							: run.agent(`verify/${index}`, {
 									role,
 									instructions: VERIFIER_INSTRUCTIONS,
-									prompt: verifierPrompt(input, candidate, diff),
+									prompt: verifierPrompt(input, candidate, diff, state.instructions, state.earlier),
 									output: VerifierVerdict,
 									checkout: state.checkout ?? undefined,
 									maxTurns: 30,
@@ -217,12 +291,16 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				candidates.forEach((candidate, index) => {
 					const verdict = verdicts[index];
 					if (verdict?.verdict === "disproved") return;
+					// A Finding that a reply disproved is not reported again; one whose thread is still open is not posted again.
+					const earlier = matchEarlier(state.earlier, candidate);
+					if (earlier?.status === "disproved") return;
 					kept.push({
 						path: candidate.path,
 						line: candidate.line,
 						severity: verdict?.severity ?? candidate.severity,
 						body: candidate.body,
 						inline: lines.get(candidate.path)?.has(candidate.line) ?? false,
+						...(earlier !== undefined && { earlierThread: earlier.threadId }),
 					});
 				});
 				return { next: "post", state: { ...state, findings: sortFindings(kept) } };
@@ -247,21 +325,22 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					return { done: true };
 				}
 				const findings = state.findings;
+				const notes = [...(state.instructions?.notes ?? []), ...resolvedNotes(state.earlier)];
 				if (findings !== null) {
 					const marker = `<!-- open-ship-run: ${run.runName} -->`;
 					const posted = (await forge.listReviews(pr)).some((r) => r.body.includes(marker));
 					if (!posted) {
 						await forge.postReview(pr, {
 							commitId: input.headSha,
-							body: `${reviewBody(findings, input.headSha)}\n\n${marker}`,
+							body: `${reviewBody(findings, input.headSha, notes)}\n\n${marker}`,
 							comments: findings
-								.filter((f) => f.inline)
+								.filter((f) => f.inline && f.earlierThread === undefined)
 								.map((f) => ({ path: f.path, line: f.line, body: inlineComment(f) })),
 						});
 					}
 				}
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
-				const output = checkOutput(findings, input.headSha);
+				const output = checkOutput(findings, input.headSha, notes);
 				if (findings !== null && state.diffHash !== null) {
 					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
 					await run.writeRecord(lastReviewKey(pr), last);
@@ -280,7 +359,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 
 	return {
 		workflows: [review],
-		outputs: [LensFindings, VerifierVerdict],
+		outputs: [LensFindings, VerifierVerdict, FollowUpOutput],
 		start(runtime, request) {
 			const { repo, pullRequest: pr } = request;
 			return runtime.startRun(review, {
@@ -294,6 +373,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					title: pr.title,
 					body: pr.body,
 					headSha: pr.headSha,
+					baseRef: pr.baseRef,
 					level: request.level ?? options.level,
 					reuse: request.trigger === "automatic",
 				},
@@ -331,20 +411,52 @@ async function exists(path: string): Promise<boolean> {
 	}
 }
 
-function lensPrompt(input: ReviewInput, diff: string): string {
+function lensPrompt(
+	input: ReviewInput,
+	diff: string,
+	instructions: ReviewInstructions | null | undefined,
+	earlier: readonly EarlierFinding[] | null | undefined,
+): string {
 	return [
 		`Review pull request #${input.number}: ${input.title}`,
 		input.body ? `\nDescription:\n${input.body}` : "",
 		`\nDiff:\n\`\`\`diff\n${diff}\n\`\`\``,
+		instructionsPrompt(instructions),
+		earlierFindingsPrompt(earlier),
 	].join("\n");
 }
 
-function verifierPrompt(input: ReviewInput, candidate: Candidate, diff: string): string {
+function followUpPrompt(
+	input: ReviewInput,
+	finding: EarlierFinding,
+	diff: string,
+	instructions: ReviewInstructions | null | undefined,
+): string {
+	const section = fileDiff(diff, finding.path);
+	return [
+		`Pull request #${input.number}: ${input.title}`,
+		`\n${followUpFindingPrompt(finding)}`,
+		section
+			? `\nDiff of ${finding.path} now:\n\`\`\`diff\n${section}\n\`\`\``
+			: `\nThe diff no longer changes ${finding.path}.`,
+		instructionsPrompt(instructions),
+	].join("\n");
+}
+
+function verifierPrompt(
+	input: ReviewInput,
+	candidate: Candidate,
+	diff: string,
+	instructions: ReviewInstructions | null | undefined,
+	earlier: readonly EarlierFinding[] | null | undefined,
+): string {
 	const { path, line, severity, body } = candidate;
 	const section = fileDiff(diff, path);
 	return [
 		`Pull request #${input.number}: ${input.title}`,
 		`\nCandidate finding:\n\`\`\`json\n${JSON.stringify({ path, line, severity, body }, null, 2)}\n\`\`\``,
 		section ? `\nDiff of ${path}:\n\`\`\`diff\n${section}\n\`\`\`` : `\nThe diff does not change ${path}.`,
+		instructionsPrompt(instructions),
+		earlierFindingsPrompt(earlier),
 	].join("\n");
 }

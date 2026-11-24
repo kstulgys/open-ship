@@ -45,6 +45,29 @@ export type ScriptedCandidate = {
 
 export type ScriptedContext = Parameters<FauxResponseFactory>[0];
 
+/** What the follow-up of an earlier Finding answers: the push fixed it, a reply or the code disproved it, or it is open. */
+export type ScriptedFollowUp = "fixed" | "disproved" | "open";
+
+/** An earlier Finding that a follow-up request asks about, as the follow-up prompt states it. */
+export type ScriptedEarlierFinding = { readonly path: string; readonly line: number; readonly body: string };
+
+/** The model reply that reports a follow-up status through the follow-up output tool. */
+export function followUpMessage(status: ScriptedFollowUp, reason = "Scripted follow-up."): AssistantMessage {
+	return fauxAssistantMessage([fauxToolCall("submit_follow_up", { status, reason })], { stopReason: "toolUse" });
+}
+
+/** True for a request that follows up an earlier Finding (it may call `submit_follow_up`). */
+export function isFollowUp(context: ScriptedContext): boolean {
+	return toolNames(context).includes("submit_follow_up");
+}
+
+/** The earlier Finding a follow-up request asks about: the first JSON block of the prompt. */
+export function earlierFindingOf(context: ScriptedContext): ScriptedEarlierFinding {
+	const match = /```json\n([\s\S]*?)\n```/.exec(userText(context));
+	if (!match) throw new Error("The follow-up prompt has no JSON block");
+	return JSON.parse(match[1]!) as ScriptedEarlierFinding;
+}
+
 /** The model reply that reports these Findings through the Lens output tool. */
 export function findingsMessage(findings: readonly ScriptedFinding[]): AssistantMessage {
 	const withSeverity = findings.map((f) => ({ ...f, severity: f.severity ?? "important" }));
@@ -131,6 +154,9 @@ export class ScriptedRole {
 	readonly piProvider: Provider;
 	readonly #steps: FauxResponseStep[] = [];
 	#fallback: FauxResponseFactory | undefined;
+	/** Follow-up requests of earlier Findings have their own queue and fallback. */
+	readonly #followUpSteps: FauxResponseStep[] = [];
+	#followUpFallback: FauxResponseFactory | undefined;
 	#calls = 0;
 
 	constructor(provider: string) {
@@ -141,7 +167,9 @@ export class ScriptedRole {
 		const dispatch: FauxResponseFactory = (context, options, state, model) => {
 			this.faux.appendResponses([dispatch]);
 			this.#calls++;
-			const step = this.#steps.shift() ?? this.#fallback;
+			const step = isFollowUp(context)
+				? (this.#followUpSteps.shift() ?? this.#followUpFallback)
+				: (this.#steps.shift() ?? this.#fallback);
 			if (step === undefined) {
 				return fauxAssistantMessage("", { stopReason: "error", errorMessage: `No scripted reply for ${provider}` });
 			}
@@ -171,6 +199,30 @@ export class ScriptedRole {
 	/** Answer each request that finds no queued reply. `undefined` removes the fallback. */
 	fallback(step: FauxResponseFactory | undefined): void {
 		this.#fallback = step;
+	}
+
+	/** Answer each follow-up request that finds no queued follow-up reply. `undefined` removes the fallback. */
+	followUpFallback(step: FauxResponseFactory | undefined): void {
+		this.#followUpFallback = step;
+	}
+
+	/** The next follow-up request answers with this status. */
+	replyToFollowUp(status: ScriptedFollowUp): void {
+		this.#followUpSteps.push(followUpMessage(status));
+	}
+
+	/**
+	 * Each follow-up request that finds no queued reply gets the status `judge` gives, from the earlier Finding and the
+	 * whole prompt text (which carries the replies). Returns the earlier Findings that were asked about, in order.
+	 */
+	followUps(judge: (earlier: ScriptedEarlierFinding, text: string) => ScriptedFollowUp): ScriptedEarlierFinding[] {
+		const asked: ScriptedEarlierFinding[] = [];
+		this.followUpFallback((context) => {
+			const earlier = earlierFindingOf(context);
+			asked.push(earlier);
+			return followUpMessage(judge(earlier, userText(context)));
+		});
+		return asked;
 	}
 
 	/** The next request answers with one tool call. */
