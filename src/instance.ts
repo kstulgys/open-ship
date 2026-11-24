@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
-import { openDurableRuntime } from "./durable/durable.ts";
+import { type Clock, openDurableRuntime } from "./durable/durable.ts";
 import { type Forge, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { readWebhook } from "./forge/webhooks.ts";
 import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
@@ -28,6 +28,8 @@ export interface StartInstanceOptions {
 	readonly extraProviders?: CreateModelsOptions["extraProviders"];
 	readonly configSource?: string;
 	readonly log?: (message: string, error?: unknown) => void;
+	/** The clock that sleeping Runs wake on; default the system clock. Tests move a clock forward. */
+	readonly clock?: Clock;
 }
 
 /** Load the Instance config file, then start the Instance. Throws `InstanceConfigError` for an invalid config. */
@@ -37,6 +39,7 @@ export async function bootInstance(options: {
 	readonly forge: Forge | ((config: InstanceConfig) => Forge);
 	readonly extraProviders?: CreateModelsOptions["extraProviders"];
 	readonly log?: StartInstanceOptions["log"];
+	readonly clock?: Clock;
 }): Promise<Instance> {
 	const config = await loadInstanceConfig(options.configPath, options.env);
 	const forge = typeof options.forge === "function" ? options.forge(config) : options.forge;
@@ -46,6 +49,7 @@ export async function bootInstance(options: {
 		extraProviders: options.extraProviders,
 		configSource: options.configPath,
 		log: options.log,
+		clock: options.clock,
 	});
 }
 
@@ -63,7 +67,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	});
 	const configCheck = createRepoConfigCheck(forge);
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
-	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir });
+	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir, triggerPhrase: config.triggerPhrase });
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
@@ -72,6 +76,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		tools: steward.tools,
 		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
 		onError: (report) => log("Durable runtime report", report),
+		clock: options.clock,
 	});
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
@@ -83,8 +88,8 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			checkRepoConfig: (request) => configCheck.start(runtime, request),
 			reviewSubscribed: async (pr) => (await runtime.readRecord(subscriptionKey(pr))) === true,
 			setReviewSubscription: (pr, subscribed) => runtime.writeRecord(subscriptionKey(pr), subscribed),
-			startSteward: (event) =>
-				steward.request(runtime, { pr: { repo: event.repo, number: event.number }, deliveryId: event.deliveryId }),
+			startSteward: (request) => steward.request(runtime, request),
+			signalSteward: (pr, deliveryId, event) => steward.signal(runtime, pr, deliveryId, event),
 		},
 	});
 

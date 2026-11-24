@@ -13,17 +13,21 @@ import {
 	defineDoc,
 	defineDocFamily,
 	defineExtension,
+	defineSignal,
 	defineTask,
 	defineTool,
 	Harness,
+	UsageDoc,
 	type ConversationId,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { num, obj } from "@earendil-works/pi-schema";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import type { InstanceModels } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
 import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
+import { copyJson, Records } from "./records.ts";
 import { CODING_TOOLS, type HostTool, SANDBOX_TOOLS, WorkspaceDoc, workspaceEnvs } from "./workspace.ts";
 
 export { defineHostTool, type HostTool, type HostToolCall } from "./workspace.ts";
@@ -78,7 +82,14 @@ export function defineAgentOutput<T extends Json>(spec: {
 // ---------------------------------------------------------------------------------------------------------------
 // Workflows
 
-export type StepResult<S> = { readonly next: string; readonly state: S } | { readonly done: true };
+/**
+ * What a step does next: run step `next`, end the Run, or sleep before step `next`. A sleep costs no process and no
+ * model call. It ends at the next event that `DurableRuntime.signalRun` sends to the Run, or at `until` (a time on the
+ * Instance clock), whichever comes first.
+ */
+export type StepResult<S> =
+	| { readonly next: string; readonly state: S; readonly sleep?: { readonly until?: number } }
+	| { readonly done: true };
 
 export interface AgentRequest<T> {
 	readonly role: ModelRoleName;
@@ -112,6 +123,15 @@ export interface RunContext {
 	/** Read and write records shared with `DurableRuntime.readRecord` and `writeRecord`. */
 	readRecord(key: string): Promise<Json>;
 	writeRecord(key: string, value: Json): Promise<void>;
+	/** The Instance clock, in epoch milliseconds. */
+	now(): number;
+	/**
+	 * The events that `DurableRuntime.signalRun` sent to this Run and that no earlier step took, oldest first. The
+	 * events count as taken when the step ends, so a step that a restart cuts off gets them again.
+	 */
+	events(): Promise<Json[]>;
+	/** The tokens and the estimated cost in US dollars of the subagent `agent(key, ...)` ran; zero when it never ran. */
+	agentUsage(key: string): Promise<{ tokens: number; costUsd: number }>;
 }
 
 export type Step<I, S> = (input: I, state: S, run: RunContext) => Promise<StepResult<S>>;
@@ -172,21 +192,37 @@ const RunSeries = defineDocFamily<{ count: number; latest: number | null }, null
 	checkpointWhen: () => true,
 });
 
-/** Small named values that outlive one Run, such as a pull request's Review subscription. */
-const Records = defineDocFamily<{ value: Json }, null>({
-	kind: "openship.record",
+/** Events sent to a Run with `signalRun` that its steps have not taken yet, by Run name. */
+const Inbox = defineDocFamily<{ seq: number; events: { seq: number; event: Json }[] }, null>({
+	kind: "openship.inbox",
 	version: 1,
 	scope: "session",
 	family: true,
-	initial: () => ({ value: null }),
+	initial: () => ({ seq: 0, events: [] }),
 	checkpointWhen: () => true,
 });
+
+/** Wakes a sleeping Run. Its key is `wake-<seq>`: a Run sleeps on the key of the first event it has not taken. */
+const Wake = defineSignal({ name: "openship.wake", version: 1, schema: obj({ seq: num() }) });
 
 // ---------------------------------------------------------------------------------------------------------------
 // Runtime
 
 /** `run-active`: a Run of this name is still running (only with `again: "when-idle"`). */
 export type StartRunResult = "started" | "duplicate-request" | "run-exists" | "run-active";
+
+/** `no-run`: no Run of this name is running, so nothing took the event. */
+export type SignalRunResult = "delivered" | "duplicate-request" | "no-run";
+
+/**
+ * The clock of the Instance. Tests give a clock they can move forward; the default is the system clock with
+ * `setTimeout`. `setTimer` calls `callback` once, about `delayMs` later on this clock, and returns a function that
+ * disarms it; `background` timers only free memory and must not keep the process alive.
+ */
+export interface Clock {
+	now(): number;
+	setTimer(callback: () => void, delayMs: number, background: boolean): (() => void) | undefined;
+}
 
 export interface DurableRuntime {
 	/**
@@ -206,6 +242,11 @@ export interface DurableRuntime {
 			readonly again?: "never" | "when-idle";
 		},
 	): Promise<StartRunResult>;
+	/**
+	 * Send an event to the running Run named `name` (the latest of its series), and wake it when it sleeps. Each
+	 * `requestId` reaches a Run once.
+	 */
+	signalRun(name: string, requestId: string, event: Json): Promise<SignalRunResult>;
 	/** Mark `requestId` handled. True the first time, false when it was handled before. */
 	claimRequest(requestId: string): Promise<boolean>;
 	/** The value of a record, or `null` when it was never written. */
@@ -224,10 +265,13 @@ export interface OpenDurableOptions {
 	/** Finds the Sandbox of a workspace; without it, no agent can have a workspace. */
 	readonly workspaces?: (sandboxId: string) => Promise<ExecTarget | undefined>;
 	readonly onError?: (error: unknown) => void;
+	/** The clock that sleeping Runs wake on; default the system clock. */
+	readonly clock?: Clock;
 }
 
 type TaskInput = { runName: string; input: Json };
-type TaskState = { phase: string; state: Json };
+/** `cursor`: the sequence number of the last event the Run took. */
+type TaskState = { phase: string; state: Json; cursor?: number };
 
 export async function openDurableRuntime(options: OpenDurableOptions): Promise<DurableRuntime> {
 	const { models } = options;
@@ -257,6 +301,11 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			// An agent with a checkout sees that folder and nothing else; an agent with a workspace works in its Sandbox.
 			env: async (target, c) => (target.cwd ? checkoutEnv(target.cwd) : workspaces.env(target, c)),
 			onReport: (report) => options.onError?.(report),
+			...(options.clock && {
+				now: () => options.clock!.now(),
+				setTimer: (callback: () => void, delayMs: number, o: { readonly background: boolean }) =>
+					options.clock!.setTimer(callback, delayMs, o.background),
+			}),
 		},
 		ctx,
 	);
@@ -295,6 +344,26 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 				return "started";
 			}, ctx);
 		},
+		signalRun(name, requestId, event) {
+			return harness.commit(async (tx): Promise<SignalRunResult> => {
+				const index = await tx.doc(RunIndex, name, null);
+				if (index.conversationId === null) return "no-run";
+				const series = await tx.doc(RunSeries, name, null);
+				const runName = series.latest === null ? name : `${name}/${series.count}`;
+				const conversationId = (series.latest ?? index.conversationId) as ConversationId;
+				const tasks = await tx.scanTasks({ conversationId }, 10);
+				const task = tasks.items.find((t) => t.state.status !== "terminal" && t.state.status !== "completing");
+				if (!task) return "no-run";
+				const request = await tx.doc(Requests, `signal:${runName}:${requestId}`, null);
+				if (request.handled) return "duplicate-request";
+				request.handled = true;
+				const inbox = await tx.doc(Inbox, runName, null);
+				inbox.seq += 1;
+				inbox.events.push({ seq: inbox.seq, event });
+				const result = await tx.signal(task.id, Wake, `wake-${inbox.seq}`, { seq: inbox.seq });
+				return result === "delivered" || result === "duplicate" ? "delivered" : "no-run";
+			}, ctx);
+		},
 		claimRequest(requestId) {
 			return harness.commit(async (tx) => {
 				const request = await tx.doc(Requests, requestId, null);
@@ -326,14 +395,23 @@ function workflowTask(workflow: Workflow<Json, Json>, models: InstanceModels, wo
 		phases[name] = async (task, rt, c) => {
 			const input = task.input as TaskInput;
 			const checkpoint = task.state.checkpoint as TaskState;
-			const result = await step(input.input, checkpoint.state, runContext(input.runName, rt, c, models, workspaces));
-			await rt.commit(
-				() =>
-					"done" in result
-						? { status: "terminal", outcome: { status: "completed", result: null } }
-						: { status: "running", checkpoint: { phase: result.next, state: result.state } },
-				c,
-			);
+			const inbox = { cursor: checkpoint.cursor ?? 0, taken: checkpoint.cursor ?? 0 };
+			const result = await step(input.input, checkpoint.state, runContext(input.runName, rt, c, models, workspaces, inbox));
+			await rt.commit(async (tx: any) => {
+				if (inbox.taken > inbox.cursor) {
+					const doc = await tx.doc(Inbox, input.runName, null);
+					doc.events = doc.events.filter((e: { seq: number }) => e.seq > inbox.taken).map((e: any) => copyJson(e));
+				}
+				if ("done" in result) return { status: "terminal", outcome: { status: "completed", result: null } };
+				const next: TaskState = { phase: result.next, state: result.state, cursor: inbox.taken };
+				if (!result.sleep) return { status: "running", checkpoint: next };
+				return {
+					status: "sleeping",
+					...(result.sleep.until !== undefined && { until: result.sleep.until }),
+					signals: [Wake.key(`wake-${inbox.taken + 1}`)],
+					checkpoint: next,
+				};
+			}, c);
 		};
 	}
 	return defineTask<TaskInput, TaskState, null>({
@@ -345,9 +423,40 @@ function workflowTask(workflow: Workflow<Json, Json>, models: InstanceModels, wo
 	});
 }
 
-function runContext(runName: string, rt: any, c: Context, models: InstanceModels, workspaces: Workspaces): RunContext {
+function runContext(
+	runName: string,
+	rt: any,
+	c: Context,
+	models: InstanceModels,
+	workspaces: Workspaces,
+	inbox: { readonly cursor: number; taken: number },
+): RunContext {
 	return {
 		runName,
+		now: () => rt.now(),
+		async events() {
+			const doc = (await rt.snapshot(Inbox, runName, c)) as { events: { seq: number; event: Json }[] } | undefined;
+			const fresh = (doc?.events ?? []).filter((e) => e.seq > inbox.cursor);
+			if (fresh.length > 0) inbox.taken = Math.max(inbox.taken, fresh[fresh.length - 1]!.seq);
+			return fresh.map((e) => copyJson(e.event));
+		},
+		async agentUsage(key) {
+			let childId: ConversationId | null = null;
+			await rt.commit(async (tx: any) => {
+				childId = (await tx.doc(SubagentIndex, `${rt.taskId}/${key}`, null)).conversationId as ConversationId | null;
+				return undefined;
+			}, c);
+			if (childId === null) return { tokens: 0, costUsd: 0 };
+			const usage = (await rt.snapshot(UsageDoc, childId, c)) as { models?: Record<string, any> } | undefined;
+			let tokens = 0;
+			let costUsd = 0;
+			for (const [id, u] of Object.entries(usage?.models ?? {})) {
+				const slash = id.indexOf("/");
+				tokens += Number(u.totalTokens ?? 0);
+				costUsd += models.estimateCost(id.slice(0, slash), id.slice(slash + 1), u);
+			}
+			return { tokens, costUsd };
+		},
 		releaseWorkspace: (sandboxId) => workspaces.release(sandboxId),
 		async readRecord(key) {
 			let value: Json = null;
@@ -400,9 +509,4 @@ function runContext(runName: string, rt: any, c: Context, models: InstanceModels
 			return (output?.value ?? undefined) as T | undefined;
 		},
 	};
-}
-
-/** A plain copy of a document value. A document value read in a commit cannot be used after the commit ends. */
-function copyJson(value: Json): Json {
-	return value === null || typeof value !== "object" ? value : (JSON.parse(JSON.stringify(value)) as Json);
 }

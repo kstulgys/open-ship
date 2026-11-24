@@ -39,6 +39,8 @@ export interface FakePullRequest {
 	readonly baseRef: string;
 	readonly baseSha: string;
 	readonly diff: string;
+	/** False once `close` closed the pull request. */
+	readonly open: boolean;
 	/** Every file of the head commit, by path. */
 	readonly files: Readonly<Record<string, FakeFile>>;
 }
@@ -133,6 +135,7 @@ export class FakeForge implements Forge {
 			baseRef: "main",
 			baseSha: `base${pr.number}`.padEnd(40, "0"),
 			diff: DEFAULT_DIFF,
+			open: true,
 			files: { "src/sum.ts": DEFAULT_SUM },
 			...pr,
 		};
@@ -144,6 +147,11 @@ export class FakeForge implements Forge {
 	/** A new head commit on a pull request, as a push does. The diff stays the same unless `diff` is given. */
 	push(pr: FakePullRequest, change: { headSha: string; diff?: string; baseSha?: string }): FakePullRequest {
 		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), ...change });
+	}
+
+	/** Close a pull request, as a person does on GitHub. */
+	close(pr: FakePullRequest): FakePullRequest {
+		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), open: false });
 	}
 
 	/** Write a file at a ref for `readFile`; `undefined` deletes it. */
@@ -409,7 +417,7 @@ export class FakeForge implements Forge {
 			title: p.title,
 			body: p.body,
 			draft: p.draft,
-			open: true,
+			open: p.open,
 			author: p.author,
 			authorIsBot: p.authorType === "Bot",
 			headRef: p.headRef,
@@ -480,6 +488,12 @@ export class FakeForge implements Forge {
 		if (!(await isAncestor(push.oldSha, push.newSha, { cwd }))) throw new PushRejected("not a fast-forward");
 		await git(["update-ref", `refs/heads/${push.branch}`, push.newSha, push.oldSha], { cwd });
 		this.pushes.push({ repo: repoFullName(repo), branch: push.branch, oldSha: push.oldSha, newSha: push.newSha });
+		// GitHub moves each pull request of the branch to the new head commit.
+		for (const [key, pull] of this.#pulls) {
+			if (pull.repo === repoFullName(repo) && pull.headRepo === pull.repo && pull.headRef === push.branch) {
+				this.#pulls.set(key, { ...pull, headSha: push.newSha });
+			}
+		}
 		this.#changed();
 	}
 }

@@ -27,9 +27,39 @@ export type PullRequestEvent = {
 	readonly pullRequest: PullRequestInfo;
 };
 
+/** A label added to or removed from a pull request, by `sender`. */
+export type LabelEvent = {
+	readonly kind: "pull_request.labeled" | "pull_request.unlabeled";
+	readonly deliveryId: string;
+	readonly repo: RepoRef;
+	readonly pullRequest: PullRequestInfo;
+	readonly label: string;
+	readonly sender: { readonly login: string; readonly isBot: boolean };
+};
+
+/** A check run that completed on a head commit, with the open pull requests of this Repo that it ran for. */
+export type CheckRunEvent = {
+	readonly kind: "check_run.completed";
+	readonly deliveryId: string;
+	readonly repo: RepoRef;
+	readonly name: string;
+	readonly headSha: string;
+	/** GitHub's conclusion, such as `success`, `failure`, `timed_out` or `cancelled`. */
+	readonly conclusion: string;
+	readonly pullRequests: readonly number[];
+};
+
 /** A verified webhook delivery. `deliveryId` is the exactly-once key. */
 export type ForgeEvent =
 	| PullRequestEvent
+	| {
+			readonly kind: "pull_request.closed";
+			readonly deliveryId: string;
+			readonly repo: RepoRef;
+			readonly pullRequest: PullRequestInfo;
+	  }
+	| LabelEvent
+	| CheckRunEvent
 	| {
 			readonly kind: "issue_comment.created";
 			readonly deliveryId: string;
@@ -111,6 +141,36 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 			deliveryId,
 			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
 			pullRequest: toPullRequestInfo(payload.pull_request),
+		};
+	}
+	if (name === "pull_request" && payload.action === "closed") {
+		return {
+			kind: "pull_request.closed",
+			deliveryId,
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
+			pullRequest: toPullRequestInfo(payload.pull_request),
+		};
+	}
+	if (name === "pull_request" && (payload.action === "labeled" || payload.action === "unlabeled")) {
+		return {
+			kind: `pull_request.${payload.action as "labeled" | "unlabeled"}`,
+			deliveryId,
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
+			pullRequest: toPullRequestInfo(payload.pull_request),
+			label: String(payload.label?.name ?? ""),
+			sender: { login: payload.sender?.login ?? "", isBot: payload.sender?.type === "Bot" },
+		};
+	}
+	if (name === "check_run" && payload.action === "completed") {
+		const check = payload.check_run;
+		return {
+			kind: "check_run.completed",
+			deliveryId,
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
+			name: String(check.name ?? ""),
+			headSha: String(check.head_sha ?? ""),
+			conclusion: String(check.conclusion ?? ""),
+			pullRequests: (check.pull_requests ?? []).map((p: { number: number }) => Number(p.number)),
 		};
 	}
 	if (name === "issue_comment" && payload.action === "created") {
