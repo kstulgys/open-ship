@@ -23,6 +23,7 @@ import {
 	type Severity,
 	sortFindings,
 } from "./findings.ts";
+import { instructionsPrompt, readReviewInstructions, type ReviewInstructions } from "./instructions.ts";
 import { LEVEL_LENSES, lensInstructions, VERIFIER_INSTRUCTIONS } from "./lenses.ts";
 
 export const REVIEW_CHECK_NAME = "Open Ship Review";
@@ -66,6 +67,8 @@ type ReviewInput = {
 	title: string;
 	body: string;
 	headSha: string;
+	/** The base branch, where the Review instructions are read. Runs started before it existed have none. */
+	baseRef?: string;
 	level: ReviewLevel;
 	/** Reuse the last Review of the pull request when the diff is the same. */
 	reuse: boolean;
@@ -85,6 +88,8 @@ type ReviewState = {
 	findings: Finding[] | null;
 	diffHash: string | null;
 	reused: LastReview | null;
+	/** The Review instructions from the base branch; missing in Runs that started before they existed. */
+	instructions?: ReviewInstructions | null;
 };
 
 export interface ReviewRequest {
@@ -130,7 +135,15 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		name: "openship.review",
 		version: 2,
 		start: "start",
-		initial: () => ({ checkId: null, checkout: null, candidates: null, findings: null, diffHash: null, reused: null }),
+		initial: () => ({
+			checkId: null,
+			checkout: null,
+			candidates: null,
+			findings: null,
+			diffHash: null,
+			reused: null,
+			instructions: null,
+		}),
 		steps: {
 			async start(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
@@ -166,7 +179,15 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await forge.downloadCommit({ owner: input.owner, name: input.repo }, input.headSha, folder);
 					await writeFile(ready, input.headSha);
 				}
-				return { next: "find", state: { ...state, checkout: folder } };
+				return { next: "instructions", state: { ...state, checkout: folder } };
+			},
+
+			async instructions(input, state) {
+				if (input.baseRef === undefined) return { next: "find", state };
+				const repo = { owner: input.owner, name: input.repo };
+				const diff = await forge.getPullRequestDiff({ repo, number: input.number });
+				const instructions = await readReviewInstructions(forge, repo, input.baseRef, diff);
+				return { next: "find", state: { ...state, instructions } };
 			},
 
 			async find(input, state, run) {
@@ -178,7 +199,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						const result = await run.agent(`lens/${lens}`, {
 							role: "lens",
 							instructions: lensInstructions(lens),
-							prompt: lensPrompt(input, diff),
+							prompt: lensPrompt(input, diff, state.instructions),
 							output: LensFindings,
 							checkout: state.checkout ?? undefined,
 							maxTurns: 40,
@@ -204,7 +225,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 							: run.agent(`verify/${index}`, {
 									role,
 									instructions: VERIFIER_INSTRUCTIONS,
-									prompt: verifierPrompt(input, candidate, diff),
+									prompt: verifierPrompt(input, candidate, diff, state.instructions),
 									output: VerifierVerdict,
 									checkout: state.checkout ?? undefined,
 									maxTurns: 30,
@@ -247,13 +268,14 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					return { done: true };
 				}
 				const findings = state.findings;
+				const notes = state.instructions?.notes ?? [];
 				if (findings !== null) {
 					const marker = `<!-- open-ship-run: ${run.runName} -->`;
 					const posted = (await forge.listReviews(pr)).some((r) => r.body.includes(marker));
 					if (!posted) {
 						await forge.postReview(pr, {
 							commitId: input.headSha,
-							body: `${reviewBody(findings, input.headSha)}\n\n${marker}`,
+							body: `${reviewBody(findings, input.headSha, notes)}\n\n${marker}`,
 							comments: findings
 								.filter((f) => f.inline)
 								.map((f) => ({ path: f.path, line: f.line, body: inlineComment(f) })),
@@ -261,7 +283,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					}
 				}
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
-				const output = checkOutput(findings, input.headSha);
+				const output = checkOutput(findings, input.headSha, notes);
 				if (findings !== null && state.diffHash !== null) {
 					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
 					await run.writeRecord(lastReviewKey(pr), last);
@@ -294,6 +316,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					title: pr.title,
 					body: pr.body,
 					headSha: pr.headSha,
+					baseRef: pr.baseRef,
 					level: request.level ?? options.level,
 					reuse: request.trigger === "automatic",
 				},
@@ -331,20 +354,27 @@ async function exists(path: string): Promise<boolean> {
 	}
 }
 
-function lensPrompt(input: ReviewInput, diff: string): string {
+function lensPrompt(input: ReviewInput, diff: string, instructions: ReviewInstructions | null | undefined): string {
 	return [
 		`Review pull request #${input.number}: ${input.title}`,
 		input.body ? `\nDescription:\n${input.body}` : "",
 		`\nDiff:\n\`\`\`diff\n${diff}\n\`\`\``,
+		instructionsPrompt(instructions),
 	].join("\n");
 }
 
-function verifierPrompt(input: ReviewInput, candidate: Candidate, diff: string): string {
+function verifierPrompt(
+	input: ReviewInput,
+	candidate: Candidate,
+	diff: string,
+	instructions: ReviewInstructions | null | undefined,
+): string {
 	const { path, line, severity, body } = candidate;
 	const section = fileDiff(diff, path);
 	return [
 		`Pull request #${input.number}: ${input.title}`,
 		`\nCandidate finding:\n\`\`\`json\n${JSON.stringify({ path, line, severity, body }, null, 2)}\n\`\`\``,
 		section ? `\nDiff of ${path}:\n\`\`\`diff\n${section}\n\`\`\`` : `\nThe diff does not change ${path}.`,
+		instructionsPrompt(instructions),
 	].join("\n");
 }

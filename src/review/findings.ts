@@ -78,9 +78,9 @@ export function inlineComment(finding: LensFinding): string {
 }
 
 /** The review body: a summary line, then every Finding that no diff line can carry. */
-export function reviewBody(findings: readonly Finding[], headSha: string): string {
+export function reviewBody(findings: readonly Finding[], headSha: string, notes: readonly string[] = []): string {
 	const commit = headSha.slice(0, 7);
-	if (findings.length === 0) return `**Open Ship Review**: no findings in ${commit}.`;
+	if (findings.length === 0) return withNotes(`**Open Ship Review**: no findings in ${commit}.`, notes);
 	const counts = countBySeverity(findings);
 	const outside = findings.filter((f) => !f.inline);
 	const parts = [
@@ -93,7 +93,13 @@ export function reviewBody(findings: readonly Finding[], headSha: string): strin
 			parts.push(`${MARKER[f.severity]} **${LABEL[f.severity]}** \`${f.path}:${f.line}\`\n\n${f.body.trim()}`);
 		}
 	}
-	return parts.join("\n\n");
+	return withNotes(parts.join("\n\n"), notes);
+}
+
+/** Text with a "Notes" section that lists what the Review left out, such as Review instructions over a size limit. */
+function withNotes(text: string, notes: readonly string[]): string {
+	if (notes.length === 0) return text;
+	return `${text}\n\n### Notes\n\n${notes.map((n) => `- ${n}`).join("\n")}`;
 }
 
 /** The last line of the Check details: the Severity counts, for CI workflows to read. */
@@ -102,11 +108,15 @@ export function severityLine(counts: SeverityCounts): string {
 }
 
 /** The Check title and details. `null` Findings means the Review has no result, so the Severity line is left out. */
-export function checkOutput(findings: readonly Finding[] | null, headSha: string): { title: string; summary: string } {
+export function checkOutput(
+	findings: readonly Finding[] | null,
+	headSha: string,
+	notes: readonly string[] = [],
+): { title: string; summary: string } {
 	if (findings === null) {
 		return {
 			title: "Review did not finish",
-			summary: "No Lens gave a result, so Open Ship posted no Findings for this commit.",
+			summary: withNotes("No Lens gave a result, so Open Ship posted no Findings for this commit.", notes),
 		};
 	}
 	const counts = countBySeverity(findings);
@@ -114,7 +124,7 @@ export function checkOutput(findings: readonly Finding[] | null, headSha: string
 	if (findings.length === 0) {
 		return {
 			title: "No findings",
-			summary: `Open Ship found no problems in ${commit}.\n\n${severityLine(counts)}`,
+			summary: `${withNotes(`Open Ship found no problems in ${commit}.`, notes)}\n\n${severityLine(counts)}`,
 		};
 	}
 	const parts = [`Open Ship found ${plural(findings.length)} in ${commit}.`];
@@ -124,7 +134,7 @@ export function checkOutput(findings: readonly Finding[] | null, headSha: string
 		const items = group.map((f) => `- \`${f.path}:${f.line}\` ${firstLine(f.body)}`).join("\n");
 		parts.push(`### ${MARKER[severity]} ${LABEL[severity]} (${group.length})\n\n${items}`);
 	}
-	parts.push(severityLine(counts));
+	const text = withNotes(parts.join("\n\n"), notes);
 	const title = plural(findings.length);
-	return { title: `${title[0]!.toUpperCase()}${title.slice(1)}: ${breakdown(counts)}`, summary: parts.join("\n\n") };
+	return { title: `${title[0]!.toUpperCase()}${title.slice(1)}: ${breakdown(counts)}`, summary: `${text}\n\n${severityLine(counts)}` };
 }
