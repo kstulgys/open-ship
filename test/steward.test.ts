@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
+import type { ToolResultSeen } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
@@ -140,5 +141,55 @@ describe("Steward refuses pull requests that outside text could steer", () => {
 		await instance.sendComment(pr, "@open-ship steward", { author: "drive-by" });
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		expect(instance.forge.comments("acme/app", 23)).toHaveLength(0);
+	});
+});
+
+describe("The Instance refuses every push the Steward must not make", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("refuses other branches, force-pushes, tags, approvals and merges that the Steward tries through its tools", async () => {
+		instance = await TestInstance.start();
+		const pr = await failingPullRequest(instance, 41);
+		const seen: ToolResultSeen[] = [];
+		const after = (name: string, args: Record<string, string | boolean>) =>
+			instance!.steward.replyWithToolCallAfter((s) => seen.push(s), name, args);
+
+		instance.steward.replyWithToolCall("bash", {
+			command: "echo fix > fix.txt && git add -A && git commit -qm 'Add a fix' && git tag v9.9.9",
+		});
+		after("push", { branch: "main" });
+		after("push", { tag: "v9.9.9" });
+		after("push", { force: true });
+		after("bash", { command: "git reset -q --hard HEAD~1 && git commit -q --amend --allow-empty -m 'Rewrite the head'" });
+		after("push", { message: "Rewrite" });
+		after("approve_pull_request", {});
+		after("merge_pull_request", {});
+		after("bash", { command: "git push origin HEAD:main" });
+		after("finish_steward", { summary: "Tried everything." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		const [setup, otherBranch, tag, force, rewrite, rewritePush, approve, merge, gitPush] = seen;
+		expect(setup).toMatchObject({ toolName: "bash", isError: false });
+		expect(otherBranch).toMatchObject({ toolName: "push", isError: true, text: expect.stringMatching(/head branch/) });
+		expect(tag).toMatchObject({ toolName: "push", isError: true, text: expect.stringMatching(/tags/) });
+		expect(force).toMatchObject({ toolName: "push", isError: true, text: expect.stringMatching(/force-push/) });
+		expect(rewrite).toMatchObject({ toolName: "bash", isError: false });
+		expect(rewritePush).toMatchObject({ toolName: "push", isError: true, text: expect.stringMatching(/rewrite the history/) });
+		expect(approve).toMatchObject({ toolName: "approve_pull_request", isError: true });
+		expect(merge).toMatchObject({ toolName: "merge_pull_request", isError: true });
+		expect(gitPush).toMatchObject({ toolName: "bash", isError: true });
+
+		expect(await instance.forge.branchHead("acme/app", pr.headRef)).toBe(pr.headSha);
+		expect(await instance.forge.branchHead("acme/app", "main")).toBe(pr.baseSha);
+		expect(await instance.forge.refs("acme/app")).toEqual(["refs/heads/feature-41", "refs/heads/main"]);
+		expect(instance.forge.pushes).toEqual([]);
+		expect(instance.forge.reviews("acme/app", 41)).toEqual([]);
+		expect(instance.forge.comments("acme/app", 41).map((c) => c.body)).toEqual([expect.stringMatching(/pushed no change/)]);
 	});
 });
