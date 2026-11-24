@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
+import { loadInstanceConfig } from "../src/instance-config/instance-config.ts";
+import { CONVERSION, FakeGitHubApi, readSetupPage } from "./harness/fake-github-api.ts";
 
 const CLI = join(import.meta.dirname, "..", "src", "cli.ts");
 
@@ -227,5 +229,67 @@ describe("open-ship login", () => {
 		expect(run.stdout).toMatch(/Open this URL in a browser:\s+https:\/\/\S+oauth\/authorize\S+/);
 		expect(run.code).toBe(1);
 		expect(run.stderr).toContain("Login stopped: the input ended before an answer.");
+	});
+});
+
+describe("open-ship setup", () => {
+	let folder: string | undefined;
+	let child: ChildProcess | undefined;
+	const api = new FakeGitHubApi();
+	afterEach(async () => {
+		child?.kill("SIGKILL");
+		child = undefined;
+		await api.stop();
+		if (folder) await rm(folder, { recursive: true, force: true });
+		folder = undefined;
+	});
+
+	function setup(args: string[]) {
+		child = spawn(process.execPath, [CLI, "setup", ...args], {
+			env: { PATH: process.env.PATH ?? "" },
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let stdout = "";
+		let stderr = "";
+		child.stdout!.on("data", (d) => (stdout += d));
+		child.stderr!.on("data", (d) => (stderr += d));
+		const exited = new Promise<number | null>((resolve) => child!.on("exit", (code) => resolve(code)));
+		return { exited, output: () => ({ stdout, stderr }) };
+	}
+
+	it("stops with exit code 1 when the public URL is missing", async () => {
+		const run = setup([]);
+
+		expect(await run.exited).toBe(1);
+		expect(run.output().stderr).toContain("--url");
+	});
+
+	it("creates the GitHub App, writes the Instance config and prints the install link", async () => {
+		folder = await mkdtemp(join(tmpdir(), "open-ship-cli-"));
+		const configPath = join(folder, "open-ship.yml");
+		await writeFile(configPath, stringify(serveConfig(join(folder, "data"))));
+		await api.start();
+
+		const run = setup(["--url", "https://open-ship.example.com", "--config", configPath, "--api-url", api.url, "--port", "0"]);
+		const pageUrl = await new Promise<string>((resolve, reject) => {
+			const timer = setInterval(() => {
+				const match = /Open (http:\/\/localhost:\d+)/.exec(run.output().stdout);
+				if (match) {
+					clearInterval(timer);
+					resolve(match[1]!);
+				}
+			}, 20);
+			run.exited.then((code) => {
+				clearInterval(timer);
+				reject(new Error(`setup exited with ${code}: ${run.output().stderr}`));
+			});
+		});
+		const { action } = await readSetupPage(pageUrl);
+		await fetch(`${pageUrl}/callback?code=c0de&state=${new URL(action).searchParams.get("state")}`);
+
+		expect(await run.exited).toBe(0);
+		expect(run.output().stdout).toContain(`${CONVERSION.html_url}/installations/new`);
+		const config = await loadInstanceConfig(configPath, { ANTHROPIC_API_KEY: "sk-test" });
+		expect(config.github).toMatchObject({ appId: "4242", webhookSecret: CONVERSION.webhook_secret });
 	});
 });

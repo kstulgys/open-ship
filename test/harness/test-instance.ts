@@ -1,12 +1,12 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { stringify } from "yaml";
 import { loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
 import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
 import { FakeForge, type FakePullRequest } from "./fake-forge.ts";
-import { ScriptedRole, ScriptedSubscription, scriptedInteraction } from "./scripted-models.ts";
+import { candidateOf, findingsMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
 import { pullRequestPayload, signPayload } from "./webhooks.ts";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
@@ -21,6 +21,12 @@ export interface TestInstanceOptions {
 	readonly env?: Record<string, string | undefined>;
 	/** Boot the Instance at once (default). Set false to run `login` first, as an Operator does before `serve`. */
 	readonly boot?: boolean;
+	/** The fake Forge to use, such as the one of an earlier Instance. The default is a new one. */
+	readonly forge?: FakeForge;
+	/** A folder that `backupData` made. Its content becomes the data folder before boot, as a restored volume would. */
+	readonly restoreData?: string;
+	/** Runs before the first boot, for example to script a model reply that a resumed Run needs. */
+	readonly prepare?: (instance: TestInstance) => void;
 }
 
 export interface SendOptions {
@@ -36,7 +42,7 @@ let deliveries = 0;
  * provider and SQLite storage in a temporary folder. Tests send webhooks and read the fake Forge.
  */
 export class TestInstance {
-	readonly forge = new FakeForge();
+	readonly forge: FakeForge;
 	/** Scripted models, one per Model role. The default config maps each role to its own. */
 	readonly lens = new ScriptedRole("scripted-lens");
 	readonly verifier = new ScriptedRole("scripted-verifier");
@@ -44,15 +50,36 @@ export class TestInstance {
 	readonly classifier = new ScriptedRole("scripted-classifier");
 	/** A scripted model behind a Subscription sign-in, as provider `scripted-sub`. No role uses it by default. */
 	readonly subscription = new ScriptedSubscription("scripted-sub");
+	/** Not mapped by the default config; a test maps the deep_verifier role to it. */
+	readonly deepVerifier = new ScriptedRole("scripted-deep_verifier");
 	readonly folder: string;
+	/** The data folder, from `data_dir` in the Instance config. */
+	readonly dataDir: string;
 	readonly configPath: string;
 	readonly env: Record<string, string | undefined>;
 	#instance: Instance | undefined;
 
-	private constructor(folder: string, configPath: string, env: Record<string, string | undefined>) {
+	private constructor(
+		folder: string,
+		configPath: string,
+		env: Record<string, string | undefined>,
+		forge: FakeForge,
+		dataDir: string,
+	) {
+		this.forge = forge;
 		this.folder = folder;
+		this.dataDir = dataDir;
 		this.configPath = configPath;
 		this.env = env;
+		// Defaults, so a test scripts only the replies it cares about: a Lens with nothing queued finds nothing, and a
+		// verifier with nothing queued confirms the Candidate finding.
+		this.lens.fallback(() => findingsMessage([]));
+		for (const verifier of [this.verifier, this.deepVerifier]) {
+			verifier.fallback((context) => {
+				const candidate = candidateOf(context);
+				return verdictMessage(candidate, "confirmed");
+			});
+		}
 	}
 
 	static defaultConfig(): ConfigObject {
@@ -68,6 +95,8 @@ export class TestInstance {
 				]),
 			),
 			repos: ["acme/app"],
+			// One Lens keeps model replies easy to script. Tests of the Review levels set their own.
+			review: { level: "quick" },
 		};
 	}
 
@@ -83,14 +112,25 @@ export class TestInstance {
 			SCRIPTED_API_KEY: "scripted-key",
 			...options.env,
 		};
-		const harness = new TestInstance(folder, configPath, env);
+		const dataDir = resolve(folder, String(config.data_dir));
+		const harness = new TestInstance(folder, configPath, env, options.forge ?? new FakeForge(), dataDir);
 		try {
+			if (options.restoreData) await cp(options.restoreData, harness.dataDir, { recursive: true });
+			options.prepare?.(harness);
 			if (options.boot !== false) await harness.boot();
 		} catch (error) {
 			await rm(folder, { recursive: true, force: true });
 			throw error;
 		}
 		return harness;
+	}
+
+	/** Copy the data folder of the stopped Instance to a new temporary folder, as an offline backup; return its path. */
+	async backupData(): Promise<string> {
+		if (this.#instance) throw new Error("Stop the Instance before a backup");
+		const backup = await mkdtemp(join(tmpdir(), "open-ship-backup-"));
+		await cp(this.dataDir, backup, { recursive: true });
+		return backup;
 	}
 
 	get url(): string {
@@ -109,7 +149,9 @@ export class TestInstance {
 	}
 
 	#extraProviders() {
-		return [this.lens, this.verifier, this.steward, this.classifier, this.subscription].map((r) => r.piProvider);
+		return [this.lens, this.verifier, this.steward, this.classifier, this.deepVerifier, this.subscription].map(
+			(r) => r.piProvider,
+		);
 	}
 
 	/** Run `login <provider>` against this Instance's config and data folder, pasting `code` at the prompt. */
@@ -142,6 +184,7 @@ export class TestInstance {
 	async close(): Promise<void> {
 		await this.stop();
 		await rm(this.folder, { recursive: true, force: true });
+		await rm(this.dataDir, { recursive: true, force: true });
 	}
 
 	/** POST a webhook delivery to the Instance, signed with the webhook secret. */

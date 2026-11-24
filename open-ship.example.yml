@@ -45,6 +45,9 @@ credentials:
 
 # Each Model role maps to one provider, model and credential. The lens role
 # is required. Optional: thinking (off, minimal, low, medium, high, xhigh, max).
+# Roles: lens (finds problems), verifier (tries to disprove each one; falls
+# back to lens), deep_verifier (verifies Deep Reviews; falls back to verifier),
+# steward and classifier.
 model_roles:
   lens:
     provider: anthropic
@@ -53,6 +56,13 @@ model_roles:
   # lens:
   #   provider: ollama
   #   model: llama3.1:8b
+
+# How deep a Review goes: quick (one general Lens, verifies only Important
+# Candidate findings), standard (general, correctness and security Lenses,
+# verifies every Candidate finding) or deep (adds performance, concurrency and
+# tests Lenses, verifies with deep_verifier). Default: standard.
+review:
+  level: standard
 
 # Only these Repos get Runs, even when the GitHub App is installed on more.
 repos:

@@ -1,0 +1,20 @@
+# Docker Compose for one Open Ship Instance on a VPS. See README.md.
+services:
+  open-ship:
+    build: .
+    image: open-ship
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    # Model API keys and, when the Instance config names them by variable, the GitHub App keys.
+    env_file:
+      - path: .env
+        required: false
+    # The data volume: a host folder owned by uid 1000. It holds the Instance config (open-ship.yml) and all state.
+    volumes:
+      - ./data:/data
+    # The Instance writes only to /data.
+    read_only: true
+    # One replica only: pi-durable allows one writer for each SQLite storage.
+    deploy:
+      replicas: 1

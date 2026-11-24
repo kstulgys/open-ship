@@ -31,7 +31,7 @@ describe("Subscription sign-in", () => {
 		expect(urls).toEqual(["https://login.example/scripted-sub"]);
 		expect(instance.subscription.accessTokens).toEqual(["access-pasted-code"]);
 		expect(instance.forge.reviews("acme/app", 1)[0]!.comments).toEqual([
-			{ path: "src/sum.ts", line: 2, body: "Starts at 1." },
+			{ path: "src/sum.ts", line: 2, body: expect.stringContaining("Starts at 1.") },
 		]);
 	});
 

@@ -1,34 +1,63 @@
-// The Review engine. In this first version a Review runs one general Lens on the diff and posts what it finds:
-// one inline comment per Finding, a summary in the review body, and an "Open Ship Review" Check that ends neutral.
-import { arr, int, obj, str } from "@earendil-works/pi-schema";
+// The Review engine. A Review has four steps. Find: the Lenses of the Review level run in parallel as subagents,
+// each with the diff and a read-only checkout of the head commit. Verify: a verifier subagent tries to disprove each
+// Candidate finding. Rank: Findings get their final Severity and an order. Post: inline comments, a summary in the
+// review body, and an "Open Ship Review" Check that always ends neutral.
+import { createHash } from "node:crypto";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { arr, int, obj, oneOf, str } from "@earendil-works/pi-schema";
 import { defineAgentOutput, defineWorkflow, type DurableRuntime, type StartRunResult } from "../durable/durable.ts";
 import type { Forge, PullRequestRef, RepoRef } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
+import type { ModelRoleName, ReviewLevel } from "../instance-config/instance-config.ts";
+import { commentableLines, fileDiff } from "./diff.ts";
+import {
+	type Candidate,
+	checkOutput,
+	type Finding,
+	inlineComment,
+	type LensFinding,
+	mergeDuplicates,
+	reviewBody,
+	SEVERITIES,
+	type Severity,
+	sortFindings,
+} from "./findings.ts";
+import { LEVEL_LENSES, lensInstructions, VERIFIER_INSTRUCTIONS } from "./lenses.ts";
 
 export const REVIEW_CHECK_NAME = "Open Ship Review";
 
-export type Finding = { path: string; line: number; body: string };
+export type { Finding, Severity } from "./findings.ts";
 
-const LensFindings = defineAgentOutput<{ findings: Finding[] }>({
+const LensFindings = defineAgentOutput<{ findings: LensFinding[] }>({
 	name: "submit_findings",
 	description:
-		"Submit every Finding of this review, then stop. Call it exactly once, at the end. Submit an empty list when you find nothing.",
+		"Submit every Candidate finding of this Lens, then stop. Call it exactly once, at the end. Submit an empty list when you find nothing.",
 	parameters: obj({
 		findings: arr(
 			obj({
-				path: str({ description: "File path relative to the repository root, as in the diff" }),
+				path: str({ description: "File path relative to the repository root" }),
 				line: int({ description: "Line number in the new version of the file" }),
-				body: str({ description: "The problem, what triggers it, and a fix, in a few sentences" }),
+				severity: oneOf(SEVERITIES, { description: "important, nit or pre_existing" }),
+				body: str({ description: "What the problem is, what triggers it, and how to fix it, in a few sentences" }),
 			}),
 		),
 	}),
 });
 
-const GENERAL_LENS = `You are a careful code reviewer. You review one pull request diff and report real problems: bugs, wrong logic, unsafe input handling, broken edge cases and changes that break callers.
+type Verdict = { verdict: "confirmed" | "disproved"; severity: Severity; reason: string };
 
-Report a Finding only when you can point at a changed line in the new version of a file. For each Finding, say what the problem is, what triggers it, and how to fix it, in a few sentences. Do not report style preferences.
-
-When you are done, call submit_findings once with every Finding.`;
+const VerifierVerdict = defineAgentOutput<Verdict>({
+	name: "submit_verdict",
+	description: "Submit your verdict on the Candidate finding, then stop. Call it exactly once.",
+	parameters: obj({
+		verdict: oneOf(["confirmed", "disproved"] as const, {
+			description: "disproved when the code shows the finding is wrong; otherwise confirmed",
+		}),
+		severity: oneOf(SEVERITIES, { description: "important, nit or pre_existing" }),
+		reason: str({ description: "One sentence that says why" }),
+	}),
+});
 
 type ReviewInput = {
 	owner: string;
@@ -37,10 +66,15 @@ type ReviewInput = {
 	title: string;
 	body: string;
 	headSha: string;
+	level: ReviewLevel;
 };
 
 type ReviewState = {
 	checkId: number | null;
+	checkout: string | null;
+	/** `null` until the find step ends, and after it when no Lens gave a result. */
+	candidates: Candidate[] | null;
+	/** `null` when the Review has no result. */
 	findings: Finding[] | null;
 };
 
@@ -48,11 +82,22 @@ export interface ReviewRequest {
 	readonly repo: RepoRef;
 	readonly pullRequest: PullRequestInfo;
 	readonly deliveryId: string;
+	/** The Review level for this Run. Default: the level of the engine options. */
+	readonly level?: ReviewLevel;
+}
+
+export interface ReviewEngineOptions {
+	/** Folder for the read-only checkouts of head commits. Each Review removes its own when it ends. */
+	readonly checkoutDir: string;
+	/** The Review level when a request names none. */
+	readonly level: ReviewLevel;
+	/** The Model roles the Instance config maps. The verifier roles fall back to the next one that is mapped. */
+	readonly roles: ReadonlySet<ModelRoleName>;
 }
 
 export interface ReviewEngine {
 	readonly workflows: readonly ReturnType<typeof defineWorkflow<any, any>>[];
-	readonly outputs: readonly (typeof LensFindings)[];
+	readonly outputs: readonly (typeof LensFindings | typeof VerifierVerdict)[];
 	start(runtime: DurableRuntime, request: ReviewRequest): Promise<StartRunResult>;
 }
 
@@ -60,12 +105,17 @@ export function reviewRunName(repo: RepoRef, number: number, headSha: string): s
 	return `${repo.owner}/${repo.name}#${number}/review/${headSha}`;
 }
 
-export function createReviewEngine(forge: Forge): ReviewEngine {
+export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): ReviewEngine {
+	function verifierRole(level: ReviewLevel): ModelRoleName {
+		if (level === "deep" && options.roles.has("deep_verifier")) return "deep_verifier";
+		return options.roles.has("verifier") ? "verifier" : "lens";
+	}
+
 	const review = defineWorkflow<ReviewInput, ReviewState>({
 		name: "openship.review",
-		version: 1,
+		version: 2,
 		start: "start",
-		initial: () => ({ checkId: null, findings: null }),
+		initial: () => ({ checkId: null, checkout: null, candidates: null, findings: null }),
 		steps: {
 			async start(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
@@ -78,19 +128,77 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 						status: "in_progress",
 						output: { title: "Reviewing", summary: "Open Ship is reviewing this commit." },
 					}));
-				return { next: "find", state: { ...state, checkId: check.id } };
+				return { next: "checkout", state: { ...state, checkId: check.id } };
+			},
+
+			async checkout(input, state, run) {
+				const folder = join(options.checkoutDir, createHash("sha256").update(run.runName).digest("hex").slice(0, 24));
+				const ready = `${folder}.ready`;
+				if (!(await exists(ready))) {
+					await rm(folder, { recursive: true, force: true });
+					await mkdir(folder, { recursive: true });
+					await forge.downloadCommit({ owner: input.owner, name: input.repo }, input.headSha, folder);
+					await writeFile(ready, input.headSha);
+				}
+				return { next: "find", state: { ...state, checkout: folder } };
 			},
 
 			async find(input, state, run) {
 				const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
 				const diff = await forge.getPullRequestDiff(pr);
-				const result = await run.agent("lens/general", {
-					role: "lens",
-					instructions: GENERAL_LENS,
-					prompt: lensPrompt(input, diff),
-					output: LensFindings,
+				const reports = await Promise.all(
+					LEVEL_LENSES[input.level].map(async (lens) => {
+						const result = await run.agent(`lens/${lens}`, {
+							role: "lens",
+							instructions: lensInstructions(lens),
+							prompt: lensPrompt(input, diff),
+							output: LensFindings,
+							checkout: state.checkout ?? undefined,
+							maxTurns: 40,
+						});
+						return result ? { lens, findings: result.findings } : undefined;
+					}),
+				);
+				const answered = reports.filter((r) => r !== undefined);
+				if (answered.length === 0) return { next: "post", state: { ...state, candidates: null, findings: null } };
+				return { next: "verify", state: { ...state, candidates: mergeDuplicates(answered) } };
+			},
+
+			async verify(input, state, run) {
+				const candidates = state.candidates ?? [];
+				const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
+				const diff = await forge.getPullRequestDiff(pr);
+				const role = verifierRole(input.level);
+				// Quick verifies only Important Candidate findings; Standard and Deep verify all of them.
+				const verdicts = await Promise.all(
+					candidates.map((candidate, index) =>
+						input.level === "quick" && candidate.severity !== "important"
+							? undefined
+							: run.agent(`verify/${index}`, {
+									role,
+									instructions: VERIFIER_INSTRUCTIONS,
+									prompt: verifierPrompt(input, candidate, diff),
+									output: VerifierVerdict,
+									checkout: state.checkout ?? undefined,
+									maxTurns: 30,
+								}),
+					),
+				);
+				// A verifier that gives no verdict did not disprove the Candidate finding, so it stays.
+				const lines = commentableLines(diff);
+				const kept: Finding[] = [];
+				candidates.forEach((candidate, index) => {
+					const verdict = verdicts[index];
+					if (verdict?.verdict === "disproved") return;
+					kept.push({
+						path: candidate.path,
+						line: candidate.line,
+						severity: verdict?.severity ?? candidate.severity,
+						body: candidate.body,
+						inline: lines.get(candidate.path)?.has(candidate.line) ?? false,
+					});
 				});
-				return { next: "post", state: { ...state, findings: result?.findings ?? null } };
+				return { next: "post", state: { ...state, findings: sortFindings(kept) } };
 			},
 
 			async post(input, state, run) {
@@ -103,8 +211,10 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 					if (!posted) {
 						await forge.postReview(pr, {
 							commitId: input.headSha,
-							body: `${reviewSummary(findings, input.headSha)}\n\n${marker}`,
-							comments: findings.map((f) => ({ path: f.path, line: f.line, body: f.body })),
+							body: `${reviewBody(findings, input.headSha)}\n\n${marker}`,
+							comments: findings
+								.filter((f) => f.inline)
+								.map((f) => ({ path: f.path, line: f.line, body: inlineComment(f) })),
 						});
 					}
 				}
@@ -112,8 +222,12 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 					await forge.updateCheck(repo, state.checkId, {
 						status: "completed",
 						conclusion: "neutral",
-						output: checkOutput(findings),
+						output: checkOutput(findings, input.headSha),
 					});
+				}
+				if (state.checkout !== null) {
+					await rm(state.checkout, { recursive: true, force: true });
+					await rm(`${state.checkout}.ready`, { force: true });
 				}
 				return { done: true };
 			},
@@ -122,7 +236,7 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 
 	return {
 		workflows: [review],
-		outputs: [LensFindings],
+		outputs: [LensFindings, VerifierVerdict],
 		start(runtime, request) {
 			const { repo, pullRequest: pr } = request;
 			return runtime.startRun(review, {
@@ -135,10 +249,20 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 					title: pr.title,
 					body: pr.body,
 					headSha: pr.headSha,
+					level: request.level ?? options.level,
 				},
 			});
 		},
 	};
+}
+
+async function exists(path: string): Promise<boolean> {
+	try {
+		await stat(path);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 function lensPrompt(input: ReviewInput, diff: string): string {
@@ -149,23 +273,12 @@ function lensPrompt(input: ReviewInput, diff: string): string {
 	].join("\n");
 }
 
-function countFindings(n: number): string {
-	return n === 1 ? "1 finding" : `${n} findings`;
-}
-
-function reviewSummary(findings: readonly Finding[], headSha: string): string {
-	const commit = headSha.slice(0, 7);
-	return findings.length === 0
-		? `**Open Ship Review**: no findings in ${commit}.`
-		: `**Open Ship Review**: ${countFindings(findings.length)} in ${commit}. Each one is an inline comment.`;
-}
-
-function checkOutput(findings: readonly Finding[] | null): { title: string; summary: string } {
-	if (findings === null) {
-		return { title: "Review did not finish", summary: "The Lens ended without a result. No Findings were posted." };
-	}
-	if (findings.length === 0) return { title: "No findings", summary: "Open Ship found no problems in this commit." };
-	const list = findings.map((f) => `- \`${f.path}:${f.line}\` ${f.body.split("\n")[0]}`).join("\n");
-	const title = countFindings(findings.length);
-	return { title: title[0]!.toUpperCase() + title.slice(1), summary: list };
+function verifierPrompt(input: ReviewInput, candidate: Candidate, diff: string): string {
+	const { path, line, severity, body } = candidate;
+	const section = fileDiff(diff, path);
+	return [
+		`Pull request #${input.number}: ${input.title}`,
+		`\nCandidate finding:\n\`\`\`json\n${JSON.stringify({ path, line, severity, body }, null, 2)}\n\`\`\``,
+		section ? `\nDiff of ${path}:\n\`\`\`diff\n${section}\n\`\`\`` : `\nThe diff does not change ${path}.`,
+	].join("\n");
 }
