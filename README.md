@@ -137,6 +137,40 @@ Open Ship reads at most 20,000 characters from one file and 60,000 characters fr
 
 Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again.
 
+## Turn on Approvals in a Repo
+
+Approvals reads a Policy: the file `.open-ship/approvals.yml` on the default branch of the Repo. A Repo with a Policy gets an "Open Ship Approvals" Check on each pull request. Open Ship reads the Policy only from the default branch, so a pull request cannot change the rules that judge it. When a pull request changes the Policy, Open Ship posts a comment that lists each error in the new file, and the Check fails until the errors are fixed.
+
+```yaml
+version: 1
+mode: observe            # or enforce
+rules:
+  - purpose: Docs changes are routine
+    paths: ["docs/**", "*.md"]
+    verdict:
+      open_ship: approves
+  - purpose: Payments code needs a payments owner who did not write it
+    paths: ["src/payments/**", "!src/payments/fixtures/**"]
+    verdict:
+      open_ship: comments
+      seats:
+        - count: 1
+          from: ["acme/payments", "!pr/authors"]
+```
+
+- `mode`: start with `observe`. In Observe mode the Check ends neutral, its title starts with "(observe mode)", and Open Ship never approves. In `enforce` mode the Check passes, fails or waits.
+- `paths`: glob patterns from the Repo root. `*` matches inside one folder, `**` matches any number of folders, and a pattern that ends in `/` matches the whole folder. A pattern that starts with `!` excludes. The last pattern that matches a path decides.
+- `verdict.open_ship`: `approves` (Open Ship may approve), `comments` (Open Ship never approves) or `blocks` (the Check fails). The strictest Verdict of the Rules that apply wins.
+- `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, a login, `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`.
+
+Only approvals of the head commit count, and only from people with write access. A person with write access who opens a pull request fills one Seat, unless the People list excludes the authors. One approval fills at most one Seat of a Rule.
+
+A file that no Rule covers asks nobody, and Open Ship does not approve a pull request that has one. When every Rule that applies says `approves` and every Seat is filled, Open Ship posts an approving review. Open Ship dismisses that review when a new commit is pushed.
+
+A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy, the Classifier definitions in `.open-ship/classifiers/`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
+
+GitHub counts Open Ship's approving review as one approval. In branch protection, require the "Open Ship Approvals" Check, require at most one approval, and turn on "Dismiss stale pull request approvals when new commits are pushed". Put larger Seat counts in the Policy.
+
 ## Spend limits
 
 Open Ship records the Spend of each model call in `<data_dir>/spend.sqlite`: the tokens and the estimated cost in US dollars, against the Run, the Agent, the Repo and the calendar month (UTC). The cost comes from the price list of the model in pi-ai. A call on a Subscription sign-in records tokens and no cost, so it never counts toward a Spend limit.
@@ -147,6 +181,25 @@ Two kinds of limit apply, both in US dollars:
 - `spend_limits` in the Repo config: the most Spend for each Agent in the Repo in one calendar month (`review`, `steward`, `approvals`), and the most Steward Spend for one pull request over all of its Steward sessions (`steward_per_pull_request`).
 
 A limit is reached when the Spend is at the limit or above it, so a limit of 0 turns the Agent off. Open Ship checks the limits before a Run starts and between the steps of a Run. A Run at a limit stops and posts a short comment on the pull request that names the limit. A Review that stops completes its Check as neutral, with the title "Stopped: Spend limit reached". The monthly totals start again at 0 on the first day of each month (UTC). A model call that is in progress when a limit is reached ends before the Run stops, so the Spend can go a little above the limit.
+## Turn on the Steward in a Repo
+
+The Steward keeps a pull request green. It fixes failing checks in a Sandbox and pushes new commits to the head branch. One Steward session runs for each pull request. Between events it sleeps and makes no model calls.
+
+`steward.mode` in the Repo config sets when a session starts:
+
+- `off` (default): never. A person who asks gets one comment that says the Steward is off.
+- `manual`: when a person with write access adds the `open-ship-steward` label or comments `@open-ship steward`.
+- `on`: as `manual`, and also when a pull request opens, reopens or is marked ready for review.
+- `on-drafts`: as `on`, and also on draft pull requests.
+
+`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. In a Repo without a Repo config, the label and the Command still start a session.
+
+A session wakes on a failing check, a push and a Command. It works on each failing check of the head commit once. People with write access can steer it:
+
+- `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`.
+- `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused.
+
+A session also ends when the pull request closes, after 7 days with no activity, and at a Spend limit (see Spend limits). It posts a comment that says why, except on a closed pull request. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
 
 ## Dashboard
 

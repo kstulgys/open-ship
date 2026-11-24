@@ -41,6 +41,7 @@ const AGENT_NAMES: Readonly<Record<string, string>> = {
 	"openship.review": "Review",
 	"openship.steward": "Steward",
 	"openship.repo-config-check": "Repo config check",
+	"openship.approvals": "Approvals",
 };
 
 function agentName(run: RunSummary): string {

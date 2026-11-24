@@ -262,6 +262,9 @@ describe("pull request page", () => {
 		const data = await browser.json("/pulls/acme/app/8");
 		expect(data.pushes).toEqual([expect.objectContaining({ sha: commit!.sha })]);
 		expect(data.pushes[0].comment).toContain(`git revert ${commit!.sha}`);
+		const steward = data.runs.find((r: { workflow: string }) => r.workflow === "openship.steward");
+		const runPage = await browser.json(`/run?name=${encodeURIComponent(steward.name)}`);
+		expect(runPage.pushes.map((p: { sha: string }) => p.sha)).toEqual([commit!.sha]);
 		expect(data.runs.some((r: { workflow: string }) => r.workflow === "openship.steward")).toBe(true);
 		expect((await browser.page("/pulls/acme/app/8")).body).toContain(commit!.sha.slice(0, 12));
 	});

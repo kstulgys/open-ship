@@ -2,9 +2,10 @@
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createApprovalsEngine } from "./approvals/approvals.ts";
 import { createDashboard, type Dashboard } from "./dashboard/dashboard.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
-import { openDurableRuntime } from "./durable/durable.ts";
+import { type Clock, openDurableRuntime } from "./durable/durable.ts";
 import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readWebhook } from "./forge/webhooks.ts";
@@ -38,6 +39,8 @@ export interface StartInstanceOptions {
 	readonly now?: () => Date;
 	/** Dashboard sign-in. Default: GitHub OAuth through the GitHub App. */
 	readonly signIn?: ForgeSignIn;
+	/** The clock that sleeping Runs wake on; default the system clock. Tests move a clock forward. */
+	readonly clock?: Clock;
 }
 
 /** Load the Instance config file, then start the Instance. Throws `InstanceConfigError` for an invalid config. */
@@ -49,6 +52,7 @@ export async function bootInstance(options: {
 	readonly log?: StartInstanceOptions["log"];
 	readonly now?: StartInstanceOptions["now"];
 	readonly signIn?: ForgeSignIn;
+	readonly clock?: Clock;
 }): Promise<Instance> {
 	const config = await loadInstanceConfig(options.configPath, options.env);
 	const forge = typeof options.forge === "function" ? options.forge(config) : options.forge;
@@ -60,6 +64,7 @@ export async function bootInstance(options: {
 		log: options.log,
 		now: options.now,
 		signIn: options.signIn,
+		clock: options.clock,
 	});
 }
 
@@ -76,8 +81,9 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		roles: new Set(config.modelRoles.keys()),
 	});
 	const configCheck = createRepoConfigCheck(forge);
+	const approvals = createApprovalsEngine(forge);
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
-	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir });
+	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir, triggerPhrase: config.triggerPhrase });
 	const ledger = SpendLedger.open(config.dataDir, options.now);
 	const spendGuard = createSpendGuard({
 		ledger,
@@ -91,12 +97,13 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
-		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows],
+		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows, ...approvals.workflows],
 		outputs: [...review.outputs, ...steward.outputs],
 		tools: steward.tools,
 		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
 		onError: (report) => log("Durable runtime report", report),
 		spend: { record: (entry) => ledger.record(entry), check: (account) => spendGuard.check(account) },
+		clock: options.clock,
 	});
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
@@ -107,10 +114,11 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		targets: {
 			startReview: (request) => review.start(runtime, request),
 			checkRepoConfig: (request) => configCheck.start(runtime, request),
+			evaluateApprovals: (request) => approvals.start(runtime, request),
 			reviewSubscribed: async (pr) => (await runtime.readRecord(subscriptionKey(pr))) === true,
 			setReviewSubscription: (pr, subscribed) => runtime.writeRecord(subscriptionKey(pr), subscribed),
-			startSteward: (event) =>
-				steward.request(runtime, { pr: { repo: event.repo, number: event.number }, deliveryId: event.deliveryId }),
+			startSteward: (request) => steward.request(runtime, request),
+			signalSteward: (pr, deliveryId, event) => steward.signal(runtime, pr, deliveryId, event),
 		},
 	});
 

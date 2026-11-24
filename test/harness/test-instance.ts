@@ -5,9 +5,13 @@ import { stringify } from "yaml";
 import { loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
 import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
-import { FakeForge, type FakePullRequest } from "./fake-forge.ts";
+import type { SubmittedReviewState } from "../../src/forge/forge.ts";
+import { type FakeCheck, FakeForge, type FakePullRequest } from "./fake-forge.ts";
+import { TestClock } from "./test-clock.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
-import { issueCommentPayload, pullRequestPayload, signPayload } from "./webhooks.ts";
+import { checkRunPayload, issueCommentPayload, labelPayload, pullRequestPayload, pullRequestReviewPayload, signPayload } from "./webhooks.ts";
+
+export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
 
@@ -54,12 +58,15 @@ export class TestInstance {
 	/** Scripted models, one per Model role. The default config maps each role to its own. */
 	readonly lens = new ScriptedRole("scripted-lens");
 	readonly verifier = new ScriptedRole("scripted-verifier");
-	readonly steward = new ScriptedRole("scripted-steward");
+	/** Priced like a large model, so that Steward rounds have a Spend above zero. */
+	readonly steward = new ScriptedRole("scripted-steward", { cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } });
 	readonly classifier = new ScriptedRole("scripted-classifier");
 	/** A scripted model behind a Subscription sign-in, as provider `scripted-sub`. No role uses it by default. */
 	readonly subscription = new ScriptedSubscription("scripted-sub");
 	/** Not mapped by the default config; a test maps the deep_verifier role to it. */
 	readonly deepVerifier = new ScriptedRole("scripted-deep_verifier");
+	/** The Instance clock. `clock.advance(ms)` moves it forward; it stays the same across restarts. */
+	readonly clock = new TestClock();
 	readonly folder: string;
 	/** The data folder, from `data_dir` in the Instance config. */
 	readonly dataDir: string;
@@ -160,6 +167,7 @@ export class TestInstance {
 			extraProviders: this.#extraProviders(),
 			now: () => this.now ?? new Date(),
 			signIn: this.forge,
+			clock: this.clock,
 		});
 	}
 
@@ -237,6 +245,68 @@ export class TestInstance {
 	async sendComment(pr: FakePullRequest, body: string, options: CommentOptions = {}): Promise<{ status: number }> {
 		const commenter = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
 		return this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, ++commentIds), options);
+	}
+
+	/** Send a `check_run` webhook for a check on the head commit of a pull request (default action `completed`). */
+	async sendCheckRun(
+		pr: FakePullRequest,
+		check: { readonly name: string; readonly conclusion: string; readonly action?: string },
+		options: SendOptions = {},
+	): Promise<{ status: number }> {
+		return this.sendWebhook("check_run", checkRunPayload(pr, check), options);
+	}
+
+	/** Send a `pull_request` webhook that adds or removes a label; the sender defaults to `maintainer`. */
+	async sendLabel(
+		action: "labeled" | "unlabeled",
+		pr: FakePullRequest,
+		label: string,
+		options: CommentOptions = {},
+	): Promise<{ status: number }> {
+		const sender = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		return this.sendWebhook("pull_request", labelPayload(action, pr, label, sender), options);
+	}
+
+	/** A person (or bot) submits a review on the head commit: the fake Forge records it and the Instance gets the webhook. */
+	async sendReview(
+		pr: FakePullRequest,
+		review: { author: string; state: SubmittedReviewState; authorType?: "User" | "Bot" },
+		options: SendOptions = {},
+	): Promise<{ status: number }> {
+		const added = this.forge.addSubmittedReview(pr, review);
+		const authorType = review.authorType ?? "User";
+		const state = review.state.toUpperCase();
+		const payload = pullRequestReviewPayload("submitted", pr, {
+			id: added.id,
+			author: review.author,
+			authorType,
+			state,
+			commitId: added.commitId,
+		});
+		return this.sendWebhook("pull_request_review", payload, options);
+	}
+
+	/**
+	 * Wait until the Open Ship Approvals check on the pull request's head commit has a title that matches `title`
+	 * (any title when it is left out), and return the check. An evaluation writes the check last.
+	 */
+	async approvalsCheck(pr: FakePullRequest, title?: string | RegExp): Promise<FakeCheck> {
+		const find = (f: FakeForge) =>
+			f.checks(pr.repo).find((c) => c.headSha === pr.headSha && c.name === APPROVALS_CHECK_NAME);
+		const matches = (c: FakeCheck | undefined) => {
+			const t = c?.output?.title;
+			if (t === undefined) return false;
+			if (title === undefined) return true;
+			return typeof title === "string" ? t === title : title.test(t);
+		};
+		try {
+			await this.forge.waitFor((f) => matches(find(f)));
+		} catch (error) {
+			throw new Error(`No Approvals check titled ${String(title)}; the check is ${JSON.stringify(find(this.forge)?.output?.title)}`, {
+				cause: error,
+			});
+		}
+		return find(this.forge)!;
 	}
 
 	/**

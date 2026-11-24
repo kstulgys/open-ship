@@ -52,7 +52,8 @@ export interface StewardPush {
 	readonly comment: string;
 }
 
-const PUSH_MARKER = /<!-- open-ship-steward: (\S+) push ([0-9a-f]{7,64}) -->/;
+/** The marker names the Steward Run, or one round of it (`<run> round <n>`). */
+const PUSH_MARKER = /<!-- open-ship-steward: (.+?) push ([0-9a-f]{7,64}) -->/;
 
 export async function createDashboard(options: DashboardOptions): Promise<Dashboard> {
 	const { settings, forge, runs, spend } = options;
@@ -109,7 +110,10 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		const pushes: StewardPush[] = [];
 		for (const comment of comments) {
 			const match = PUSH_MARKER.exec(comment.body);
-			if (match) pushes.push({ run: match[1]!, sha: match[2]!, comment: comment.body.replace(PUSH_MARKER, "").trim() });
+			if (match) {
+				const run = match[1]!.replace(/ round \d+$/, "");
+				pushes.push({ run, sha: match[2]!, comment: comment.body.replace(PUSH_MARKER, "").trim() });
+			}
 		}
 		return pushes;
 	}
@@ -208,7 +212,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			const findings = await findingsOf(run);
 			const pushes =
 				run.workflow === "openship.steward" && run.repo && run.pullRequest !== undefined
-					? (await pushesOf(run.repo, run.pullRequest)).filter((p) => p.run === run.name || p.run.startsWith(`${run.name}/`))
+					? (await pushesOf(run.repo, run.pullRequest)).filter((p) => p.run === run.name)
 					: [];
 			const data = { run: withSpend(run), findings, pushes };
 			send(200, data, () => renderRun(page, data));
