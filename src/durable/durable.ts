@@ -26,9 +26,11 @@ import type { InstanceModels } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
 import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
 import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
+import { createRunReader, type RunSummary, type RunView, type RunWatch, SubagentKeyDoc } from "./runs.ts";
 import { CODING_TOOLS, type HostTool, SANDBOX_TOOLS, WorkspaceDoc, workspaceEnvs } from "./workspace.ts";
 
 export { defineHostTool, type HostTool, type HostToolCall } from "./workspace.ts";
+export type { RunAgentView, RunMessage, RunStatus, RunSummary, RunView, RunWatch } from "./runs.ts";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -233,6 +235,10 @@ export interface DurableRuntime {
 	/** The value of a record, or `null` when it was never written. */
 	readRecord(key: string): Promise<Json>;
 	writeRecord(key: string, value: Json): Promise<void>;
+	/** Every Run, newest first. Reads only. */
+	listRuns(): Promise<RunSummary[]>;
+	/** Watch a Run: `listener` gets the current view at once, then each change. `undefined` for an unknown Run. */
+	watchRun(name: string, listener: (view: RunView) => void): Promise<RunWatch | undefined>;
 	close(): Promise<void>;
 }
 
@@ -287,6 +293,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 		ctx,
 	);
 	harness.resume();
+	const runs = createRunReader(harness, options.workflows, ctx);
 
 	return {
 		async startRun(workflow, run) {
@@ -337,6 +344,8 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 				(await tx.doc(Records, key, null)).value = value;
 			}, ctx);
 		},
+		listRuns: () => runs.listRuns(),
+		watchRun: (name, listener) => runs.watchRun(name, listener),
 		async close() {
 			await harness.close(ctx);
 			workspaces.closeAll();
@@ -436,6 +445,7 @@ function runContext(
 						workspace.scope = request.workspace.scope;
 					}
 					index.conversationId = child.id;
+					(await tx.doc(SubagentKeyDoc, child.id)).key = key;
 				}
 				childId = index.conversationId as ConversationId;
 				return undefined;

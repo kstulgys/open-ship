@@ -19,6 +19,7 @@ import type {
 	ReviewThread,
 	UpdateCheck,
 } from "../../src/forge/forge.ts";
+import type { ForgeSignIn, SignedInUser } from "../../src/forge/forge.ts";
 import { PushRejected, repoFullName } from "../../src/forge/forge.ts";
 import { git, gitBytes, isAncestor } from "../../src/git/git.ts";
 
@@ -112,7 +113,10 @@ index 1111111..2222222 100644
  * In-memory Forge for tests. Tests seed pull requests, send webhooks to the Instance, and then read what the
  * Instance wrote here: checks and reviews.
  */
-export class FakeForge implements Forge {
+export class FakeForge implements Forge, ForgeSignIn {
+	readonly #orgMembers = new Set<string>();
+	readonly #signInCodes = new Map<string, string>();
+
 	readonly #pulls = new Map<string, FakePullRequest>();
 	readonly #checks: FakeCheck[] = [];
 	readonly #reviews: FakeReview[] = [];
@@ -193,6 +197,30 @@ export class FakeForge implements Forge {
 		const thread = this.#threads[index]!;
 		this.#threads[index] = { ...thread, comments: [...thread.comments, { author, body }] };
 		this.#changed();
+	}
+
+	/** Make a user a member of a GitHub organization, for dashboard sign-in. */
+	addOrgMember(org: string, login: string): void {
+		this.#orgMembers.add(`${org.toLowerCase()}:${login.toLowerCase()}`);
+	}
+
+	/** An OAuth code that signs `login` in once, as GitHub hands it to the dashboard callback. */
+	signInCode(login: string): string {
+		const code = `oauth-code-${this.#nextId++}`;
+		this.#signInCodes.set(code, login);
+		return code;
+	}
+
+	authorizeUrl(request: { clientId: string; state: string; redirectUri: string }): string {
+		const query = new URLSearchParams({ client_id: request.clientId, state: request.state, redirect_uri: request.redirectUri });
+		return `https://github.com/login/oauth/authorize?${query}`;
+	}
+
+	async signIn(request: { code: string; organization: string }): Promise<SignedInUser | undefined> {
+		const login = this.#signInCodes.get(request.code);
+		this.#signInCodes.delete(request.code);
+		if (login === undefined) return undefined;
+		return { login, member: this.#orgMembers.has(`${request.organization.toLowerCase()}:${login.toLowerCase()}`) };
 	}
 
 	/** Set a user's permission on a Repo. Users without one have write access. */

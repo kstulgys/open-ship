@@ -141,6 +141,30 @@ export class PushRejected extends Error {
 	}
 }
 
+/** A person who signed in through the Forge's OAuth flow. */
+export interface SignedInUser {
+	readonly login: string;
+	/** The user is a member of the organization that the sign-in asked about. */
+	readonly member: boolean;
+}
+
+/** Dashboard sign-in through the Forge's OAuth flow (GitHub OAuth through the GitHub App). */
+export interface ForgeSignIn {
+	/** The Forge page that asks the user to sign in; it sends the browser back to `redirectUri` with a code. */
+	authorizeUrl(request: { readonly clientId: string; readonly state: string; readonly redirectUri: string }): string;
+	/**
+	 * Exchange the code for the user, and ask whether the user is a member of `organization`. `undefined` when the
+	 * Forge refuses the code.
+	 */
+	signIn(request: {
+		readonly clientId: string;
+		readonly clientSecret: string;
+		readonly code: string;
+		readonly redirectUri: string;
+		readonly organization: string;
+	}): Promise<SignedInUser | undefined>;
+}
+
 export interface Forge {
 	/** The unified diff of a pull request, base to head. */
 	getPullRequestDiff(pr: PullRequestRef): Promise<string>;
