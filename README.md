@@ -7,7 +7,7 @@ This README is the hosting guide for an Operator. An Instance is one Docker imag
 ## What an Instance needs
 
 - One container of the image in this repository (`Dockerfile`). It runs Node 22 as the non-root user `node` (uid 1000).
-- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the GitHub App keys that `setup` writes, and later the encrypted Subscription sign-ins. The image can run with a read-only root file system.
+- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`). The image can run with a read-only root file system.
 - A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
 - The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
 - The environment variables that the Instance config names, such as the model API keys. `open-ship.example.env` lists the ones that the example config needs.
@@ -44,6 +44,67 @@ Options:
 The browser must reach the local page at `http://localhost:<port>`, because GitHub sends the browser back to that address. When `setup` runs on a remote host, open an SSH tunnel first: `ssh -L 3000:localhost:3000 <host>`.
 
 After `setup`, install the app on each Repo from the printed link, and add each Repo to `repos:` in the Instance config.
+
+## Check the Instance config
+
+Before the first pull request, check the config:
+
+```sh
+open-ship check-config --config open-ship.yml
+```
+
+`check-config` validates the Instance config and makes one small test call for each Credential. It prints each Credential as `working` or `failing`, with the provider error, and exits with code 1 when one fails. With Docker Compose, run `docker compose run --rm open-ship check-config`.
+
+## Credentials
+
+A Credential pays for model calls. There are two types:
+
+- **API key** (recommended). Name the environment variable that holds the key:
+
+  ```yaml
+  credentials:
+    anthropic:
+      type: api_key
+      env: ANTHROPIC_API_KEY
+  ```
+
+- **Subscription sign-in**. Open Ship uses a model subscription that you already pay for. Read the terms risk below first.
+
+### Sign in to a model subscription
+
+> **Terms risk.** Anthropic's consumer terms limit how Claude Pro/Max sign-ins can be used in third-party and automated tools. Other providers have similar rules for their consumer plans. Open Ship is an automated service on a server, so a Subscription sign-in can break those terms, and the provider can then limit or close your account. When that risk matters to you, use an API key.
+
+1. Set `OPEN_SHIP_SIGN_IN_KEY` to a long random secret, for example the output of `openssl rand -base64 32`. This key encrypts the sign-ins on the data volume. Keep it with your other secrets. To use a different variable, set `sign_in_key_env` in the Instance config.
+2. Run the login command with the same Instance config and environment as `serve`. With Docker Compose, run `docker compose run --rm open-ship login <provider>`. In a running container, run `docker exec -it <container> node /app/src/cli.ts login <provider>`.
+
+   ```sh
+   open-ship login anthropic --config open-ship.yml
+   ```
+
+   | Provider | Subscription | On a server without a browser |
+   |---|---|---|
+   | `anthropic` | Claude Pro/Max | Choose "Copy code login", open the URL on any computer, and paste the code. |
+   | `openai-codex` | ChatGPT Plus/Pro (Codex) | Choose the device code login, and enter the code at the URL it shows. |
+   | `github-copilot` | GitHub Copilot | Leave the Enterprise domain blank for github.com, then enter the device code. |
+   | `openrouter` | OpenRouter | Open the URL, then paste the URL that your browser was sent to. This stores an OpenRouter API key. |
+
+3. Name the sign-in in the Instance config, and map a Model role to it. The provider of the Model role must be the provider of the sign-in.
+
+   ```yaml
+   credentials:
+     claude:
+       type: subscription
+       provider: anthropic
+   model_roles:
+     lens:
+       provider: anthropic
+       model: claude-haiku-4-5
+       credential: claude
+   ```
+
+4. Run `open-ship check-config`.
+
+The sign-ins are in `<data_dir>/sign-ins.enc`, encrypted with AES-256-GCM. When an access token expires, Open Ship refreshes it before the next model call and writes the new token under a lock, so Runs at the same time refresh it once. The Instance does not start when the config names a Subscription sign-in and the key variable is not set, when the key cannot decrypt the file, or when no sign-in is stored for the provider. If you lose the key, delete the file and sign in again.
 
 ## VPS with Docker Compose
 
