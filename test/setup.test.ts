@@ -71,6 +71,7 @@ describe("open-ship setup", () => {
 			url: PUBLIC_URL,
 			hook_attributes: { url: `${PUBLIC_URL}/webhooks/github`, active: true },
 			redirect_url: `${setup.url}/callback`,
+			callback_urls: [`${PUBLIC_URL}/auth/callback`],
 			public: false,
 			default_permissions: {
 				contents: "write",

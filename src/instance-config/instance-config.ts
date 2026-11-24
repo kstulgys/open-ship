@@ -90,6 +90,18 @@ export interface SandboxSettings {
 
 export const DEFAULT_SANDBOX_IMAGE = "node:22-bookworm";
 
+/** The read-only web dashboard. Sign-in is GitHub OAuth through the GitHub App. */
+export interface DashboardSettings {
+	/** Only members of this GitHub organization may sign in. */
+	readonly organization: string;
+	/** The OAuth client ID of the GitHub App. */
+	readonly clientId: string;
+	/** The OAuth client secret of the GitHub App, from `client_secret_env` or `client_secret_file`. */
+	readonly clientSecret: string;
+	/** The public URL of the Instance, for the OAuth callback. Default: the Host header of each request. */
+	readonly publicUrl: string | undefined;
+}
+
 export interface InstanceConfig {
 	readonly dataDir: string;
 	readonly triggerPhrase: string;
@@ -106,6 +118,8 @@ export interface InstanceConfig {
 	readonly review: { readonly level: ReviewLevel };
 	/** The Instance Spend limit in US dollars per calendar month (UTC); `undefined` for no limit. */
 	readonly spendLimit: number | undefined;
+	/** The dashboard settings; `undefined` when the dashboard is off. */
+	readonly dashboard: DashboardSettings | undefined;
 }
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -247,6 +261,7 @@ const TOP_KEYS = [
 	"review",
 	"sandbox",
 	"spend_limit",
+	"dashboard",
 ];
 
 function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig | undefined {
@@ -265,6 +280,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const review = readReview(v, top.review ?? {});
 	const sandbox = readSandbox(v, top.sandbox ?? {});
 	const spendLimit = readSpendLimit(v, top.spend_limit);
+	const dashboard = readDashboard(v, top.dashboard, baseDir);
 	if (!github) return undefined;
 	return {
 		dataDir,
@@ -279,7 +295,27 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 		review,
 		sandbox,
 		spendLimit,
+		dashboard,
 	};
+}
+
+function readDashboard(v: Validator, raw: unknown, baseDir: string): DashboardSettings | undefined {
+	if (raw === undefined) return undefined;
+	const dashboard = v.object("dashboard", raw, [
+		"organization",
+		"client_id",
+		"client_secret_env",
+		"client_secret_file",
+		"public_url",
+	]);
+	if (!dashboard) return undefined;
+	const organization = v.string("dashboard.organization", dashboard.organization);
+	const clientId = v.string("dashboard.client_id", dashboard.client_id);
+	const clientSecret = v.secretOf("dashboard", dashboard, "client_secret", baseDir)?.trim();
+	const publicUrl = v.optionalString("dashboard.public_url", dashboard.public_url)?.replace(/\/+$/, "");
+	if (publicUrl !== undefined && !/^https?:\/\//.test(publicUrl)) v.fail("dashboard.public_url", "must be an http or https URL");
+	if (!organization || !clientId || !clientSecret) return undefined;
+	return { organization, clientId, clientSecret, publicUrl };
 }
 
 function readSpendLimit(v: Validator, raw: unknown): number | undefined {

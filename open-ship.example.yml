@@ -82,3 +82,18 @@ sandbox:
   image: node:22-bookworm
   # memory: 4g
   # cpus: 2
+
+# The read-only web dashboard, on the same port as the webhooks. People sign in
+# with GitHub through the GitHub App. Only members of the organization can sign
+# in, and each person sees only the Repos they can read. Leave it out to turn
+# the dashboard off. "open-ship setup" writes the client ID to
+# <data_dir>/github-app/app.json and the client secret to
+# <data_dir>/github-app/client-secret.
+# dashboard:
+#   organization: acme
+#   client_id: Iv1.0123456789abcdef
+#   client_secret_file: /data/github-app/client-secret
+#   # or: client_secret_env: GITHUB_APP_CLIENT_SECRET
+#   # The public URL of the Instance. GitHub sends people back to
+#   # <public_url>/auth/callback after sign-in. Default: the Host header.
+#   public_url: https://open-ship.example.com

@@ -44,6 +44,22 @@ describe("Instance config at boot", () => {
 		).rejects.toThrow("model_roles.lens.model: provider anthropic has no model no-such-model");
 	});
 
+	it("stops boot when the dashboard names no organization or its client secret is not set", async () => {
+		await expect(
+			TestInstance.start({ config: (c) => (c.dashboard = { client_id: "Iv1.x", client_secret_env: "DASHBOARD_SECRET" }), env: { DASHBOARD_SECRET: "s" } }),
+		).rejects.toThrow("dashboard.organization: must be a non-empty string");
+		await expect(
+			TestInstance.start({ config: (c) => (c.dashboard = { organization: "acme", client_id: "Iv1.x", client_secret_env: "DASHBOARD_SECRET" }) }),
+		).rejects.toThrow("dashboard.client_secret_env: the environment variable DASHBOARD_SECRET is not set");
+		await expect(
+			TestInstance.start({
+				config: (c) =>
+					(c.dashboard = { organization: "acme", client_id: "Iv1.x", client_secret_env: "DASHBOARD_SECRET", public_url: "ship.example" }),
+				env: { DASHBOARD_SECRET: "s" },
+			}),
+		).rejects.toThrow("dashboard.public_url: must be an http or https URL");
+	});
+
 	it("stops boot when the Review level is not quick, standard or deep", async () => {
 		await expect(TestInstance.start({ config: (c) => (c.review = { level: "fast" }) })).rejects.toThrow(
 			"review.level: must be one of: quick, standard, deep",
