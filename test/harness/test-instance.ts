@@ -33,7 +33,11 @@ let deliveries = 0;
  */
 export class TestInstance {
 	readonly forge = new FakeForge();
+	/** Scripted models, one per Model role. The default config maps each role to its own. */
 	readonly lens = new ScriptedRole("scripted-lens");
+	readonly verifier = new ScriptedRole("scripted-verifier");
+	readonly steward = new ScriptedRole("scripted-steward");
+	readonly classifier = new ScriptedRole("scripted-classifier");
 	readonly folder: string;
 	readonly configPath: string;
 	readonly env: Record<string, string | undefined>;
@@ -51,7 +55,12 @@ export class TestInstance {
 			server: { host: "127.0.0.1", port: 0 },
 			github: { app_id: 1, private_key_env: "GITHUB_APP_PRIVATE_KEY", webhook_secret_env: "GITHUB_WEBHOOK_SECRET" },
 			credentials: { scripted: { type: "api_key", env: "SCRIPTED_API_KEY" } },
-			model_roles: { lens: { provider: "scripted-lens", model: "scripted", credential: "scripted" } },
+			model_roles: Object.fromEntries(
+				["lens", "verifier", "steward", "classifier"].map((role) => [
+					role,
+					{ provider: `scripted-${role}`, model: "scripted", credential: "scripted" },
+				]),
+			),
 			repos: ["acme/app"],
 		};
 	}
@@ -89,7 +98,7 @@ export class TestInstance {
 			configPath: this.configPath,
 			env: this.env,
 			forge: this.forge,
-			extraProviders: [this.lens.faux.provider],
+			extraProviders: [this.lens, this.verifier, this.steward, this.classifier].map((r) => r.faux.provider),
 		});
 	}
 
