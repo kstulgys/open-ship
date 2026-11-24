@@ -82,3 +82,37 @@ describe("Spend ledger", () => {
 		expect(instance.spend.run(runOf(pr))).toEqual({ ...expected, cost: null });
 	});
 });
+
+/** Prices high enough that one Review costs more than a few cents. */
+const HIGH_PRICES = { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000 };
+
+describe("Spend limits", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("starts no Review when the Repo Review Spend limit for the month is reached, and says why on the pull request", async () => {
+		instance = await TestInstance.start();
+		instance.now = new Date("2026-11-20T10:00:00Z");
+		instance.lens.prices = HIGH_PRICES;
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" }, spend_limits: { review: 0.1 } });
+		const first = instance.forge.addPullRequest({ repo: "acme/app", number: 3 });
+		await instance.sendPullRequest("opened", first);
+		await instance.reviewCompleted(first);
+		expect(instance.spend.run(runOf(first)).cost).toBeGreaterThan(0.1);
+
+		const second = instance.forge.addPullRequest({ repo: "acme/app", number: 4 });
+		const lensCalls = instance.lens.calls;
+		await instance.sendPullRequest("opened", second);
+		await instance.forge.waitFor((f) => f.comments("acme/app", 4).length > 0);
+
+		expect(instance.lens.calls).toBe(lensCalls);
+		expect(instance.forge.checks("acme/app").filter((c) => c.headSha === second.headSha)).toEqual([]);
+		const [comment] = instance.forge.comments("acme/app", 4);
+		expect(comment!.body).toContain("did not start a Review");
+		expect(comment!.body).toContain("Review Spend limit of this Repo for November 2026 is reached");
+		expect(comment!.body).toContain("`spend_limits.review`");
+	});
+});

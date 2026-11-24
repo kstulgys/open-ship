@@ -54,6 +54,95 @@ export interface SpendFilter {
 	readonly pullRequest?: number;
 }
 
+/** Spend limits from a Repo config, in US dollars. `undefined` means no limit from the Repo. */
+export interface RepoSpendLimits {
+	/** Per calendar month (UTC). */
+	readonly review?: number | undefined;
+	readonly steward?: number | undefined;
+	readonly approvals?: number | undefined;
+	/** Per pull request, over the whole life of its Steward sessions. */
+	readonly stewardPerPullRequest?: number | undefined;
+}
+
+/** A Spend limit is reached. `message` says which one and how to raise it, as a clause after "Open Ship stopped: ". */
+export interface SpendStop {
+	readonly message: string;
+}
+
+/** Answers "may this Run start?" and "may this Run continue?" against the Repo and Instance Spend limits. */
+export interface SpendGuard {
+	/**
+	 * `undefined` when the account may spend. `limits` are the Repo limits when the caller has read the Repo config
+	 * already; without them the guard reads them from `account.baseRef`.
+	 */
+	check(account: SpendAccount, limits?: RepoSpendLimits): Promise<SpendStop | undefined>;
+}
+
+const AGENT_LABELS: Readonly<Record<SpendAgent, string>> = { review: "Review", steward: "Steward", approvals: "Approvals" };
+
+/** A limit is reached when the Spend is at or above it, so a limit of 0 turns the Agent off. */
+export function createSpendGuard(options: {
+	readonly ledger: SpendLedger;
+	/** The Instance Spend limit in US dollars per calendar month (UTC); `undefined` for no limit. */
+	readonly instanceLimit: number | undefined;
+	/** The Spend limits of the Repo config on a branch; `undefined` when the Repo has no valid Repo config. */
+	readonly repoLimits: (repo: string, ref: string) => Promise<RepoSpendLimits | undefined>;
+}): SpendGuard {
+	const { ledger } = options;
+	return {
+		async check(account, limits) {
+			const month = ledger.month();
+			const when = `for ${monthName(month)}`;
+			const resets = `Spend starts again on ${nextMonthName(month)} (UTC).`;
+			const instanceLimit = options.instanceLimit;
+			if (instanceLimit !== undefined) {
+				const spent = ledger.total({ month }).cost ?? 0;
+				if (spent >= instanceLimit) {
+					return {
+						message: `the Instance Spend limit ${when} is reached (${usd(spent)} of ${usd(instanceLimit)}). ${resets} An Operator can raise \`spend_limit\` in the Instance config.`,
+					};
+				}
+			}
+			const repoLimits =
+				limits ?? (account.baseRef === undefined ? undefined : await options.repoLimits(account.repo, account.baseRef));
+			const agentLimit = repoLimits?.[account.agent];
+			if (agentLimit !== undefined) {
+				const spent = ledger.total({ month, repo: account.repo, agent: account.agent }).cost ?? 0;
+				if (spent >= agentLimit) {
+					return {
+						message: `the ${AGENT_LABELS[account.agent]} Spend limit of this Repo ${when} is reached (${usd(spent)} of ${usd(agentLimit)}). ${resets} A maintainer can raise \`spend_limits.${account.agent}\` in \`.open-ship/config.yml\`.`,
+					};
+				}
+			}
+			const perPullRequest = repoLimits?.stewardPerPullRequest;
+			if (account.agent === "steward" && account.pullRequest !== undefined && perPullRequest !== undefined) {
+				const spent =
+					ledger.total({ repo: account.repo, agent: "steward", pullRequest: account.pullRequest }).cost ?? 0;
+				if (spent >= perPullRequest) {
+					return {
+						message: `the Steward Spend limit of this pull request is reached (${usd(spent)} of ${usd(perPullRequest)}). A maintainer can raise \`spend_limits.steward_per_pull_request\` in \`.open-ship/config.yml\`.`,
+					};
+				}
+			}
+			return undefined;
+		},
+	};
+}
+
+function usd(amount: number): string {
+	return `$${amount < 0.01 && amount > 0 ? amount.toFixed(4) : amount.toFixed(2)}`;
+}
+
+function monthName(month: string): string {
+	return new Date(`${month}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+function nextMonthName(month: string): string {
+	const start = new Date(`${month}-01T00:00:00Z`);
+	start.setUTCMonth(start.getUTCMonth() + 1);
+	return `1 ${start.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })}`;
+}
+
 /** The calendar month (UTC) of a time, as `YYYY-MM`. */
 export function monthOf(time: Date): string {
 	return time.toISOString().slice(0, 7);

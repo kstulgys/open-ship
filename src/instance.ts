@@ -11,7 +11,8 @@ import { createInstanceModels, type CreateModelsOptions } from "./models/models.
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine } from "./review/review.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
-import { SpendLedger } from "./spend/spend.ts";
+import { loadRepoConfig } from "./repo-config/repo-config.ts";
+import { createSpendGuard, SpendLedger } from "./spend/spend.ts";
 import { createStewardEngine } from "./steward/steward.ts";
 
 export const WEBHOOK_PATH = "/webhooks/github";
@@ -72,6 +73,15 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
 	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir });
 	const ledger = SpendLedger.open(config.dataDir, options.now);
+	const spendGuard = createSpendGuard({
+		ledger,
+		instanceLimit: config.spendLimit,
+		async repoLimits(repo, ref) {
+			const [owner = "", name = ""] = repo.split("/");
+			const loaded = await loadRepoConfig(forge, { owner, name }, ref);
+			return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
+		},
+	});
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
@@ -87,6 +97,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		repos: config.repos,
 		triggerPhrase: config.triggerPhrase,
 		forge,
+		spend: spendGuard,
 		targets: {
 			startReview: (request) => review.start(runtime, request),
 			checkRepoConfig: (request) => configCheck.start(runtime, request),
