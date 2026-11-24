@@ -80,7 +80,7 @@ describe("A pull request that changes the Repo config", () => {
 	});
 
 	it("checks a draft or fork pull request too", async () => {
-		const { t } = await open(5, "review:\n  trigger: always\n", { draft: true, fork: true, author: "contributor" });
+		const { t } = await open(5, "review:\n  trigger: always\n", { draft: true, headRepo: "contributor/app", author: "contributor" });
 		await t.forge.waitFor((f) => f.comments("acme/app", 5).some((c) => c.body.includes("review.trigger")));
 	});
 

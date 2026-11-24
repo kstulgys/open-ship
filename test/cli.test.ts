@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
+import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
 import { loadInstanceConfig } from "../src/instance-config/instance-config.ts";
 import { CONVERSION, FakeGitHubApi, readSetupPage } from "./harness/fake-github-api.ts";
 
@@ -93,6 +94,141 @@ describe("open-ship serve", () => {
 
 		expect(response.status).toBe(401);
 		expect(await run.exited).toBe(0);
+	});
+});
+
+/** Run the CLI to its end with `input` on stdin. */
+function runCli(args: string[], env: Record<string, string>, input = ""): Promise<{ code: number | null; stdout: string; stderr: string }> {
+	return new Promise((resolve) => {
+		const run = spawn(process.execPath, [CLI, ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
+		let stdout = "";
+		let stderr = "";
+		run.stdout.on("data", (d) => (stdout += d));
+		run.stderr.on("data", (d) => (stderr += d));
+		run.on("exit", (code) => resolve({ code, stdout, stderr }));
+		run.stdin.end(input);
+	});
+}
+
+describe("open-ship check-config", () => {
+	let folder: string | undefined;
+	let modelServer: OpenAICompatibleServer | undefined;
+	afterEach(async () => {
+		await modelServer?.close();
+		modelServer = undefined;
+		if (folder) await rm(folder, { recursive: true, force: true });
+		folder = undefined;
+	});
+
+	async function writeConfig(edit: (config: Record<string, any>) => void): Promise<string> {
+		folder = await mkdtemp(join(tmpdir(), "open-ship-cli-"));
+		const config = serveConfig(join(folder, "data"));
+		edit(config);
+		const path = join(folder, "open-ship.yml");
+		await writeFile(path, stringify(config));
+		return path;
+	}
+
+	it("prints each Credential as working or failing and exits 1 when one fails", async () => {
+		modelServer = new OpenAICompatibleServer();
+		const baseUrl = await modelServer.start();
+		const configPath = await writeConfig((c) => {
+			c.credentials = {
+				local: { type: "api_key", env: "LOCAL_MODEL_KEY" },
+				down: { type: "api_key", env: "DOWN_MODEL_KEY" },
+			};
+			c.providers = {
+				local: { base_url: baseUrl, api: "openai-completions" },
+				down: { base_url: "http://127.0.0.1:9/v1", api: "openai-completions" },
+			};
+			c.model_roles = {
+				lens: { provider: "local", model: "llama3.1:8b", credential: "local" },
+				verifier: { provider: "down", model: "llama3.1:70b", credential: "down" },
+			};
+		});
+
+		const run = await runCli(["check-config", "--config", configPath], {
+			...SERVE_ENV,
+			LOCAL_MODEL_KEY: "local-secret",
+			DOWN_MODEL_KEY: "down-secret",
+		});
+
+		expect(run.stdout).toContain(`Instance config ${configPath} is valid.`);
+		expect(run.stdout).toContain("Credential local (api_key) on local/llama3.1:8b: working");
+		expect(run.stdout).toMatch(/Credential down \(api_key\) on down\/llama3\.1:70b: failing: \S+/);
+		expect(run.code).toBe(1);
+		expect(modelServer.requests).toMatchObject([{ authorization: "Bearer local-secret", body: { model: "llama3.1:8b" } }]);
+	});
+
+	it("exits 0 when every Credential works", async () => {
+		modelServer = new OpenAICompatibleServer();
+		const baseUrl = await modelServer.start();
+		const configPath = await writeConfig((c) => {
+			c.credentials = { local: { type: "api_key", env: "LOCAL_MODEL_KEY" } };
+			c.providers = { local: { base_url: baseUrl, api: "openai-completions" } };
+			c.model_roles = { lens: { provider: "local", model: "llama3.1:8b", credential: "local" } };
+		});
+
+		const run = await runCli(["check-config", "--config", configPath], { ...SERVE_ENV, LOCAL_MODEL_KEY: "k" });
+
+		expect(run.stdout).toContain("Credential local (api_key) on local/llama3.1:8b: working");
+		expect(run.code).toBe(0);
+	});
+
+	it("lists config errors and exits 1 for an invalid Instance config", async () => {
+		const configPath = await writeConfig((c) => (c.model_roles.lens.thinking = "very"));
+
+		const run = await runCli(["check-config", "--config", configPath], SERVE_ENV);
+
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("model_roles.lens.thinking: must be one of");
+	});
+});
+
+describe("open-ship login", () => {
+	let folder: string | undefined;
+	afterEach(async () => {
+		if (folder) await rm(folder, { recursive: true, force: true });
+		folder = undefined;
+	});
+
+	async function writeConfig(): Promise<string> {
+		folder = await mkdtemp(join(tmpdir(), "open-ship-cli-"));
+		const path = join(folder, "open-ship.yml");
+		await writeFile(path, stringify(serveConfig(join(folder, "data"))));
+		return path;
+	}
+
+	it("says which variable is missing when the sign-in key is not set", async () => {
+		const configPath = await writeConfig();
+
+		const run = await runCli(["login", "anthropic", "--config", configPath], SERVE_ENV);
+
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("The environment variable OPEN_SHIP_SIGN_IN_KEY is not set");
+	});
+
+	it("refuses an unknown provider", async () => {
+		const configPath = await writeConfig();
+
+		const run = await runCli(["login", "no-such-provider", "--config", configPath], {
+			...SERVE_ENV,
+			OPEN_SHIP_SIGN_IN_KEY: "k",
+		});
+
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("Unknown provider: no-such-provider");
+	});
+
+	it("runs the Claude Pro/Max flow in the terminal: a choice, then the sign-in URL", async () => {
+		const configPath = await writeConfig();
+
+		const run = await runCli(["login", "anthropic", "--config", configPath], { ...SERVE_ENV, OPEN_SHIP_SIGN_IN_KEY: "k" }, "copy_code\n");
+
+		expect(run.stdout).toMatch(/1\) /);
+		expect(run.stdout).toMatch(/Open this URL in a browser:\s+https:\/\/\S+oauth\/authorize\S+/);
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("Login stopped: the input ended before an answer.");
 	});
 });
 

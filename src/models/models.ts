@@ -1,6 +1,14 @@
 // The Models module wraps pi-ai. It turns the Credentials, custom providers and Model roles of the Instance config
-// into one model collection, and it resolves a Model role to the model that does that job.
+// into one model collection, and it resolves a Model role to the model that does that job. It also runs the
+// Subscription sign-in (`login`) and the Credential test calls of `check-config`.
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
+	type AuthInteraction,
+	type Credential as PiCredential,
+	type CredentialInfo,
+	type CredentialStore,
 	createProvider,
 	InMemoryCredentialStore,
 	type Api,
@@ -17,11 +25,13 @@ import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import {
 	type CustomProvider,
 	type InstanceConfig,
+	type Credential,
 	InstanceConfigError,
 	type ModelRoleName,
 	type ProviderApi,
 	type ThinkingLevel,
 } from "../instance-config/instance-config.ts";
+import { SignInStore, SignInStoreError } from "./sign-in-store.ts";
 
 /** The model a Model role resolves to. */
 export interface RoleModel {
@@ -58,17 +68,12 @@ export async function createInstanceModels(
 	config: InstanceConfig,
 	options: CreateModelsOptions = {},
 ): Promise<InstanceModels> {
-	const store = new InMemoryCredentialStore();
-	const collection: MutableModels = builtinModels({ credentials: store, identity: { attribution: null } });
-	for (const provider of options.extraProviders ?? []) collection.setProvider(provider);
-
+	const source = options.source ?? "(config)";
+	const signIns = config.signIns.key === undefined ? undefined : await openSignIns(config, source);
+	const apiKeys = new InMemoryCredentialStore();
+	const apiKeyProviders = new Set<string>();
+	const collection = buildCollection(config, new InstanceCredentialStore(apiKeys, apiKeyProviders, signIns), options);
 	const roles = [...config.modelRoles.values()];
-	for (const custom of config.providers.values()) {
-		const credentialName = roles.find((r) => r.provider === custom.name && r.credential)?.credential;
-		const key = credentialName ? config.credentials.get(credentialName)?.key : undefined;
-		const modelIds = [...new Set(roles.filter((r) => r.provider === custom.name).map((r) => r.model))];
-		collection.setProvider(customProvider(custom, modelIds, key));
-	}
 
 	const issues: string[] = [];
 	for (const role of roles) {
@@ -79,14 +84,29 @@ export async function createInstanceModels(
 			issues.push(`${path}.model: provider ${role.provider} has no model ${role.model}`);
 		}
 	}
-	if (issues.length > 0) throw new InstanceConfigError(options.source ?? "(config)", issues);
+	for (const credential of config.credentials.values()) {
+		if (credential.type !== "subscription") continue;
+		const path = `credentials.${credential.name}`;
+		const provider = collection.getProvider(credential.provider);
+		if (!provider) {
+			issues.push(`${path}.provider: unknown provider ${credential.provider}`);
+		} else if (!provider.auth.oauth) {
+			issues.push(`${path}.provider: provider ${credential.provider} has no Subscription sign-in; use an api_key credential`);
+		} else if ((await signIns?.read(credential.provider))?.type !== "oauth") {
+			issues.push(
+				`${path}: no Subscription sign-in is stored for provider ${credential.provider}; run "open-ship login ${credential.provider}"`,
+			);
+		}
+	}
+	if (issues.length > 0) throw new InstanceConfigError(source, issues);
 
 	// Store each API key under its provider. A stored credential wins over pi-ai's own environment lookups, so only
 	// the variables the Instance config names are used.
 	for (const role of roles) {
 		const credential = role.credential ? config.credentials.get(role.credential) : undefined;
-		if (!credential || config.providers.has(role.provider)) continue;
-		await store.modify(role.provider, async () => ({ type: "api_key", key: credential.key }));
+		if (credential?.type !== "api_key" || config.providers.has(role.provider)) continue;
+		apiKeyProviders.add(role.provider);
+		await apiKeys.modify(role.provider, async () => ({ type: "api_key", key: credential.key }));
 	}
 
 	return {
@@ -97,6 +117,172 @@ export async function createInstanceModels(
 			return { provider: role.provider, modelId: role.model, thinking: role.thinking };
 		},
 	};
+}
+
+function buildCollection(config: InstanceConfig, store: CredentialStore, options: CreateModelsOptions): MutableModels {
+	const collection: MutableModels = builtinModels({ credentials: store, identity: { attribution: null } });
+	for (const provider of options.extraProviders ?? []) collection.setProvider(provider);
+	const roles = [...config.modelRoles.values()];
+	for (const custom of config.providers.values()) {
+		const credentialName = roles.find((r) => r.provider === custom.name && r.credential)?.credential;
+		const credential = credentialName ? config.credentials.get(credentialName) : undefined;
+		const key = credential?.type === "api_key" ? credential.key : undefined;
+		const modelIds = [...new Set(roles.filter((r) => r.provider === custom.name).map((r) => r.model))];
+		collection.setProvider(customProvider(custom, modelIds, key));
+	}
+	return collection;
+}
+
+async function openSignIns(config: InstanceConfig, source: string): Promise<SignInStore> {
+	try {
+		return await SignInStore.open(config.signIns.file, config.signIns.key ?? "");
+	} catch (error) {
+		if (!(error instanceof SignInStoreError)) throw error;
+		throw new InstanceConfigError(source, [`sign_in_key_env: the key in ${config.signIns.keyEnv} ${error.message}`]);
+	}
+}
+
+/**
+ * API keys from the Instance config live in memory, under the providers whose Model roles use them. Every other
+ * provider's credential is a Subscription sign-in in the encrypted store.
+ */
+class InstanceCredentialStore implements CredentialStore {
+	readonly #apiKeys: CredentialStore;
+	readonly #apiKeyProviders: ReadonlySet<string>;
+	readonly #signIns: CredentialStore;
+
+	constructor(apiKeys: CredentialStore, apiKeyProviders: ReadonlySet<string>, signIns: CredentialStore | undefined) {
+		this.#apiKeys = apiKeys;
+		this.#apiKeyProviders = apiKeyProviders;
+		this.#signIns = signIns ?? new InMemoryCredentialStore();
+	}
+
+	#for(providerId: string): CredentialStore {
+		return this.#apiKeyProviders.has(providerId) ? this.#apiKeys : this.#signIns;
+	}
+
+	read(providerId: string): Promise<PiCredential | undefined> {
+		return this.#for(providerId).read(providerId);
+	}
+
+	async list(): Promise<readonly CredentialInfo[]> {
+		return [...(await this.#apiKeys.list()), ...(await this.#signIns.list())];
+	}
+
+	modify(
+		providerId: string,
+		fn: (current: PiCredential | undefined) => Promise<PiCredential | undefined>,
+	): Promise<PiCredential | undefined> {
+		return this.#for(providerId).modify(providerId, fn);
+	}
+
+	delete(providerId: string): Promise<void> {
+		return this.#for(providerId).delete(providerId);
+	}
+}
+
+/** `login` cannot run: the provider is unknown or has no sign-in, or the key is not set. */
+export class LoginError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "LoginError";
+	}
+}
+
+/**
+ * Run the pi-ai OAuth flow of a provider and store the Subscription sign-in, encrypted, on the data volume. A Model
+ * role can then use it through a credential of type `subscription` with this provider.
+ */
+export async function signIn(
+	config: InstanceConfig,
+	providerId: string,
+	interaction: AuthInteraction,
+	options: CreateModelsOptions = {},
+): Promise<{ readonly file: string }> {
+	if (config.signIns.key === undefined) {
+		throw new LoginError(
+			`The environment variable ${config.signIns.keyEnv} is not set. Set it to a long random secret: it encrypts the Subscription sign-ins.`,
+		);
+	}
+	const signIns = await openSignIns(config, options.source ?? "(config)");
+	const collection = buildCollection(config, signIns, options);
+	const provider = collection.getProvider(providerId);
+	if (!provider) throw new LoginError(`Unknown provider: ${providerId}`);
+	if (!provider.auth.oauth) {
+		throw new LoginError(`Provider ${providerId} has no Subscription sign-in. Use an api_key credential for it.`);
+	}
+	const deviceId = await instanceDeviceId(config.dataDir);
+	await collection.login(providerId, "oauth", interaction, { getDeviceId: () => deviceId, agentName: "open-ship" });
+	return { file: signIns.file };
+}
+
+/** A stable ID for this Instance, kept on the data volume. Some sign-in flows (OpenAI) send it. */
+async function instanceDeviceId(dataDir: string): Promise<string> {
+	const file = join(dataDir, "device-id");
+	try {
+		return (await readFile(file, "utf8")).trim();
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	const id = randomUUID();
+	await mkdir(dataDir, { recursive: true });
+	await writeFile(file, `${id}\n`);
+	return id;
+}
+
+/** The result of one Credential's test call in `check-config`. */
+export interface CredentialCheck {
+	readonly credential: string;
+	readonly type: Credential["type"];
+	/** `unused`: no Model role names the Credential, so nothing was called. */
+	readonly status: "working" | "failing" | "unused";
+	/** The model the test call went to, as `provider/model`. */
+	readonly model?: string;
+	/** The provider error of a failing Credential. */
+	readonly error?: string;
+}
+
+/**
+ * Make one small test call for each Credential, on the model of the first Model role that names it. Throws
+ * `InstanceConfigError` when the Instance config is invalid.
+ */
+export async function checkCredentials(
+	config: InstanceConfig,
+	options: CreateModelsOptions = {},
+): Promise<readonly CredentialCheck[]> {
+	const models = await createInstanceModels(config, options);
+	const results: CredentialCheck[] = [];
+	for (const credential of config.credentials.values()) {
+		const base = { credential: credential.name, type: credential.type };
+		const role = [...config.modelRoles.values()].find((r) => r.credential === credential.name);
+		if (!role) {
+			results.push({ ...base, status: "unused" });
+			continue;
+		}
+		const model = models.collection.getModel(role.provider, role.model)!;
+		const name = `${role.provider}/${role.model}`;
+		try {
+			const reply = await models.collection.completeSimple(
+				model,
+				{ messages: [{ role: "user", content: "Reply with the word OK.", timestamp: Date.now() }] },
+				{ maxTokens: 16, signal: AbortSignal.timeout(60_000) },
+			);
+			if (reply.stopReason === "error" || reply.stopReason === "aborted") {
+				results.push({ ...base, status: "failing", model: name, error: reply.errorMessage ?? reply.stopReason });
+			} else {
+				results.push({ ...base, status: "working", model: name });
+			}
+		} catch (error) {
+			results.push({ ...base, status: "failing", model: name, error: errorText(error) });
+		}
+	}
+	return results;
+}
+
+function errorText(error: unknown): string {
+	const parts: string[] = [];
+	for (let e: unknown = error; e instanceof Error && parts.length < 4; e = e.cause) parts.push(e.message);
+	return parts.join(": ") || String(error);
 }
 
 function customProvider(custom: CustomProvider, modelIds: readonly string[], key: string | undefined): Provider {

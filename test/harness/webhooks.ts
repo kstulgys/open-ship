@@ -5,6 +5,11 @@ import type { FakePullRequest } from "./fake-forge.ts";
 export function pullRequestPayload(action: string, pr: FakePullRequest): Record<string, unknown> {
 	const [owner, name] = pr.repo.split("/") as [string, string];
 	const repository = { id: 1000, name, full_name: pr.repo, owner: { login: owner, type: "Organization" }, private: true };
+	const [headOwner, headName] = pr.headRepo.split("/") as [string, string];
+	const headRepository =
+		pr.headRepo === pr.repo
+			? repository
+			: { id: 2000, name: headName, full_name: pr.headRepo, owner: { login: headOwner, type: "User" }, fork: true };
 	return {
 		action,
 		number: pr.number,
@@ -14,43 +19,36 @@ export function pullRequestPayload(action: string, pr: FakePullRequest): Record<
 			body: pr.body,
 			draft: pr.draft,
 			state: "open",
-			user: { login: pr.author, type: "User" },
-			head: {
-				ref: pr.headRef,
-				sha: pr.headSha,
-				repo: pr.fork ? { ...repository, id: 2000, full_name: `${pr.author}/${name}`, owner: { login: pr.author, type: "User" } } : repository,
-			},
+			user: { login: pr.author, type: pr.authorType },
+			head: { ref: pr.headRef, sha: pr.headSha, repo: headRepository },
 			base: { ref: pr.baseRef, sha: pr.baseSha, repo: repository },
 		},
 		repository,
 		installation: { id: 42 },
-		sender: { login: pr.author, type: "User" },
+		sender: { login: pr.author, type: pr.authorType },
 	};
 }
 
-export interface CommentOptions {
-	readonly author?: string;
-	/** The author is a bot account. */
-	readonly bot?: boolean;
-}
-
-let commentIds = 50_000;
-
-/** A GitHub-shaped `issue_comment` webhook payload: a new top-level comment on a pull request. */
-export function issueCommentPayload(pr: FakePullRequest, body: string, options: CommentOptions = {}): Record<string, unknown> {
+/** A GitHub-shaped `issue_comment` webhook payload for a new top-level comment on a pull request. */
+export function issueCommentPayload(
+	pr: FakePullRequest,
+	body: string,
+	commenter: { readonly login: string; readonly type: "User" | "Bot" },
+	commentId: number,
+): Record<string, unknown> {
 	const [owner, name] = pr.repo.split("/") as [string, string];
 	const repository = { id: 1000, name, full_name: pr.repo, owner: { login: owner, type: "Organization" }, private: true };
-	const user = { login: options.author ?? pr.author, type: options.bot ? "Bot" : "User" };
+	const user = { login: commenter.login, type: commenter.type };
 	return {
 		action: "created",
 		issue: {
 			number: pr.number,
 			title: pr.title,
 			state: "open",
-			user: { login: pr.author, type: "User" },
+			user: { login: pr.author, type: pr.authorType },
 			pull_request: { url: `https://api.github.com/repos/${pr.repo}/pulls/${pr.number}` },
 		},
-		comment: { id: ++commentIds, body, user },
+		comment: { id: commentId, body, user, author_association: "MEMBER" },
 		repository,
 		installation: { id: 42 },
 		sender: user,

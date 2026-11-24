@@ -65,13 +65,14 @@ describe("Review Commands", () => {
 		const t = await start();
 		t.forge.setPermission("acme/app", "reader", "read");
 		t.forge.setPermission("acme/app", "triager", "triage");
+		t.forge.setPermission("acme/app", "outsider", "none");
 		t.forge.setPermission("acme/app", "helper-bot[bot]", "admin");
 		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 5 });
 
 		await t.sendComment(pr, "@open-ship review", { author: "reader" });
 		await t.sendComment(pr, "@open-ship review", { author: "triager" });
 		await t.sendComment(pr, "@open-ship review", { author: "outsider" });
-		await t.sendComment(pr, "@open-ship review", { author: "helper-bot[bot]", bot: true });
+		await t.sendComment(pr, "@open-ship review", { author: "helper-bot[bot]", authorType: "Bot" });
 		await t.settle();
 
 		expect(reviewChecks(t, pr)).toEqual([]);

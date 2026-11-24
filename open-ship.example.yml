@@ -24,6 +24,15 @@ credentials:
   anthropic:
     type: api_key
     env: ANTHROPIC_API_KEY
+  # A Subscription sign-in, stored by "open-ship login <provider>". Read the
+  # terms risk in the README first.
+  # claude:
+  #   type: subscription
+  #   provider: anthropic
+
+# The environment variable that holds the key of the stored Subscription
+# sign-ins. Needed only when a credential has type subscription.
+# sign_in_key_env: OPEN_SHIP_SIGN_IN_KEY
 
 # Providers to add to the pi-ai built-in ones, such as an OpenAI-compatible
 # server (Ollama, vLLM). A Model role can then use the name as its provider.
@@ -58,3 +67,12 @@ review:
 # Only these Repos get Runs, even when the GitHub App is installed on more.
 repos:
   - acme/app
+
+# Where Steward sessions run commands. docker (the default) runs one container per
+# Steward session; the image needs git. local runs commands in a folder on the host
+# with no isolation: use it only for development and tests.
+sandbox:
+  backend: docker
+  image: node:22-bookworm
+  # memory: 4g
+  # cpus: 2

@@ -1,36 +1,38 @@
 // The GitHub side of the Forge module: outbound calls through the GitHub App's installation tokens.
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { App } from "@octokit/app";
 import { Octokit } from "@octokit/rest";
 import type { GitHubSettings } from "../instance-config/instance-config.ts";
+import { git, GitError, gitBytes, isAncestor } from "../git/git.ts";
 import type {
+	CheckFailure,
 	CheckRun,
 	CreateCheck,
 	Forge,
 	IssueComment,
+	Permission,
 	PostedReview,
 	PostReview,
-	PullRequestDetails,
+	PullRequest,
 	PullRequestRef,
-	RepoPermission,
+	PushCommits,
 	RepoRef,
 	UpdateCheck,
 } from "./forge.ts";
-import { repoFullName } from "./forge.ts";
-import { toPullRequestInfo } from "./webhooks.ts";
+import { PushRejected, repoFullName } from "./forge.ts";
 
-const PERMISSIONS: readonly RepoPermission[] = ["admin", "maintain", "write", "triage", "read", "none"];
+const PERMISSIONS: readonly Permission[] = ["admin", "maintain", "write", "triage", "read", "none"];
+const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "startup_failure"]);
+/** The end of a check log that the Steward reads. */
+const LOG_TAIL_CHARS = 30_000;
 
-function isNotFound(error: unknown): boolean {
-	return typeof error === "object" && error !== null && (error as { status?: number }).status === 404;
-}
-
-function toComment(data: { id: number; body?: string | null; user?: { login: string } | null }): IssueComment {
-	return { id: data.id, author: data.user?.login ?? "", body: data.body ?? "" };
+export interface GitHubForgeOptions {
+	/** Folder for the bare git mirrors that exports and pushes go through. Put it on the data volume. */
+	readonly gitDir?: string;
 }
 
 type CheckRunData = {
@@ -43,7 +45,8 @@ type CheckRunData = {
 	output: { title: string | null; summary: string | null; text: string | null };
 };
 
-export function createGitHubForge(settings: GitHubSettings): Forge {
+export function createGitHubForge(settings: GitHubSettings, options: GitHubForgeOptions = {}): Forge {
+	const gitDir = options.gitDir ?? join(tmpdir(), "open-ship-forge-git");
 	let app: App | undefined;
 	const clients = new Map<string, Promise<Octokit>>();
 
@@ -73,6 +76,33 @@ export function createGitHubForge(settings: GitHubSettings): Forge {
 			clients.set(key, found);
 		}
 		return found;
+	}
+
+	/** Environment for host git that sends the installation token as a header, so the token is never on disk. */
+	async function gitAuth(repo: RepoRef): Promise<{ url: string; env: Record<string, string> }> {
+		const octokit = await client(repo);
+		const { token } = (await (octokit as unknown as { auth(o: object): Promise<{ token: string }> }).auth({
+			type: "installation",
+		})) as { token: string };
+		const { data } = await octokit.rest.repos.get({ owner: repo.owner, repo: repo.name });
+		const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+		return {
+			url: data.clone_url,
+			env: {
+				GIT_CONFIG_NOSYSTEM: "1",
+				GIT_CONFIG_COUNT: "1",
+				GIT_CONFIG_KEY_0: "http.extraHeader",
+				GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+			},
+		};
+	}
+
+	/** The bare mirror of a Repo on the host. */
+	async function mirror(repo: RepoRef): Promise<string> {
+		const path = join(gitDir, repo.owner, `${repo.name}.git`);
+		await mkdir(path, { recursive: true });
+		await git(["init", "-q", "--bare"], { cwd: path });
+		return path;
 	}
 
 	function toCheck(data: CheckRunData): CheckRun {
@@ -189,25 +219,27 @@ export function createGitHubForge(settings: GitHubSettings): Forge {
 			return { id: data.id, body: data.body ?? "" };
 		},
 
-		async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
-			const octokit = await client(repo);
-			try {
-				const { data } = await octokit.rest.repos.getContent({ owner: repo.owner, repo: repo.name, path, ref });
-				if (Array.isArray(data) || data.type !== "file" || !("content" in data)) return undefined;
-				return Buffer.from(data.content, "base64").toString("utf8");
-			} catch (error) {
-				if (isNotFound(error)) return undefined;
-				throw error;
-			}
-		},
-
-		async getPullRequest(pr: PullRequestRef): Promise<PullRequestDetails> {
+		async getPullRequest(pr: PullRequestRef): Promise<PullRequest> {
 			const octokit = await client(pr.repo);
 			const { data } = await octokit.rest.pulls.get({ owner: pr.repo.owner, repo: pr.repo.name, pull_number: pr.number });
-			return { ...toPullRequestInfo(data as Record<string, any>), open: data.state === "open" };
+			return {
+				number: data.number,
+				title: data.title,
+				body: data.body ?? "",
+				draft: data.draft === true,
+				open: data.state === "open",
+				author: data.user?.login ?? "",
+				authorIsBot: data.user?.type === "Bot",
+				headRef: data.head.ref,
+				headSha: data.head.sha,
+				// A deleted fork has no head repository; it is still not this Repo.
+				headRepo: data.head.repo?.full_name ?? "(deleted fork)",
+				baseRef: data.base.ref,
+				baseSha: data.base.sha,
+			};
 		},
 
-		async getPermission(repo: RepoRef, login: string): Promise<RepoPermission> {
+		async getPermission(repo: RepoRef, login: string): Promise<Permission> {
 			const octokit = await client(repo);
 			try {
 				const { data } = await octokit.rest.repos.getCollaboratorPermissionLevel({
@@ -215,12 +247,47 @@ export function createGitHubForge(settings: GitHubSettings): Forge {
 					repo: repo.name,
 					username: login,
 				});
-				const level = (data as { role_name?: string }).role_name ?? data.permission;
-				return PERMISSIONS.find((p) => p === level) ?? (data.permission as RepoPermission);
+				const role = (data as { role_name?: string }).role_name as Permission | undefined;
+				if (role && PERMISSIONS.includes(role)) return role;
+				return PERMISSIONS.includes(data.permission as Permission) ? (data.permission as Permission) : "none";
 			} catch (error) {
-				if (isNotFound(error)) return "none";
+				if ((error as { status?: number }).status === 404) return "none";
 				throw error;
 			}
+		},
+
+		async listCheckFailures(repo: RepoRef, headSha: string): Promise<readonly CheckFailure[]> {
+			const octokit = await client(repo);
+			const runs = await octokit.paginate(octokit.rest.checks.listForRef, {
+				owner: repo.owner,
+				repo: repo.name,
+				ref: headSha,
+				filter: "latest",
+				per_page: 100,
+			});
+			const failures: CheckFailure[] = [];
+			for (const run of runs) {
+				if (!run.conclusion || !FAILED_CONCLUSIONS.has(run.conclusion)) continue;
+				let log = run.output.text ?? "";
+				if (run.app?.slug === "github-actions") {
+					try {
+						const response = await octokit.rest.actions.downloadJobLogsForWorkflowRun({
+							owner: repo.owner,
+							repo: repo.name,
+							job_id: run.id,
+						});
+						log = String(response.data);
+					} catch {
+						// The log may have expired; the check output is the fallback.
+					}
+				}
+				failures.push({
+					name: run.name,
+					summary: run.output.title ?? run.output.summary ?? `${run.name} failed`,
+					log: log.length > LOG_TAIL_CHARS ? log.slice(-LOG_TAIL_CHARS) : log,
+				});
+			}
+			return failures;
 		},
 
 		async listComments(pr: PullRequestRef): Promise<readonly IssueComment[]> {
@@ -231,7 +298,7 @@ export function createGitHubForge(settings: GitHubSettings): Forge {
 				issue_number: pr.number,
 				per_page: 100,
 			});
-			return comments.map(toComment);
+			return comments.map((c) => ({ id: c.id, body: c.body ?? "", author: c.user?.login ?? "" }));
 		},
 
 		async postComment(pr: PullRequestRef, body: string): Promise<IssueComment> {
@@ -242,7 +309,56 @@ export function createGitHubForge(settings: GitHubSettings): Forge {
 				issue_number: pr.number,
 				body,
 			});
-			return toComment(data);
+			return { id: data.id, body: data.body ?? "", author: data.user?.login ?? "" };
+		},
+
+		async exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array> {
+			const cwd = await mirror(repo);
+			const auth = await gitAuth(repo);
+			const remoteRef = `refs/open-ship/remote/${branch}`;
+			await git(["fetch", "-q", "--no-tags", auth.url, `+refs/heads/${branch}:${remoteRef}`], { cwd, env: auth.env });
+			if (!(await isAncestor(sha, remoteRef, { cwd }))) throw new Error(`${sha} is not on ${branch}`);
+			const ref = `refs/open-ship/export/${sha}`;
+			await git(["update-ref", ref, sha], { cwd });
+			try {
+				return await gitBytes(["bundle", "create", "-q", "-", ref], { cwd });
+			} finally {
+				await git(["update-ref", "-d", ref], { cwd });
+			}
+		},
+
+		async pushCommits(repo: RepoRef, push: PushCommits): Promise<void> {
+			const cwd = await mirror(repo);
+			const folder = await mkdtemp(join(tmpdir(), "open-ship-push-"));
+			try {
+				const file = join(folder, "push.bundle");
+				await writeFile(file, push.bundle);
+				await git(["bundle", "unbundle", file], { cwd });
+				if (!(await isAncestor(push.oldSha, push.newSha, { cwd }))) throw new PushRejected("not a fast-forward");
+				const auth = await gitAuth(repo);
+				// A plain push: no --force, no tags. GitHub refuses it when the branch is not an ancestor of newSha.
+				await git(["push", "-q", "--no-follow-tags", auth.url, `${push.newSha}:refs/heads/${push.branch}`], {
+					cwd,
+					env: auth.env,
+				});
+			} catch (error) {
+				if (error instanceof GitError && error.args[0] === "push") throw new PushRejected(error.stderr.trim());
+				throw error;
+			} finally {
+				await rm(folder, { recursive: true, force: true });
+			}
+		},
+
+		async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
+			const octokit = await client(repo);
+			try {
+				const { data } = await octokit.rest.repos.getContent({ owner: repo.owner, repo: repo.name, path, ref });
+				if (Array.isArray(data) || data.type !== "file" || !("content" in data)) return undefined;
+				return Buffer.from(data.content, "base64").toString("utf8");
+			} catch (error) {
+				if ((error as { status?: number }).status === 404) return undefined;
+				throw error;
+			}
 		},
 
 		async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {
@@ -253,7 +369,7 @@ export function createGitHubForge(settings: GitHubSettings): Forge {
 				comment_id: commentId,
 				body,
 			});
-			return toComment(data);
+			return { id: data.id, body: data.body ?? "", author: data.user?.login ?? "" };
 		},
 	};
 }

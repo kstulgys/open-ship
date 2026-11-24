@@ -1,4 +1,5 @@
 import {
+	type AuthInteraction,
 	fauxAssistantMessage,
 	fauxProvider,
 	fauxToolCall,
@@ -6,9 +7,19 @@ import {
 	type FauxProviderHandle,
 	type FauxResponseFactory,
 	type FauxResponseStep,
+	type JsonObject,
+	type OAuthCredential,
+	type Provider,
 } from "@earendil-works/pi-ai";
 
 export type ScriptedSeverity = "important" | "nit" | "pre_existing";
+
+/** A tool result as the model saw it. */
+export interface ToolResultSeen {
+	readonly toolName: string;
+	readonly isError: boolean;
+	readonly text: string;
+}
 
 /** A Finding as a Lens reports it to Open Ship. The severity defaults to important. */
 export type ScriptedFinding = {
@@ -116,6 +127,8 @@ export function candidateOf(context: ScriptedContext): ScriptedCandidate {
 export class ScriptedRole {
 	readonly provider: string;
 	readonly faux: FauxProviderHandle;
+	/** The pi-ai provider that tests register with the Instance. */
+	readonly piProvider: Provider;
 	readonly #steps: FauxResponseStep[] = [];
 	#fallback: FauxResponseFactory | undefined;
 	#calls = 0;
@@ -123,6 +136,7 @@ export class ScriptedRole {
 	constructor(provider: string) {
 		this.provider = provider;
 		this.faux = fauxProvider({ provider, models: [{ id: "scripted" }] });
+		this.piProvider = this.faux.provider;
 		// One step always stays queued on the faux provider and hands each request to this role's own queue.
 		const dispatch: FauxResponseFactory = (context, options, state, model) => {
 			this.faux.appendResponses([dispatch]);
@@ -157,6 +171,29 @@ export class ScriptedRole {
 	/** Answer each request that finds no queued reply. `undefined` removes the fallback. */
 	fallback(step: FauxResponseFactory | undefined): void {
 		this.#fallback = step;
+	}
+
+	/** The next request answers with one tool call. */
+	replyWithToolCall(name: string, args: JsonObject): void {
+		this.reply(fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" }));
+	}
+
+	/**
+	 * The next request answers with one tool call, and `seen` gets the text of the tool result that the model saw last
+	 * (the result of the previous call).
+	 */
+	replyWithToolCallAfter(seen: (lastToolResult: ToolResultSeen) => void, name: string, args: JsonObject): void {
+		this.reply((context) => {
+			const last = [...context.messages].reverse().find((m) => m.role === "toolResult");
+			if (last && last.role === "toolResult") {
+				seen({
+					toolName: last.toolName,
+					isError: last.isError,
+					text: last.content.map((c) => (c.type === "text" ? c.text : "")).join(""),
+				});
+			}
+			return fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+		});
 	}
 
 	/** The next request ends by reporting these Findings. */
@@ -230,4 +267,78 @@ export class ScriptedRole {
 		});
 		return { reached: reachedPromise };
 	}
+}
+
+/**
+ * A scripted model behind a Subscription sign-in: a pi-ai provider with an OAuth flow. Login asks for a pasted code;
+ * the access token is `access-<code>`. Refresh returns `access-refreshed-<n>`. Each request records the token it was
+ * sent with.
+ */
+export class ScriptedSubscription extends ScriptedRole {
+	/** How long a fresh token from login lives, in ms. Negative: login returns a token that has already expired. */
+	signInLifetimeMs = 3_600_000;
+	/** A refresh waits this long, so two Runs can reach it at the same time. */
+	refreshDelayMs = 50;
+	/** When set, a refresh fails with this message. */
+	refreshError: string | undefined;
+	refreshes = 0;
+	/** The access token of each model request, in order. */
+	readonly accessTokens: (string | undefined)[] = [];
+
+	constructor(provider: string) {
+		super(provider);
+		const base = this.faux.provider;
+		const record = (options: { apiKey?: string } | undefined) => this.accessTokens.push(options?.apiKey);
+		const subscription = this;
+		(this as { piProvider: Provider }).piProvider = {
+			...base,
+			auth: {
+				oauth: {
+					name: `${provider} (subscription)`,
+					isSubscription: true,
+					async login(interaction) {
+						interaction.notify({ type: "auth_url", url: `https://login.example/${provider}` });
+						const code = await interaction.prompt({ type: "manual_code", message: "Paste the code" });
+						return {
+							type: "oauth",
+							access: `access-${code}`,
+							refresh: `refresh-${code}`,
+							expires: Date.now() + subscription.signInLifetimeMs,
+						};
+					},
+					async refresh(credential: OAuthCredential): Promise<OAuthCredential> {
+						await new Promise((resolve) => setTimeout(resolve, subscription.refreshDelayMs));
+						if (subscription.refreshError) throw new Error(subscription.refreshError);
+						const n = ++subscription.refreshes;
+						return { ...credential, access: `access-refreshed-${n}`, refresh: `refresh-${n}`, expires: Date.now() + 3_600_000 };
+					},
+					async toAuth(credential) {
+						return { apiKey: credential.access };
+					},
+				},
+			},
+			stream: (model, context, options) => {
+				record(options);
+				return base.stream(model, context, options);
+			},
+			streamSimple: (model, context, options) => {
+				record(options);
+				return base.streamSimple(model, context, options);
+			},
+		};
+	}
+}
+
+/** A login interaction that answers every prompt: the first option of a select, `code` for anything typed. */
+export function scriptedInteraction(code: string): AuthInteraction & { readonly urls: string[] } {
+	const urls: string[] = [];
+	return {
+		urls,
+		async prompt(prompt) {
+			return prompt.type === "select" ? prompt.options[0]!.id : code;
+		},
+		notify(event) {
+			if (event.type === "auth_url") urls.push(event.url);
+		},
+	};
 }

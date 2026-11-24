@@ -187,9 +187,12 @@ const lsTool = defineTool({
 	},
 });
 
+/** The read tool, safe to run again after a restart. Checkout and Sandbox agents share it: it reads through the env. */
+export const READ_TOOL = { ...createReadTool(), replay: "safe" } as ToolRegistration;
+
 /** read, grep, find and ls: the tools of a subagent that has a read-only checkout. */
 export const CHECKOUT_TOOLS: readonly ToolRegistration[] = [
-	{ ...createReadTool(), replay: "safe" } as ToolRegistration,
+	READ_TOOL,
 	grepTool as ToolRegistration,
 	findTool as ToolRegistration,
 	lsTool as ToolRegistration,

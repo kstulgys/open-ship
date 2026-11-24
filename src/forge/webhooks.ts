@@ -27,26 +27,26 @@ export type PullRequestEvent = {
 	readonly pullRequest: PullRequestInfo;
 };
 
-/** A new top-level comment on a pull request. */
-export type CommentEvent = {
-	readonly kind: "issue_comment.created";
-	readonly deliveryId: string;
-	readonly repo: RepoRef;
-	readonly pullNumber: number;
-	readonly comment: {
-		readonly id: number;
-		readonly body: string;
-		readonly author: string;
-		/** The author is a bot or a GitHub App. */
-		readonly authorIsBot: boolean;
-	};
-};
-
 /** A verified webhook delivery. `deliveryId` is the exactly-once key. */
 export type ForgeEvent =
 	| PullRequestEvent
-	| CommentEvent
+	| {
+			readonly kind: "issue_comment.created";
+			readonly deliveryId: string;
+			readonly repo: RepoRef;
+			/** The issue or pull request number. */
+			readonly number: number;
+			readonly isPullRequest: boolean;
+			readonly comment: CommentInfo;
+	  }
 	| { readonly kind: "unhandled"; readonly deliveryId: string; readonly name: string };
+
+export interface CommentInfo {
+	readonly id: number;
+	readonly body: string;
+	readonly author: string;
+	readonly authorIsBot: boolean;
+}
 
 export type WebhookResult =
 	| { readonly ok: true; readonly event: ForgeEvent }
@@ -85,20 +85,17 @@ export async function readWebhook(secret: string, headers: WebhookHeaders, rawBo
 	return { ok: true, event: toEvent(name, deliveryId, payload) };
 }
 
-function repoOf(payload: Record<string, any>): RepoRef {
-	return { owner: payload.repository.owner.login, name: payload.repository.name };
-}
-
-/** Parse the `pull_request` object of a webhook payload or of a REST response. */
-export function toPullRequestInfo(pr: Record<string, any>): PullRequestInfo {
-	const baseRepo = pr.base?.repo?.full_name;
+/** Parse the `pull_request` object of a webhook payload. */
+function toPullRequestInfo(pr: Record<string, any>): PullRequestInfo {
+	const baseRepo = String(pr.base?.repo?.full_name ?? "");
 	const headRepo = pr.head?.repo?.full_name;
 	return {
 		number: pr.number,
 		title: pr.title ?? "",
 		body: pr.body ?? "",
 		draft: pr.draft === true,
-		fork: typeof headRepo !== "string" || headRepo.toLowerCase() !== String(baseRepo).toLowerCase(),
+		// A deleted fork has no head repository; it is still not this Repo.
+		fork: typeof headRepo !== "string" || headRepo.toLowerCase() !== baseRepo.toLowerCase(),
 		author: pr.user?.login ?? "",
 		headRef: pr.head.ref,
 		headSha: pr.head.sha,
@@ -112,22 +109,23 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 		return {
 			kind: `pull_request.${payload.action as PullRequestAction}`,
 			deliveryId,
-			repo: repoOf(payload),
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
 			pullRequest: toPullRequestInfo(payload.pull_request),
 		};
 	}
-	if (name === "issue_comment" && payload.action === "created" && payload.issue?.pull_request) {
-		const user = payload.comment.user ?? {};
+	if (name === "issue_comment" && payload.action === "created") {
+		const comment = payload.comment;
 		return {
 			kind: "issue_comment.created",
 			deliveryId,
-			repo: repoOf(payload),
-			pullNumber: payload.issue.number,
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
+			number: payload.issue.number,
+			isPullRequest: payload.issue.pull_request != null,
 			comment: {
-				id: payload.comment.id,
-				body: payload.comment.body ?? "",
-				author: user.login ?? "",
-				authorIsBot: user.type === "Bot" || String(user.login ?? "").endsWith("[bot]"),
+				id: comment.id,
+				body: comment.body ?? "",
+				author: comment.user?.login ?? "",
+				authorIsBot: comment.user?.type === "Bot",
 			},
 		};
 	}

@@ -10,6 +10,8 @@ import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-co
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine } from "./review/review.ts";
+import { createSandboxBackend } from "./sandbox/sandbox.ts";
+import { createStewardEngine } from "./steward/steward.ts";
 
 export const WEBHOOK_PATH = "/webhooks/github";
 
@@ -60,11 +62,15 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		roles: new Set(config.modelRoles.keys()),
 	});
 	const configCheck = createRepoConfigCheck(forge);
+	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
+	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir });
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
-		workflows: [...review.workflows, ...configCheck.workflows],
-		outputs: review.outputs,
+		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows],
+		outputs: [...review.outputs, ...steward.outputs],
+		tools: steward.tools,
+		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
 		onError: (report) => log("Durable runtime report", report),
 	});
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
@@ -77,6 +83,8 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			checkRepoConfig: (request) => configCheck.start(runtime, request),
 			reviewSubscribed: async (pr) => (await runtime.readRecord(subscriptionKey(pr))) === true,
 			setReviewSubscription: (pr, subscribed) => runtime.writeRecord(subscriptionKey(pr), subscribed),
+			startSteward: (event) =>
+				steward.request(runtime, { pr: { repo: event.repo, number: event.number }, deliveryId: event.deliveryId }),
 		},
 	});
 
