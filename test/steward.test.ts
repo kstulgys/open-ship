@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
@@ -238,4 +239,46 @@ describe("The Sandbox holds no Forge token", () => {
 			}
 		}
 	});
+});
+
+const dockerAvailable = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
+const DOCKER_IMAGE = process.env.OPEN_SHIP_TEST_DOCKER_IMAGE ?? "node:22-bookworm";
+
+describe("Steward in the Docker Sandbox", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	if (!dockerAvailable) console.warn("Docker is not available, so the Docker Sandbox test is skipped.");
+
+	it.skipIf(!dockerAvailable)(
+		`runs the same fix flow in a container (${dockerAvailable ? `image ${DOCKER_IMAGE}` : "skipped: Docker is not available"})`,
+		async () => {
+			instance = await TestInstance.start({ config: (c) => (c.sandbox = { backend: "docker", image: DOCKER_IMAGE }) });
+			const pr = await failingPullRequest(instance, 61);
+			const seen: ToolResultSeen[] = [];
+			instance.steward.replyWithToolCall("bash", { command: "test -f /.dockerenv && pwd" });
+			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "edit", {
+				path: "src/sum.ts",
+				edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }],
+			});
+			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "push", { message: "Start the sum at 0" });
+			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Fixed in Docker." });
+
+			await instance.sendComment(pr, "@open-ship steward");
+			await instance.forge.waitFor(
+				(f) => f.comments(pr.repo, pr.number).length > 0 && instance!.steward.pending === 0,
+				120_000,
+			);
+
+			expect(seen[0]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("/workspace") });
+			const commits = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+			expect(commits).toHaveLength(1);
+			expect(commits[0]).toMatchObject({ subject: "Start the sum at 0", parents: [pr.headSha] });
+			expect(instance.forge.comments("acme/app", 61)[0]!.body).toContain(`git revert ${commits[0]!.sha}`);
+		},
+		180_000,
+	);
 });
