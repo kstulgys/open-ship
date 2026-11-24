@@ -6,9 +6,17 @@ import {
 	type FauxProviderHandle,
 	type FauxResponseFactory,
 	type FauxResponseStep,
+	type JsonObject,
 } from "@earendil-works/pi-ai";
 
 export type ScriptedSeverity = "important" | "nit" | "pre_existing";
+
+/** A tool result as the model saw it. */
+export interface ToolResultSeen {
+	readonly toolName: string;
+	readonly isError: boolean;
+	readonly text: string;
+}
 
 /** A Finding as a Lens reports it to Open Ship. The severity defaults to important. */
 export type ScriptedFinding = {
@@ -157,6 +165,29 @@ export class ScriptedRole {
 	/** Answer each request that finds no queued reply. `undefined` removes the fallback. */
 	fallback(step: FauxResponseFactory | undefined): void {
 		this.#fallback = step;
+	}
+
+	/** The next request answers with one tool call. */
+	replyWithToolCall(name: string, args: JsonObject): void {
+		this.reply(fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" }));
+	}
+
+	/**
+	 * The next request answers with one tool call, and `seen` gets the text of the tool result that the model saw last
+	 * (the result of the previous call).
+	 */
+	replyWithToolCallAfter(seen: (lastToolResult: ToolResultSeen) => void, name: string, args: JsonObject): void {
+		this.reply((context) => {
+			const last = [...context.messages].reverse().find((m) => m.role === "toolResult");
+			if (last && last.role === "toolResult") {
+				seen({
+					toolName: last.toolName,
+					isError: last.isError,
+					text: last.content.map((c) => (c.type === "text" ? c.text : "")).join(""),
+				});
+			}
+			return fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+		});
 	}
 
 	/** The next request ends by reporting these Findings. */

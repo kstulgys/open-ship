@@ -1,5 +1,6 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 // The open-ship command line. Commands: serve, setup.
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { createGitHubForge } from "./forge/github.ts";
 import { startSetup } from "./forge/setup.ts";
@@ -21,7 +22,8 @@ async function serve(args: string[]): Promise<number> {
 	const configPath = values.config ?? process.env.OPEN_SHIP_CONFIG ?? "open-ship.yml";
 	let instance: Awaited<ReturnType<typeof bootInstance>>;
 	try {
-		instance = await bootInstance({ configPath, env: process.env, forge: (config) => createGitHubForge(config.github) });
+		instance = await bootInstance({ configPath, env: process.env, forge: (config) => createGitHubForge(config.github, { gitDir: join(config.dataDir, "forge-git") }),
+		});
 	} catch (error) {
 		if (error instanceof InstanceConfigError) {
 			console.error(error.message);

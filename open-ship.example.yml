@@ -58,3 +58,12 @@ review:
 # Only these Repos get Runs, even when the GitHub App is installed on more.
 repos:
   - acme/app
+
+# Where Steward sessions run commands. docker (the default) runs one container per
+# Steward session; the image needs git. local runs commands in a folder on the host
+# with no isolation: use it only for development and tests.
+sandbox:
+  backend: docker
+  image: node:22-bookworm
+  # memory: 4g
+  # cpus: 2

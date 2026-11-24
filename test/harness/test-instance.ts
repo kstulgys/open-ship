@@ -5,7 +5,7 @@ import { stringify } from "yaml";
 import { bootInstance, type Instance } from "../../src/instance.ts";
 import { FakeForge, type FakePullRequest } from "./fake-forge.ts";
 import { candidateOf, findingsMessage, ScriptedRole, verdictMessage } from "./scripted-models.ts";
-import { pullRequestPayload, signPayload } from "./webhooks.ts";
+import { issueCommentPayload, pullRequestPayload, signPayload } from "./webhooks.ts";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
 
@@ -31,7 +31,14 @@ export interface SendOptions {
 	readonly signature?: string;
 }
 
+export interface CommentOptions extends SendOptions {
+	/** Login of the commenter; default `maintainer`. */
+	readonly author?: string;
+	readonly authorType?: "User" | "Bot";
+}
+
 let deliveries = 0;
+let commentIds = 9000;
 
 /**
  * The Instance test harness: a real Instance, booted in-process with the fake Forge, scripted models on the pi-ai faux
@@ -89,6 +96,7 @@ export class TestInstance {
 				]),
 			),
 			repos: ["acme/app"],
+			sandbox: { backend: "local" },
 			// One Lens keeps model replies easy to script. Tests of the Review levels set their own.
 			review: { level: "quick" },
 		};
@@ -159,6 +167,7 @@ export class TestInstance {
 
 	async close(): Promise<void> {
 		await this.stop();
+		await this.forge.dispose();
 		await rm(this.folder, { recursive: true, force: true });
 		await rm(this.dataDir, { recursive: true, force: true });
 	}
@@ -185,6 +194,12 @@ export class TestInstance {
 	/** Send a `pull_request` webhook for a pull request held by the fake Forge. */
 	async sendPullRequest(action: string, pr: FakePullRequest, options: SendOptions = {}): Promise<{ status: number }> {
 		return this.sendWebhook("pull_request", pullRequestPayload(action, pr), options);
+	}
+
+	/** Send an `issue_comment` webhook for a new top-level comment on a pull request. */
+	async sendComment(pr: FakePullRequest, body: string, options: CommentOptions = {}): Promise<{ status: number }> {
+		const commenter = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		return this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, ++commentIds), options);
 	}
 
 	/** Wait until the Open Ship Review check on this pull request's head commit has completed. */
