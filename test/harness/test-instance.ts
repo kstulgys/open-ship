@@ -7,7 +7,7 @@ import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
 import { FakeForge, type FakePullRequest } from "./fake-forge.ts";
 import { TestClock } from "./test-clock.ts";
-import { candidateOf, findingsMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
+import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
 import { checkRunPayload, issueCommentPayload, labelPayload, pullRequestPayload, signPayload } from "./webhooks.ts";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
@@ -91,6 +91,8 @@ export class TestInstance {
 				const candidate = candidateOf(context);
 				return verdictMessage(candidate, "confirmed");
 			});
+			// A follow-up of an earlier Finding with nothing queued finds it still open.
+			verifier.followUpFallback(() => followUpMessage("open"));
 		}
 	}
 

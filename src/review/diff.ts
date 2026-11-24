@@ -66,3 +66,13 @@ export function fileDiff(diff: string, path: string): string | undefined {
 	const section = parse(diff).find((s) => s.path === path || s.oldPath === path);
 	return section?.lines.join("\n").trimEnd();
 }
+
+/** Every file that the diff changes: the new path, and the old path of a deleted or renamed file. */
+export function changedFiles(diff: string): string[] {
+	const paths = new Set<string>();
+	for (const section of parse(diff)) {
+		if (section.path !== null) paths.add(section.path);
+		if (section.oldPath !== null) paths.add(section.oldPath);
+	}
+	return [...paths];
+}
