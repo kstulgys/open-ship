@@ -4,6 +4,7 @@ import {
 	createAssistantMessageEventStream,
 	fauxAssistantMessage,
 	fauxProvider,
+	fauxText,
 	fauxToolCall,
 	type AssistantMessage,
 	type FauxProviderHandle,
@@ -176,6 +177,8 @@ export class ScriptedRole {
 	readonly #followUpSteps: FauxResponseStep[] = [];
 	#followUpFallback: FauxResponseFactory | undefined;
 	#calls = 0;
+	/** Set by a `holdStream` reply when its request arrives; the stream of that reply stops after its first text. */
+	#streamHold: { reached: () => void; released: Promise<void> } | undefined;
 
 	constructor(provider: string) {
 		this.provider = provider;
@@ -197,13 +200,13 @@ export class ScriptedRole {
 		const base = this.faux.provider;
 		this.piProvider = {
 			...base,
-			stream: (model, context, options) => this.#report(base.stream(model, context, options)),
-			streamSimple: (model, context, options) => this.#report(base.streamSimple(model, context, options)),
+			stream: (model, context, options) => this.#report(base.stream(model, context, options), options?.signal),
+			streamSimple: (model, context, options) => this.#report(base.streamSimple(model, context, options), options?.signal),
 		};
 	}
 
 	/** Forward a reply, after its usage gets the cost of `prices` and is added to `usages`. */
-	#report<S extends ReturnType<Provider["stream"]>>(inner: S): S {
+	#report<S extends ReturnType<Provider["stream"]>>(inner: S, signal?: AbortSignal): S {
 		const outer = createAssistantMessageEventStream();
 		const report = (usage: Usage) => {
 			if (this.prices) {
@@ -213,10 +216,18 @@ export class ScriptedRole {
 			this.usages.push(structuredClone(usage));
 		};
 		(async () => {
+			let held = false;
 			for await (const event of inner) {
 				if (event.type === "done") report(event.message.usage);
 				else if (event.type === "error") report(event.error.usage);
 				outer.push(event);
+				if (!held && event.type === "text_delta" && this.#streamHold) {
+					held = true;
+					const hold = this.#streamHold;
+					this.#streamHold = undefined;
+					hold.reached();
+					await Promise.race([hold.released, abortedOf(signal)]);
+				}
 			}
 			outer.end(await inner.result());
 		})().catch((error: unknown) => outer.end(fauxAssistantMessage("", { stopReason: "error", errorMessage: String(error) })));
@@ -350,6 +361,32 @@ export class ScriptedRole {
 		return { reached: reachedPromise, release };
 	}
 
+	/**
+	 * The next request streams `text`, then reports `findings`. The stream stops after its first piece of text until
+	 * `release()` (or until the request is aborted, as when the Instance stops); `reached` resolves at that point.
+	 */
+	holdStream(text: string, findings: readonly ScriptedFinding[] = []): { reached: Promise<void>; release: () => void } {
+		let reached!: () => void;
+		let release!: () => void;
+		const reachedPromise = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const released = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		this.reply(() => {
+			this.#streamHold = { reached, released };
+			const withSeverity = findings.map((f) => ({ ...f, severity: f.severity ?? "important" }));
+			// Two text blocks, so the stream holds after the first one even when a block streams as one piece.
+			const cut = Math.max(1, Math.floor(text.length / 3));
+			const blocks = [fauxText(text.slice(0, cut)), fauxText(text.slice(cut))];
+			return fauxAssistantMessage([...blocks, fauxToolCall("submit_findings", { findings: withSeverity })], {
+				stopReason: "toolUse",
+			});
+		});
+		return { reached: reachedPromise, release };
+	}
+
 	/** The next request waits until it is aborted, as when the Instance stops. `reached` resolves when it arrives. */
 	hang(): { reached: Promise<void> } {
 		let reached!: () => void;
@@ -424,6 +461,14 @@ export class ScriptedSubscription extends ScriptedRole {
 			},
 		};
 	}
+}
+
+/** Resolves when `signal` aborts; never without a signal. */
+function abortedOf(signal: AbortSignal | undefined): Promise<void> {
+	return new Promise((resolve) => {
+		if (signal?.aborted) resolve();
+		else signal?.addEventListener("abort", () => resolve(), { once: true });
+	});
 }
 
 /** A login interaction that answers every prompt: the first option of a select, `code` for anything typed. */
