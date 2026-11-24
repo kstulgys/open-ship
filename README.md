@@ -198,7 +198,7 @@ Add a Service for port 3000 and an Ingress with TLS at the public URL.
 
 The data volume holds all state of the Instance: the Runs, the GitHub App keys that `setup` wrote, and the encrypted Subscription sign-ins. A copy of the volume moves the Instance to a new host. On the new host, the Runs that were in progress when the Instance stopped continue from where they stopped.
 
-Stop the Instance before you copy the volume. A copy of a running SQLite file can be inconsistent.
+Stop the Instance before you copy the volume. A copy of a running SQLite file can be inconsistent. On the new host, mount the copy at the same path, `/data`, and keep `data_dir` the same: a Review in progress keeps the absolute path of its checkout.
 
 With a Docker volume (CI runs these steps on every push, in `test/image/smoke.sh`):
 

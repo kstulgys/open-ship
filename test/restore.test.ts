@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { TestInstance } from "./harness/test-instance.ts";
 
 // The hosting guide moves an Instance to a new host by copying its data volume. These tests do the same with the
-// data folder and boot a new Instance on the copy.
+// data folder and boot a new Instance on the copy. The image mounts the volume at /data on every host, so the copy
+// goes to the same path: a Review in progress keeps the absolute path of its checkout in its Run state.
 describe("Restore of the data folder on a new host", () => {
 	const instances: TestInstance[] = [];
 	const backups: string[] = [];
@@ -27,6 +28,9 @@ describe("Restore of the data folder on a new host", () => {
 		expect(original.forge.checks("acme/app")).toMatchObject([{ status: "in_progress" }]);
 
 		const restored = await TestInstance.start({
+			config: (config) => {
+				config.data_dir = original.dataDir;
+			},
 			forge: original.forge,
 			restoreData: backup,
 			prepare: (instance) =>
