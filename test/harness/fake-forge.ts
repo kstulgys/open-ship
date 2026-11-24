@@ -1,7 +1,11 @@
+import { stringify } from "yaml";
 import type {
 	CheckRun,
 	CreateCheck,
 	Forge,
+	IssueComment,
+	PullRequestDetails,
+	RepoPermission,
 	PostedReview,
 	PostReview,
 	PullRequestRef,
@@ -18,6 +22,9 @@ export interface FakePullRequest {
 	readonly body: string;
 	readonly author: string;
 	readonly draft: boolean;
+	/** The head branch lives in a fork. */
+	readonly fork: boolean;
+	readonly open: boolean;
 	readonly headRef: string;
 	readonly headSha: string;
 	readonly baseRef: string;
@@ -25,7 +32,16 @@ export interface FakePullRequest {
 	readonly diff: string;
 }
 
-export type HeldOperation = "createCheck" | "updateCheck" | "postReview";
+export type HeldOperation = "createCheck" | "updateCheck" | "postReview" | "postComment" | "editComment";
+
+export interface FakeComment extends IssueComment {
+	readonly repo: string;
+	readonly pullNumber: number;
+}
+
+/** The login the fake Forge gives to comments that the Instance posts. */
+export const OPEN_SHIP_LOGIN = "open-ship[bot]";
+export const REPO_CONFIG_PATH = ".open-ship/config.yml";
 
 export interface FakeCheck extends CheckRun {
 	readonly repo: string;
@@ -62,6 +78,9 @@ export class FakeForge implements Forge {
 	readonly #pulls = new Map<string, FakePullRequest>();
 	readonly #checks: FakeCheck[] = [];
 	readonly #reviews: FakeReview[] = [];
+	readonly #files = new Map<string, string>();
+	readonly #permissions = new Map<string, RepoPermission>();
+	readonly #comments: FakeComment[] = [];
 	#nextId = 1;
 	#waiters: (() => void)[] = [];
 	#holds = new Map<HeldOperation, { reached: () => void; released: Promise<void> }>();
@@ -72,6 +91,8 @@ export class FakeForge implements Forge {
 			body: "",
 			author: "octocat",
 			draft: false,
+			fork: false,
+			open: true,
 			headRef: `feature-${pr.number}`,
 			headSha: `head${pr.number}`.padEnd(40, "0"),
 			baseRef: "main",
@@ -81,6 +102,35 @@ export class FakeForge implements Forge {
 		};
 		this.#pulls.set(`${pr.repo}#${pr.number}`, full);
 		return full;
+	}
+
+	/** A new head commit on a pull request, as a push does. The diff stays the same unless `diff` is given. */
+	push(pr: FakePullRequest, change: { headSha: string; diff?: string }): FakePullRequest {
+		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), ...change });
+	}
+
+	/** Write a file at a ref; `undefined` deletes it. */
+	setFile(repo: string, ref: string, path: string, content: string | undefined): void {
+		const key = `${repo}@${ref}:${path}`;
+		if (content === undefined) this.#files.delete(key);
+		else this.#files.set(key, content);
+	}
+
+	/** Write `.open-ship/config.yml` at a ref (default `main`). An object is written as YAML. */
+	setRepoConfig(repo: string, config: string | Record<string, unknown>, ref = "main"): void {
+		this.setFile(repo, ref, REPO_CONFIG_PATH, typeof config === "string" ? config : stringify(config));
+	}
+
+	/** Set the permission of a user on a Repo. Users without one have `read`. */
+	setPermission(repo: string, login: string, permission: RepoPermission): void {
+		this.#permissions.set(`${repo}:${login}`, permission);
+	}
+
+	/** Every top-level comment the Instance posted, in posting order, with its latest text. */
+	comments(repo?: string, pullNumber?: number): readonly FakeComment[] {
+		return this.#comments.filter(
+			(c) => (repo === undefined || c.repo === repo) && (pullNumber === undefined || c.pullNumber === pullNumber),
+		);
 	}
 
 	/** Every check the Instance created, in creation order. */
@@ -148,6 +198,42 @@ export class FakeForge implements Forge {
 		return found;
 	}
 
+	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
+		return this.#files.get(`${repoFullName(repo)}@${ref}:${path}`);
+	}
+
+	async getPullRequest(pr: PullRequestRef): Promise<PullRequestDetails> {
+		const { repo: _repo, diff: _diff, ...details } = this.#pull(pr);
+		return details;
+	}
+
+	async getPermission(repo: RepoRef, login: string): Promise<RepoPermission> {
+		return this.#permissions.get(`${repoFullName(repo)}:${login}`) ?? "read";
+	}
+
+	async listComments(pr: PullRequestRef): Promise<readonly IssueComment[]> {
+		return this.comments(repoFullName(pr.repo), pr.number).map(({ id, author, body }) => ({ id, author, body }));
+	}
+
+	async postComment(pr: PullRequestRef, body: string): Promise<IssueComment> {
+		const pull = this.#pull(pr);
+		const posted: FakeComment = { id: this.#nextId++, repo: pull.repo, pullNumber: pull.number, author: OPEN_SHIP_LOGIN, body };
+		this.#comments.push(posted);
+		this.#changed();
+		await this.#afterWrite("postComment");
+		return { id: posted.id, author: posted.author, body };
+	}
+
+	async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {
+		const index = this.#comments.findIndex((c) => c.id === commentId && c.repo === repoFullName(repo));
+		if (index < 0) throw new Error(`FakeForge: no comment ${commentId}`);
+		const edited: FakeComment = { ...this.#comments[index]!, body };
+		this.#comments[index] = edited;
+		this.#changed();
+		await this.#afterWrite("editComment");
+		return { id: edited.id, author: edited.author, body };
+	}
+
 	async getPullRequestDiff(pr: PullRequestRef): Promise<string> {
 		return this.#pull(pr).diff;
 	}
@@ -208,4 +294,8 @@ export class FakeForge implements Forge {
 		await this.#afterWrite("postReview");
 		return { id: posted.id, body: posted.body };
 	}
+}
+function parseRepo(fullName: string): RepoRef {
+	const [owner, name] = fullName.split("/") as [string, string];
+	return { owner, name };
 }

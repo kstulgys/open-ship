@@ -81,6 +81,7 @@ describe("Instance config at boot", () => {
 		modelServer.replyWithToolCall("submit_findings", {
 			findings: [{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }],
 		});
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 21 });
 
 		await instance.sendPullRequest("opened", pr);

@@ -4,6 +4,7 @@ import { arr, int, obj, str } from "@earendil-works/pi-schema";
 import { defineAgentOutput, defineWorkflow, type DurableRuntime, type StartRunResult } from "../durable/durable.ts";
 import type { Forge, PullRequestRef, RepoRef } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
+import type { ReviewLevel } from "../repo-config/repo-config.ts";
 
 export const REVIEW_CHECK_NAME = "Open Ship Review";
 
@@ -37,6 +38,7 @@ type ReviewInput = {
 	title: string;
 	body: string;
 	headSha: string;
+	level: ReviewLevel;
 };
 
 type ReviewState = {
@@ -48,6 +50,12 @@ export interface ReviewRequest {
 	readonly repo: RepoRef;
 	readonly pullRequest: PullRequestInfo;
 	readonly deliveryId: string;
+	readonly level: ReviewLevel;
+	/**
+	 * `automatic`: an event that the Repo config or a subscription turns into a Review; at most one Review per head
+	 * commit. `command`: a person asked; a new Review starts when no Review of the head commit is running.
+	 */
+	readonly trigger: "automatic" | "command";
 }
 
 export interface ReviewEngine {
@@ -76,7 +84,10 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 						headSha: input.headSha,
 						externalId: run.runName,
 						status: "in_progress",
-						output: { title: "Reviewing", summary: "Open Ship is reviewing this commit." },
+						output: {
+							title: `Reviewing (${levelName(input.level)})`,
+							summary: `Open Ship is reviewing this commit at the ${levelName(input.level)} Review level.`,
+						},
 					}));
 				return { next: "find", state: { ...state, checkId: check.id } };
 			},
@@ -127,7 +138,8 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 			const { repo, pullRequest: pr } = request;
 			return runtime.startRun(review, {
 				name: reviewRunName(repo, pr.number, pr.headSha),
-				requestId: request.deliveryId,
+				requestId: `${request.deliveryId}/review`,
+				again: request.trigger === "command" ? "when-idle" : "never",
 				input: {
 					owner: repo.owner,
 					repo: repo.name,
@@ -135,10 +147,15 @@ export function createReviewEngine(forge: Forge): ReviewEngine {
 					title: pr.title,
 					body: pr.body,
 					headSha: pr.headSha,
+					level: request.level,
 				},
 			});
 		},
 	};
+}
+
+function levelName(level: ReviewLevel): string {
+	return level[0]!.toUpperCase() + level.slice(1);
 }
 
 function lensPrompt(input: ReviewInput, diff: string): string {

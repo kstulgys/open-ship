@@ -5,7 +5,7 @@ import { stringify } from "yaml";
 import { bootInstance, type Instance } from "../../src/instance.ts";
 import { FakeForge, type FakePullRequest } from "./fake-forge.ts";
 import { ScriptedRole } from "./scripted-models.ts";
-import { pullRequestPayload, signPayload } from "./webhooks.ts";
+import { type CommentOptions, issueCommentPayload, pullRequestPayload, signPayload } from "./webhooks.ts";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
 
@@ -26,6 +26,7 @@ export interface SendOptions {
 }
 
 let deliveries = 0;
+let sentinels = 0;
 
 /**
  * The Instance test harness: a real Instance, booted in-process with the fake Forge, scripted models on the pi-ai faux
@@ -142,6 +143,28 @@ export class TestInstance {
 	/** Send a `pull_request` webhook for a pull request held by the fake Forge. */
 	async sendPullRequest(action: string, pr: FakePullRequest, options: SendOptions = {}): Promise<{ status: number }> {
 		return this.sendWebhook("pull_request", pullRequestPayload(action, pr), options);
+	}
+
+	/** Send an `issue_comment` webhook: a new top-level comment on the pull request. */
+	async sendComment(
+		pr: FakePullRequest,
+		body: string,
+		options: CommentOptions & SendOptions = {},
+	): Promise<{ status: number }> {
+		return this.sendWebhook("issue_comment", issueCommentPayload(pr, body, options), options);
+	}
+
+	/**
+	 * Wait until every delivery sent before this call has been handled: a maintainer requests a Review on a new
+	 * pull request in `repo`, and the call returns when that Review has completed. The Review takes the next
+	 * scripted lens reply, so call it only when no other Review waits for one.
+	 */
+	async settle(repo = "acme/app"): Promise<void> {
+		const pr = this.forge.addPullRequest({ repo, number: 9000 + ++sentinels });
+		this.forge.setPermission(repo, "sentinel-maintainer", "write");
+		this.lens.replyWithFindings([]);
+		await this.sendComment(pr, "@open-ship review", { author: "sentinel-maintainer" });
+		await this.reviewCompleted(pr);
 	}
 
 	/** Wait until the Open Ship Review check on this pull request's head commit has completed. */

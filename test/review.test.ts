@@ -10,6 +10,7 @@ describe("Review on a new pull request", () => {
 
 	it("posts a neutral Open Ship Review check, a review with a summary, and one inline comment per Finding", async () => {
 		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 7 });
 		instance.lens.replyWithFindings([
 			{ path: "src/sum.ts", line: 2, body: "The total starts at 1, so sum([]) returns 1. Start it at 0." },
@@ -41,6 +42,7 @@ describe("Review on a new pull request", () => {
 
 	it("posts a summary review and a neutral check when the Lens finds nothing", async () => {
 		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 8 });
 		instance.lens.replyWithFindings([]);
 

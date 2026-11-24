@@ -21,6 +21,7 @@ describe("Webhook deliveries", () => {
 
 	it("refuses a delivery with a bad signature and starts no Run", async () => {
 		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 1 });
 
 		const forged = await instance.sendPullRequest("opened", pr, { signature: "sha256=" + "0".repeat(64) });
@@ -35,6 +36,8 @@ describe("Webhook deliveries", () => {
 
 	it("starts no Run for a pull request on a Repo that is not connected", async () => {
 		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		instance.forge.setRepoConfig("someone/else", { review: { trigger: "once" } });
 		const other = instance.forge.addPullRequest({ repo: "someone/else", number: 5 });
 
 		const response = await instance.sendPullRequest("opened", other);
@@ -48,6 +51,7 @@ describe("Webhook deliveries", () => {
 
 	it("starts one Run when the same delivery arrives twice", async () => {
 		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 9 });
 		instance.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "Starts at 1." }]);
 

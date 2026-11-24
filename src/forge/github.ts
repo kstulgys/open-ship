@@ -6,13 +6,27 @@ import type {
 	CheckRun,
 	CreateCheck,
 	Forge,
+	IssueComment,
 	PostedReview,
 	PostReview,
+	PullRequestDetails,
 	PullRequestRef,
+	RepoPermission,
 	RepoRef,
 	UpdateCheck,
 } from "./forge.ts";
 import { repoFullName } from "./forge.ts";
+import { toPullRequestInfo } from "./webhooks.ts";
+
+const PERMISSIONS: readonly RepoPermission[] = ["admin", "maintain", "write", "triage", "read", "none"];
+
+function isNotFound(error: unknown): boolean {
+	return typeof error === "object" && error !== null && (error as { status?: number }).status === 404;
+}
+
+function toComment(data: { id: number; body?: string | null; user?: { login: string } | null }): IssueComment {
+	return { id: data.id, author: data.user?.login ?? "", body: data.body ?? "" };
+}
 
 type CheckRunData = {
 	id: number;
@@ -146,6 +160,73 @@ export function createGitHubForge(settings: GitHubSettings): Forge {
 				comments: review.comments.map((c) => ({ path: c.path, line: c.line, side: "RIGHT", body: c.body })),
 			});
 			return { id: data.id, body: data.body ?? "" };
+		},
+
+		async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
+			const octokit = await client(repo);
+			try {
+				const { data } = await octokit.rest.repos.getContent({ owner: repo.owner, repo: repo.name, path, ref });
+				if (Array.isArray(data) || data.type !== "file" || !("content" in data)) return undefined;
+				return Buffer.from(data.content, "base64").toString("utf8");
+			} catch (error) {
+				if (isNotFound(error)) return undefined;
+				throw error;
+			}
+		},
+
+		async getPullRequest(pr: PullRequestRef): Promise<PullRequestDetails> {
+			const octokit = await client(pr.repo);
+			const { data } = await octokit.rest.pulls.get({ owner: pr.repo.owner, repo: pr.repo.name, pull_number: pr.number });
+			return { ...toPullRequestInfo(data as Record<string, any>), open: data.state === "open" };
+		},
+
+		async getPermission(repo: RepoRef, login: string): Promise<RepoPermission> {
+			const octokit = await client(repo);
+			try {
+				const { data } = await octokit.rest.repos.getCollaboratorPermissionLevel({
+					owner: repo.owner,
+					repo: repo.name,
+					username: login,
+				});
+				const level = (data as { role_name?: string }).role_name ?? data.permission;
+				return PERMISSIONS.find((p) => p === level) ?? (data.permission as RepoPermission);
+			} catch (error) {
+				if (isNotFound(error)) return "none";
+				throw error;
+			}
+		},
+
+		async listComments(pr: PullRequestRef): Promise<readonly IssueComment[]> {
+			const octokit = await client(pr.repo);
+			const comments = await octokit.paginate(octokit.rest.issues.listComments, {
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				issue_number: pr.number,
+				per_page: 100,
+			});
+			return comments.map(toComment);
+		},
+
+		async postComment(pr: PullRequestRef, body: string): Promise<IssueComment> {
+			const octokit = await client(pr.repo);
+			const { data } = await octokit.rest.issues.createComment({
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				issue_number: pr.number,
+				body,
+			});
+			return toComment(data);
+		},
+
+		async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {
+			const octokit = await client(repo);
+			const { data } = await octokit.rest.issues.updateComment({
+				owner: repo.owner,
+				repo: repo.name,
+				comment_id: commentId,
+				body,
+			});
+			return toComment(data);
 		},
 	};
 }

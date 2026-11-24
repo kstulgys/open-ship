@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
 import { openDurableRuntime } from "./durable/durable.ts";
-import type { Forge } from "./forge/forge.ts";
+import { type Forge, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { readWebhook } from "./forge/webhooks.ts";
 import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
@@ -60,11 +60,15 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		outputs: review.outputs,
 		onError: (report) => log("Durable runtime report", report),
 	});
+	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
 		repos: config.repos,
+		triggerPhrase: config.triggerPhrase,
+		forge,
 		targets: {
-			startReview: (event) =>
-				review.start(runtime, { repo: event.repo, pullRequest: event.pullRequest, deliveryId: event.deliveryId }),
+			startReview: (request) => review.start(runtime, request),
+			reviewSubscribed: async (pr) => (await runtime.readRecord(subscriptionKey(pr))) === true,
+			setReviewSubscription: (pr, subscribed) => runtime.writeRecord(subscriptionKey(pr), subscribed),
 		},
 	});
 
