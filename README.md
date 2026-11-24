@@ -136,6 +136,40 @@ Open Ship reads at most 20,000 characters from one file and 60,000 characters fr
 
 Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again.
 
+## Turn on Approvals in a Repo
+
+Approvals reads a Policy: the file `.open-ship/approvals.yml` on the default branch of the Repo. A Repo with a Policy gets an "Open Ship Approvals" Check on each pull request. Open Ship reads the Policy only from the default branch, so a pull request cannot change the rules that judge it. When a pull request changes the Policy, Open Ship posts a comment that lists each error in the new file, and the Check fails until the errors are fixed.
+
+```yaml
+version: 1
+mode: observe            # or enforce
+rules:
+  - purpose: Docs changes are routine
+    paths: ["docs/**", "*.md"]
+    verdict:
+      open_ship: approves
+  - purpose: Payments code needs a payments owner who did not write it
+    paths: ["src/payments/**", "!src/payments/fixtures/**"]
+    verdict:
+      open_ship: comments
+      seats:
+        - count: 1
+          from: ["acme/payments", "!pr/authors"]
+```
+
+- `mode`: start with `observe`. In Observe mode the Check ends neutral, its title starts with "(observe mode)", and Open Ship never approves. In `enforce` mode the Check passes, fails or waits.
+- `paths`: glob patterns from the Repo root. `*` matches inside one folder, `**` matches any number of folders, and a pattern that ends in `/` matches the whole folder. A pattern that starts with `!` excludes. The last pattern that matches a path decides.
+- `verdict.open_ship`: `approves` (Open Ship may approve), `comments` (Open Ship never approves) or `blocks` (the Check fails). The strictest Verdict of the Rules that apply wins.
+- `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, a login, `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`.
+
+Only approvals of the head commit count, and only from people with write access. A person with write access who opens a pull request fills one Seat, unless the People list excludes the authors. One approval fills at most one Seat of a Rule.
+
+A file that no Rule covers asks nobody, and Open Ship does not approve a pull request that has one. When every Rule that applies says `approves` and every Seat is filled, Open Ship posts an approving review. Open Ship dismisses that review when a new commit is pushed.
+
+A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy, the Classifier definitions in `.open-ship/classifiers/`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
+
+GitHub counts Open Ship's approving review as one approval. In branch protection, require the "Open Ship Approvals" Check, require at most one approval, and turn on "Dismiss stale pull request approvals when new commits are pushed". Put larger Seat counts in the Policy.
+
 ## Spend limits
 
 Open Ship records the Spend of each model call in `<data_dir>/spend.sqlite`: the tokens and the estimated cost in US dollars, against the Run, the Agent, the Repo and the calendar month (UTC). The cost comes from the price list of the model in pi-ai. A call on a Subscription sign-in records tokens and no cost, so it never counts toward a Spend limit.

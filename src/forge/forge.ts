@@ -67,6 +67,27 @@ export interface PostedReview {
 	readonly body: string;
 }
 
+/** The state of a review that a person or a bot submitted on a pull request. */
+export type SubmittedReviewState = "approved" | "changes_requested" | "commented" | "dismissed";
+
+/** A review as the Forge lists it, with who wrote it and what it decided. */
+export interface SubmittedReview {
+	readonly id: number;
+	readonly author: string;
+	readonly authorIsBot: boolean;
+	/** This Instance's GitHub App wrote the review. */
+	readonly mine: boolean;
+	readonly state: SubmittedReviewState;
+	/** The commit the review was submitted on. */
+	readonly commitId: string;
+	readonly body: string;
+}
+
+export interface PostApproval {
+	readonly commitId: string;
+	readonly body: string;
+}
+
 export type Permission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
 
 /** True for a permission that may push to the Repo. */
@@ -170,6 +191,18 @@ export interface Forge {
 	/** The text of a file at a ref (branch, tag or commit), or `undefined` when the file does not exist. */
 	readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined>;
 	editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment>;
+	/** The name of the Repo's default branch. */
+	getDefaultBranch(repo: RepoRef): Promise<string>;
+	/** Every review on a pull request, oldest first, with its state now (a dismissed approval reads `dismissed`). */
+	listSubmittedReviews(pr: PullRequestRef): Promise<readonly SubmittedReview[]>;
+	/** Post a review that approves one commit of a pull request. */
+	postApproval(pr: PullRequestRef, approval: PostApproval): Promise<SubmittedReview>;
+	/** Dismiss a review, with a message that says why. */
+	dismissReview(pr: PullRequestRef, reviewId: number, message: string): Promise<void>;
+	/** The logins of the authors of the pull request's commits. Commits whose author has no account are left out. */
+	listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]>;
+	/** The logins of the members of a team (`org`, `team slug`), child teams included. */
+	listTeamMembers(org: string, team: string): Promise<readonly string[]>;
 	/** The review threads of a pull request: each inline review comment and its replies. */
 	listReviewThreads(pr: PullRequestRef): Promise<readonly ReviewThread[]>;
 	/** Mark a review thread as resolved. Resolving a resolved thread does nothing. */

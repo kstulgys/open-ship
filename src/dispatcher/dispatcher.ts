@@ -5,7 +5,8 @@
 // Commands (`@open-ship stop`, `@open-ship <instruction>`) to the session.
 import { changedPaths } from "../forge/diff.ts";
 import { canWrite, type Forge, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
-import type { CheckRunEvent, ForgeEvent, LabelEvent, PullRequestEvent, PullRequestInfo } from "../forge/webhooks.ts";
+import type { ApprovalsRequest } from "../approvals/approvals.ts";
+import type { CheckRunEvent, ForgeEvent, LabelEvent, PullRequestEvent, PullRequestInfo, ReviewEvent } from "../forge/webhooks.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
 import type { ReviewRequest } from "../review/review.ts";
@@ -25,6 +26,8 @@ export interface DispatchTargets {
 	startSteward(request: StewardRequest): Promise<unknown>;
 	/** Send an event to the Steward session of a pull request, when one runs. */
 	signalSteward(pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<unknown>;
+	/** Evaluate the Policy for a pull request's head commit. */
+	evaluateApprovals(request: ApprovalsRequest): Promise<unknown>;
 }
 
 export interface Dispatcher {
@@ -85,6 +88,7 @@ export function createDispatcher(options: {
 			if (!connected.has(repoFullName(event.repo).toLowerCase())) return;
 			if (event.kind === "issue_comment.created") await dispatchComment(event);
 			else if (event.kind === "check_run.completed") await dispatchCheckRun(event);
+			else if ("review" in event) await dispatchReview(event);
 			else if ("label" in event) await dispatchLabel(event);
 			else if (event.kind === "pull_request.closed") {
 				const ref = { repo: event.repo, number: event.pullRequest.number };
@@ -97,6 +101,8 @@ export function createDispatcher(options: {
 		const { repo, pullRequest: pr } = event;
 		const ref: PullRequestRef = { repo, number: pr.number };
 		const push = event.kind === "pull_request.synchronize";
+		// Approvals cover every pull request, drafts and forks included.
+		await targets.evaluateApprovals({ repo, number: pr.number, headSha: pr.headSha, deliveryId: event.deliveryId });
 		if (event.kind !== "pull_request.ready_for_review") {
 			const diff = await forge.getPullRequestDiff(ref);
 			if (changedPaths(diff).includes(REPO_CONFIG_PATH)) {
@@ -147,6 +153,12 @@ export function createDispatcher(options: {
 		if (await stewardOff(ref, config, baseRef)) return;
 		const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
 		await startSteward({ pr: ref, deliveryId: event.deliveryId }, baseRef, headSha, limits);
+	}
+
+	/** A submitted or dismissed review can fill or empty a Seat, so the Policy is evaluated again. */
+	async function dispatchReview(event: ReviewEvent): Promise<void> {
+		const pr = event.pullRequest;
+		await targets.evaluateApprovals({ repo: event.repo, number: pr.number, headSha: pr.headSha, deliveryId: event.deliveryId });
 	}
 
 	async function dispatchComment(event: CommentEvent): Promise<void> {

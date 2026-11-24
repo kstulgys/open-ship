@@ -69,7 +69,17 @@ export type ForgeEvent =
 			readonly isPullRequest: boolean;
 			readonly comment: CommentInfo;
 	  }
+	| ReviewEvent
 	| { readonly kind: "unhandled"; readonly deliveryId: string; readonly name: string };
+
+/** A person or bot submitted a review on a pull request, or a review was dismissed. */
+export type ReviewEvent = {
+	readonly kind: "pull_request_review.submitted" | "pull_request_review.dismissed";
+	readonly deliveryId: string;
+	readonly repo: RepoRef;
+	readonly pullRequest: PullRequestInfo;
+	readonly review: { readonly id: number; readonly author: string; readonly authorIsBot: boolean; readonly state: string };
+};
 
 export interface CommentInfo {
 	readonly id: number;
@@ -186,6 +196,21 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 				body: comment.body ?? "",
 				author: comment.user?.login ?? "",
 				authorIsBot: comment.user?.type === "Bot",
+			},
+		};
+	}
+	if (name === "pull_request_review" && (payload.action === "submitted" || payload.action === "dismissed")) {
+		const review = payload.review ?? {};
+		return {
+			kind: `pull_request_review.${payload.action as "submitted" | "dismissed"}`,
+			deliveryId,
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
+			pullRequest: toPullRequestInfo(payload.pull_request),
+			review: {
+				id: review.id,
+				author: review.user?.login ?? "",
+				authorIsBot: review.user?.type === "Bot",
+				state: String(review.state ?? "").toLowerCase(),
 			},
 		};
 	}
