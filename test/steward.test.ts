@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, WEBHOOK_SECRET } from "./harness/test-instance.ts";
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM =
@@ -191,5 +191,51 @@ describe("The Instance refuses every push the Steward must not make", () => {
 		expect(instance.forge.pushes).toEqual([]);
 		expect(instance.forge.reviews("acme/app", 41)).toEqual([]);
 		expect(instance.forge.comments("acme/app", 41).map((c) => c.body)).toEqual([expect.stringMatching(/pushed no change/)]);
+	});
+});
+
+describe("The Sandbox holds no Forge token", () => {
+	let instance: TestInstance | undefined;
+	const saved = { ...process.env };
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+		for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+		Object.assign(process.env, saved);
+	});
+
+	it("has no Instance secret in any environment variable or file that the Steward can reach in its Sandbox", async () => {
+		// In production the Instance reads its secrets from its own process environment.
+		const secrets = {
+			GITHUB_APP_PRIVATE_KEY: "-----BEGIN RSA PRIVATE KEY----- canary-private-key-7f3a",
+			GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+			SCRIPTED_API_KEY: "canary-model-key-55d0",
+			GH_TOKEN: "ghs_canaryInstallationToken0000",
+		};
+		Object.assign(process.env, secrets);
+		instance = await TestInstance.start({ env: secrets });
+		const pr = await failingPullRequest(instance, 51);
+		const seen: ToolResultSeen[] = [];
+		const values = Object.values(secrets);
+		instance.steward.replyWithToolCall("bash", { command: "env" });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "bash", {
+			command: `grep -rlF ${values.map((v) => `-e '${v}'`).join(" ")} . "$HOME" "$TMPDIR" || echo no-file-holds-a-secret`,
+		});
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "bash", { command: "git config --list" });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked around." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		const [env, files, gitConfig] = seen;
+		expect(env).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("PATH=") });
+		expect(files).toMatchObject({ toolName: "bash", text: expect.stringContaining("no-file-holds-a-secret") });
+		expect(gitConfig).toMatchObject({ toolName: "bash", isError: false });
+		for (const result of [env!, files!, gitConfig!]) {
+			for (const [name, value] of Object.entries(secrets)) {
+				expect(result.text).not.toContain(value);
+				expect(result.text).not.toContain(`${name}=`);
+			}
+		}
 	});
 });
