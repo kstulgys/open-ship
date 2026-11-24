@@ -55,7 +55,8 @@ export class TestInstance {
 	/** Scripted models, one per Model role. The default config maps each role to its own. */
 	readonly lens = new ScriptedRole("scripted-lens");
 	readonly verifier = new ScriptedRole("scripted-verifier");
-	readonly steward = new ScriptedRole("scripted-steward");
+	/** Priced like a large model, so that Steward rounds have a Spend above zero. */
+	readonly steward = new ScriptedRole("scripted-steward", { cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } });
 	readonly classifier = new ScriptedRole("scripted-classifier");
 	/** A scripted model behind a Subscription sign-in, as provider `scripted-sub`. No role uses it by default. */
 	readonly subscription = new ScriptedSubscription("scripted-sub");
