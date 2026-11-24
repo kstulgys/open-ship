@@ -1,0 +1,295 @@
+// The Instance config module loads and validates the Instance config file. Secrets never live in the file:
+// it names the environment variables that hold them, and this module reads those variables at load time.
+import { readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { parse } from "yaml";
+
+export const MODEL_ROLE_NAMES = ["lens", "verifier", "steward", "classifier"] as const;
+export type ModelRoleName = (typeof MODEL_ROLE_NAMES)[number];
+
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export const PROVIDER_APIS = ["openai-completions", "openai-responses", "anthropic-messages"] as const;
+export type ProviderApi = (typeof PROVIDER_APIS)[number];
+
+export interface ApiKeyCredential {
+	readonly name: string;
+	readonly type: "api_key";
+	/** The environment variable that holds the key. */
+	readonly env: string;
+	/** The key, read from `env` at load time. */
+	readonly key: string;
+}
+
+export type Credential = ApiKeyCredential;
+
+/** A provider that the Instance config adds to pi-ai's built-in ones, such as an OpenAI-compatible server. */
+export interface CustomProvider {
+	readonly name: string;
+	readonly baseUrl: string;
+	readonly api: ProviderApi;
+	readonly contextWindow: number;
+	readonly maxTokens: number;
+}
+
+export interface ModelRole {
+	readonly name: ModelRoleName;
+	readonly provider: string;
+	readonly model: string;
+	readonly credential: string | undefined;
+	readonly thinking: ThinkingLevel | undefined;
+}
+
+export interface GitHubSettings {
+	readonly appId: string;
+	readonly privateKey: string;
+	readonly webhookSecret: string;
+	/** REST API base URL; set for GitHub Enterprise Server. */
+	readonly baseUrl: string | undefined;
+}
+
+export interface InstanceConfig {
+	readonly dataDir: string;
+	readonly triggerPhrase: string;
+	readonly server: { readonly host: string; readonly port: number };
+	readonly github: GitHubSettings;
+	readonly credentials: ReadonlyMap<string, Credential>;
+	readonly providers: ReadonlyMap<string, CustomProvider>;
+	readonly modelRoles: ReadonlyMap<ModelRoleName, ModelRole>;
+	/** Connected Repos as `owner/name`, lower case. */
+	readonly repos: readonly string[];
+}
+
+export type Env = Readonly<Record<string, string | undefined>>;
+
+/** The Instance config is invalid. `issues` lists every problem, each with the path of the key it concerns. */
+export class InstanceConfigError extends Error {
+	readonly source: string;
+	readonly issues: readonly string[];
+
+	constructor(source: string, issues: readonly string[]) {
+		super(`Invalid Instance config ${source}:\n${issues.map((i) => `  - ${i}`).join("\n")}`);
+		this.name = "InstanceConfigError";
+		this.source = source;
+		this.issues = issues;
+	}
+}
+
+export async function loadInstanceConfig(path: string, env: Env): Promise<InstanceConfig> {
+	let text: string;
+	try {
+		text = await readFile(path, "utf8");
+	} catch (error) {
+		throw new InstanceConfigError(path, [`cannot read the file: ${(error as Error).message}`]);
+	}
+	return parseInstanceConfig(text, env, { source: path, baseDir: dirname(resolve(path)) });
+}
+
+export function parseInstanceConfig(
+	text: string,
+	env: Env,
+	options: { source?: string; baseDir?: string } = {},
+): InstanceConfig {
+	const source = options.source ?? "(text)";
+	let raw: unknown;
+	try {
+		raw = parse(text);
+	} catch (error) {
+		throw new InstanceConfigError(source, [`not valid YAML: ${(error as Error).message}`]);
+	}
+	const v = new Validator(env);
+	const config = readConfig(v, raw, options.baseDir ?? process.cwd());
+	if (v.issues.length > 0 || !config) throw new InstanceConfigError(source, v.issues);
+	return config;
+}
+
+type Raw = Record<string, unknown>;
+
+class Validator {
+	readonly issues: string[] = [];
+	readonly env: Env;
+
+	constructor(env: Env) {
+		this.env = env;
+	}
+
+	fail(path: string, message: string): undefined {
+		this.issues.push(path ? `${path}: ${message}` : message);
+		return undefined;
+	}
+
+	object(path: string, value: unknown, allowed: readonly string[]): Raw | undefined {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) return this.fail(path, "must be a mapping");
+		for (const key of Object.keys(value)) {
+			if (!allowed.includes(key)) this.fail(join(path, key), `unknown key (allowed: ${allowed.join(", ")})`);
+		}
+		return value as Raw;
+	}
+
+	string(path: string, value: unknown): string | undefined {
+		if (typeof value !== "string" || value.trim() === "") return this.fail(path, "must be a non-empty string");
+		return value;
+	}
+
+	optionalString(path: string, value: unknown): string | undefined {
+		return value === undefined ? undefined : this.string(path, value);
+	}
+
+	oneOf<T extends string>(path: string, value: unknown, options: readonly T[]): T | undefined {
+		if (typeof value !== "string" || !options.includes(value as T)) {
+			return this.fail(path, `must be one of: ${options.join(", ")}`);
+		}
+		return value as T;
+	}
+
+	integer(path: string, value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): number | undefined {
+		if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+			return this.fail(path, `must be an integer from ${min} to ${max}`);
+		}
+		return value;
+	}
+
+	/** The value of the environment variable that `path` names. */
+	secret(path: string, value: unknown): { env: string; value: string } | undefined {
+		const name = this.string(path, value);
+		if (name === undefined) return undefined;
+		const secret = this.env[name];
+		if (secret === undefined || secret === "") {
+			return this.fail(path, `the environment variable ${name} is not set`);
+		}
+		return { env: name, value: secret };
+	}
+}
+
+function join(path: string, key: string | number): string {
+	return typeof key === "number" ? `${path}[${key}]` : path ? `${path}.${key}` : key;
+}
+
+const TOP_KEYS = ["data_dir", "trigger_phrase", "server", "github", "credentials", "providers", "model_roles", "repos"];
+
+function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig | undefined {
+	const top = v.object("", raw ?? {}, TOP_KEYS);
+	if (!top) return undefined;
+
+	const dataDir = resolve(baseDir, v.string("data_dir", top.data_dir ?? "./data") ?? ".");
+	const triggerPhrase = v.string("trigger_phrase", top.trigger_phrase ?? "@open-ship") ?? "@open-ship";
+	const server = readServer(v, top.server ?? {});
+	const github = readGitHub(v, top.github);
+	const credentials = readCredentials(v, top.credentials ?? {});
+	const providers = readProviders(v, top.providers ?? {});
+	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers);
+	const repos = readRepos(v, top.repos);
+	if (!github) return undefined;
+	return { dataDir, triggerPhrase, server, github, credentials, providers, modelRoles, repos };
+}
+
+function readServer(v: Validator, raw: unknown): InstanceConfig["server"] {
+	const server = v.object("server", raw, ["host", "port"]) ?? {};
+	return {
+		host: v.string("server.host", server.host ?? "0.0.0.0") ?? "0.0.0.0",
+		port: v.integer("server.port", server.port ?? 3000, 0, 65535) ?? 3000,
+	};
+}
+
+function readGitHub(v: Validator, raw: unknown): GitHubSettings | undefined {
+	if (raw === undefined) return v.fail("github", "is required");
+	const gh = v.object("github", raw, ["app_id", "private_key_env", "webhook_secret_env", "base_url"]);
+	if (!gh) return undefined;
+	const appId =
+		typeof gh.app_id === "number" && Number.isInteger(gh.app_id) ? String(gh.app_id) : v.string("github.app_id", gh.app_id);
+	const privateKey = v.secret("github.private_key_env", gh.private_key_env);
+	const webhookSecret = v.secret("github.webhook_secret_env", gh.webhook_secret_env);
+	const baseUrl = v.optionalString("github.base_url", gh.base_url);
+	if (!appId || !privateKey || !webhookSecret) return undefined;
+	return { appId, privateKey: privateKey.value, webhookSecret: webhookSecret.value, baseUrl };
+}
+
+function readCredentials(v: Validator, raw: unknown): Map<string, Credential> {
+	const result = new Map<string, Credential>();
+	const all = v.object("credentials", raw, Object.keys(raw ?? {}));
+	for (const [name, value] of Object.entries(all ?? {})) {
+		const path = join("credentials", name);
+		const entry = v.object(path, value, ["type", "env"]);
+		if (!entry) continue;
+		const type = v.oneOf(join(path, "type"), entry.type, ["api_key"] as const);
+		const secret = v.secret(join(path, "env"), entry.env);
+		if (type && secret) result.set(name, { name, type, env: secret.env, key: secret.value });
+	}
+	return result;
+}
+
+function readProviders(v: Validator, raw: unknown): Map<string, CustomProvider> {
+	const result = new Map<string, CustomProvider>();
+	const all = v.object("providers", raw, Object.keys(raw ?? {}));
+	for (const [name, value] of Object.entries(all ?? {})) {
+		const path = join("providers", name);
+		const entry = v.object(path, value, ["base_url", "api", "context_window", "max_tokens"]);
+		if (!entry) continue;
+		const baseUrl = v.string(join(path, "base_url"), entry.base_url);
+		if (baseUrl !== undefined && !URL.canParse(baseUrl)) v.fail(join(path, "base_url"), "must be a URL");
+		const api = v.oneOf(join(path, "api"), entry.api ?? "openai-completions", PROVIDER_APIS);
+		const contextWindow = v.integer(join(path, "context_window"), entry.context_window ?? 128_000, 1);
+		const maxTokens = v.integer(join(path, "max_tokens"), entry.max_tokens ?? 8_192, 1);
+		if (baseUrl && api && contextWindow && maxTokens) result.set(name, { name, baseUrl, api, contextWindow, maxTokens });
+	}
+	return result;
+}
+
+function readModelRoles(
+	v: Validator,
+	raw: unknown,
+	credentials: ReadonlyMap<string, Credential>,
+	providers: ReadonlyMap<string, CustomProvider>,
+): Map<ModelRoleName, ModelRole> {
+	const result = new Map<ModelRoleName, ModelRole>();
+	if (raw === undefined) {
+		v.fail("model_roles", "is required, with at least the lens role");
+		return result;
+	}
+	const all = v.object("model_roles", raw, MODEL_ROLE_NAMES);
+	if (!all) return result;
+	if (all.lens === undefined) v.fail("model_roles.lens", "is required");
+	const credentialOfProvider = new Map<string, string>();
+	for (const name of MODEL_ROLE_NAMES) {
+		if (all[name] === undefined) continue;
+		const path = join("model_roles", name);
+		const entry = v.object(path, all[name], ["provider", "model", "credential", "thinking"]);
+		if (!entry) continue;
+		const provider = v.string(join(path, "provider"), entry.provider);
+		const model = v.string(join(path, "model"), entry.model);
+		const credential = v.optionalString(join(path, "credential"), entry.credential);
+		const thinking = entry.thinking === undefined ? undefined : v.oneOf(join(path, "thinking"), entry.thinking, THINKING_LEVELS);
+		if (credential !== undefined && !credentials.has(credential)) {
+			v.fail(join(path, "credential"), `names no credential (defined: ${[...credentials.keys()].join(", ") || "none"})`);
+		}
+		if (provider && credential === undefined && !providers.has(provider)) {
+			v.fail(join(path, "credential"), "is required for a built-in provider");
+		}
+		if (provider && credential) {
+			const other = credentialOfProvider.get(provider);
+			if (other !== undefined && other !== credential) {
+				v.fail(join(path, "credential"), `provider ${provider} already uses credential ${other}; one credential per provider`);
+			}
+			credentialOfProvider.set(provider, credential);
+		}
+		if (provider && model) result.set(name, { name, provider, model, credential, thinking });
+	}
+	return result;
+}
+
+function readRepos(v: Validator, raw: unknown): string[] {
+	if (raw === undefined) return [];
+	if (!Array.isArray(raw)) {
+		v.fail("repos", "must be a list of owner/name");
+		return [];
+	}
+	const repos: string[] = [];
+	raw.forEach((value, index) => {
+		const repo = v.string(join("repos", index), value);
+		if (repo === undefined) return;
+		if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) v.fail(join("repos", index), "must look like owner/name");
+		else repos.push(repo.toLowerCase());
+	});
+	return repos;
+}

@@ -1,0 +1,180 @@
+import type {
+	CheckRun,
+	CreateCheck,
+	Forge,
+	PostedReview,
+	PostReview,
+	PullRequestRef,
+	RepoRef,
+	ReviewComment,
+	UpdateCheck,
+} from "../../src/forge/forge.ts";
+import { repoFullName } from "../../src/forge/forge.ts";
+
+export interface FakePullRequest {
+	readonly repo: string;
+	readonly number: number;
+	readonly title: string;
+	readonly body: string;
+	readonly author: string;
+	readonly draft: boolean;
+	readonly headRef: string;
+	readonly headSha: string;
+	readonly baseRef: string;
+	readonly baseSha: string;
+	readonly diff: string;
+}
+
+export interface FakeCheck extends CheckRun {
+	readonly repo: string;
+}
+
+export interface FakeReview {
+	readonly id: number;
+	readonly repo: string;
+	readonly pullNumber: number;
+	readonly commitId: string;
+	readonly body: string;
+	readonly event: "COMMENT";
+	readonly comments: readonly ReviewComment[];
+}
+
+const DEFAULT_DIFF = `diff --git a/src/sum.ts b/src/sum.ts
+index 1111111..2222222 100644
+--- a/src/sum.ts
++++ b/src/sum.ts
+@@ -1,3 +1,4 @@
+ export function sum(values: number[]): number {
+-	return values.reduce((a, b) => a + b, 0);
++	let total = 1;
++	for (const v of values) total += v;
++	return total;
+ }
+`;
+
+/**
+ * In-memory Forge for tests. Tests seed pull requests, send webhooks to the Instance, and then read what the
+ * Instance wrote here: checks and reviews.
+ */
+export class FakeForge implements Forge {
+	readonly #pulls = new Map<string, FakePullRequest>();
+	readonly #checks: FakeCheck[] = [];
+	readonly #reviews: FakeReview[] = [];
+	#nextId = 1;
+	#waiters: (() => void)[] = [];
+
+	addPullRequest(pr: Partial<FakePullRequest> & { repo: string; number: number }): FakePullRequest {
+		const full: FakePullRequest = {
+			title: `Pull request ${pr.number}`,
+			body: "",
+			author: "octocat",
+			draft: false,
+			headRef: `feature-${pr.number}`,
+			headSha: `head${pr.number}`.padEnd(40, "0"),
+			baseRef: "main",
+			baseSha: `base${pr.number}`.padEnd(40, "0"),
+			diff: DEFAULT_DIFF,
+			...pr,
+		};
+		this.#pulls.set(`${pr.repo}#${pr.number}`, full);
+		return full;
+	}
+
+	/** Every check the Instance created, in creation order. */
+	checks(repo?: string): readonly FakeCheck[] {
+		return this.#checks.filter((c) => repo === undefined || c.repo === repo);
+	}
+
+	/** Every review the Instance posted, in posting order. */
+	reviews(repo?: string, pullNumber?: number): readonly FakeReview[] {
+		return this.#reviews.filter(
+			(r) => (repo === undefined || r.repo === repo) && (pullNumber === undefined || r.pullNumber === pullNumber),
+		);
+	}
+
+	/** Resolves when `predicate` holds over the fake state; rejects after `timeoutMs`. */
+	async waitFor(predicate: (forge: FakeForge) => boolean, timeoutMs = 10_000): Promise<void> {
+		const deadline = Date.now() + timeoutMs;
+		while (!predicate(this)) {
+			const left = deadline - Date.now();
+			if (left <= 0) throw new Error("FakeForge.waitFor timed out");
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, Math.min(left, 50));
+				this.#waiters.push(() => {
+					clearTimeout(timer);
+					resolve();
+				});
+			});
+		}
+	}
+
+	#changed(): void {
+		const waiters = this.#waiters;
+		this.#waiters = [];
+		for (const w of waiters) w();
+	}
+
+	#pull(pr: PullRequestRef): FakePullRequest {
+		const found = this.#pulls.get(`${repoFullName(pr.repo)}#${pr.number}`);
+		if (!found) throw new Error(`FakeForge: no pull request ${repoFullName(pr.repo)}#${pr.number}`);
+		return found;
+	}
+
+	async getPullRequestDiff(pr: PullRequestRef): Promise<string> {
+		return this.#pull(pr).diff;
+	}
+
+	async findCheck(repo: RepoRef, headSha: string, externalId: string): Promise<CheckRun | undefined> {
+		return this.#checks.find((c) => c.repo === repoFullName(repo) && c.headSha === headSha && c.externalId === externalId);
+	}
+
+	async createCheck(repo: RepoRef, check: CreateCheck): Promise<CheckRun> {
+		const created: FakeCheck = {
+			id: this.#nextId++,
+			repo: repoFullName(repo),
+			name: check.name,
+			headSha: check.headSha,
+			externalId: check.externalId,
+			status: check.status,
+			conclusion: check.conclusion,
+			output: check.output,
+		};
+		this.#checks.push(created);
+		this.#changed();
+		return created;
+	}
+
+	async updateCheck(repo: RepoRef, checkId: number, change: UpdateCheck): Promise<CheckRun> {
+		const index = this.#checks.findIndex((c) => c.id === checkId && c.repo === repoFullName(repo));
+		if (index < 0) throw new Error(`FakeForge: no check ${checkId}`);
+		const updated: FakeCheck = {
+			...this.#checks[index]!,
+			...(change.status !== undefined && { status: change.status }),
+			...(change.conclusion !== undefined && { conclusion: change.conclusion }),
+			...(change.output !== undefined && { output: change.output }),
+		};
+		this.#checks[index] = updated;
+		this.#changed();
+		return updated;
+	}
+
+	async listReviews(pr: PullRequestRef): Promise<readonly PostedReview[]> {
+		return this.reviews(repoFullName(pr.repo), pr.number).map((r) => ({ id: r.id, body: r.body }));
+	}
+
+	async postReview(pr: PullRequestRef, review: PostReview): Promise<PostedReview> {
+		const pull = this.#pull(pr);
+		const posted: FakeReview = {
+			id: this.#nextId++,
+			repo: pull.repo,
+			pullNumber: pull.number,
+			commitId: review.commitId,
+			body: review.body,
+			event: "COMMENT",
+			comments: [...review.comments],
+		};
+		this.#reviews.push(posted);
+		this.#changed();
+		return { id: posted.id, body: posted.body };
+	}
+}
