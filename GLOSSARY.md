@@ -1,0 +1,151 @@
+# Open Ship
+
+Open Ship is a self-hosted service that reviews, fixes and approves pull requests on a team's repos, with the team's own model credentials. It is an open-source counterpart to Claude Ship.
+
+## Deployment
+
+**Instance**:
+One running deployment of Open Ship. One Instance serves one team.
+_Avoid_: tenant, server, installation
+
+**Operator**:
+The person who deploys an Instance and edits its Instance config.
+_Avoid_: admin, owner
+
+**Instance config**:
+The settings file of an Instance: Credentials, Model roles, connected Repos and Sandbox choice.
+_Avoid_: server settings, env
+
+**Forge**:
+The git host where Repos and pull requests live. GitHub is the only Forge in v1.
+_Avoid_: provider, SCM, host
+
+**Repo**:
+A Forge repository that the Instance is connected to.
+_Avoid_: project
+
+**Repo config**:
+The settings file in a Repo that sets Review, Steward and Spend limit behavior for that Repo. It is read from the base branch.
+_Avoid_: repo settings, .yml
+
+## Models
+
+**Credential**:
+One way to pay for model calls: an API key, or a Subscription sign-in.
+_Avoid_: token, secret, auth
+
+**Subscription sign-in**:
+A Credential that uses a person's model subscription (for example Claude Pro/Max or ChatGPT) through an OAuth sign-in.
+_Avoid_: OAuth token, plan
+
+**Model role**:
+A named job that a model does, such as lens, verifier, steward or classifier. The Instance config maps each Model role to one model and one Credential.
+_Avoid_: agent model, profile
+
+## Work
+
+**Agent**:
+One of the three parts of Open Ship that act on pull requests: Review, Steward and Approvals.
+_Avoid_: bot, worker
+
+**Run**:
+One unit of Agent work that is kept in durable storage and continues after a restart. A Review, a Steward session and a Classifier run are each a Run.
+_Avoid_: job, task, execution
+
+**Command**:
+A top-level pull request comment that starts with the trigger phrase and tells an Agent what to do.
+_Avoid_: slash command, mention
+
+**Check**:
+The Forge check that an Agent owns on a pull request head commit.
+_Avoid_: status, CI job
+
+**Spend**:
+The tokens, and the estimated cost, that a Run used.
+_Avoid_: usage, cost, billing
+
+**Spend limit**:
+The most Spend allowed for one Agent in one Repo, or for the Instance, in one calendar month.
+_Avoid_: budget, cap, quota
+
+## Review
+
+**Review**:
+A Run that reads one head commit of a pull request and reports Findings.
+_Avoid_: code review job, scan
+
+**Review level**:
+How deep a Review goes: Quick, Standard or Deep.
+_Avoid_: effort, mode
+
+**Lens**:
+One point of view that a Review uses to look for problems, such as correctness or security.
+_Avoid_: pass, reviewer, subagent
+
+**Candidate finding**:
+A problem that a Lens reports before verification.
+_Avoid_: raw finding, suspect
+
+**Finding**:
+A Candidate finding that verification did not disprove. It has one Severity and points at a file and line.
+_Avoid_: issue, comment, bug, defect
+
+**Severity**:
+How much a Finding matters: Important, Nit or Pre-existing.
+_Avoid_: priority, level
+
+**Review instructions**:
+The text that tells a Review what to look for and what to skip. It comes from REVIEW.md and from the project's agent instruction files on the base branch.
+_Avoid_: rules, prompt
+
+## Steward
+
+**Steward session**:
+A Run in which the Steward watches one pull request and pushes fixes, from its start until it stops.
+_Avoid_: job, watch, loop
+
+**Steward push**:
+A commit that the Steward pushes to a pull request head branch, followed by a comment that says what changed and how to undo it.
+_Avoid_: fix commit, auto-commit
+
+**Sandbox**:
+The isolated workspace where a Steward session runs commands on a copy of the pull request branch.
+_Avoid_: container, VM, environment
+
+## Approvals
+
+**Policy**:
+The approvals file in a Repo that says who must approve a change to which paths.
+_Avoid_: CODEOWNERS, approval config
+
+**Rule**:
+One entry in a Policy: a purpose, the paths it matches, an optional condition and a Verdict.
+_Avoid_: policy entry, clause
+
+**Verdict**:
+What a Rule asks for: what Open Ship may do (approve, comment or block) and the Seats that people must fill.
+_Avoid_: decision, outcome
+
+**Seat**:
+One approval that a Rule requires, taken from a People list.
+_Avoid_: reviewer slot, approval count
+
+**People list**:
+The set of people and bots who can fill a Seat.
+_Avoid_: group, team list
+
+**Classifier**:
+A question that a model answers about a pull request, with typed answers that Rules can read.
+_Avoid_: check, judge, LLM rule
+
+**Classifier run**:
+A Run that gets one Classifier answer for one head commit.
+_Avoid_: classification
+
+**Observe mode**:
+A Policy state in which Approvals reports what it would ask for, but its Check never blocks and Open Ship never approves.
+_Avoid_: dry run, shadow mode
+
+**Enforce mode**:
+A Policy state in which the Approvals Check passes or fails on the Policy result.
+_Avoid_: live mode
