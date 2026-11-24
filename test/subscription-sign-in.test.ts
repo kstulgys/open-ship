@@ -101,6 +101,47 @@ describe("Subscription sign-in", () => {
 		).rejects.toThrow("model_roles.lens.credential: is a Subscription sign-in for provider scripted-sub, not scripted-lens");
 	});
 
+	it("refreshes an expired access token before a model call", async () => {
+		instance = await TestInstance.start({ boot: false, config: lensOnSubscription, env: SIGN_IN_KEY });
+		instance.subscription.signInLifetimeMs = -1_000;
+		await instance.login("scripted-sub");
+		await instance.boot();
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 1 });
+		instance.subscription.replyWithFindings([]);
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.reviewCompleted(pr);
+
+		expect(instance.subscription.refreshes).toBe(1);
+		expect(instance.subscription.accessTokens).toEqual(["access-refreshed-1"]);
+	});
+
+	it("refreshes once when two Runs need a refresh at the same time, and keeps the store readable", async () => {
+		instance = await TestInstance.start({ boot: false, config: lensOnSubscription, env: SIGN_IN_KEY });
+		instance.subscription.signInLifetimeMs = -1_000;
+		await instance.login("scripted-sub");
+		await instance.boot();
+		const first = instance.forge.addPullRequest({ repo: "acme/app", number: 1 });
+		const second = instance.forge.addPullRequest({ repo: "acme/app", number: 2 });
+		instance.subscription.replyWithFindings([]);
+		instance.subscription.replyWithFindings([]);
+
+		await Promise.all([instance.sendPullRequest("opened", first), instance.sendPullRequest("opened", second)]);
+		await Promise.all([instance.reviewCompleted(first), instance.reviewCompleted(second)]);
+
+		expect(instance.subscription.refreshes).toBe(1);
+		expect(instance.subscription.accessTokens).toEqual(["access-refreshed-1", "access-refreshed-1"]);
+
+		await instance.restart();
+		const third = instance.forge.addPullRequest({ repo: "acme/app", number: 3 });
+		instance.subscription.replyWithFindings([]);
+		await instance.sendPullRequest("opened", third);
+		await instance.reviewCompleted(third);
+
+		expect(instance.subscription.refreshes).toBe(1);
+		expect(instance.subscription.accessTokens.at(-1)).toBe("access-refreshed-1");
+	});
+
 	it("refuses login for a provider that has no Subscription sign-in", async () => {
 		instance = await TestInstance.start({ env: SIGN_IN_KEY });
 
