@@ -7,6 +7,7 @@ import { type Forge, type PullRequestRef, repoFullName } from "./forge/forge.ts"
 import { readWebhook } from "./forge/webhooks.ts";
 import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
+import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine } from "./review/review.ts";
 
 export const WEBHOOK_PATH = "/webhooks/github";
@@ -53,10 +54,11 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		source: options.configSource,
 	});
 	const review = createReviewEngine(forge);
+	const configCheck = createRepoConfigCheck(forge);
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
-		workflows: review.workflows,
+		workflows: [...review.workflows, ...configCheck.workflows],
 		outputs: review.outputs,
 		onError: (report) => log("Durable runtime report", report),
 	});
@@ -67,6 +69,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		forge,
 		targets: {
 			startReview: (request) => review.start(runtime, request),
+			checkRepoConfig: (request) => configCheck.start(runtime, request),
 			reviewSubscribed: async (pr) => (await runtime.readRecord(subscriptionKey(pr))) === true,
 			setReviewSubscription: (pr, subscribed) => runtime.writeRecord(subscriptionKey(pr), subscribed),
 		},

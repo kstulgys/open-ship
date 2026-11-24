@@ -2,13 +2,17 @@
 // pull request, applies the rules for drafts, forks, bots and permissions, and posts a short tip comment when it
 // does not start a Review that a person may expect.
 import { parseCommand } from "../commands/commands.ts";
+import { changedPaths } from "../forge/diff.ts";
 import { canWrite, type Forge, type PullRequestRef, repoFullName } from "../forge/forge.ts";
 import type { CommentEvent, ForgeEvent, PullRequestEvent, PullRequestInfo } from "../forge/webhooks.ts";
-import { DEFAULT_REVIEW_LEVEL, loadRepoConfig } from "../repo-config/repo-config.ts";
+import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
+import { DEFAULT_REVIEW_LEVEL, loadRepoConfig, REPO_CONFIG_PATH } from "../repo-config/repo-config.ts";
 import type { ReviewRequest } from "../review/review.ts";
 
 export interface DispatchTargets {
 	startReview(request: ReviewRequest): Promise<unknown>;
+	/** Validate the Repo config that a pull request changes, and comment on the errors. */
+	checkRepoConfig(request: RepoConfigCheckRequest): Promise<unknown>;
 	/** Whether `@open-ship review always` subscribed the pull request to Reviews on push. */
 	reviewSubscribed(pr: PullRequestRef): Promise<boolean>;
 	setReviewSubscription(pr: PullRequestRef, subscribed: boolean): Promise<void>;
@@ -33,6 +37,12 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
 		const { repo, pullRequest: pr } = event;
 		const ref: PullRequestRef = { repo, number: pr.number };
 		const push = event.kind === "pull_request.synchronize";
+		if (event.kind !== "pull_request.ready_for_review") {
+			const diff = await forge.getPullRequestDiff(ref);
+			if (changedPaths(diff).includes(REPO_CONFIG_PATH)) {
+				await targets.checkRepoConfig({ repo, number: pr.number, headSha: pr.headSha, deliveryId: event.deliveryId });
+			}
+		}
 		const config = await loadRepoConfig(forge, repo, pr.baseRef);
 		const level = config.kind === "ok" ? config.config.review.level : DEFAULT_REVIEW_LEVEL;
 
