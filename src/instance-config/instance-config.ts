@@ -4,11 +4,15 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 
-export const MODEL_ROLE_NAMES = ["lens", "verifier", "steward", "classifier"] as const;
+/** `deep_verifier` is optional: Deep Reviews verify with it when it is mapped, and with `verifier` when not. */
+export const MODEL_ROLE_NAMES = ["lens", "verifier", "deep_verifier", "steward", "classifier"] as const;
 export type ModelRoleName = (typeof MODEL_ROLE_NAMES)[number];
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export const REVIEW_LEVELS = ["quick", "standard", "deep"] as const;
+export type ReviewLevel = (typeof REVIEW_LEVELS)[number];
 
 export const PROVIDER_APIS = ["openai-completions", "openai-responses", "anthropic-messages"] as const;
 export type ProviderApi = (typeof PROVIDER_APIS)[number];
@@ -59,6 +63,8 @@ export interface InstanceConfig {
 	readonly modelRoles: ReadonlyMap<ModelRoleName, ModelRole>;
 	/** Connected Repos as `owner/name`, lower case. */
 	readonly repos: readonly string[];
+	/** Review defaults. Until the Repo config exists, every Repo uses them. */
+	readonly review: { readonly level: ReviewLevel };
 }
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -166,7 +172,17 @@ function join(path: string, key: string | number): string {
 	return typeof key === "number" ? `${path}[${key}]` : path ? `${path}.${key}` : key;
 }
 
-const TOP_KEYS = ["data_dir", "trigger_phrase", "server", "github", "credentials", "providers", "model_roles", "repos"];
+const TOP_KEYS = [
+	"data_dir",
+	"trigger_phrase",
+	"server",
+	"github",
+	"credentials",
+	"providers",
+	"model_roles",
+	"repos",
+	"review",
+];
 
 function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig | undefined {
 	const top = v.object("", raw ?? {}, TOP_KEYS);
@@ -180,8 +196,9 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const providers = readProviders(v, top.providers ?? {});
 	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers);
 	const repos = readRepos(v, top.repos);
+	const review = readReview(v, top.review ?? {});
 	if (!github) return undefined;
-	return { dataDir, triggerPhrase, server, github, credentials, providers, modelRoles, repos };
+	return { dataDir, triggerPhrase, server, github, credentials, providers, modelRoles, repos, review };
 }
 
 function readServer(v: Validator, raw: unknown): InstanceConfig["server"] {
@@ -190,6 +207,11 @@ function readServer(v: Validator, raw: unknown): InstanceConfig["server"] {
 		host: v.string("server.host", server.host ?? "0.0.0.0") ?? "0.0.0.0",
 		port: v.integer("server.port", server.port ?? 3000, 0, 65535) ?? 3000,
 	};
+}
+
+function readReview(v: Validator, raw: unknown): InstanceConfig["review"] {
+	const review = v.object("review", raw, ["level"]) ?? {};
+	return { level: v.oneOf("review.level", review.level ?? "standard", REVIEW_LEVELS) ?? "standard" };
 }
 
 function readGitHub(v: Validator, raw: unknown): GitHubSettings | undefined {
