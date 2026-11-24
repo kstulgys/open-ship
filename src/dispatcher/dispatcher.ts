@@ -6,7 +6,7 @@ import { changedPaths } from "../forge/diff.ts";
 import { canWrite, type Forge, type PullRequestRef, repoFullName } from "../forge/forge.ts";
 import type { CommentEvent, ForgeEvent, PullRequestEvent, PullRequestInfo } from "../forge/webhooks.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
-import { DEFAULT_REVIEW_LEVEL, loadRepoConfig, REPO_CONFIG_PATH } from "../repo-config/repo-config.ts";
+import { loadRepoConfig, REPO_CONFIG_PATH } from "../repo-config/repo-config.ts";
 import type { ReviewRequest } from "../review/review.ts";
 
 export interface DispatchTargets {
@@ -44,7 +44,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
 			}
 		}
 		const config = await loadRepoConfig(forge, repo, pr.baseRef);
-		const level = config.kind === "ok" ? config.config.review.level : DEFAULT_REVIEW_LEVEL;
+		const level = config.kind === "ok" ? config.config.review.level : undefined;
 
 		// A subscription is a person's request, so it also covers drafts, forks and Repos without a Repo config.
 		if (push && (await targets.reviewSubscribed(ref))) {
@@ -77,7 +77,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
 		}
 		if (command.mode === "always") await targets.setReviewSubscription(ref, true);
 		const config = await loadRepoConfig(forge, repo, pr.baseRef);
-		const level = config.kind === "ok" ? config.config.review.level : DEFAULT_REVIEW_LEVEL;
+		const level = config.kind === "ok" ? config.config.review.level : undefined;
 		await targets.startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "command" });
 	}
 

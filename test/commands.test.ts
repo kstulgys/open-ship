@@ -119,7 +119,12 @@ describe("Review Commands", () => {
 		await t.reviewCompleted(pr);
 
 		t.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
-		await t.sendComment(pr, "@open-ship review", { author: MAINTAINER });
+		t.verifier.judge(() => "confirmed");
+		// The Run ends just after its Check completes; a request in between starts nothing, so ask until one starts.
+		for (let attempt = 0; reviewChecks(t, pr).length < 2 && attempt < 20; attempt++) {
+			await t.sendComment(pr, "@open-ship review", { author: MAINTAINER });
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
 		await t.forge.waitFor(() => reviewChecks(t, pr).filter((c) => c.status === "completed").length === 2);
 
 		expect(t.forge.reviews("acme/app", 9)).toHaveLength(2);

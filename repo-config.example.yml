@@ -10,7 +10,7 @@ review:
   # every-push: also review each push.
   # manual: review only on "@open-ship review".
   trigger: once
-  # quick, standard or deep.
+  # quick, standard or deep. Default: the Review level of the Instance config.
   level: standard
 
 steward:

@@ -2,24 +2,23 @@
 // how each Agent behaves in that Repo. A Repo without the file gets no automatic Runs.
 import { parse } from "yaml";
 import type { Forge, RepoRef } from "../forge/forge.ts";
+import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
+
+export { REVIEW_LEVELS, type ReviewLevel };
 
 export const REPO_CONFIG_PATH = ".open-ship/config.yml";
 
 export const REVIEW_TRIGGERS = ["once", "every-push", "manual"] as const;
 export type ReviewTrigger = (typeof REVIEW_TRIGGERS)[number];
 
-export const REVIEW_LEVELS = ["quick", "standard", "deep"] as const;
-export type ReviewLevel = (typeof REVIEW_LEVELS)[number];
-
 export const STEWARD_MODES = ["off", "manual", "on", "on-drafts"] as const;
 export type StewardMode = (typeof STEWARD_MODES)[number];
-
-export const DEFAULT_REVIEW_LEVEL: ReviewLevel = "standard";
 
 export interface RepoConfig {
 	readonly review: {
 		readonly trigger: ReviewTrigger;
-		readonly level: ReviewLevel;
+		/** `undefined`: the Review level of the Instance config. */
+		readonly level: ReviewLevel | undefined;
 	};
 	readonly steward: {
 		readonly mode: StewardMode;
@@ -75,7 +74,7 @@ export function parseRepoConfig(text: string): RepoConfigResult {
 	const config: RepoConfig = {
 		review: {
 			trigger: oneOf(errors, "review.trigger", review.trigger, REVIEW_TRIGGERS, "once"),
-			level: oneOf(errors, "review.level", review.level, REVIEW_LEVELS, DEFAULT_REVIEW_LEVEL),
+			level: review.level === undefined ? undefined : oneOf(errors, "review.level", review.level, REVIEW_LEVELS, "standard"),
 		},
 		steward: {
 			mode: oneOf(errors, "steward.mode", steward.mode, STEWARD_MODES, "off"),

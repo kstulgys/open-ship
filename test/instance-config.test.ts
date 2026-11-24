@@ -38,6 +38,12 @@ describe("Instance config at boot", () => {
 		).rejects.toThrow("model_roles.lens.model: provider anthropic has no model no-such-model");
 	});
 
+	it("stops boot when the Review level is not quick, standard or deep", async () => {
+		await expect(TestInstance.start({ config: (c) => (c.review = { level: "fast" }) })).rejects.toThrow(
+			"review.level: must be one of: quick, standard, deep",
+		);
+	});
+
 	it("lists every problem of an invalid config, each with its key", async () => {
 		const error = await TestInstance.start({
 			config: (c) => {
@@ -75,11 +81,12 @@ describe("Instance config at boot", () => {
 				c.credentials.local = { type: "api_key", env: "LOCAL_MODEL_KEY" };
 				c.providers = { local: { base_url: baseUrl, api: "openai-completions" } };
 				c.model_roles.lens = { provider: "local", model: "llama3.1:8b", credential: "local" };
+				c.review = { level: "quick" };
 			},
 			env: { LOCAL_MODEL_KEY: "local-secret" },
 		});
 		modelServer.replyWithToolCall("submit_findings", {
-			findings: [{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }],
+			findings: [{ path: "src/sum.ts", line: 2, severity: "important", body: "The total starts at 1." }],
 		});
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 21 });
@@ -94,7 +101,7 @@ describe("Instance config at boot", () => {
 			body: { model: "llama3.1:8b" },
 		});
 		expect(instance.forge.reviews("acme/app", 21)[0]!.comments).toEqual([
-			{ path: "src/sum.ts", line: 2, body: "The total starts at 1." },
+			{ path: "src/sum.ts", line: 2, body: expect.stringContaining("The total starts at 1.") },
 		]);
 	});
 });

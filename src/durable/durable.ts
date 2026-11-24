@@ -22,6 +22,7 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import type { InstanceModels } from "../models/models.ts";
+import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -81,6 +82,11 @@ export interface AgentRequest<T> {
 	readonly prompt: string;
 	readonly output: AgentOutput<T>;
 	readonly maxTurns?: number;
+	/**
+	 * A folder that the agent may read with read, grep, find and ls tools, confined to the folder. It gets no shell and
+	 * no write tool. Without it, the agent has only its output tool.
+	 */
+	readonly checkout?: string;
 }
 
 export interface RunContext {
@@ -209,7 +215,11 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 	const tasks = new Map(options.workflows.map((w) => [w.name, workflowTask(w, models)] as const));
 	const registry = createRegistry();
 	registry.install(
-		defineExtension({ name: "open-ship", tools: options.outputs.map((o) => o.tool), tasks: [...tasks.values()] }),
+		defineExtension({
+			name: "open-ship",
+			tools: [...options.outputs.map((o) => o.tool), ...CHECKOUT_TOOLS],
+			tasks: [...tasks.values()],
+		}),
 	);
 	await mkdir(options.dataDir, { recursive: true });
 	const storage = await openNodeSqliteStorage(join(options.dataDir, "state.sqlite"));
@@ -219,6 +229,8 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			models: () => models.collection,
 			registry,
 			identity: { attribution: null },
+			// Only agents with a checkout have a working folder; their tools see that folder and nothing else.
+			env: (target) => (target.cwd ? checkoutEnv(target.cwd) : undefined),
 			onReport: (report) => options.onError?.(report),
 		},
 		ctx,
@@ -325,7 +337,8 @@ function runContext(runName: string, rt: any, c: Context, models: InstanceModels
 						model: { provider: model.provider, modelId: model.modelId },
 						...(model.thinking !== undefined && { thinkingLevel: model.thinking }),
 						instructions: request.instructions,
-						tools: [request.output.tool],
+						tools: request.checkout ? [...CHECKOUT_TOOLS, request.output.tool] : [request.output.tool],
+						...(request.checkout !== undefined && { cwd: request.checkout }),
 						maxTurns: request.maxTurns ?? 20,
 					});
 					index.conversationId = child.id;

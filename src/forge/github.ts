@@ -1,4 +1,9 @@
 // The GitHub side of the Forge module: outbound calls through the GitHub App's installation tokens.
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { App } from "@octokit/app";
 import { Octokit } from "@octokit/rest";
 import type { GitHubSettings } from "../instance-config/instance-config.ts";
@@ -94,6 +99,28 @@ export function createGitHubForge(settings: GitHubSettings): Forge {
 				mediaType: { format: "diff" },
 			});
 			return response.data as unknown as string;
+		},
+
+		async downloadCommit(repo: RepoRef, sha: string, destination: string): Promise<void> {
+			const octokit = await client(repo);
+			const response = await octokit.rest.repos.downloadTarballArchive({ owner: repo.owner, repo: repo.name, ref: sha });
+			const folder = await mkdtemp(join(tmpdir(), "open-ship-archive-"));
+			try {
+				const archive = join(folder, "commit.tar.gz");
+				await writeFile(archive, Buffer.from(response.data as ArrayBuffer));
+				// GitHub puts every file under one top folder named after the Repo and commit; strip it.
+				await promisify(execFile)("tar", [
+					"-xzf",
+					archive,
+					"-C",
+					destination,
+					"--strip-components=1",
+					"--no-same-owner",
+					"--no-same-permissions",
+				]);
+			} finally {
+				await rm(folder, { recursive: true, force: true });
+			}
 		},
 
 		async findCheck(repo: RepoRef, headSha: string, externalId: string): Promise<CheckRun | undefined> {

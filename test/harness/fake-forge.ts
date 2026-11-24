@@ -1,3 +1,5 @@
+import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { stringify } from "yaml";
 import type {
 	CheckRun,
@@ -15,6 +17,9 @@ import type {
 } from "../../src/forge/forge.ts";
 import { repoFullName } from "../../src/forge/forge.ts";
 
+/** A file of a commit: its text, or a symlink to `symlink`. */
+export type FakeFile = string | { readonly symlink: string };
+
 export interface FakePullRequest {
 	readonly repo: string;
 	readonly number: number;
@@ -30,6 +35,8 @@ export interface FakePullRequest {
 	readonly baseRef: string;
 	readonly baseSha: string;
 	readonly diff: string;
+	/** Every file of the head commit, by path. */
+	readonly files: Readonly<Record<string, FakeFile>>;
 }
 
 export type HeldOperation = "createCheck" | "updateCheck" | "postReview" | "postComment" | "editComment";
@@ -56,6 +63,13 @@ export interface FakeReview {
 	readonly event: "COMMENT";
 	readonly comments: readonly ReviewComment[];
 }
+
+const DEFAULT_SUM = `export function sum(values: number[]): number {
+	let total = 1;
+	for (const v of values) total += v;
+	return total;
+}
+`;
 
 const DEFAULT_DIFF = `diff --git a/src/sum.ts b/src/sum.ts
 index 1111111..2222222 100644
@@ -98,6 +112,7 @@ export class FakeForge implements Forge {
 			baseRef: "main",
 			baseSha: `base${pr.number}`.padEnd(40, "0"),
 			diff: DEFAULT_DIFF,
+			files: { "src/sum.ts": DEFAULT_SUM },
 			...pr,
 		};
 		this.#pulls.set(`${pr.repo}#${pr.number}`, full);
@@ -236,6 +251,17 @@ export class FakeForge implements Forge {
 
 	async getPullRequestDiff(pr: PullRequestRef): Promise<string> {
 		return this.#pull(pr).diff;
+	}
+
+	async downloadCommit(repo: RepoRef, sha: string, destination: string): Promise<void> {
+		const pull = [...this.#pulls.values()].find((p) => p.repo === repoFullName(repo) && p.headSha === sha);
+		if (!pull) throw new Error(`FakeForge: no commit ${sha} in ${repoFullName(repo)}`);
+		for (const [path, content] of Object.entries(pull.files)) {
+			const target = join(destination, path);
+			await mkdir(dirname(target), { recursive: true });
+			if (typeof content === "string") await writeFile(target, content);
+			else await symlink(content.symlink, target);
+		}
 	}
 
 	async findCheck(repo: RepoRef, headSha: string, externalId: string): Promise<CheckRun | undefined> {
