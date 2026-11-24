@@ -70,6 +70,8 @@ export interface PostedReview {
 export interface Forge {
 	/** The unified diff of a pull request, base to head. */
 	getPullRequestDiff(pr: PullRequestRef): Promise<string>;
+	/** Write every file of one commit into the empty folder `destination`. */
+	downloadCommit(repo: RepoRef, sha: string, destination: string): Promise<void>;
 	/** The check run on a head commit with this external ID, if one exists. */
 	findCheck(repo: RepoRef, headSha: string, externalId: string): Promise<CheckRun | undefined>;
 	createCheck(repo: RepoRef, check: CreateCheck): Promise<CheckRun>;
