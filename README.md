@@ -7,7 +7,7 @@ This README is the hosting guide for an Operator. An Instance is one Docker imag
 ## What an Instance needs
 
 - One container of the image in this repository (`Dockerfile`). It runs Node 22 as the non-root user `node` (uid 1000).
-- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`). The image can run with a read-only root file system.
+- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`). The image can run with a read-only root file system.
 - A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
 - The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
 - The environment variables that the Instance config names, such as the model API keys. `open-ship.example.env` lists the ones that the example config needs.
@@ -135,6 +135,17 @@ Open Ship reads at most 20,000 characters from one file and 60,000 characters fr
 ### Earlier Findings
 
 Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again.
+
+## Spend limits
+
+Open Ship records the Spend of each model call in `<data_dir>/spend.sqlite`: the tokens and the estimated cost in US dollars, against the Run, the Agent, the Repo and the calendar month (UTC). The cost comes from the price list of the model in pi-ai. A call on a Subscription sign-in records tokens and no cost, so it never counts toward a Spend limit.
+
+Two kinds of limit apply, both in US dollars:
+
+- `spend_limit` in the Instance config: the most Spend for the whole Instance in one calendar month. When it is reached, all Agents stop.
+- `spend_limits` in the Repo config: the most Spend for each Agent in the Repo in one calendar month (`review`, `steward`, `approvals`), and the most Steward Spend for one pull request over all of its Steward sessions (`steward_per_pull_request`).
+
+A limit is reached when the Spend is at the limit or above it, so a limit of 0 turns the Agent off. Open Ship checks the limits before a Run starts and between the steps of a Run. A Run at a limit stops and posts a short comment on the pull request that names the limit. A Review that stops completes its Check as neutral, with the title "Stopped: Spend limit reached". The monthly totals start again at 0 on the first day of each month (UTC). A model call that is in progress when a limit is reached ends before the Run stops, so the Spend can go a little above the limit.
 
 ## VPS with Docker Compose
 

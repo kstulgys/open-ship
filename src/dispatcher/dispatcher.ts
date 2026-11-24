@@ -7,6 +7,7 @@ import type { ForgeEvent, PullRequestEvent, PullRequestInfo } from "../forge/web
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { loadRepoConfig, REPO_CONFIG_PATH } from "../repo-config/repo-config.ts";
 import type { ReviewRequest } from "../review/review.ts";
+import type { RepoSpendLimits, SpendAccount, SpendGuard } from "../spend/spend.ts";
 
 export type CommentEvent = Extract<ForgeEvent, { kind: "issue_comment.created" }>;
 
@@ -62,6 +63,8 @@ export function createDispatcher(options: {
 	readonly triggerPhrase: string;
 	readonly forge: Forge;
 	readonly targets: DispatchTargets;
+	/** Checks the Spend limits before a Run starts. Without it, nothing is checked. */
+	readonly spend?: SpendGuard;
 }): Dispatcher {
 	const { forge, targets } = options;
 	const connected = new Set(options.repos.map((r) => r.toLowerCase()));
@@ -86,10 +89,11 @@ export function createDispatcher(options: {
 		}
 		const config = await loadRepoConfig(forge, repo, pr.baseRef);
 		const level = config.kind === "ok" ? config.config.review.level : undefined;
+		const limits = config.kind === "ok" ? config.config.spendLimits : {};
 
 		// A subscription is a person's request, so it also covers drafts, forks and Repos without a Repo config.
 		if (push && (await targets.reviewSubscribed(ref))) {
-			await targets.startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic" });
+			await startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic" }, limits);
 			return;
 		}
 		if (config.kind !== "ok") return;
@@ -100,7 +104,7 @@ export function createDispatcher(options: {
 			await postTip(ref, pr);
 			return;
 		}
-		await targets.startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic" });
+		await startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic" }, limits);
 	}
 
 	async function dispatchComment(event: CommentEvent): Promise<void> {
@@ -111,13 +115,20 @@ export function createDispatcher(options: {
 		if (command.name === "review" && mode === undefined) return;
 		// Commands from users who cannot push are ignored, so outside text cannot start work that pushes code.
 		if (!canWrite(await forge.getPermission(event.repo, event.comment.author))) return;
+		const ref: PullRequestRef = { repo: event.repo, number: event.number };
+		const pr = await forge.getPullRequest(ref);
 		if (command.name === "steward") {
+			const account: SpendAccount = {
+				agent: "steward",
+				repo: repoFullName(event.repo),
+				pullRequest: event.number,
+				baseRef: pr.baseRef,
+			};
+			if (await spendStopped(account, undefined, pr.headSha, "the Steward")) return;
 			await targets.startSteward(event);
 			return;
 		}
 
-		const ref: PullRequestRef = { repo: event.repo, number: event.number };
-		const pr = await forge.getPullRequest(ref);
 		if (!pr.open) return;
 		if (mode === "stop") {
 			await targets.setReviewSubscription(ref, false);
@@ -126,13 +137,42 @@ export function createDispatcher(options: {
 		if (mode === "always") await targets.setReviewSubscription(ref, true);
 		const config = await loadRepoConfig(forge, event.repo, pr.baseRef);
 		const level = config.kind === "ok" ? config.config.review.level : undefined;
-		await targets.startReview({
-			repo: event.repo,
-			pullRequest: pullRequestInfo(event.repo, pr),
-			deliveryId: event.deliveryId,
-			level,
-			trigger: "command",
-		});
+		await startReview(
+			{
+				repo: event.repo,
+				pullRequest: pullRequestInfo(event.repo, pr),
+				deliveryId: event.deliveryId,
+				level,
+				trigger: "command",
+			},
+			config.kind === "ok" ? config.config.spendLimits : {},
+		);
+	}
+
+	/** Start a Review unless a Spend limit is reached. */
+	async function startReview(request: ReviewRequest, limits: RepoSpendLimits): Promise<void> {
+		const { repo, pullRequest: pr } = request;
+		const account: SpendAccount = { agent: "review", repo: repoFullName(repo), pullRequest: pr.number, baseRef: pr.baseRef };
+		if (await spendStopped(account, limits, pr.headSha, "a Review")) return;
+		await targets.startReview(request);
+	}
+
+	/**
+	 * When a Spend limit stops the account, say so once per head commit and Agent on the pull request, and return true.
+	 */
+	async function spendStopped(
+		account: SpendAccount,
+		limits: RepoSpendLimits | undefined,
+		headSha: string,
+		what: string,
+	): Promise<boolean> {
+		const stop = await options.spend?.check(account, limits);
+		if (!stop || account.pullRequest === undefined) return false;
+		const ref: PullRequestRef = { repo: repoRef(account.repo), number: account.pullRequest };
+		const marker = `<!-- open-ship-spend: ${account.agent} ${headSha} -->`;
+		if ((await forge.listComments(ref)).some((c) => c.body.includes(marker))) return true;
+		await forge.postComment(ref, `**Open Ship** did not start ${what}: ${stop.message}\n\n${marker}`);
+		return true;
 	}
 
 	/** Say once per pull request and reason why no automatic Review started. */
@@ -148,6 +188,11 @@ export function createDispatcher(options: {
 				: `Open Ship does not review draft pull requests automatically. It reviews this pull request when it is marked ready for review, or when you comment \`${phrase} review\`.`;
 		await forge.postComment(ref, `${text}\n\n${marker}`);
 	}
+}
+
+function repoRef(fullName: string): RepoRef {
+	const [owner = "", name = ""] = fullName.split("/");
+	return { owner, name };
 }
 
 function pullRequestInfo(repo: RepoRef, pr: PullRequest): PullRequestInfo {

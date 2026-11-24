@@ -64,6 +64,12 @@ model_roles:
 review:
   level: standard
 
+# The most Spend, in US dollars, for the whole Instance in one calendar month
+# (UTC). When it is reached, all Agents stop until the next month. Leave it out
+# for no Instance limit. Calls on a Subscription sign-in have no cost and do not
+# count toward it. Each Repo config can set its own limits as well.
+# spend_limit: 200
+
 # Only these Repos get Runs, even when the GitHub App is installed on more.
 repos:
   - acme/app

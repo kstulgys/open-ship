@@ -104,6 +104,8 @@ export interface InstanceConfig {
 	readonly sandbox: SandboxSettings;
 	/** Review defaults. Until the Repo config exists, every Repo uses them. */
 	readonly review: { readonly level: ReviewLevel };
+	/** The Instance Spend limit in US dollars per calendar month (UTC); `undefined` for no limit. */
+	readonly spendLimit: number | undefined;
 }
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -244,6 +246,7 @@ const TOP_KEYS = [
 	"repos",
 	"review",
 	"sandbox",
+	"spend_limit",
 ];
 
 function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig | undefined {
@@ -261,8 +264,30 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const repos = readRepos(v, top.repos);
 	const review = readReview(v, top.review ?? {});
 	const sandbox = readSandbox(v, top.sandbox ?? {});
+	const spendLimit = readSpendLimit(v, top.spend_limit);
 	if (!github) return undefined;
-	return { dataDir, triggerPhrase, server, github, credentials, signIns, providers, modelRoles, repos, review, sandbox };
+	return {
+		dataDir,
+		triggerPhrase,
+		server,
+		github,
+		credentials,
+		signIns,
+		providers,
+		modelRoles,
+		repos,
+		review,
+		sandbox,
+		spendLimit,
+	};
+}
+
+function readSpendLimit(v: Validator, raw: unknown): number | undefined {
+	if (raw === undefined) return undefined;
+	if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
+		return v.fail("spend_limit", "must be a number of US dollars, 0 or more");
+	}
+	return raw;
 }
 
 function readSandbox(v: Validator, raw: unknown): SandboxSettings {

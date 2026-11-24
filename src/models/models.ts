@@ -38,6 +38,8 @@ export interface RoleModel {
 	readonly provider: string;
 	readonly modelId: string;
 	readonly thinking: ThinkingLevel | undefined;
+	/** The role's Credential is a Subscription sign-in: its calls have tokens and no cost estimate. */
+	readonly subscription: boolean;
 }
 
 export interface InstanceModels {
@@ -114,7 +116,13 @@ export async function createInstanceModels(
 		role(name) {
 			const role = config.modelRoles.get(name);
 			if (!role) throw new Error(`The Instance config maps no model to the ${name} role`);
-			return { provider: role.provider, modelId: role.model, thinking: role.thinking };
+			const credential = role.credential ? config.credentials.get(role.credential) : undefined;
+			return {
+				provider: role.provider,
+				modelId: role.model,
+				thinking: role.thinking,
+				subscription: credential?.type === "subscription",
+			};
 		},
 	};
 }
