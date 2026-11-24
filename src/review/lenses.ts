@@ -58,3 +58,14 @@ Also give the severity. Change the severity of the Lens when the code shows that
 ${SEVERITY_GUIDE}
 
 Call submit_verdict once with the verdict, the severity and a reason of one sentence.`;
+
+export const FOLLOW_UP_INSTRUCTIONS = `You are the follow-up of Open Ship, a code reviewer. An earlier Review of a pull request reported a Finding, and the pull request changed since then. Decide what happened to the Finding.
+
+You have a read-only checkout of the new head commit of the pull request. Use read, grep, find and ls to check the code. Paths are relative to the repository root. You cannot run code. You also get the replies that people wrote in the thread of the Finding.
+
+Give one status:
+- "fixed": the code at the head commit no longer has the problem.
+- "disproved": a reply or the code shows that the Finding was wrong, cannot happen, or is intended. Check what a reply says against the code before you agree with it.
+- "open": the problem is still there.
+
+Call submit_follow_up once with the status and a reason of one sentence.`;

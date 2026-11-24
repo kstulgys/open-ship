@@ -12,8 +12,14 @@ export type LensFinding = { path: string; line: number; severity: Severity; body
 /** A problem one or more Lenses reported, before verification. */
 export type Candidate = LensFinding & { lenses: string[] };
 
-/** A Candidate finding that verification did not disprove. `inline` is false when no diff line can carry it. */
-export type Finding = LensFinding & { inline: boolean };
+/**
+ * A Candidate finding that verification did not disprove. `inline` is false when no diff line can carry it.
+ * `earlierThread` names the open thread of an earlier Review that already carries the same Finding.
+ */
+export type Finding = LensFinding & { inline: boolean; earlierThread?: string };
+
+/** The hidden line that marks an inline comment as an Open Ship Finding, so a later Review finds its thread. */
+export const FINDING_MARKER = "<!-- open-ship-finding -->";
 
 export type SeverityCounts = { important: number; nit: number; pre_existing: number };
 
@@ -74,7 +80,7 @@ function firstLine(body: string): string {
 
 /** The body of an inline comment: the Severity marker, then the Finding. */
 export function inlineComment(finding: LensFinding): string {
-	return `${MARKER[finding.severity]} **${LABEL[finding.severity]}**\n\n${finding.body.trim()}`;
+	return `${MARKER[finding.severity]} **${LABEL[finding.severity]}**\n\n${finding.body.trim()}\n\n${FINDING_MARKER}`;
 }
 
 /** The review body: a summary line, then every Finding that no diff line can carry. */
@@ -83,9 +89,11 @@ export function reviewBody(findings: readonly Finding[], headSha: string, notes:
 	if (findings.length === 0) return withNotes(`**Open Ship Review**: no findings in ${commit}.`, notes);
 	const counts = countBySeverity(findings);
 	const outside = findings.filter((f) => !f.inline);
+	const earlier = findings.filter((f) => f.earlierThread !== undefined).length;
 	const parts = [
 		`**Open Ship Review**: ${plural(findings.length)} in ${commit} (${breakdown(counts)}).` +
-			(outside.length < findings.length ? " Findings on lines of the diff are inline comments." : ""),
+			(outside.length < findings.length ? " Findings on lines of the diff are inline comments." : "") +
+			(earlier > 0 ? ` ${earlier === 1 ? "1 of them is" : `${earlier} of them are`} still open in a thread of an earlier Review.` : ""),
 	];
 	if (outside.length > 0) {
 		parts.push("### Findings outside the diff");
