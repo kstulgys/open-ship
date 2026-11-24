@@ -22,7 +22,23 @@ export type ForgeEvent =
 			readonly repo: RepoRef;
 			readonly pullRequest: PullRequestInfo;
 	  }
+	| {
+			readonly kind: "issue_comment.created";
+			readonly deliveryId: string;
+			readonly repo: RepoRef;
+			/** The issue or pull request number. */
+			readonly number: number;
+			readonly isPullRequest: boolean;
+			readonly comment: CommentInfo;
+	  }
 	| { readonly kind: "unhandled"; readonly deliveryId: string; readonly name: string };
+
+export interface CommentInfo {
+	readonly id: number;
+	readonly body: string;
+	readonly author: string;
+	readonly authorIsBot: boolean;
+}
 
 export type WebhookResult =
 	| { readonly ok: true; readonly event: ForgeEvent }
@@ -78,6 +94,22 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 				headSha: pr.head.sha,
 				baseRef: pr.base.ref,
 				baseSha: pr.base.sha,
+			},
+		};
+	}
+	if (name === "issue_comment" && payload.action === "created") {
+		const comment = payload.comment;
+		return {
+			kind: "issue_comment.created",
+			deliveryId,
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
+			number: payload.issue.number,
+			isPullRequest: payload.issue.pull_request != null,
+			comment: {
+				id: comment.id,
+				body: comment.body ?? "",
+				author: comment.user?.login ?? "",
+				authorIsBot: comment.user?.type === "Bot",
 			},
 		};
 	}

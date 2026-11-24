@@ -154,6 +154,8 @@ export interface DurableRuntime {
 		workflow: Workflow<I, S>,
 		run: { readonly name: string; readonly requestId: string; readonly input: I },
 	): Promise<StartRunResult>;
+	/** Mark `requestId` handled. True the first time, false when it was handled before. */
+	claimRequest(requestId: string): Promise<boolean>;
 	close(): Promise<void>;
 }
 
@@ -206,6 +208,14 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 					conversationId: conversation.id,
 				});
 				return "started";
+			}, ctx);
+		},
+		claimRequest(requestId) {
+			return harness.commit(async (tx) => {
+				const request = await tx.doc(Requests, requestId, null);
+				if (request.handled) return false;
+				request.handled = true;
+				return true;
 			}, ctx);
 		},
 		async close() {

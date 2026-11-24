@@ -24,6 +24,12 @@ describe("Instance config at boot", () => {
 		);
 	});
 
+	it("stops boot when the Sandbox backend is neither docker nor local", async () => {
+		await expect(TestInstance.start({ config: (c) => (c.sandbox = { backend: "firecracker" }) })).rejects.toThrow(
+			"sandbox.backend: must be one of: docker, local",
+		);
+	});
+
 	it("stops boot when a Model role names a provider that pi-ai does not know", async () => {
 		await expect(
 			TestInstance.start({ config: (c) => (c.model_roles.lens.provider = "no-such-provider") }),

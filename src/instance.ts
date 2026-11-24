@@ -8,6 +8,7 @@ import { readWebhook } from "./forge/webhooks.ts";
 import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createReviewEngine } from "./review/review.ts";
+import { createStewardEngine } from "./steward/steward.ts";
 
 export const WEBHOOK_PATH = "/webhooks/github";
 
@@ -53,6 +54,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		source: options.configSource,
 	});
 	const review = createReviewEngine(forge);
+	const steward = createStewardEngine({ forge });
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
@@ -62,9 +64,13 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	});
 	const dispatcher = createDispatcher({
 		repos: config.repos,
+		triggerPhrase: config.triggerPhrase,
+		forge,
 		targets: {
 			startReview: (event) =>
 				review.start(runtime, { repo: event.repo, pullRequest: event.pullRequest, deliveryId: event.deliveryId }),
+			startSteward: (event) =>
+				steward.request(runtime, { pr: { repo: event.repo, number: event.number }, deliveryId: event.deliveryId }),
 		},
 	});
 

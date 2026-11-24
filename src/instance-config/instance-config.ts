@@ -49,6 +49,22 @@ export interface GitHubSettings {
 	readonly baseUrl: string | undefined;
 }
 
+export const SANDBOX_BACKENDS = ["docker", "local"] as const;
+export type SandboxBackendName = (typeof SANDBOX_BACKENDS)[number];
+
+/** Where Steward sessions run commands. `local` is for development and tests only: it does not isolate anything. */
+export interface SandboxSettings {
+	readonly backend: SandboxBackendName;
+	/** Docker image for each Steward session; it needs git. */
+	readonly image: string;
+	/** Docker memory limit, as `docker run --memory` takes it (for example `4g`). */
+	readonly memory: string | undefined;
+	/** Docker CPU limit, as `docker run --cpus` takes it. */
+	readonly cpus: number | undefined;
+}
+
+export const DEFAULT_SANDBOX_IMAGE = "node:22-bookworm";
+
 export interface InstanceConfig {
 	readonly dataDir: string;
 	readonly triggerPhrase: string;
@@ -59,6 +75,7 @@ export interface InstanceConfig {
 	readonly modelRoles: ReadonlyMap<ModelRoleName, ModelRole>;
 	/** Connected Repos as `owner/name`, lower case. */
 	readonly repos: readonly string[];
+	readonly sandbox: SandboxSettings;
 }
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -166,7 +183,17 @@ function join(path: string, key: string | number): string {
 	return typeof key === "number" ? `${path}[${key}]` : path ? `${path}.${key}` : key;
 }
 
-const TOP_KEYS = ["data_dir", "trigger_phrase", "server", "github", "credentials", "providers", "model_roles", "repos"];
+const TOP_KEYS = [
+	"data_dir",
+	"trigger_phrase",
+	"server",
+	"github",
+	"credentials",
+	"providers",
+	"model_roles",
+	"repos",
+	"sandbox",
+];
 
 function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig | undefined {
 	const top = v.object("", raw ?? {}, TOP_KEYS);
@@ -180,8 +207,21 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const providers = readProviders(v, top.providers ?? {});
 	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers);
 	const repos = readRepos(v, top.repos);
+	const sandbox = readSandbox(v, top.sandbox ?? {});
 	if (!github) return undefined;
-	return { dataDir, triggerPhrase, server, github, credentials, providers, modelRoles, repos };
+	return { dataDir, triggerPhrase, server, github, credentials, providers, modelRoles, repos, sandbox };
+}
+
+function readSandbox(v: Validator, raw: unknown): SandboxSettings {
+	const sandbox = v.object("sandbox", raw, ["backend", "image", "memory", "cpus"]) ?? {};
+	const cpus = sandbox.cpus;
+	if (cpus !== undefined && (typeof cpus !== "number" || !(cpus > 0))) v.fail("sandbox.cpus", "must be a number above 0");
+	return {
+		backend: v.oneOf("sandbox.backend", sandbox.backend ?? "docker", SANDBOX_BACKENDS) ?? "docker",
+		image: v.string("sandbox.image", sandbox.image ?? DEFAULT_SANDBOX_IMAGE) ?? DEFAULT_SANDBOX_IMAGE,
+		memory: v.optionalString("sandbox.memory", sandbox.memory),
+		cpus: typeof cpus === "number" && cpus > 0 ? cpus : undefined,
+	};
 }
 
 function readServer(v: Validator, raw: unknown): InstanceConfig["server"] {

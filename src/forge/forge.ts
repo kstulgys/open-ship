@@ -67,6 +67,62 @@ export interface PostedReview {
 	readonly body: string;
 }
 
+export type Permission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
+
+/** True for a permission that may push to the Repo. */
+export function canWrite(permission: Permission): boolean {
+	return permission === "admin" || permission === "maintain" || permission === "write";
+}
+
+/** A pull request as the Forge reports it now. */
+export interface PullRequest {
+	readonly number: number;
+	readonly title: string;
+	readonly body: string;
+	readonly draft: boolean;
+	readonly open: boolean;
+	readonly author: string;
+	/** The account that opened the pull request is a bot (a GitHub App or a bot user). */
+	readonly authorIsBot: boolean;
+	readonly headRef: string;
+	readonly headSha: string;
+	/** `owner/name` of the repository that holds the head branch. It differs from the Repo for a fork. */
+	readonly headRepo: string;
+	readonly baseRef: string;
+	readonly baseSha: string;
+}
+
+/** A check on a head commit that ended in failure, with the end of its log. */
+export interface CheckFailure {
+	readonly name: string;
+	readonly summary: string;
+	readonly log: string;
+}
+
+/** A top-level comment on a pull request. */
+export interface IssueComment {
+	readonly id: number;
+	readonly body: string;
+	readonly author: string;
+}
+
+/** Commits to push to a branch as a fast-forward from `oldSha` to `newSha`. */
+export interface PushCommits {
+	readonly branch: string;
+	/** A git bundle that holds `newSha`. Its prerequisites are commits the Forge already has. */
+	readonly bundle: Uint8Array;
+	readonly oldSha: string;
+	readonly newSha: string;
+}
+
+/** The Forge refused a push: the branch moved, or the push is not a fast-forward. */
+export class PushRejected extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "PushRejected";
+	}
+}
+
 export interface Forge {
 	/** The unified diff of a pull request, base to head. */
 	getPullRequestDiff(pr: PullRequestRef): Promise<string>;
@@ -77,4 +133,18 @@ export interface Forge {
 	listReviews(pr: PullRequestRef): Promise<readonly PostedReview[]>;
 	/** Post a review that only comments (it never approves or requests changes). */
 	postReview(pr: PullRequestRef, review: PostReview): Promise<PostedReview>;
+	getPullRequest(pr: PullRequestRef): Promise<PullRequest>;
+	/** The permission of a user on the Repo; `none` for a user with no access. */
+	getPermission(repo: RepoRef, login: string): Promise<Permission>;
+	/** The checks on a head commit whose latest run failed, each with the end of its log. */
+	listCheckFailures(repo: RepoRef, headSha: string): Promise<readonly CheckFailure[]>;
+	listComments(pr: PullRequestRef): Promise<readonly IssueComment[]>;
+	postComment(pr: PullRequestRef, body: string): Promise<IssueComment>;
+	/** A git bundle with the history of `sha`, a commit on `branch`. Its refs are under `refs/open-ship/`. */
+	exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array>;
+	/**
+	 * Push commits to a branch of the Repo with the Forge credentials. The push is a fast-forward or nothing: it never
+	 * forces, never pushes tags, and throws `PushRejected` when the branch is not at `oldSha`.
+	 */
+	pushCommits(repo: RepoRef, push: PushCommits): Promise<void>;
 }
