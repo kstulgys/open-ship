@@ -45,6 +45,26 @@ The browser must reach the local page at `http://localhost:<port>`, because GitH
 
 After `setup`, install the app on each Repo from the printed link, and add each Repo to `repos:` in the Instance config.
 
+## Turn on Review in a Repo
+
+An Instance starts Runs only on the Repos that `repos` in the Instance config lists. Each of those Repos also needs a Repo config: the file `.open-ship/config.yml` on the base branch of its pull requests. A Repo without this file gets no automatic Runs, so it is safe to connect a Repo before you write the file. Start from `repo-config.example.yml`.
+
+`review.trigger` sets when a Review starts:
+
+- `once`: when a pull request opens, reopens or is marked ready for review.
+- `every-push`: as `once`, and also on each push.
+- `manual`: only on a Command.
+
+Automatic Reviews skip draft pull requests and pull requests from forks. Open Ship posts one comment that says why. A push that does not change the diff (an empty commit or a clean rebase) reuses the earlier Review.
+
+People with write access can comment these Commands on a pull request, also in a Repo without a Repo config:
+
+- `@open-ship review`: start one Review of the head commit. While a Review of that commit runs, a second request starts nothing.
+- `@open-ship review always`: start a Review now and on each push.
+- `@open-ship review stop` (or `off`, `pause`): end the Reviews on each push.
+
+Open Ship reads the Repo config from the base branch, so a pull request cannot change how it is itself reviewed. When a pull request changes `.open-ship/config.yml`, Open Ship posts a comment that lists each error in the new file.
+
 ## VPS with Docker Compose
 
 `compose.yaml` runs one Instance with the data folder `./data` on the host.
