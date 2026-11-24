@@ -218,7 +218,10 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				);
 				const answered = reports.filter((r) => r !== undefined);
 				if (answered.length === 0) return { next: "post", state: { ...state, diffHash, candidates: null, findings: null } };
-				return { next: "verify", state: { ...state, diffHash, candidates: mergeDuplicates(answered) } };
+				const candidates = mergeDuplicates(answered);
+				// With no Candidate finding, there is nothing to verify: go to post without a Spend check.
+				if (candidates.length === 0) return { next: "post", state: { ...state, diffHash, candidates, findings: [] } };
+				return { next: "verify", state: { ...state, diffHash, candidates } };
 			},
 
 			async verify(input, state, run) {

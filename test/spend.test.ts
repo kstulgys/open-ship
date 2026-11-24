@@ -152,4 +152,24 @@ describe("Spend limits", () => {
 			expect.stringContaining("did not start the Steward: the Instance Spend limit"),
 		]);
 	});
+
+	it("starts each calendar month (UTC) with no Spend", async () => {
+		instance = await TestInstance.start({ config: (c) => (c.spend_limit = 0.1) });
+		instance.now = new Date("2026-11-30T23:59:00Z");
+		instance.lens.prices = HIGH_PRICES;
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" }, spend_limits: { review: 0.1 } });
+		const november = instance.forge.addPullRequest({ repo: "acme/app", number: 7 });
+		await instance.sendPullRequest("opened", november);
+		await instance.reviewCompleted(november);
+		expect(instance.spend.total({ month: "2026-11" }).cost).toBeGreaterThan(0.1);
+
+		instance.now = new Date("2026-12-01T00:00:00Z");
+		const december = instance.forge.addPullRequest({ repo: "acme/app", number: 8 });
+		await instance.sendPullRequest("opened", december);
+		await instance.reviewCompleted(december);
+
+		expect(instance.forge.comments("acme/app", 8)).toEqual([]);
+		expect(instance.forge.reviews("acme/app", 8)).toHaveLength(1);
+		expect(instance.spend.total({ month: "2026-12" })).toEqual(instance.spend.run(runOf(december)));
+	});
 });
