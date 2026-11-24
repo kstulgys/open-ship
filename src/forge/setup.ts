@@ -98,6 +98,8 @@ export async function startSetup(options: SetupOptions): Promise<Setup> {
 				url: publicUrl,
 				hook_attributes: { url: `${publicUrl}${WEBHOOK_PATH}`, active: true },
 				redirect_url: `${localUrl}/callback`,
+				// The dashboard signs people in with the app's OAuth flow and gets them back here.
+				callback_urls: [`${publicUrl}/auth/callback`],
 				public: false,
 				default_permissions: APP_PERMISSIONS,
 				default_events: APP_EVENTS,
