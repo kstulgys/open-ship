@@ -6,8 +6,9 @@ import { loadInstanceConfig } from "../../src/instance-config/instance-config.ts
 import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
 import { FakeForge, type FakePullRequest } from "./fake-forge.ts";
+import { TestClock } from "./test-clock.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
-import { issueCommentPayload, pullRequestPayload, signPayload } from "./webhooks.ts";
+import { checkRunPayload, issueCommentPayload, labelPayload, pullRequestPayload, signPayload } from "./webhooks.ts";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
 
@@ -54,12 +55,15 @@ export class TestInstance {
 	/** Scripted models, one per Model role. The default config maps each role to its own. */
 	readonly lens = new ScriptedRole("scripted-lens");
 	readonly verifier = new ScriptedRole("scripted-verifier");
-	readonly steward = new ScriptedRole("scripted-steward");
+	/** Priced like a large model, so that Steward rounds have a Spend above zero. */
+	readonly steward = new ScriptedRole("scripted-steward", { cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } });
 	readonly classifier = new ScriptedRole("scripted-classifier");
 	/** A scripted model behind a Subscription sign-in, as provider `scripted-sub`. No role uses it by default. */
 	readonly subscription = new ScriptedSubscription("scripted-sub");
 	/** Not mapped by the default config; a test maps the deep_verifier role to it. */
 	readonly deepVerifier = new ScriptedRole("scripted-deep_verifier");
+	/** The Instance clock. `clock.advance(ms)` moves it forward; it stays the same across restarts. */
+	readonly clock = new TestClock();
 	readonly folder: string;
 	/** The data folder, from `data_dir` in the Instance config. */
 	readonly dataDir: string;
@@ -159,6 +163,7 @@ export class TestInstance {
 			forge: this.forge,
 			extraProviders: this.#extraProviders(),
 			now: () => this.now ?? new Date(),
+			clock: this.clock,
 		});
 	}
 
@@ -236,6 +241,26 @@ export class TestInstance {
 	async sendComment(pr: FakePullRequest, body: string, options: CommentOptions = {}): Promise<{ status: number }> {
 		const commenter = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
 		return this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, ++commentIds), options);
+	}
+
+	/** Send a `check_run` webhook for a check on the head commit of a pull request (default action `completed`). */
+	async sendCheckRun(
+		pr: FakePullRequest,
+		check: { readonly name: string; readonly conclusion: string; readonly action?: string },
+		options: SendOptions = {},
+	): Promise<{ status: number }> {
+		return this.sendWebhook("check_run", checkRunPayload(pr, check), options);
+	}
+
+	/** Send a `pull_request` webhook that adds or removes a label; the sender defaults to `maintainer`. */
+	async sendLabel(
+		action: "labeled" | "unlabeled",
+		pr: FakePullRequest,
+		label: string,
+		options: CommentOptions = {},
+	): Promise<{ status: number }> {
+		const sender = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		return this.sendWebhook("pull_request", labelPayload(action, pr, label, sender), options);
 	}
 
 	/**

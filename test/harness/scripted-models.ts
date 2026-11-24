@@ -6,6 +6,7 @@ import {
 	fauxProvider,
 	fauxToolCall,
 	type AssistantMessage,
+	type FauxModelDefinition,
 	type FauxProviderHandle,
 	type FauxResponseFactory,
 	type FauxResponseStep,
@@ -177,9 +178,10 @@ export class ScriptedRole {
 	#followUpFallback: FauxResponseFactory | undefined;
 	#calls = 0;
 
-	constructor(provider: string) {
+	/** `cost`: the model's prices in US dollars per million tokens; default free. */
+	constructor(provider: string, options: { readonly cost?: FauxModelDefinition["cost"] } = {}) {
 		this.provider = provider;
-		this.faux = fauxProvider({ provider, models: [{ id: "scripted" }] });
+		this.faux = fauxProvider({ provider, models: [{ id: "scripted", ...(options.cost && { cost: options.cost }) }] });
 		this.piProvider = this.faux.provider;
 		// One step always stays queued on the faux provider and hands each request to this role's own queue.
 		const dispatch: FauxResponseFactory = (context, options, state, model) => {

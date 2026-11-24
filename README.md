@@ -146,6 +146,25 @@ Two kinds of limit apply, both in US dollars:
 - `spend_limits` in the Repo config: the most Spend for each Agent in the Repo in one calendar month (`review`, `steward`, `approvals`), and the most Steward Spend for one pull request over all of its Steward sessions (`steward_per_pull_request`).
 
 A limit is reached when the Spend is at the limit or above it, so a limit of 0 turns the Agent off. Open Ship checks the limits before a Run starts and between the steps of a Run. A Run at a limit stops and posts a short comment on the pull request that names the limit. A Review that stops completes its Check as neutral, with the title "Stopped: Spend limit reached". The monthly totals start again at 0 on the first day of each month (UTC). A model call that is in progress when a limit is reached ends before the Run stops, so the Spend can go a little above the limit.
+## Turn on the Steward in a Repo
+
+The Steward keeps a pull request green. It fixes failing checks in a Sandbox and pushes new commits to the head branch. One Steward session runs for each pull request. Between events it sleeps and makes no model calls.
+
+`steward.mode` in the Repo config sets when a session starts:
+
+- `off` (default): never. A person who asks gets one comment that says the Steward is off.
+- `manual`: when a person with write access adds the `open-ship-steward` label or comments `@open-ship steward`.
+- `on`: as `manual`, and also when a pull request opens, reopens or is marked ready for review.
+- `on-drafts`: as `on`, and also on draft pull requests.
+
+`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. In a Repo without a Repo config, the label and the Command still start a session.
+
+A session wakes on a failing check, a push and a Command. It works on each failing check of the head commit once. People with write access can steer it:
+
+- `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`.
+- `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused.
+
+A session also ends when the pull request closes, after 7 days with no activity, and at a Spend limit (see Spend limits). It posts a comment that says why, except on a closed pull request. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
 
 ## VPS with Docker Compose
 

@@ -6,6 +6,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	type AuthInteraction,
+	calculateCost,
 	type Credential as PiCredential,
 	type CredentialInfo,
 	type CredentialStore,
@@ -17,6 +18,7 @@ import {
 	type MutableModels,
 	type Provider,
 	type ProviderStreams,
+	type Usage,
 } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
@@ -47,6 +49,11 @@ export interface InstanceModels {
 	readonly collection: Models;
 	/** The model of a Model role; throws for a role the Instance config does not map. */
 	role(name: ModelRoleName): RoleModel;
+	/**
+	 * The estimated cost in US dollars of a model's usage: the cost the provider reported, or else the tokens at the
+	 * model's prices. Zero for a provider that the Instance reaches through a Subscription sign-in.
+	 */
+	estimateCost(provider: string, modelId: string, usage: Usage): number;
 }
 
 export interface CreateModelsOptions {
@@ -123,6 +130,17 @@ export async function createInstanceModels(
 				thinking: role.thinking,
 				subscription: credential?.type === "subscription",
 			};
+		},
+		estimateCost(provider, modelId, usage) {
+			const viaSignIn = roles.some(
+				(r) => r.provider === provider && r.credential !== undefined && config.credentials.get(r.credential)?.type === "subscription",
+			);
+			if (viaSignIn) return 0;
+			const reported = Number(usage.cost?.total ?? 0);
+			if (reported > 0) return reported;
+			const model = collection.getModel(provider, modelId);
+			if (!model) return 0;
+			return calculateCost(model, structuredClone(usage)).total;
 		},
 	};
 }

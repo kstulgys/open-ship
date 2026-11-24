@@ -10,6 +10,7 @@ import { Connection, RemoteExecutionEnv } from "@earendil-works/pi-env";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
 import { READ_TOOL } from "./checkout-tools.ts";
 import type { Json } from "./durable.ts";
+import { copyJson, Records } from "./records.ts";
 
 /** The Sandbox a conversation's coding tools work in, and the data its host tools read and update. */
 export const WorkspaceDoc = defineDoc<{ sandboxId: string | null; scope: Json }>({
@@ -37,6 +38,8 @@ export interface HostToolCall {
 	readonly scope: Json;
 	/** Replace the scope, for example after a push moved the head commit. */
 	update(scope: Json): Promise<void>;
+	/** The value of a record (see `DurableRuntime.readRecord`), or `null` when it was never written. */
+	readRecord(key: string): Promise<Json>;
 }
 
 /** A tool that runs on the Instance, not in the Sandbox. A thrown error becomes an error result for the model. */
@@ -74,6 +77,7 @@ export function defineHostTool<A>(spec: {
 					api.commit(async (tx) => {
 						(await tx.doc(WorkspaceDoc, api.conversationId)).scope = next;
 					}, c),
+				readRecord: (key) => api.commit(async (tx) => copyJson((await tx.doc(Records, key, null)).value), c),
 			});
 			return { output: [{ type: "text", text }] };
 		},
