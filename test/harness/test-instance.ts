@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { stringify } from "yaml";
 import { bootInstance, type Instance } from "../../src/instance.ts";
 import { FakeForge, type FakePullRequest } from "./fake-forge.ts";
-import { ScriptedRole } from "./scripted-models.ts";
+import { candidateOf, findingsMessage, ScriptedRole, verdictMessage } from "./scripted-models.ts";
 import { pullRequestPayload, signPayload } from "./webhooks.ts";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
@@ -38,6 +38,8 @@ export class TestInstance {
 	readonly verifier = new ScriptedRole("scripted-verifier");
 	readonly steward = new ScriptedRole("scripted-steward");
 	readonly classifier = new ScriptedRole("scripted-classifier");
+	/** Not mapped by the default config; a test maps the deep_verifier role to it. */
+	readonly deepVerifier = new ScriptedRole("scripted-deep_verifier");
 	readonly folder: string;
 	readonly configPath: string;
 	readonly env: Record<string, string | undefined>;
@@ -47,6 +49,15 @@ export class TestInstance {
 		this.folder = folder;
 		this.configPath = configPath;
 		this.env = env;
+		// Defaults, so a test scripts only the replies it cares about: a Lens with nothing queued finds nothing, and a
+		// verifier with nothing queued confirms the Candidate finding.
+		this.lens.fallback(() => findingsMessage([]));
+		for (const verifier of [this.verifier, this.deepVerifier]) {
+			verifier.fallback((context) => {
+				const candidate = candidateOf(context);
+				return verdictMessage(candidate, "confirmed");
+			});
+		}
 	}
 
 	static defaultConfig(): ConfigObject {
@@ -62,6 +73,8 @@ export class TestInstance {
 				]),
 			),
 			repos: ["acme/app"],
+			// One Lens keeps model replies easy to script. Tests of the Review levels set their own.
+			review: { level: "quick" },
 		};
 	}
 
@@ -98,7 +111,9 @@ export class TestInstance {
 			configPath: this.configPath,
 			env: this.env,
 			forge: this.forge,
-			extraProviders: [this.lens, this.verifier, this.steward, this.classifier].map((r) => r.faux.provider),
+			extraProviders: [this.lens, this.verifier, this.steward, this.classifier, this.deepVerifier].map(
+				(r) => r.faux.provider,
+			),
 		});
 	}
 
