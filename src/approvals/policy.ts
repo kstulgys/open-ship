@@ -1,6 +1,7 @@
 // The Policy parser and validator. A Policy is `.open-ship/approvals.yml`, version 1. Open Ship reads the Policy only
 // from the default branch, so a pull request cannot change the rules it is judged by. Unknown keys are refused.
 import { parse } from "yaml";
+import { type Condition, parseCondition } from "./conditions.ts";
 import { patternError } from "./paths.ts";
 
 export const POLICY_PATH = ".open-ship/approvals.yml";
@@ -34,11 +35,26 @@ export interface Verdict {
 	readonly seats: readonly SeatGroup[];
 }
 
+/** An override of a Rule: when its condition is true, each Verdict field it writes replaces the Rule's. */
+export interface Override {
+	readonly if: Condition;
+	readonly openShip?: OpenShipAction;
+	readonly seats?: readonly SeatGroup[];
+}
+
 export interface Rule {
 	readonly purpose: string;
 	readonly paths: readonly string[];
+	/** The Rule applies only where this condition is true. No condition: it applies wherever its paths match. */
+	readonly if?: Condition;
 	readonly verdict: Verdict;
+	/** Read from the top; the first true one is chosen. */
+	readonly overrides: readonly Override[];
 }
+
+/** The most overrides in one Rule and in one Policy. */
+export const MAX_RULE_OVERRIDES = 16;
+export const MAX_POLICY_OVERRIDES = 128;
 
 export interface Policy {
 	readonly version: 1;
@@ -51,8 +67,6 @@ export type PolicyResult = { readonly ok: true; readonly policy: Policy } | { re
 const KEYWORDS = ["humans", "bots", "everyone", "pr/authors", "pr/opened_by"] as const;
 /** Rule keys from the spec that a later version of Open Ship reads. They are refused until then. */
 const LATER_RULE_KEYS: Readonly<Record<string, string>> = {
-	if: "Rule conditions",
-	override: "Rule overrides",
 	advisory: "Advisory Classifiers",
 };
 const LOGIN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
@@ -79,6 +93,8 @@ export function parsePolicy(text: string): PolicyResult {
 		const rule = parseRule(errors, `rules[${index}]`, value);
 		if (rule) rules.push(rule);
 	});
+	const overrides = rules.reduce((n, rule) => n + rule.overrides.length, 0);
+	if (overrides > MAX_POLICY_OVERRIDES) errors.push(`\`rules\`: ${overrides} overrides in all; a Policy may have at most ${MAX_POLICY_OVERRIDES}`);
 	return errors.length === 0 ? { ok: true, policy: { version: 1, mode, rules } } : { ok: false, errors };
 }
 
@@ -93,7 +109,7 @@ export function rawPolicyMode(text: string): PolicyMode {
 }
 
 function parseRule(errors: string[], path: string, value: unknown): Rule | undefined {
-	const raw = mapping(errors, path, value, ["purpose", "paths", "verdict", ...Object.keys(LATER_RULE_KEYS)]);
+	const raw = mapping(errors, path, value, ["purpose", "paths", "if", "verdict", "override", ...Object.keys(LATER_RULE_KEYS)]);
 	if (!raw) return undefined;
 	const before = errors.length;
 	for (const [key, feature] of Object.entries(LATER_RULE_KEYS)) {
@@ -110,9 +126,53 @@ function parseRule(errors: string[], path: string, value: unknown): Rule | undef
 			else paths.push(p as string);
 		});
 	}
+	let condition: Condition | undefined;
+	if (raw.if !== undefined) condition = parseIf(errors, `${path}.if`, raw.if);
 	const verdict = parseVerdict(errors, `${path}.verdict`, raw.verdict);
+	const overrides = parseOverrides(errors, `${path}.override`, raw.override);
 	if (errors.length > before || !verdict) return undefined;
-	return { purpose: (raw.purpose as string).trim(), paths, verdict };
+	return { purpose: (raw.purpose as string).trim(), paths, ...(condition && { if: condition }), verdict, overrides };
+}
+
+function parseIf(errors: string[], path: string, value: unknown): Condition | undefined {
+	const parsed = parseCondition(value);
+	if (parsed.ok) return parsed.condition;
+	errors.push(`\`${path}\`: ${parsed.error}`);
+	return undefined;
+}
+
+function parseOverrides(errors: string[], path: string, value: unknown): Override[] {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) {
+		errors.push(`\`${path}\`: must be a list of {if, verdict}`);
+		return [];
+	}
+	if (value.length > MAX_RULE_OVERRIDES) {
+		errors.push(`\`${path}\`: has ${value.length} overrides; a Rule may have at most ${MAX_RULE_OVERRIDES}`);
+		return [];
+	}
+	const overrides: Override[] = [];
+	value.forEach((item: unknown, i: number) => {
+		const at = `${path}[${i}]`;
+		const raw = mapping(errors, at, item, ["if", "verdict"]);
+		if (!raw) return;
+		if (raw.if === undefined) errors.push(`\`${at}.if\`: is required`);
+		const condition = raw.if === undefined ? undefined : parseIf(errors, `${at}.if`, raw.if);
+		if (raw.verdict === undefined) {
+			errors.push(`\`${at}.verdict\`: is required`);
+			return;
+		}
+		const verdict = mapping(errors, `${at}.verdict`, raw.verdict, ["open_ship", "seats"]);
+		if (!verdict) return;
+		if (verdict.open_ship === undefined && verdict.seats === undefined) {
+			errors.push(`\`${at}.verdict\`: must write open_ship, seats or both`);
+			return;
+		}
+		const openShip = verdict.open_ship === undefined ? undefined : oneOf(errors, `${at}.verdict.open_ship`, verdict.open_ship, OPEN_SHIP_ACTIONS, "blocks");
+		const seats = verdict.seats === undefined ? undefined : parseSeats(errors, `${at}.verdict.seats`, verdict.seats);
+		if (condition) overrides.push({ if: condition, ...(openShip && { openShip }), ...(seats && { seats }) });
+	});
+	return overrides;
 }
 
 function parseVerdict(errors: string[], path: string, value: unknown): Verdict | undefined {
@@ -124,28 +184,31 @@ function parseVerdict(errors: string[], path: string, value: unknown): Verdict |
 	if (!raw) return undefined;
 	if (raw.open_ship === undefined) errors.push(`\`${path}.open_ship\`: is required (one of ${OPEN_SHIP_ACTIONS.join(", ")})`);
 	const openShip = oneOf(errors, `${path}.open_ship`, raw.open_ship, OPEN_SHIP_ACTIONS, "blocks");
+	// No Seats: nobody has to approve.
+	const seats = raw.seats === undefined ? [] : parseSeats(errors, `${path}.seats`, raw.seats);
+	return { openShip, seats };
+}
+
+function parseSeats(errors: string[], path: string, s: unknown): SeatGroup[] {
 	const seats: SeatGroup[] = [];
-	const s = raw.seats;
-	if (s === undefined) {
-		// No Seats: nobody has to approve.
-	} else if (typeof s === "number") {
-		if (!Number.isInteger(s) || s < 0) errors.push(`\`${path}.seats\`: must be a whole number, 0 or more`);
+	if (typeof s === "number") {
+		if (!Number.isInteger(s) || s < 0) errors.push(`\`${path}\`: must be a whole number, 0 or more`);
 		else if (s > 0) seats.push({ count: s, from: ANY_PERSON });
 	} else if (Array.isArray(s)) {
 		s.forEach((group: unknown, i: number) => {
-			const g = mapping(errors, `${path}.seats[${i}]`, group, ["count", "from"]);
+			const g = mapping(errors, `${path}[${i}]`, group, ["count", "from"]);
 			if (!g) return;
 			const count = g.count;
 			if (typeof count !== "number" || !Number.isInteger(count) || count < 1) {
-				errors.push(`\`${path}.seats[${i}].count\`: must be a whole number, 1 or more`);
+				errors.push(`\`${path}[${i}].count\`: must be a whole number, 1 or more`);
 			}
-			const from = parsePeople(errors, `${path}.seats[${i}].from`, g.from);
+			const from = parsePeople(errors, `${path}[${i}].from`, g.from);
 			if (from && typeof count === "number") seats.push({ count, from });
 		});
 	} else {
-		errors.push(`\`${path}.seats\`: must be a number or a list of {count, from}`);
+		errors.push(`\`${path}\`: must be a number or a list of {count, from}`);
 	}
-	return { openShip, seats };
+	return seats;
 }
 
 function parsePeople(errors: string[], path: string, value: unknown): PeopleList | undefined {
@@ -167,7 +230,8 @@ function parsePeople(errors: string[], path: string, value: unknown): PeopleList
 	return list;
 }
 
-function parsePeopleEntry(text: string): PeopleEntry | undefined {
+/** One People list entry, such as `humans`, `!pr/authors`, `acme/payments` or `bot:renovate`; `undefined` when it is not one. */
+export function parsePeopleEntry(text: string): PeopleEntry | undefined {
 	const exclude = text.startsWith("!");
 	const body = exclude ? text.slice(1) : text;
 	if ((KEYWORDS as readonly string[]).includes(body)) return { kind: body as (typeof KEYWORDS)[number], exclude };

@@ -83,7 +83,12 @@ export function createApprovalsEngine(forge: Forge) {
 		if (!policy.ok) result = unusablePolicyResult(rawPolicyMode(text), policy.errors);
 		else if (headErrors.length > 0) result = breaksPolicyResult(policy.policy.mode, headErrors);
 		else {
-			const facts = await gatherFacts(ref, { author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha }, files, reviews);
+			const facts = await gatherFacts(
+				ref,
+				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef },
+				files,
+				reviews,
+			);
 			result = await evaluatePolicy(policy.policy, facts);
 		}
 
@@ -93,7 +98,7 @@ export function createApprovalsEngine(forge: Forge) {
 
 	async function gatherFacts(
 		ref: PullRequestRef,
-		pr: { author: string; authorIsBot: boolean; headSha: string },
+		pr: { author: string; authorIsBot: boolean; headSha: string; baseRef: string },
 		files: PullRequestFacts["files"],
 		reviews: readonly SubmittedReview[],
 	): Promise<PullRequestFacts> {
@@ -133,6 +138,8 @@ export function createApprovalsEngine(forge: Forge) {
 				approvers.push({ login: review.author, isBot: review.authorIsBot });
 			} else if (review.state === "changes_requested") changesRequestedBy.push(review.author);
 		}
+		// `pr/approved_by` holds the people who approved; an author or a bot never counts there.
+		const approvedBy = approvers.filter((a) => !a.isBot && !authors.has(a.login.toLowerCase()));
 		// A person with write access who opens a pull request fills one Seat, unless a People list excludes the authors.
 		if (
 			!opener.isBot &&
@@ -141,7 +148,17 @@ export function createApprovalsEngine(forge: Forge) {
 		) {
 			approvers.push(opener);
 		}
-		return { files, opener, authors, approvers, changesRequestedBy, members };
+		return {
+			files,
+			opener,
+			authors,
+			approvers,
+			changesRequestedBy,
+			members,
+			baseRef: pr.baseRef,
+			approvedBy,
+			classifier: async () => "error",
+		};
 	}
 
 	/** Keep exactly one approval of Open Ship, on the head commit, when the result approves; dismiss every other one. */
