@@ -2,9 +2,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
+import { loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
 import { bootInstance, type Instance } from "../../src/instance.ts";
+import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
 import { FakeForge, type FakePullRequest } from "./fake-forge.ts";
-import { ScriptedRole } from "./scripted-models.ts";
+import { ScriptedRole, ScriptedSubscription, scriptedInteraction } from "./scripted-models.ts";
 import { pullRequestPayload, signPayload } from "./webhooks.ts";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
@@ -17,6 +19,8 @@ export interface TestInstanceOptions {
 	readonly config?: (config: ConfigObject) => void;
 	/** Extra or replaced environment variables for boot. `undefined` removes one. */
 	readonly env?: Record<string, string | undefined>;
+	/** Boot the Instance at once (default). Set false to run `login` first, as an Operator does before `serve`. */
+	readonly boot?: boolean;
 }
 
 export interface SendOptions {
@@ -38,6 +42,8 @@ export class TestInstance {
 	readonly verifier = new ScriptedRole("scripted-verifier");
 	readonly steward = new ScriptedRole("scripted-steward");
 	readonly classifier = new ScriptedRole("scripted-classifier");
+	/** A scripted model behind a Subscription sign-in, as provider `scripted-sub`. No role uses it by default. */
+	readonly subscription = new ScriptedSubscription("scripted-sub");
 	readonly folder: string;
 	readonly configPath: string;
 	readonly env: Record<string, string | undefined>;
@@ -79,7 +85,7 @@ export class TestInstance {
 		};
 		const harness = new TestInstance(folder, configPath, env);
 		try {
-			await harness.boot();
+			if (options.boot !== false) await harness.boot();
 		} catch (error) {
 			await rm(folder, { recursive: true, force: true });
 			throw error;
@@ -98,8 +104,26 @@ export class TestInstance {
 			configPath: this.configPath,
 			env: this.env,
 			forge: this.forge,
-			extraProviders: [this.lens, this.verifier, this.steward, this.classifier].map((r) => r.faux.provider),
+			extraProviders: this.#extraProviders(),
 		});
+	}
+
+	#extraProviders() {
+		return [this.lens, this.verifier, this.steward, this.classifier, this.subscription].map((r) => r.piProvider);
+	}
+
+	/** Run `login <provider>` against this Instance's config and data folder, pasting `code` at the prompt. */
+	async login(provider: string, code = "code-1"): Promise<{ urls: string[] }> {
+		const config = await loadInstanceConfig(this.configPath, this.env);
+		const interaction = scriptedInteraction(code);
+		await signIn(config, provider, interaction, { extraProviders: this.#extraProviders() });
+		return { urls: interaction.urls };
+	}
+
+	/** Run `check-config`: one small test call per Credential. */
+	async checkConfig(): Promise<readonly CredentialCheck[]> {
+		const config = await loadInstanceConfig(this.configPath, this.env);
+		return checkCredentials(config, { extraProviders: this.#extraProviders(), source: this.configPath });
 	}
 
 	/** Stop the Instance as a crash or a deploy would, keeping its storage. */

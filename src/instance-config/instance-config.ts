@@ -1,7 +1,7 @@
 // The Instance config module loads and validates the Instance config file. Secrets never live in the file:
 // it names the environment variables that hold them, and this module reads those variables at load time.
 import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join as joinPath, resolve } from "node:path";
 import { parse } from "yaml";
 
 export const MODEL_ROLE_NAMES = ["lens", "verifier", "steward", "classifier"] as const;
@@ -22,7 +22,27 @@ export interface ApiKeyCredential {
 	readonly key: string;
 }
 
-export type Credential = ApiKeyCredential;
+/** A Credential that uses a model subscription. `open-ship login <provider>` stores its sign-in. */
+export interface SubscriptionCredential {
+	readonly name: string;
+	readonly type: "subscription";
+	/** The pi-ai provider ID the sign-in belongs to, such as `anthropic` or `openai-codex`. */
+	readonly provider: string;
+}
+
+export type Credential = ApiKeyCredential | SubscriptionCredential;
+
+/** Where Subscription sign-ins are stored, and the key that encrypts them. */
+export interface SignInSettings {
+	/** The encrypted file on the data volume. */
+	readonly file: string;
+	/** The environment variable that holds the key. */
+	readonly keyEnv: string;
+	/** The key, read from `keyEnv` at load time; undefined when the variable is not set. */
+	readonly key: string | undefined;
+}
+
+export const DEFAULT_SIGN_IN_KEY_ENV = "OPEN_SHIP_SIGN_IN_KEY";
 
 /** A provider that the Instance config adds to pi-ai's built-in ones, such as an OpenAI-compatible server. */
 export interface CustomProvider {
@@ -55,6 +75,7 @@ export interface InstanceConfig {
 	readonly server: { readonly host: string; readonly port: number };
 	readonly github: GitHubSettings;
 	readonly credentials: ReadonlyMap<string, Credential>;
+	readonly signIns: SignInSettings;
 	readonly providers: ReadonlyMap<string, CustomProvider>;
 	readonly modelRoles: ReadonlyMap<ModelRoleName, ModelRole>;
 	/** Connected Repos as `owner/name`, lower case. */
@@ -166,7 +187,17 @@ function join(path: string, key: string | number): string {
 	return typeof key === "number" ? `${path}[${key}]` : path ? `${path}.${key}` : key;
 }
 
-const TOP_KEYS = ["data_dir", "trigger_phrase", "server", "github", "credentials", "providers", "model_roles", "repos"];
+const TOP_KEYS = [
+	"data_dir",
+	"trigger_phrase",
+	"server",
+	"github",
+	"credentials",
+	"sign_in_key_env",
+	"providers",
+	"model_roles",
+	"repos",
+];
 
 function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig | undefined {
 	const top = v.object("", raw ?? {}, TOP_KEYS);
@@ -177,11 +208,12 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const server = readServer(v, top.server ?? {});
 	const github = readGitHub(v, top.github);
 	const credentials = readCredentials(v, top.credentials ?? {});
+	const signIns = readSignIns(v, top.sign_in_key_env, dataDir, credentials);
 	const providers = readProviders(v, top.providers ?? {});
 	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers);
 	const repos = readRepos(v, top.repos);
 	if (!github) return undefined;
-	return { dataDir, triggerPhrase, server, github, credentials, providers, modelRoles, repos };
+	return { dataDir, triggerPhrase, server, github, credentials, signIns, providers, modelRoles, repos };
 }
 
 function readServer(v: Validator, raw: unknown): InstanceConfig["server"] {
@@ -210,13 +242,29 @@ function readCredentials(v: Validator, raw: unknown): Map<string, Credential> {
 	const all = v.object("credentials", raw, Object.keys(raw ?? {}));
 	for (const [name, value] of Object.entries(all ?? {})) {
 		const path = join("credentials", name);
+		const type = v.oneOf(join(path, "type"), (value as Raw | null)?.type, ["api_key", "subscription"] as const);
+		if (type === "subscription") {
+			const entry = v.object(path, value, ["type", "provider"]);
+			const provider = entry && v.string(join(path, "provider"), entry.provider);
+			if (provider) result.set(name, { name, type, provider });
+			continue;
+		}
 		const entry = v.object(path, value, ["type", "env"]);
 		if (!entry) continue;
-		const type = v.oneOf(join(path, "type"), entry.type, ["api_key"] as const);
 		const secret = v.secret(join(path, "env"), entry.env);
 		if (type && secret) result.set(name, { name, type, env: secret.env, key: secret.value });
 	}
 	return result;
+}
+
+function readSignIns(v: Validator, raw: unknown, dataDir: string, credentials: ReadonlyMap<string, Credential>): SignInSettings {
+	const keyEnv = v.string("sign_in_key_env", raw ?? DEFAULT_SIGN_IN_KEY_ENV) ?? DEFAULT_SIGN_IN_KEY_ENV;
+	const key = v.env[keyEnv] || undefined;
+	const needed = [...credentials.values()].some((c) => c.type === "subscription");
+	if (needed && key === undefined) {
+		v.fail("sign_in_key_env", `the environment variable ${keyEnv} is not set; it holds the key of the Subscription sign-ins`);
+	}
+	return { file: joinPath(dataDir, "sign-ins.enc"), keyEnv, key };
 }
 
 function readProviders(v: Validator, raw: unknown): Map<string, CustomProvider> {
@@ -262,6 +310,10 @@ function readModelRoles(
 		const thinking = entry.thinking === undefined ? undefined : v.oneOf(join(path, "thinking"), entry.thinking, THINKING_LEVELS);
 		if (credential !== undefined && !credentials.has(credential)) {
 			v.fail(join(path, "credential"), `names no credential (defined: ${[...credentials.keys()].join(", ") || "none"})`);
+		}
+		const subscription = credential === undefined ? undefined : credentials.get(credential);
+		if (provider && subscription?.type === "subscription" && subscription.provider !== provider) {
+			v.fail(join(path, "credential"), `is a Subscription sign-in for provider ${subscription.provider}, not ${provider}`);
 		}
 		if (provider && credential === undefined && !providers.has(provider)) {
 			v.fail(join(path, "credential"), "is required for a built-in provider");
