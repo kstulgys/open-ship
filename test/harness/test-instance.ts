@@ -68,6 +68,8 @@ export class TestInstance {
 	readonly dataDir: string;
 	readonly configPath: string;
 	readonly env: Record<string, string | undefined>;
+	/** The time the Instance sees, for the month of the Spend ledger. `undefined`: the real time. */
+	now: Date | undefined;
 	#instance: Instance | undefined;
 
 	private constructor(
@@ -159,7 +161,14 @@ export class TestInstance {
 			env: this.env,
 			forge: this.forge,
 			extraProviders: this.#extraProviders(),
+			now: () => this.now ?? new Date(),
 		});
+	}
+
+	/** The Spend ledger of the running Instance. */
+	get spend(): Instance["spend"] {
+		if (!this.#instance) throw new Error("The Instance is stopped");
+		return this.#instance.spend;
 	}
 
 	#extraProviders() {

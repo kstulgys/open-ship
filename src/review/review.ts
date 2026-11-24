@@ -90,7 +90,7 @@ type ReviewInput = {
 	title: string;
 	body: string;
 	headSha: string;
-	/** The base branch, where the Review instructions are read. Runs started before it existed have none. */
+	/** The base branch, where the Review instructions and the Repo config with the Spend limits are read. Runs started before it existed have none. */
 	baseRef?: string;
 	level: ReviewLevel;
 	/** Reuse the last Review of the pull request when the diff is the same. */
@@ -170,6 +170,34 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			instructions: null,
 			earlier: null,
 		}),
+		spend: {
+			account: (input) => ({
+				agent: "review",
+				repo: `${input.owner}/${input.repo}`,
+				pullRequest: input.number,
+				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
+			}),
+			free: ["start", "checkout", "instructions", "post"],
+			async stop(input, state, run, message) {
+				const repo = { owner: input.owner, name: input.repo };
+				const pr: PullRequestRef = { repo, number: input.number };
+				const marker = `<!-- open-ship-run: ${run.runName} spend -->`;
+				if (!(await forge.listComments(pr)).some((c) => c.body.includes(marker))) {
+					await forge.postComment(pr, `**Open Ship** stopped this Review: ${message}\n\n${marker}`);
+				}
+				if (state.checkout !== null) {
+					await rm(state.checkout, { recursive: true, force: true });
+					await rm(`${state.checkout}.ready`, { force: true });
+				}
+				if (state.checkId !== null) {
+					await forge.updateCheck(repo, state.checkId, {
+						status: "completed",
+						conclusion: "neutral",
+						output: { title: "Stopped: Spend limit reached", summary: `Open Ship stopped this Review: ${message}` },
+					});
+				}
+			},
+		},
 		steps: {
 			async start(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
@@ -262,7 +290,10 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				);
 				const answered = reports.filter((r) => r !== undefined);
 				if (answered.length === 0) return { next: "post", state: { ...state, diffHash, candidates: null, findings: null } };
-				return { next: "verify", state: { ...state, diffHash, candidates: mergeDuplicates(answered) } };
+				const candidates = mergeDuplicates(answered);
+				// With no Candidate finding, there is nothing to verify: go to post without a Spend check.
+				if (candidates.length === 0) return { next: "post", state: { ...state, diffHash, candidates, findings: [] } };
+				return { next: "verify", state: { ...state, diffHash, candidates } };
 			},
 
 			async verify(input, state, run) {
