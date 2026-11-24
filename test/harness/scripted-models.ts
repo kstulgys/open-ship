@@ -1,5 +1,7 @@
 import {
 	type AuthInteraction,
+	calculateCost,
+	createAssistantMessageEventStream,
 	fauxAssistantMessage,
 	fauxProvider,
 	fauxToolCall,
@@ -10,7 +12,16 @@ import {
 	type JsonObject,
 	type OAuthCredential,
 	type Provider,
+	type Usage,
 } from "@earendil-works/pi-ai";
+
+/** Prices in US dollars per million tokens, as pi-ai model catalogs give them. */
+export interface ScriptedPrices {
+	readonly input: number;
+	readonly output: number;
+	readonly cacheRead?: number;
+	readonly cacheWrite?: number;
+}
 
 export type ScriptedSeverity = "important" | "nit" | "pre_existing";
 
@@ -129,6 +140,13 @@ export class ScriptedRole {
 	readonly faux: FauxProviderHandle;
 	/** The pi-ai provider that tests register with the Instance. */
 	readonly piProvider: Provider;
+	/**
+	 * Prices of the scripted model. With prices, each reply reports its cost the way a real pi-ai provider does
+	 * (tokens times the price); without them, the cost is 0.
+	 */
+	prices: ScriptedPrices | undefined;
+	/** The usage that each reply reported (tokens and cost), in order. */
+	readonly usages: Usage[] = [];
 	readonly #steps: FauxResponseStep[] = [];
 	#fallback: FauxResponseFactory | undefined;
 	#calls = 0;
@@ -148,6 +166,33 @@ export class ScriptedRole {
 			return typeof step === "function" ? step(context, options, state, model) : step;
 		};
 		this.faux.appendResponses([dispatch]);
+		const base = this.faux.provider;
+		this.piProvider = {
+			...base,
+			stream: (model, context, options) => this.#report(base.stream(model, context, options)),
+			streamSimple: (model, context, options) => this.#report(base.streamSimple(model, context, options)),
+		};
+	}
+
+	/** Forward a reply, after its usage gets the cost of `prices` and is added to `usages`. */
+	#report<S extends ReturnType<Provider["stream"]>>(inner: S): S {
+		const outer = createAssistantMessageEventStream();
+		const report = (usage: Usage) => {
+			if (this.prices) {
+				const { input, output, cacheRead = 0, cacheWrite = 0 } = this.prices;
+				calculateCost({ cost: { input, output, cacheRead, cacheWrite } } as Parameters<typeof calculateCost>[0], usage);
+			}
+			this.usages.push(structuredClone(usage));
+		};
+		(async () => {
+			for await (const event of inner) {
+				if (event.type === "done") report(event.message.usage);
+				else if (event.type === "error") report(event.error.usage);
+				outer.push(event);
+			}
+			outer.end(await inner.result());
+		})().catch((error: unknown) => outer.end(fauxAssistantMessage("", { stopReason: "error", errorMessage: String(error) })));
+		return outer as unknown as S;
 	}
 
 	get modelId(): string {
@@ -287,7 +332,7 @@ export class ScriptedSubscription extends ScriptedRole {
 
 	constructor(provider: string) {
 		super(provider);
-		const base = this.faux.provider;
+		const base = this.piProvider;
 		const record = (options: { apiKey?: string } | undefined) => this.accessTokens.push(options?.apiKey);
 		const subscription = this;
 		(this as { piProvider: Provider }).piProvider = {

@@ -57,6 +57,8 @@ type StewardInput = {
 	title: string;
 	headRef: string;
 	headSha: string;
+	/** The base branch, where the Repo config with the Spend limits is read. Runs from before ticket 06 lack it. */
+	baseRef?: string;
 };
 
 type StewardState = {
@@ -186,6 +188,14 @@ export function createStewardEngine(options: {
 		version: 1,
 		start: "start",
 		initial: () => ({ failures: null, summary: null }),
+		spend: {
+			account: (input) => ({
+				agent: "steward",
+				repo: `${input.owner}/${input.repo}`,
+				pullRequest: input.number,
+				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
+			}),
+		},
 		steps: {
 			async start(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
@@ -267,6 +277,7 @@ export function createStewardEngine(options: {
 					title: pull.title,
 					headRef: pull.headRef,
 					headSha: pull.headSha,
+					baseRef: pull.baseRef,
 				},
 			});
 		},

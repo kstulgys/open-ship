@@ -11,6 +11,7 @@ import { createInstanceModels, type CreateModelsOptions } from "./models/models.
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine } from "./review/review.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
+import { SpendLedger } from "./spend/spend.ts";
 import { createStewardEngine } from "./steward/steward.ts";
 
 export const WEBHOOK_PATH = "/webhooks/github";
@@ -20,6 +21,8 @@ export interface Instance {
 	readonly url: string;
 	/** Stop serving and close storage. Unfinished Runs continue at the next boot. */
 	close(): Promise<void>;
+	/** The Spend ledger, read-only. */
+	readonly spend: Pick<SpendLedger, "run" | "total" | "month">;
 }
 
 export interface StartInstanceOptions {
@@ -28,6 +31,8 @@ export interface StartInstanceOptions {
 	readonly extraProviders?: CreateModelsOptions["extraProviders"];
 	readonly configSource?: string;
 	readonly log?: (message: string, error?: unknown) => void;
+	/** The clock that sets the month of the Spend ledger. Tests move it. */
+	readonly now?: () => Date;
 }
 
 /** Load the Instance config file, then start the Instance. Throws `InstanceConfigError` for an invalid config. */
@@ -37,6 +42,7 @@ export async function bootInstance(options: {
 	readonly forge: Forge | ((config: InstanceConfig) => Forge);
 	readonly extraProviders?: CreateModelsOptions["extraProviders"];
 	readonly log?: StartInstanceOptions["log"];
+	readonly now?: StartInstanceOptions["now"];
 }): Promise<Instance> {
 	const config = await loadInstanceConfig(options.configPath, options.env);
 	const forge = typeof options.forge === "function" ? options.forge(config) : options.forge;
@@ -46,6 +52,7 @@ export async function bootInstance(options: {
 		extraProviders: options.extraProviders,
 		configSource: options.configPath,
 		log: options.log,
+		now: options.now,
 	});
 }
 
@@ -64,6 +71,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	const configCheck = createRepoConfigCheck(forge);
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
 	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir });
+	const ledger = SpendLedger.open(config.dataDir, options.now);
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
@@ -72,6 +80,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		tools: steward.tools,
 		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
 		onError: (report) => log("Durable runtime report", report),
+		spend: { record: (entry) => ledger.record(entry) },
 	});
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
@@ -114,6 +123,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		await listen(server, config.server.port, config.server.host);
 	} catch (error) {
 		await runtime.close();
+		ledger.close();
 		throw error;
 	}
 	const address = server.address() as AddressInfo;
@@ -127,7 +137,9 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 				server.closeAllConnections();
 			});
 			await runtime.close();
+			ledger.close();
 		},
+		spend: ledger,
 	};
 }
 

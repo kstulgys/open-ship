@@ -18,11 +18,13 @@ import {
 	Harness,
 	type ConversationId,
 	type ToolRegistration,
+	UsageDoc,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import type { InstanceModels } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
+import type { SpendAccount, SpendEntry } from "../spend/spend.ts";
 import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
 import { CODING_TOOLS, type HostTool, SANDBOX_TOOLS, WorkspaceDoc, workspaceEnvs } from "./workspace.ts";
 
@@ -122,6 +124,17 @@ export interface Workflow<I extends Json, S extends Json> {
 	readonly start: string;
 	initial(input: I): S;
 	readonly steps: Readonly<Record<string, Step<I, S>>>;
+	/** The Agent, Repo and pull request that the model calls of this workflow spend on. */
+	readonly spend?: WorkflowSpend<I, S>;
+}
+
+export interface WorkflowSpend<I, S> {
+	account(input: I): SpendAccount;
+}
+
+/** Where the Durable runtime reports the Spend of each subagent. */
+export interface DurableSpend {
+	record(entry: SpendEntry): void | Promise<void>;
 }
 
 export function defineWorkflow<I extends Json, S extends Json>(workflow: Workflow<I, S>): Workflow<I, S> {
@@ -224,6 +237,8 @@ export interface OpenDurableOptions {
 	/** Finds the Sandbox of a workspace; without it, no agent can have a workspace. */
 	readonly workspaces?: (sandboxId: string) => Promise<ExecTarget | undefined>;
 	readonly onError?: (error: unknown) => void;
+	/** Without it, no Spend is recorded. */
+	readonly spend?: DurableSpend;
 }
 
 type TaskInput = { runName: string; input: Json };
@@ -232,7 +247,9 @@ type TaskState = { phase: string; state: Json };
 export async function openDurableRuntime(options: OpenDurableOptions): Promise<DurableRuntime> {
 	const { models } = options;
 	const workspaces = workspaceEnvs(options.workspaces ?? (async () => undefined));
-	const tasks = new Map(options.workflows.map((w) => [w.name, workflowTask(w, models, workspaces)] as const));
+	const tasks = new Map(
+		options.workflows.map((w) => [w.name, workflowTask(w, models, workspaces, options.spend)] as const),
+	);
 	const registry = createRegistry();
 	registry.install(
 		defineExtension({
@@ -320,13 +337,20 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 
 type Workspaces = ReturnType<typeof workspaceEnvs>;
 
-function workflowTask(workflow: Workflow<Json, Json>, models: InstanceModels, workspaces: Workspaces) {
+function workflowTask(
+	workflow: Workflow<Json, Json>,
+	models: InstanceModels,
+	workspaces: Workspaces,
+	spend: DurableSpend | undefined,
+) {
 	const phases: Record<string, (task: any, runtime: any, context: Context) => Promise<void>> = {};
 	for (const [name, step] of Object.entries(workflow.steps)) {
 		phases[name] = async (task, rt, c) => {
 			const input = task.input as TaskInput;
 			const checkpoint = task.state.checkpoint as TaskState;
-			const result = await step(input.input, checkpoint.state, runContext(input.runName, rt, c, models, workspaces));
+			const account = workflow.spend?.account(input.input);
+			const run = runContext(input.runName, rt, c, models, workspaces, spend && account && { ...spend, account });
+			const result = await step(input.input, checkpoint.state, run);
 			await rt.commit(
 				() =>
 					"done" in result
@@ -345,7 +369,14 @@ function workflowTask(workflow: Workflow<Json, Json>, models: InstanceModels, wo
 	});
 }
 
-function runContext(runName: string, rt: any, c: Context, models: InstanceModels, workspaces: Workspaces): RunContext {
+function runContext(
+	runName: string,
+	rt: any,
+	c: Context,
+	models: InstanceModels,
+	workspaces: Workspaces,
+	spend: (DurableSpend & { readonly account: SpendAccount }) | undefined,
+): RunContext {
 	return {
 		runName,
 		releaseWorkspace: (sandboxId) => workspaces.release(sandboxId),
@@ -396,10 +427,36 @@ function runContext(runName: string, rt: any, c: Context, models: InstanceModels
 			const child = await rt.conversation(childId, c);
 			const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
 			await submission.wait(c);
+			if (spend) await recordSpend(spend, `${runName}/${key}`, runName, model.subscription, await rt.snapshot(UsageDoc, childId, c));
 			const output = await rt.snapshot(AgentOutputDoc, childId, c);
 			return (output?.value ?? undefined) as T | undefined;
 		},
 	};
+}
+
+/**
+ * Report the Spend of a subagent conversation: pi-durable sums every model call of the conversation, failed attempts
+ * included. The same key replaces the earlier report, so a step that runs again counts nothing twice.
+ */
+async function recordSpend(
+	spend: DurableSpend & { readonly account: SpendAccount },
+	key: string,
+	runName: string,
+	subscription: boolean,
+	usage: { models: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: { total: number } }> } | undefined,
+): Promise<void> {
+	for (const [name, u] of Object.entries(usage?.models ?? {})) {
+		const slash = name.indexOf("/");
+		await spend.record({
+			key,
+			runName,
+			account: spend.account,
+			provider: name.slice(0, slash),
+			model: name.slice(slash + 1),
+			tokens: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens },
+			cost: subscription ? null : u.cost.total,
+		});
+	}
 }
 
 /** A plain copy of a document value. A document value read in a commit cannot be used after the commit ends. */

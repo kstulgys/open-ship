@@ -66,6 +66,8 @@ type ReviewInput = {
 	title: string;
 	body: string;
 	headSha: string;
+	/** The base branch, where the Repo config with the Spend limits is read. Runs from before ticket 06 lack it. */
+	baseRef?: string;
 	level: ReviewLevel;
 	/** Reuse the last Review of the pull request when the diff is the same. */
 	reuse: boolean;
@@ -131,6 +133,14 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		version: 2,
 		start: "start",
 		initial: () => ({ checkId: null, checkout: null, candidates: null, findings: null, diffHash: null, reused: null }),
+		spend: {
+			account: (input) => ({
+				agent: "review",
+				repo: `${input.owner}/${input.repo}`,
+				pullRequest: input.number,
+				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
+			}),
+		},
 		steps: {
 			async start(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
@@ -294,6 +304,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					title: pr.title,
 					body: pr.body,
 					headSha: pr.headSha,
+					baseRef: pr.baseRef,
 					level: request.level ?? options.level,
 					reuse: request.trigger === "automatic",
 				},
