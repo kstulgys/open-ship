@@ -17,6 +17,7 @@ import type {
 	PushCommits,
 	RepoRef,
 	ReviewComment,
+	ReviewThread,
 	SubmittedReview,
 	SubmittedReviewState,
 	UpdateCheck,
@@ -94,6 +95,11 @@ export interface FakeCheck extends CheckRun {
 	readonly repo: string;
 }
 
+export interface FakeThread extends ReviewThread {
+	readonly repo: string;
+	readonly pullNumber: number;
+}
+
 export interface FakeReview {
 	readonly id: number;
 	readonly repo: string;
@@ -133,6 +139,7 @@ export class FakeForge implements Forge {
 	readonly #checks: FakeCheck[] = [];
 	readonly #reviews: FakeReview[] = [];
 	readonly #comments: FakeComment[] = [];
+	readonly #threads: FakeThread[] = [];
 	readonly #files = new Map<string, string>();
 	readonly #permissions = new Map<string, Permission>();
 	readonly #failures = new Map<string, CheckFailure[]>();
@@ -247,6 +254,20 @@ export class FakeForge implements Forge {
 	/** Every top-level comment the Instance posted on a pull request, in posting order. */
 	comments(repo: string, pullNumber: number): readonly FakeComment[] {
 		return this.#comments.filter((c) => c.repo === repo && c.pullNumber === pullNumber);
+	}
+
+	/** Every review thread on a pull request, in posting order. */
+	threads(repo: string, pullNumber: number): readonly FakeThread[] {
+		return this.#threads.filter((t) => t.repo === repo && t.pullNumber === pullNumber);
+	}
+
+	/** A person replies in a review thread. */
+	replyToThread(threadId: string, author: string, body: string): void {
+		const index = this.#threads.findIndex((t) => t.id === threadId);
+		if (index < 0) throw new Error(`FakeForge: no thread ${threadId}`);
+		const thread = this.#threads[index]!;
+		this.#threads[index] = { ...thread, comments: [...thread.comments, { author, body }] };
+		this.#changed();
 	}
 
 	/** Set a user's permission on a Repo. Users without one have write access. */
@@ -472,6 +493,17 @@ export class FakeForge implements Forge {
 			comments: [...review.comments],
 		};
 		this.#reviews.push(posted);
+		for (const c of review.comments) {
+			this.#threads.push({
+				id: `thread-${this.#nextId++}`,
+				repo: pull.repo,
+				pullNumber: pull.number,
+				path: c.path,
+				line: c.line,
+				resolved: false,
+				comments: [{ author: "open-ship[bot]", body: c.body }],
+			});
+		}
 		this.#changed();
 		await this.#afterWrite("postReview");
 		return { id: posted.id, body: posted.body };
@@ -587,6 +619,25 @@ export class FakeForge implements Forge {
 		const key = `${org}/${team}`.toLowerCase();
 		this.teamReads.set(key, (this.teamReads.get(key) ?? 0) + 1);
 		return this.#teams.get(key) ?? [];
+	}
+
+	async listReviewThreads(pr: PullRequestRef): Promise<readonly ReviewThread[]> {
+		return this.threads(repoFullName(pr.repo), pr.number).map(({ id, path, line, resolved, comments }) => ({
+			id,
+			path,
+			line,
+			resolved,
+			comments: [...comments],
+		}));
+	}
+
+	async resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void> {
+		const index = this.#threads.findIndex(
+			(t) => t.id === threadId && t.repo === repoFullName(pr.repo) && t.pullNumber === pr.number,
+		);
+		if (index < 0) throw new Error(`FakeForge: no thread ${threadId}`);
+		this.#threads[index] = { ...this.#threads[index]!, resolved: true };
+		this.#changed();
 	}
 
 	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {

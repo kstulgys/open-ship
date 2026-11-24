@@ -120,6 +120,24 @@ export interface CheckFailure {
 	readonly log: string;
 }
 
+/** One comment of a review thread. */
+export interface ReviewThreadComment {
+	readonly author: string;
+	readonly body: string;
+}
+
+/** An inline review comment and its replies. */
+export interface ReviewThread {
+	/** The Forge's ID of the thread (a GraphQL node ID on GitHub). */
+	readonly id: string;
+	readonly path: string;
+	/** The line on the new side of the diff; the original line when a push made the thread outdated. */
+	readonly line: number;
+	readonly resolved: boolean;
+	/** The first comment, then the replies in order. */
+	readonly comments: readonly ReviewThreadComment[];
+}
+
 /** A top-level comment on a pull request. */
 export interface IssueComment {
 	readonly id: number;
@@ -185,4 +203,8 @@ export interface Forge {
 	listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]>;
 	/** The logins of the members of a team (`org`, `team slug`), child teams included. */
 	listTeamMembers(org: string, team: string): Promise<readonly string[]>;
+	/** The review threads of a pull request: each inline review comment and its replies. */
+	listReviewThreads(pr: PullRequestRef): Promise<readonly ReviewThread[]>;
+	/** Mark a review thread as resolved. Resolving a resolved thread does nothing. */
+	resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void>;
 }

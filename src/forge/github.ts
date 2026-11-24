@@ -22,6 +22,7 @@ import type {
 	PullRequestRef,
 	PushCommits,
 	RepoRef,
+	ReviewThread,
 	SubmittedReview,
 	SubmittedReviewState,
 	UpdateCheck,
@@ -43,6 +44,46 @@ export interface GitHubForgeOptions {
 	/** Folder for the bare git mirrors that exports and pushes go through. Put it on the data volume. */
 	readonly gitDir?: string;
 }
+
+const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+	repository(owner: $owner, name: $name) {
+		pullRequest(number: $number) {
+			reviewThreads(first: 100, after: $cursor) {
+				pageInfo { hasNextPage endCursor }
+				nodes {
+					id
+					isResolved
+					path
+					line
+					originalLine
+					comments(first: 100) { nodes { body author { login } } }
+				}
+			}
+		}
+	}
+}`;
+
+const RESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
+	resolveReviewThread(input: { threadId: $threadId }) { thread { id } }
+}`;
+
+type ReviewThreadsData = {
+	repository: {
+		pullRequest: {
+			reviewThreads: {
+				pageInfo: { hasNextPage: boolean; endCursor: string | null };
+				nodes: {
+					id: string;
+					isResolved: boolean;
+					path: string;
+					line: number | null;
+					originalLine: number | null;
+					comments: { nodes: { body: string; author: { login: string } | null }[] };
+				}[];
+			};
+		} | null;
+	} | null;
+};
 
 type CheckRunData = {
 	id: number;
@@ -421,6 +462,38 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				if ((error as { status?: number }).status === 404) return undefined;
 				throw error;
 			}
+		},
+
+		async listReviewThreads(pr: PullRequestRef): Promise<readonly ReviewThread[]> {
+			const octokit = await client(pr.repo);
+			const threads: ReviewThread[] = [];
+			let cursor: string | null = null;
+			do {
+				const data: ReviewThreadsData = await octokit.graphql<ReviewThreadsData>(REVIEW_THREADS_QUERY, {
+					owner: pr.repo.owner,
+					name: pr.repo.name,
+					number: pr.number,
+					cursor,
+				});
+				const page = data.repository?.pullRequest?.reviewThreads;
+				if (!page) break;
+				for (const node of page.nodes) {
+					threads.push({
+						id: node.id,
+						path: node.path,
+						line: node.line ?? node.originalLine ?? 0,
+						resolved: node.isResolved,
+						comments: node.comments.nodes.map((c) => ({ author: c.author?.login ?? "", body: c.body })),
+					});
+				}
+				cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+			} while (cursor);
+			return threads;
+		},
+
+		async resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			await octokit.graphql(RESOLVE_THREAD_MUTATION, { threadId });
 		},
 
 		async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {
