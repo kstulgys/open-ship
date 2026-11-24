@@ -16,6 +16,7 @@ describe("Restore of the data folder on a new host", () => {
 	it("continues a Review that was in progress when the data folder was copied", async () => {
 		const original = await TestInstance.start();
 		instances.push(original);
+		original.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = original.forge.addPullRequest({ repo: "acme/app", number: 21 });
 		const lens = original.lens.hold();
 		await original.sendPullRequest("opened", pr);

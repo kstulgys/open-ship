@@ -67,7 +67,14 @@ type ReviewInput = {
 	body: string;
 	headSha: string;
 	level: ReviewLevel;
+	/** Reuse the last Review of the pull request when the diff is the same. */
+	reuse: boolean;
 };
+
+type CheckText = { title: string; summary: string; text?: string };
+
+/** The last finished Review of a pull request, kept as a record. */
+type LastReview = { headSha: string; diffHash: string; output: CheckText };
 
 type ReviewState = {
 	checkId: number | null;
@@ -76,6 +83,8 @@ type ReviewState = {
 	candidates: Candidate[] | null;
 	/** `null` when the Review has no result. */
 	findings: Finding[] | null;
+	diffHash: string | null;
+	reused: LastReview | null;
 };
 
 export interface ReviewRequest {
@@ -84,6 +93,12 @@ export interface ReviewRequest {
 	readonly deliveryId: string;
 	/** The Review level for this Run. Default: the level of the engine options. */
 	readonly level?: ReviewLevel;
+	/**
+	 * `automatic`: an event that the Repo config or a subscription turns into a Review; at most one Review per head
+	 * commit, and an unchanged diff reuses the last Review. `command`: a person asked; a new Review starts when no
+	 * Review of the head commit is running.
+	 */
+	readonly trigger: "automatic" | "command";
 }
 
 export interface ReviewEngineOptions {
@@ -115,7 +130,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		name: "openship.review",
 		version: 2,
 		start: "start",
-		initial: () => ({ checkId: null, checkout: null, candidates: null, findings: null }),
+		initial: () => ({ checkId: null, checkout: null, candidates: null, findings: null, diffHash: null, reused: null }),
 		steps: {
 			async start(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
@@ -126,12 +141,23 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						headSha: input.headSha,
 						externalId: run.runName,
 						status: "in_progress",
-						output: { title: "Reviewing", summary: "Open Ship is reviewing this commit." },
+						output: {
+							title: `Reviewing (${levelName(input.level)})`,
+							summary: `Open Ship is reviewing this commit at the ${levelName(input.level)} Review level.`,
+						},
 					}));
 				return { next: "checkout", state: { ...state, checkId: check.id } };
 			},
 
 			async checkout(input, state, run) {
+				if (input.reuse) {
+					const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
+					const diffHash = hashDiff(await forge.getPullRequestDiff(pr));
+					const last = (await run.readRecord(lastReviewKey(pr))) as LastReview | null;
+					if (last && last.diffHash === diffHash && last.headSha !== input.headSha) {
+						return { next: "post", state: { ...state, diffHash, reused: last } };
+					}
+				}
 				const folder = join(options.checkoutDir, createHash("sha256").update(run.runName).digest("hex").slice(0, 24));
 				const ready = `${folder}.ready`;
 				if (!(await exists(ready))) {
@@ -146,6 +172,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			async find(input, state, run) {
 				const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
 				const diff = await forge.getPullRequestDiff(pr);
+				const diffHash = hashDiff(diff);
 				const reports = await Promise.all(
 					LEVEL_LENSES[input.level].map(async (lens) => {
 						const result = await run.agent(`lens/${lens}`, {
@@ -160,8 +187,8 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					}),
 				);
 				const answered = reports.filter((r) => r !== undefined);
-				if (answered.length === 0) return { next: "post", state: { ...state, candidates: null, findings: null } };
-				return { next: "verify", state: { ...state, candidates: mergeDuplicates(answered) } };
+				if (answered.length === 0) return { next: "post", state: { ...state, diffHash, candidates: null, findings: null } };
+				return { next: "verify", state: { ...state, diffHash, candidates: mergeDuplicates(answered) } };
 			},
 
 			async verify(input, state, run) {
@@ -204,6 +231,21 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			async post(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
 				const pr: PullRequestRef = { repo, number: input.number };
+				if (state.reused) {
+					const commit = state.reused.headSha.slice(0, 7);
+					if (state.checkId !== null) {
+						await forge.updateCheck(repo, state.checkId, {
+							status: "completed",
+							conclusion: "neutral",
+							output: {
+								title: `Same diff as ${commit}: earlier Review reused`,
+								summary: `The diff did not change since ${commit}, so Open Ship reused that Review.\n\n${state.reused.output.summary}`,
+								...(state.reused.output.text !== undefined && { text: state.reused.output.text }),
+							},
+						});
+					}
+					return { done: true };
+				}
 				const findings = state.findings;
 				if (findings !== null) {
 					const marker = `<!-- open-ship-run: ${run.runName} -->`;
@@ -218,16 +260,18 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						});
 					}
 				}
-				if (state.checkId !== null) {
-					await forge.updateCheck(repo, state.checkId, {
-						status: "completed",
-						conclusion: "neutral",
-						output: checkOutput(findings, input.headSha),
-					});
+				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
+				const output = checkOutput(findings, input.headSha);
+				if (findings !== null && state.diffHash !== null) {
+					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
+					await run.writeRecord(lastReviewKey(pr), last);
 				}
 				if (state.checkout !== null) {
 					await rm(state.checkout, { recursive: true, force: true });
 					await rm(`${state.checkout}.ready`, { force: true });
+				}
+				if (state.checkId !== null) {
+					await forge.updateCheck(repo, state.checkId, { status: "completed", conclusion: "neutral", output });
 				}
 				return { done: true };
 			},
@@ -241,7 +285,8 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			const { repo, pullRequest: pr } = request;
 			return runtime.startRun(review, {
 				name: reviewRunName(repo, pr.number, pr.headSha),
-				requestId: request.deliveryId,
+				requestId: `${request.deliveryId}/review`,
+				again: request.trigger === "command" ? "when-idle" : "never",
 				input: {
 					owner: repo.owner,
 					repo: repo.name,
@@ -250,10 +295,31 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					body: pr.body,
 					headSha: pr.headSha,
 					level: request.level ?? options.level,
+					reuse: request.trigger === "automatic",
 				},
 			});
 		},
 	};
+}
+
+function lastReviewKey(pr: PullRequestRef): string {
+	return `${pr.repo.owner}/${pr.repo.name}#${pr.number}/last-review`;
+}
+
+/**
+ * A hash of what the diff changes. Index lines and hunk line numbers are left out, so an empty commit or a clean
+ * rebase gives the same hash.
+ */
+function hashDiff(diff: string): string {
+	const lines = diff
+		.split("\n")
+		.filter((line) => !line.startsWith("index "))
+		.map((line) => (line.startsWith("@@") ? line.replace(/^@@ [^@]* @@/, "@@") : line));
+	return createHash("sha256").update(lines.join("\n")).digest("hex");
+}
+
+function levelName(level: ReviewLevel): string {
+	return level[0]!.toUpperCase() + level.slice(1);
 }
 
 async function exists(path: string): Promise<boolean> {

@@ -149,4 +149,7 @@ export interface Forge {
 	 * forces, never pushes tags, and throws `PushRejected` when the branch is not at `oldSha`.
 	 */
 	pushCommits(repo: RepoRef, push: PushCommits): Promise<void>;
+	/** The text of a file at a ref (branch, tag or commit), or `undefined` when the file does not exist. */
+	readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined>;
+	editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment>;
 }

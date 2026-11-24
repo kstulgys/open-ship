@@ -109,6 +109,9 @@ export interface RunContext {
 	agent<T>(key: string, request: AgentRequest<T>): Promise<T | undefined>;
 	/** Drop the connection to a Sandbox that this Run is about to remove. */
 	releaseWorkspace(sandboxId: string): void;
+	/** Read and write records shared with `DurableRuntime.readRecord` and `writeRecord`. */
+	readRecord(key: string): Promise<Json>;
+	writeRecord(key: string, value: Json): Promise<void>;
 }
 
 export type Step<I, S> = (input: I, state: S, run: RunContext) => Promise<StepResult<S>>;
@@ -159,10 +162,31 @@ const SubagentIndex = defineDocFamily<{ conversationId: number | null }, null>({
 	checkpointWhen: () => true,
 });
 
+/** Later Runs of one name, started with `again: "when-idle"`. Run 2 is named `<name>/2`, and so on. */
+const RunSeries = defineDocFamily<{ count: number; latest: number | null }, null>({
+	kind: "openship.run-series",
+	version: 1,
+	scope: "session",
+	family: true,
+	initial: () => ({ count: 1, latest: null }),
+	checkpointWhen: () => true,
+});
+
+/** Small named values that outlive one Run, such as a pull request's Review subscription. */
+const Records = defineDocFamily<{ value: Json }, null>({
+	kind: "openship.record",
+	version: 1,
+	scope: "session",
+	family: true,
+	initial: () => ({ value: null }),
+	checkpointWhen: () => true,
+});
+
 // ---------------------------------------------------------------------------------------------------------------
 // Runtime
 
-export type StartRunResult = "started" | "duplicate-request" | "run-exists";
+/** `run-active`: a Run of this name is still running (only with `again: "when-idle"`). */
+export type StartRunResult = "started" | "duplicate-request" | "run-exists" | "run-active";
 
 export interface DurableRuntime {
 	/**
@@ -171,10 +195,22 @@ export interface DurableRuntime {
 	 */
 	startRun<I extends Json, S extends Json>(
 		workflow: Workflow<I, S>,
-		run: { readonly name: string; readonly requestId: string; readonly input: I },
+		run: {
+			readonly name: string;
+			readonly requestId: string;
+			readonly input: I;
+			/**
+			 * `never` (default): a Run named `name` that exists blocks the start. `when-idle`: when every earlier Run of
+			 * the name has ended, start another one, named `<name>/2` and so on; while one runs, start nothing.
+			 */
+			readonly again?: "never" | "when-idle";
+		},
 	): Promise<StartRunResult>;
 	/** Mark `requestId` handled. True the first time, false when it was handled before. */
 	claimRequest(requestId: string): Promise<boolean>;
+	/** The value of a record, or `null` when it was never written. */
+	readRecord(key: string): Promise<Json>;
+	writeRecord(key: string, value: Json): Promise<void>;
 	close(): Promise<void>;
 }
 
@@ -234,11 +270,25 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 				const request = await tx.doc(Requests, run.requestId, null);
 				if (request.handled) return "duplicate-request";
 				request.handled = true;
-				const index = await tx.doc(RunIndex, run.name, null);
-				if (index.conversationId !== null) return "run-exists";
+				let name = run.name;
+				let index = await tx.doc(RunIndex, run.name, null);
+				let series: { count: number; latest: number | null } | undefined;
+				if (index.conversationId !== null) {
+					if (run.again !== "when-idle") return "run-exists";
+					series = await tx.doc(RunSeries, run.name, null);
+					const latest = (series.latest ?? index.conversationId) as ConversationId;
+					const tasks = await tx.scanTasks({ conversationId: latest }, 10);
+					if (tasks.items.some((t) => t.state.status !== "terminal" && t.state.status !== "completing")) {
+						return "run-active";
+					}
+					series.count += 1;
+					name = `${run.name}/${series.count}`;
+					index = await tx.doc(RunIndex, name, null);
+				}
 				const conversation = await tx.createConversation({ ownership: { kind: "ownerless" } });
 				index.conversationId = conversation.id;
-				await tx.createTask(task, { runName: run.name, input: run.input }, {
+				if (series) series.latest = conversation.id;
+				await tx.createTask(task, { runName: name, input: run.input }, {
 					ownership: { kind: "conversation" },
 					conversationId: conversation.id,
 				});
@@ -251,6 +301,14 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 				if (request.handled) return false;
 				request.handled = true;
 				return true;
+			}, ctx);
+		},
+		async readRecord(key) {
+			return harness.commit(async (tx) => copyJson((await tx.doc(Records, key, null)).value), ctx);
+		},
+		async writeRecord(key, value) {
+			await harness.commit(async (tx) => {
+				(await tx.doc(Records, key, null)).value = value;
 			}, ctx);
 		},
 		async close() {
@@ -291,6 +349,20 @@ function runContext(runName: string, rt: any, c: Context, models: InstanceModels
 	return {
 		runName,
 		releaseWorkspace: (sandboxId) => workspaces.release(sandboxId),
+		async readRecord(key) {
+			let value: Json = null;
+			await rt.commit(async (tx: any) => {
+				value = copyJson((await tx.doc(Records, key, null)).value);
+				return undefined;
+			}, c);
+			return value;
+		},
+		async writeRecord(key, value) {
+			await rt.commit(async (tx: any) => {
+				(await tx.doc(Records, key, null)).value = value;
+				return undefined;
+			}, c);
+		},
 		async agent<T>(key: string, request: AgentRequest<T>): Promise<T | undefined> {
 			const model = models.role(request.role);
 			let childId: ConversationId | undefined;
@@ -328,4 +400,9 @@ function runContext(runName: string, rt: any, c: Context, models: InstanceModels
 			return (output?.value ?? undefined) as T | undefined;
 		},
 	};
+}
+
+/** A plain copy of a document value. A document value read in a commit cannot be used after the commit ends. */
+function copyJson(value: Json): Json {
+	return value === null || typeof value !== "object" ? value : (JSON.parse(JSON.stringify(value)) as Json);
 }

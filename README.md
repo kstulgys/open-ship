@@ -106,6 +106,26 @@ A Credential pays for model calls. There are two types:
 
 The sign-ins are in `<data_dir>/sign-ins.enc`, encrypted with AES-256-GCM. When an access token expires, Open Ship refreshes it before the next model call and writes the new token under a lock, so Runs at the same time refresh it once. The Instance does not start when the config names a Subscription sign-in and the key variable is not set, when the key cannot decrypt the file, or when no sign-in is stored for the provider. If you lose the key, delete the file and sign in again.
 
+## Turn on Review in a Repo
+
+An Instance starts Runs only on the Repos that `repos` in the Instance config lists. Each of those Repos also needs a Repo config: the file `.open-ship/config.yml` on the base branch of its pull requests. A Repo without this file gets no automatic Runs, so it is safe to connect a Repo before you write the file. Start from `repo-config.example.yml`.
+
+`review.trigger` sets when a Review starts:
+
+- `once`: when a pull request opens, reopens or is marked ready for review.
+- `every-push`: as `once`, and also on each push.
+- `manual`: only on a Command.
+
+Automatic Reviews skip draft pull requests and pull requests from forks. Open Ship posts one comment that says why. A push that does not change the diff (an empty commit or a clean rebase) reuses the earlier Review.
+
+People with write access can comment these Commands on a pull request, also in a Repo without a Repo config:
+
+- `@open-ship review`: start one Review of the head commit. While a Review of that commit runs, a second request starts nothing.
+- `@open-ship review always`: start a Review now and on each push.
+- `@open-ship review stop` (or `off`, `pause`): end the Reviews on each push.
+
+Open Ship reads the Repo config from the base branch, so a pull request cannot change how it is itself reviewed. When a pull request changes `.open-ship/config.yml`, Open Ship posts a comment that lists each error in the new file.
+
 ## VPS with Docker Compose
 
 `compose.yaml` runs one Instance with the data folder `./data` on the host.

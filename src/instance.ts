@@ -4,10 +4,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
 import { openDurableRuntime } from "./durable/durable.ts";
-import type { Forge } from "./forge/forge.ts";
+import { type Forge, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { readWebhook } from "./forge/webhooks.ts";
 import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
+import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine } from "./review/review.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import { createStewardEngine } from "./steward/steward.ts";
@@ -60,24 +61,28 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		level: config.review.level,
 		roles: new Set(config.modelRoles.keys()),
 	});
+	const configCheck = createRepoConfigCheck(forge);
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
 	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir });
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
-		workflows: [...review.workflows, ...steward.workflows],
+		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows],
 		outputs: [...review.outputs, ...steward.outputs],
 		tools: steward.tools,
 		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
 		onError: (report) => log("Durable runtime report", report),
 	});
+	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
 		repos: config.repos,
 		triggerPhrase: config.triggerPhrase,
 		forge,
 		targets: {
-			startReview: (event) =>
-				review.start(runtime, { repo: event.repo, pullRequest: event.pullRequest, deliveryId: event.deliveryId }),
+			startReview: (request) => review.start(runtime, request),
+			checkRepoConfig: (request) => configCheck.start(runtime, request),
+			reviewSubscribed: async (pr) => (await runtime.readRecord(subscriptionKey(pr))) === true,
+			setReviewSubscription: (pr, subscribed) => runtime.writeRecord(subscriptionKey(pr), subscribed),
 			startSteward: (event) =>
 				steward.request(runtime, { pr: { repo: event.repo, number: event.number }, deliveryId: event.deliveryId }),
 		},

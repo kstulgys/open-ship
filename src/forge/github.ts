@@ -348,5 +348,28 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				await rm(folder, { recursive: true, force: true });
 			}
 		},
+
+		async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
+			const octokit = await client(repo);
+			try {
+				const { data } = await octokit.rest.repos.getContent({ owner: repo.owner, repo: repo.name, path, ref });
+				if (Array.isArray(data) || data.type !== "file" || !("content" in data)) return undefined;
+				return Buffer.from(data.content, "base64").toString("utf8");
+			} catch (error) {
+				if ((error as { status?: number }).status === 404) return undefined;
+				throw error;
+			}
+		},
+
+		async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {
+			const octokit = await client(repo);
+			const { data } = await octokit.rest.issues.updateComment({
+				owner: repo.owner,
+				repo: repo.name,
+				comment_id: commentId,
+				body,
+			});
+			return { id: data.id, body: data.body ?? "", author: data.user?.login ?? "" };
+		},
 	};
 }

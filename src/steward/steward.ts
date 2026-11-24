@@ -14,6 +14,7 @@ import {
 	type DurableRuntime,
 	type Json,
 	type RunContext,
+	type StartRunResult,
 } from "../durable/durable.ts";
 import {
 	canWrite,
@@ -34,7 +35,7 @@ export interface StewardRequest {
 	readonly deliveryId: string;
 }
 
-export type StewardRequestResult = "started" | "refused" | "duplicate-request" | "run-exists";
+export type StewardRequestResult = StartRunResult | "refused";
 
 export interface StewardEngine {
 	readonly workflows: readonly ReturnType<typeof defineWorkflow<any, any>>[];

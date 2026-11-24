@@ -40,6 +40,7 @@ describe("Review pipeline", () => {
 	describe("Review levels", () => {
 		it("Quick runs one general Lens and verifies only Important Candidate findings", async () => {
 			instance = await TestInstance.start(level("quick"));
+			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 1 });
 			const lenses = instance.lens.findingsByLens({
 				general: [
@@ -58,6 +59,7 @@ describe("Review pipeline", () => {
 
 		it("Standard runs the general, correctness and security Lenses and verifies every Candidate finding", async () => {
 			instance = await TestInstance.start(level("standard"));
+			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 2 });
 			const lenses = instance.lens.findingsByLens({
 				general: [{ path: "src/sum.ts", line: 2, severity: "important", body: "The total starts at 1." }],
@@ -74,6 +76,7 @@ describe("Review pipeline", () => {
 
 		it("uses Standard when the Instance config sets no Review level", async () => {
 			instance = await TestInstance.start({ config: (c) => delete c.review });
+			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 3 });
 			const lenses = instance.lens.findingsByLens({});
 
@@ -88,6 +91,7 @@ describe("Review pipeline", () => {
 					c.model_roles.deep_verifier = { provider: "scripted-deep_verifier", model: "scripted", credential: "scripted" };
 				}),
 			);
+			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 4 });
 			const lenses = instance.lens.findingsByLens({
 				concurrency: [{ path: "src/sum.ts", line: 3, severity: "important", body: "Two callers share the total." }],
@@ -104,6 +108,7 @@ describe("Review pipeline", () => {
 
 		it("Deep verifies with the verifier role when the Instance config maps no deep_verifier", async () => {
 			instance = await TestInstance.start(level("deep"));
+			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 5 });
 			instance.lens.findingsByLens({
 				tests: [{ path: "src/sum.ts", line: 2, severity: "nit", body: "No test covers the empty list." }],
@@ -118,6 +123,7 @@ describe("Review pipeline", () => {
 
 	it("does not post a Candidate finding that the verifier disproves", async () => {
 		instance = await TestInstance.start(level("standard"));
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 10 });
 		instance.lens.findingsByLens({
 			general: [
@@ -137,6 +143,7 @@ describe("Review pipeline", () => {
 
 	it("merges the same problem from two Lenses into one Finding", async () => {
 		instance = await TestInstance.start(level("standard"));
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 11 });
 		instance.lens.findingsByLens({
 			general: [{ path: "src/sum.ts", line: 2, severity: "nit", body: "Start the total at 0." }],
@@ -154,6 +161,7 @@ describe("Review pipeline", () => {
 
 	it("marks each inline comment with its Severity, and the verifier can change the Severity", async () => {
 		instance = await TestInstance.start(level("standard"));
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 12 });
 		instance.lens.findingsByLens({
 			general: [
@@ -174,6 +182,7 @@ describe("Review pipeline", () => {
 
 	it("lists Findings by Severity in a neutral Check, with the Severity counts on the last line", async () => {
 		instance = await TestInstance.start(level("standard"));
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 13 });
 		instance.lens.findingsByLens({
 			general: [
@@ -199,6 +208,7 @@ describe("Review pipeline", () => {
 
 	it("ends the Check neutral with zero counts when there are no Findings", async () => {
 		instance = await TestInstance.start(level("quick"));
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 14 });
 
 		const { check, details } = await review(pr);
@@ -209,6 +219,7 @@ describe("Review pipeline", () => {
 
 	it("leaves out the Severity line when no Lens gave a result", async () => {
 		instance = await TestInstance.start(level("quick"));
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 15 });
 		instance.lens.reply(fauxAssistantMessage("I could not finish the review."));
 
@@ -222,6 +233,7 @@ describe("Review pipeline", () => {
 
 	it("puts a Finding with no line that GitHub can comment on into the summary", async () => {
 		instance = await TestInstance.start(level("standard"));
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 16 });
 		instance.lens.findingsByLens({
 			general: [
@@ -244,6 +256,7 @@ describe("Review pipeline", () => {
 	describe("read-only checkout", () => {
 		it("lets a Lens read a file outside the diff, with read, grep, find and ls and no shell", async () => {
 			instance = await TestInstance.start(level("quick"));
+			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({
 				repo: "acme/app",
 				number: 20,
@@ -270,6 +283,7 @@ describe("Review pipeline", () => {
 
 		it("answers grep, find and ls inside the checkout and refuses paths outside it", async () => {
 			instance = await TestInstance.start(level("quick"));
+			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({
 				repo: "acme/app",
 				number: 21,
@@ -314,6 +328,7 @@ describe("Review pipeline", () => {
 
 	it("finishes a Review cut off during verification, with one Check and one review", async () => {
 		instance = await TestInstance.start(level("standard"));
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 30 });
 		instance.lens.findingsByLens({
 			general: [{ path: "src/sum.ts", line: 2, severity: "important", body: "The total starts at 1." }],

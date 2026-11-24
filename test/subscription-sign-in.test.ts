@@ -22,6 +22,7 @@ describe("Subscription sign-in", () => {
 		instance = await TestInstance.start({ boot: false, config: lensOnSubscription, env: SIGN_IN_KEY });
 		const { urls } = await instance.login("scripted-sub", "pasted-code");
 		await instance.boot();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 1 });
 		instance.subscription.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "Starts at 1." }]);
 
@@ -106,6 +107,7 @@ describe("Subscription sign-in", () => {
 		instance.subscription.signInLifetimeMs = -1_000;
 		await instance.login("scripted-sub");
 		await instance.boot();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 1 });
 		instance.subscription.replyWithFindings([]);
 
@@ -121,6 +123,7 @@ describe("Subscription sign-in", () => {
 		instance.subscription.signInLifetimeMs = -1_000;
 		await instance.login("scripted-sub");
 		await instance.boot();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const first = instance.forge.addPullRequest({ repo: "acme/app", number: 1 });
 		const second = instance.forge.addPullRequest({ repo: "acme/app", number: 2 });
 		instance.subscription.replyWithFindings([]);

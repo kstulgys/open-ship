@@ -7,6 +7,8 @@ export interface PullRequestInfo {
 	readonly title: string;
 	readonly body: string;
 	readonly draft: boolean;
+	/** The head branch lives in another repository. */
+	readonly fork: boolean;
 	readonly author: string;
 	readonly headRef: string;
 	readonly headSha: string;
@@ -14,14 +16,20 @@ export interface PullRequestInfo {
 	readonly baseSha: string;
 }
 
+/** The `pull_request` actions that Open Ship reads. */
+export const PULL_REQUEST_ACTIONS = ["opened", "reopened", "ready_for_review", "synchronize"] as const;
+export type PullRequestAction = (typeof PULL_REQUEST_ACTIONS)[number];
+
+export type PullRequestEvent = {
+	readonly kind: `pull_request.${PullRequestAction}`;
+	readonly deliveryId: string;
+	readonly repo: RepoRef;
+	readonly pullRequest: PullRequestInfo;
+};
+
 /** A verified webhook delivery. `deliveryId` is the exactly-once key. */
 export type ForgeEvent =
-	| {
-			readonly kind: "pull_request.opened";
-			readonly deliveryId: string;
-			readonly repo: RepoRef;
-			readonly pullRequest: PullRequestInfo;
-	  }
+	| PullRequestEvent
 	| {
 			readonly kind: "issue_comment.created";
 			readonly deliveryId: string;
@@ -77,24 +85,32 @@ export async function readWebhook(secret: string, headers: WebhookHeaders, rawBo
 	return { ok: true, event: toEvent(name, deliveryId, payload) };
 }
 
+/** Parse the `pull_request` object of a webhook payload. */
+function toPullRequestInfo(pr: Record<string, any>): PullRequestInfo {
+	const baseRepo = String(pr.base?.repo?.full_name ?? "");
+	const headRepo = pr.head?.repo?.full_name;
+	return {
+		number: pr.number,
+		title: pr.title ?? "",
+		body: pr.body ?? "",
+		draft: pr.draft === true,
+		// A deleted fork has no head repository; it is still not this Repo.
+		fork: typeof headRepo !== "string" || headRepo.toLowerCase() !== baseRepo.toLowerCase(),
+		author: pr.user?.login ?? "",
+		headRef: pr.head.ref,
+		headSha: pr.head.sha,
+		baseRef: pr.base.ref,
+		baseSha: pr.base.sha,
+	};
+}
+
 function toEvent(name: string, deliveryId: string, payload: Record<string, any>): ForgeEvent {
-	if (name === "pull_request" && payload.action === "opened") {
-		const pr = payload.pull_request;
+	if (name === "pull_request" && (PULL_REQUEST_ACTIONS as readonly string[]).includes(payload.action)) {
 		return {
-			kind: "pull_request.opened",
+			kind: `pull_request.${payload.action as PullRequestAction}`,
 			deliveryId,
 			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
-			pullRequest: {
-				number: pr.number,
-				title: pr.title ?? "",
-				body: pr.body ?? "",
-				draft: pr.draft === true,
-				author: pr.user?.login ?? "",
-				headRef: pr.head.ref,
-				headSha: pr.head.sha,
-				baseRef: pr.base.ref,
-				baseSha: pr.base.sha,
-			},
+			pullRequest: toPullRequestInfo(payload.pull_request),
 		};
 	}
 	if (name === "issue_comment" && payload.action === "created") {

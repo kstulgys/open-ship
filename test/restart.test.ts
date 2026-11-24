@@ -10,6 +10,7 @@ describe("Restart during a Review", () => {
 
 	it("finishes a Review cut off while the Lens works, with one Check and one review", async () => {
 		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 11 });
 		const lens = instance.lens.hold();
 		await instance.sendPullRequest("opened", pr);
@@ -30,6 +31,7 @@ describe("Restart during a Review", () => {
 
 	it("does not post the review twice when the Instance stops right after posting it", async () => {
 		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 12 });
 		instance.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
 		const posting = instance.forge.holdNext("postReview");
@@ -49,6 +51,7 @@ describe("Restart during a Review", () => {
 
 	it("does not create a second Check when the Instance stops right after creating it", async () => {
 		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 13 });
 		instance.lens.replyWithFindings([]);
 		const creating = instance.forge.holdNext("createCheck");

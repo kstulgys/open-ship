@@ -43,6 +43,7 @@ export interface CommentOptions extends SendOptions {
 
 let deliveries = 0;
 let commentIds = 9000;
+let sentinels = 0;
 
 /**
  * The Instance test harness: a real Instance, booted in-process with the fake Forge, scripted models on the pi-ai faux
@@ -224,6 +225,18 @@ export class TestInstance {
 	async sendComment(pr: FakePullRequest, body: string, options: CommentOptions = {}): Promise<{ status: number }> {
 		const commenter = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
 		return this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, ++commentIds), options);
+	}
+
+	/**
+	 * Wait until every delivery sent before this call has been handled: a maintainer requests a Review on a new
+	 * pull request in `repo`, and the call returns when that Review has completed. The Review uses the Lens and
+	 * verifier fallback replies when nothing is queued.
+	 */
+	async settle(repo = "acme/app"): Promise<void> {
+		const pr = this.forge.addPullRequest({ repo, number: 9000 + ++sentinels });
+		this.forge.setPermission(repo, "sentinel-maintainer", "write");
+		await this.sendComment(pr, "@open-ship review", { author: "sentinel-maintainer" });
+		await this.reviewCompleted(pr);
 	}
 
 	/** Wait until the Open Ship Review check on this pull request's head commit has completed. */

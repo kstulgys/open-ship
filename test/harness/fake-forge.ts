@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { stringify } from "yaml";
 import type {
 	CheckFailure,
 	CheckRun,
@@ -42,7 +43,9 @@ export interface FakePullRequest {
 	readonly files: Readonly<Record<string, FakeFile>>;
 }
 
-export type HeldOperation = "createCheck" | "updateCheck" | "postReview";
+export type HeldOperation = "createCheck" | "updateCheck" | "postReview" | "postComment" | "editComment";
+
+export const REPO_CONFIG_PATH = ".open-ship/config.yml";
 
 export interface FakeComment extends IssueComment {
 	readonly repo: string;
@@ -108,6 +111,7 @@ export class FakeForge implements Forge {
 	readonly #checks: FakeCheck[] = [];
 	readonly #reviews: FakeReview[] = [];
 	readonly #comments: FakeComment[] = [];
+	readonly #files = new Map<string, string>();
 	readonly #permissions = new Map<string, Permission>();
 	readonly #failures = new Map<string, CheckFailure[]>();
 	#gitRoot: Promise<string> | undefined;
@@ -137,6 +141,23 @@ export class FakeForge implements Forge {
 	}
 
 	/** Every check the Instance created, in creation order. */
+	/** A new head commit on a pull request, as a push does. The diff stays the same unless `diff` is given. */
+	push(pr: FakePullRequest, change: { headSha: string; diff?: string; baseSha?: string }): FakePullRequest {
+		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), ...change });
+	}
+
+	/** Write a file at a ref for `readFile`; `undefined` deletes it. */
+	setFile(repo: string, ref: string, path: string, content: string | undefined): void {
+		const key = `${repo}@${ref}:${path}`;
+		if (content === undefined) this.#files.delete(key);
+		else this.#files.set(key, content);
+	}
+
+	/** Write `.open-ship/config.yml` at a ref (default `main`). An object is written as YAML. */
+	setRepoConfig(repo: string, config: string | Record<string, unknown>, ref = "main"): void {
+		this.setFile(repo, ref, REPO_CONFIG_PATH, typeof config === "string" ? config : stringify(config));
+	}
+
 	checks(repo?: string): readonly FakeCheck[] {
 		return this.#checks.filter((c) => repo === undefined || c.repo === repo);
 	}
@@ -416,7 +437,22 @@ export class FakeForge implements Forge {
 		const comment: FakeComment = { id: this.#nextId++, repo: pull.repo, pullNumber: pull.number, body, author: "open-ship[bot]" };
 		this.#comments.push(comment);
 		this.#changed();
+		await this.#afterWrite("postComment");
 		return { id: comment.id, body, author: comment.author };
+	}
+
+	async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {
+		const index = this.#comments.findIndex((c) => c.id === commentId && c.repo === repoFullName(repo));
+		if (index < 0) throw new Error(`FakeForge: no comment ${commentId}`);
+		const edited: FakeComment = { ...this.#comments[index]!, body };
+		this.#comments[index] = edited;
+		this.#changed();
+		await this.#afterWrite("editComment");
+		return { id: edited.id, body, author: edited.author };
+	}
+
+	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
+		return this.#files.get(`${repoFullName(repo)}@${ref}:${path}`);
 	}
 
 	async exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array> {
@@ -446,4 +482,9 @@ export class FakeForge implements Forge {
 		this.pushes.push({ repo: repoFullName(repo), branch: push.branch, oldSha: push.oldSha, newSha: push.newSha });
 		this.#changed();
 	}
+}
+
+function parseRepo(fullName: string): RepoRef {
+	const [owner, name] = fullName.split("/") as [string, string];
+	return { owner, name };
 }

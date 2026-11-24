@@ -1,13 +1,22 @@
-// The Dispatcher turns Forge events and Commands into Runs. In this version every connected Repo gets a Review when a
-// pull request opens, and `@open-ship steward` asks for a Steward session. Repo config and the draft rules arrive in
-// later tickets.
-import { canWrite, type Forge, repoFullName } from "../forge/forge.ts";
-import type { ForgeEvent } from "../forge/webhooks.ts";
+// The Dispatcher turns Forge events and Commands into Runs. It reads the Repo config from the base branch of each
+// pull request, applies the rules for drafts, forks, bots and permissions, and posts a short tip comment when it
+// does not start a Review that a person may expect. `@open-ship steward` asks for a Steward session.
+import { changedPaths } from "../forge/diff.ts";
+import { canWrite, type Forge, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
+import type { ForgeEvent, PullRequestEvent, PullRequestInfo } from "../forge/webhooks.ts";
+import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
+import { loadRepoConfig, REPO_CONFIG_PATH } from "../repo-config/repo-config.ts";
+import type { ReviewRequest } from "../review/review.ts";
 
 export type CommentEvent = Extract<ForgeEvent, { kind: "issue_comment.created" }>;
 
 export interface DispatchTargets {
-	startReview(event: Extract<ForgeEvent, { kind: "pull_request.opened" }>): Promise<unknown>;
+	startReview(request: ReviewRequest): Promise<unknown>;
+	/** Validate the Repo config that a pull request changes, and comment on the errors. */
+	checkRepoConfig(request: RepoConfigCheckRequest): Promise<unknown>;
+	/** Whether `@open-ship review always` subscribed the pull request to Reviews on push. */
+	reviewSubscribed(pr: PullRequestRef): Promise<boolean>;
+	setReviewSubscription(pr: PullRequestRef, subscribed: boolean): Promise<void>;
 	/** A person with write access asked for a Steward session on a pull request. */
 	startSteward(event: CommentEvent): Promise<unknown>;
 }
@@ -32,28 +41,126 @@ export function parseCommand(body: string, triggerPhrase: string): Command | und
 	return { name: name.toLowerCase(), args: args.join(" ") };
 }
 
+export type ReviewCommandMode = "once" | "always" | "stop";
+
+const REVIEW_MODES: Readonly<Record<string, ReviewCommandMode>> = {
+	"": "once",
+	once: "once",
+	always: "always",
+	stop: "stop",
+	off: "stop",
+	pause: "stop",
+};
+
+/** The mode of `@open-ship review [once|always|stop|off|pause]`, or `undefined` for other arguments. */
+export function reviewCommandMode(args: string): ReviewCommandMode | undefined {
+	return REVIEW_MODES[args.trim().toLowerCase()];
+}
+
 export function createDispatcher(options: {
 	readonly repos: readonly string[];
 	readonly triggerPhrase: string;
 	readonly forge: Forge;
 	readonly targets: DispatchTargets;
 }): Dispatcher {
+	const { forge, targets } = options;
 	const connected = new Set(options.repos.map((r) => r.toLowerCase()));
 	return {
 		async dispatch(event) {
 			if (event.kind === "unhandled") return;
 			if (!connected.has(repoFullName(event.repo).toLowerCase())) return;
-			if (event.kind === "pull_request.opened") await options.targets.startReview(event);
 			if (event.kind === "issue_comment.created") await dispatchComment(event);
+			else await dispatchPullRequest(event);
 		},
 	};
+
+	async function dispatchPullRequest(event: PullRequestEvent): Promise<void> {
+		const { repo, pullRequest: pr } = event;
+		const ref: PullRequestRef = { repo, number: pr.number };
+		const push = event.kind === "pull_request.synchronize";
+		if (event.kind !== "pull_request.ready_for_review") {
+			const diff = await forge.getPullRequestDiff(ref);
+			if (changedPaths(diff).includes(REPO_CONFIG_PATH)) {
+				await targets.checkRepoConfig({ repo, number: pr.number, headSha: pr.headSha, deliveryId: event.deliveryId });
+			}
+		}
+		const config = await loadRepoConfig(forge, repo, pr.baseRef);
+		const level = config.kind === "ok" ? config.config.review.level : undefined;
+
+		// A subscription is a person's request, so it also covers drafts, forks and Repos without a Repo config.
+		if (push && (await targets.reviewSubscribed(ref))) {
+			await targets.startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic" });
+			return;
+		}
+		if (config.kind !== "ok") return;
+		const trigger = config.config.review.trigger;
+		const wanted = push ? trigger === "every-push" : trigger !== "manual";
+		if (!wanted) return;
+		if (pr.draft || pr.fork) {
+			await postTip(ref, pr);
+			return;
+		}
+		await targets.startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic" });
+	}
 
 	async function dispatchComment(event: CommentEvent): Promise<void> {
 		if (!event.isPullRequest || event.comment.authorIsBot) return;
 		const command = parseCommand(event.comment.body, options.triggerPhrase);
-		if (command?.name !== "steward") return;
+		if (command?.name !== "steward" && command?.name !== "review") return;
+		const mode = command.name === "review" ? reviewCommandMode(command.args) : undefined;
+		if (command.name === "review" && mode === undefined) return;
 		// Commands from users who cannot push are ignored, so outside text cannot start work that pushes code.
-		if (!canWrite(await options.forge.getPermission(event.repo, event.comment.author))) return;
-		await options.targets.startSteward(event);
+		if (!canWrite(await forge.getPermission(event.repo, event.comment.author))) return;
+		if (command.name === "steward") {
+			await targets.startSteward(event);
+			return;
+		}
+
+		const ref: PullRequestRef = { repo: event.repo, number: event.number };
+		const pr = await forge.getPullRequest(ref);
+		if (!pr.open) return;
+		if (mode === "stop") {
+			await targets.setReviewSubscription(ref, false);
+			return;
+		}
+		if (mode === "always") await targets.setReviewSubscription(ref, true);
+		const config = await loadRepoConfig(forge, event.repo, pr.baseRef);
+		const level = config.kind === "ok" ? config.config.review.level : undefined;
+		await targets.startReview({
+			repo: event.repo,
+			pullRequest: pullRequestInfo(event.repo, pr),
+			deliveryId: event.deliveryId,
+			level,
+			trigger: "command",
+		});
 	}
+
+	/** Say once per pull request and reason why no automatic Review started. */
+	async function postTip(ref: PullRequestRef, pr: PullRequestInfo): Promise<void> {
+		const reason = pr.fork ? "fork" : "draft";
+		const marker = `<!-- open-ship-tip: review-${reason} -->`;
+		const comments = await forge.listComments(ref);
+		if (comments.some((c) => c.body.includes(marker))) return;
+		const phrase = options.triggerPhrase;
+		const text =
+			reason === "fork"
+				? `Open Ship does not review pull requests from forks automatically. A maintainer with write access can comment \`${phrase} review\` to request a Review.`
+				: `Open Ship does not review draft pull requests automatically. It reviews this pull request when it is marked ready for review, or when you comment \`${phrase} review\`.`;
+		await forge.postComment(ref, `${text}\n\n${marker}`);
+	}
+}
+
+function pullRequestInfo(repo: RepoRef, pr: PullRequest): PullRequestInfo {
+	return {
+		number: pr.number,
+		title: pr.title,
+		body: pr.body,
+		draft: pr.draft,
+		fork: pr.headRepo.toLowerCase() !== repoFullName(repo).toLowerCase(),
+		author: pr.author,
+		headRef: pr.headRef,
+		headSha: pr.headSha,
+		baseRef: pr.baseRef,
+		baseSha: pr.baseSha,
+	};
 }
