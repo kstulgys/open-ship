@@ -34,4 +34,78 @@ describe("Subscription sign-in", () => {
 			{ path: "src/sum.ts", line: 2, body: "Starts at 1." },
 		]);
 	});
+
+	it("keeps the stored file encrypted on the data volume", async () => {
+		instance = await TestInstance.start({ boot: false, config: lensOnSubscription, env: SIGN_IN_KEY });
+		await instance.login("scripted-sub", "secret-code");
+
+		const dataDir = join(instance.folder, "data");
+		const files = await readdir(dataDir, { recursive: true });
+		expect(files.length).toBeGreaterThan(0);
+		for (const name of files) {
+			const text = await readFile(join(dataDir, name), "utf8").catch(() => "");
+			expect(text).not.toContain("secret-code");
+		}
+	});
+
+	it("refuses to start without the key and names the missing variable", async () => {
+		instance = await TestInstance.start({ boot: false, config: lensOnSubscription, env: SIGN_IN_KEY });
+		await instance.login("scripted-sub");
+		instance.env.OPEN_SHIP_SIGN_IN_KEY = undefined;
+
+		await expect(instance.boot()).rejects.toThrow(
+			"sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set",
+		);
+	});
+
+	it("reads the key from the variable that sign_in_key_env names", async () => {
+		instance = await TestInstance.start({
+			boot: false,
+			config: (c) => {
+				lensOnSubscription(c);
+				c.sign_in_key_env = "MY_SIGN_IN_KEY";
+			},
+			env: { MY_SIGN_IN_KEY: "another passphrase" },
+		});
+		await instance.login("scripted-sub");
+		instance.env.MY_SIGN_IN_KEY = undefined;
+
+		await expect(instance.boot()).rejects.toThrow("sign_in_key_env: the environment variable MY_SIGN_IN_KEY is not set");
+	});
+
+	it("refuses to start when the key cannot decrypt the stored file", async () => {
+		instance = await TestInstance.start({ boot: false, config: lensOnSubscription, env: SIGN_IN_KEY });
+		await instance.login("scripted-sub");
+		instance.env.OPEN_SHIP_SIGN_IN_KEY = "a different passphrase";
+
+		await expect(instance.boot()).rejects.toThrow(
+			/sign_in_key_env: the key in OPEN_SHIP_SIGN_IN_KEY cannot decrypt .*sign-ins\.enc/,
+		);
+	});
+
+	it("refuses to start when a credential names a Subscription sign-in that login has not stored", async () => {
+		await expect(TestInstance.start({ config: lensOnSubscription, env: SIGN_IN_KEY })).rejects.toThrow(
+			'credentials.sub: no Subscription sign-in is stored for provider scripted-sub; run "open-ship login scripted-sub"',
+		);
+	});
+
+	it("refuses a Model role whose provider differs from its Subscription sign-in", async () => {
+		await expect(
+			TestInstance.start({
+				config: (c) => {
+					lensOnSubscription(c);
+					c.model_roles.lens.provider = "scripted-lens";
+				},
+				env: SIGN_IN_KEY,
+			}),
+		).rejects.toThrow("model_roles.lens.credential: is a Subscription sign-in for provider scripted-sub, not scripted-lens");
+	});
+
+	it("refuses login for a provider that has no Subscription sign-in", async () => {
+		instance = await TestInstance.start({ env: SIGN_IN_KEY });
+
+		await expect(instance.login("scripted-lens")).rejects.toThrow(
+			"Provider scripted-lens has no Subscription sign-in. Use an api_key credential for it.",
+		);
+	});
 });
