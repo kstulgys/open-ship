@@ -1,11 +1,10 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startSetup, type Setup } from "../src/forge/setup.ts";
 import { loadInstanceConfig } from "../src/instance-config/instance-config.ts";
+import { CONVERSION, FakeGitHubApi, readSetupPage } from "./harness/fake-github-api.ts";
 
 const PUBLIC_URL = "https://open-ship.example.com";
 
@@ -31,52 +30,6 @@ model_roles:
 repos:
   - acme/app
 `;
-
-const CONVERSION = {
-	id: 4242,
-	slug: "open-ship-acme",
-	pem: "-----BEGIN RSA PRIVATE KEY-----\nMIIEfake\n-----END RSA PRIVATE KEY-----\n",
-	webhook_secret: "whsec-from-github",
-	client_id: "Iv1.abc123",
-	client_secret: "client-secret-from-github",
-	html_url: "https://github.com/apps/open-ship-acme",
-};
-
-/** The part of the GitHub REST API that the manifest flow calls: it exchanges a code for the new app. */
-class FakeGitHubApi {
-	readonly conversions: string[] = [];
-	#server: Server | undefined;
-	url = "";
-
-	async start(): Promise<void> {
-		this.#server = createServer((req, res) => {
-			const match = /^\/app-manifests\/([^/]+)\/conversions$/.exec(req.url ?? "");
-			if (req.method === "POST" && match) {
-				this.conversions.push(match[1]!);
-				res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify(CONVERSION));
-				return;
-			}
-			res.writeHead(404, { "content-type": "application/json" }).end('{"message":"Not Found"}');
-		});
-		await new Promise<void>((resolve) => this.#server!.listen(0, "127.0.0.1", resolve));
-		this.url = `http://127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
-	}
-
-	async stop(): Promise<void> {
-		await new Promise<void>((resolve) => this.#server?.close(() => resolve()));
-	}
-}
-
-/** Read the form on the setup page: where it posts and the manifest it sends. */
-async function readSetupPage(url: string): Promise<{ action: string; manifest: Record<string, any> }> {
-	const html = await (await fetch(url)).text();
-	const action = /<form[^>]*action="([^"]+)"/.exec(html)?.[1];
-	const value = /name="manifest"[^>]*value="([^"]*)"/.exec(html)?.[1];
-	if (!action || value === undefined) throw new Error(`No manifest form on the setup page:\n${html}`);
-	const unescape = (s: string) =>
-		s.replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&#39;", "'").replaceAll("&amp;", "&");
-	return { action: unescape(action), manifest: JSON.parse(unescape(value)) };
-}
 
 describe("open-ship setup", () => {
 	let folder: string;
@@ -168,5 +121,39 @@ describe("open-ship setup", () => {
 		for (const name of ["private-key.pem", "webhook-secret", "client-secret"]) {
 			expect((await stat(join(folder, "data", "github-app", name))).mode & 0o777).toBe(0o600);
 		}
+	});
+
+	it("refuses an answer with a state that this setup did not send, and creates no app", async () => {
+		const setup = await start();
+
+		const response = await fetch(`${setup.url}/callback?code=c0de&state=not-ours`);
+
+		expect(response.status).toBe(400);
+		expect(api.conversions).toEqual([]);
+	});
+
+	it("creates the app in an organization on GitHub Enterprise Server, starting from the example config", async () => {
+		const example = join(folder, "example.yml");
+		await writeFile(example, CONFIG);
+		const configPath = join(folder, "open-ship.yml");
+		setup = await startSetup({
+			publicUrl: `${PUBLIC_URL}/`,
+			configPath,
+			examplePath: example,
+			org: "acme",
+			githubUrl: "https://ghes.example.com",
+			apiUrl: api.url,
+			host: "127.0.0.1",
+			port: 0,
+		});
+		const { action, manifest } = await readSetupPage(setup.url);
+		expect(action).toMatch(/^https:\/\/ghes\.example\.com\/organizations\/acme\/settings\/apps\/new\?state=\w+$/);
+		expect(manifest.hook_attributes.url).toBe(`${PUBLIC_URL}/webhooks/github`);
+
+		await fetch(`${setup.url}/callback?code=c0de&state=${new URL(action).searchParams.get("state")}`);
+		await setup.done;
+
+		const config = await loadInstanceConfig(configPath, { ANTHROPIC_API_KEY: "sk-test" });
+		expect(config.github).toMatchObject({ appId: "4242", baseUrl: api.url, privateKey: CONVERSION.pem });
 	});
 });
