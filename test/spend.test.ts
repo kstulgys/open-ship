@@ -172,4 +172,18 @@ describe("Spend limits", () => {
 		expect(instance.forge.reviews("acme/app", 8)).toHaveLength(1);
 		expect(instance.spend.total({ month: "2026-12" })).toEqual(instance.spend.run(runOf(december)));
 	});
+
+	it("starts no Steward session when the Steward Spend limit of the pull request is reached", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { spend_limits: { steward_per_pull_request: 0 } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 9 });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor((f) => f.comments("acme/app", 9).length > 0);
+
+		expect(instance.steward.calls).toBe(0);
+		const [comment] = instance.forge.comments("acme/app", 9);
+		expect(comment!.body).toContain("did not start the Steward: the Steward Spend limit of this pull request is reached");
+		expect(comment!.body).toContain("`spend_limits.steward_per_pull_request`");
+	});
 });
