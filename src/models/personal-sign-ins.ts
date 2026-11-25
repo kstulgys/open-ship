@@ -50,6 +50,13 @@ export class PersonalSignInFiles {
 		return names.filter((n) => n.endsWith(SUFFIX)).map((n) => n.slice(0, -SUFFIX.length));
 	}
 
+	/** Delete the Personal sign-in of a Member, under the lock of its file. `false`: the Member has no file. */
+	async remove(login: string): Promise<boolean> {
+		if (!(await this.logins()).includes(login.toLowerCase())) return false;
+		await (await this.#file(login)).remove();
+		return true;
+	}
+
 	/**
 	 * The credential store of a Member's model calls, keyed by the provider ID of the sign-in. A refresh keeps the
 	 * provider, the time of connection and the state. It writes no new sign-in: only `connectStore` does.

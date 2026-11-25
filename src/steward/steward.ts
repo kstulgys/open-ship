@@ -47,6 +47,11 @@ export interface StewardRequest {
 	readonly deliveryId: string;
 	/** The Repo config started the session, not a person: a refusal posts no tip comment. */
 	readonly automatic?: boolean;
+	/**
+	 * The GitHub login of the Payer: the person who started the session, or the opener when the Repo config started it.
+	 * The session keeps its first Payer for every round, also when another person asks again or gives an instruction.
+	 */
+	readonly payer?: string;
 }
 
 export type StewardRequestResult = StartRunResult | "refused";
@@ -623,6 +628,7 @@ export function createStewardEngine(options: {
 				requestId: request.deliveryId,
 				input: { owner: repo.owner, repo: repo.name, number, baseRef: pull.baseRef },
 				again: "when-idle",
+				payer: request.payer,
 			});
 			if (started === "run-active") await runtime.signalRun(name, request.deliveryId, { type: "look" });
 			return started;

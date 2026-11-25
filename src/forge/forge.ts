@@ -100,6 +100,11 @@ export interface PostApproval {
 
 export type Permission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
 
+/** The login of the person who opened a pull request; `undefined` when a bot opened it, so no Member pays for its Runs. */
+export function openerOf(pr: { readonly author: string; readonly authorIsBot: boolean }): string | undefined {
+	return pr.authorIsBot ? undefined : pr.author;
+}
+
 /** True for a permission that may push to the Repo. */
 export function canWrite(permission: Permission): boolean {
 	return permission === "admin" || permission === "maintain" || permission === "write";
