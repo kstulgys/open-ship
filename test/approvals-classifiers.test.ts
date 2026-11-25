@@ -1,9 +1,13 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { stringify } from "yaml";
+import { diffOf } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { classificationMessage, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const REPO = "acme/app";
+const DEF = ".open-ship/classifiers/change_risk/def.yml";
 
 /** A Classifier that rates how risky a change is. */
 const CHANGE_RISK = {
@@ -75,5 +79,125 @@ describe("Custom Classifiers", () => {
 
 		const check = await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
 		expect(check.output?.summary).toContain("`repo/change_risk`: risk = high");
+	});
+
+	it("lists the errors of a Classifier definition that a pull request changes, and refuses the reserved words", async () => {
+		const t = await start(relaxOn("repo/change_risk <= medium"));
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 3, diff: diffOf(DEF) });
+		t.forge.setFile(
+			REPO,
+			pr.headSha,
+			DEF,
+			stringify({
+				version: 1,
+				description: "How risky is this change?",
+				model: "classifier",
+				prompt: "Rate the risk.",
+				outputs: {
+					complete: { type: "criteria", values: ["yes", "no"] },
+					risk: { type: "ordinal", values: ["low", "true", "false", "error", "incomplete"] },
+				},
+				budget: { time: 0 },
+				tools: ["comment"],
+				color: "red",
+			}),
+		);
+		await t.sendPullRequest("opened", pr);
+
+		const check = await t.approvalsCheck(pr, "This change breaks a policy file");
+		expect(check.conclusion).toBe("failure");
+		const [comment] = t.forge.comments(REPO, 3);
+		expect(comment!.body).toContain(".open-ship/classifiers/change_risk/");
+		for (const key of ["outputs.complete", "outputs.risk.values[1]", "outputs.risk.values[2]", "outputs.risk.values[3]", "outputs.risk.values[4]", "budget.time", "tools[0]", "color"]) {
+			expect(comment!.body).toContain(`\`${key}\``);
+		}
+		expect(comment!.body).toMatch(/8 errors/);
+		expect(t.classifier.calls).toBe(0);
+	});
+
+	it("cannot use a Policy that reads a Classifier with no definition, or compares with a word the Classifier never answers", async () => {
+		const t = await start({
+			...relaxOn("repo/change_risk = huge"),
+			rules: [
+				...(relaxOn("repo/change_risk = huge").rules as unknown[]),
+				{ purpose: "Docs", paths: ["docs/**"], verdict: { open_ship: "approves" }, override: [{ if: "repo/typo_check = pass", verdict: { seats: 0 } }] },
+			],
+		});
+		const pr = await open(t, 4);
+
+		const check = await t.approvalsCheck(pr, "The policy file on the default branch cannot be used");
+		expect(check.output?.summary).toContain("huge is not an answer of repo/change_risk.risk");
+		expect(check.output?.summary).toContain(".open-ship/classifiers/typo_check/def.yml");
+	});
+
+	it("gives error when a run takes longer than its time budget, and an override on = error handles it", async () => {
+		const t = await start(
+			{
+				version: 1,
+				mode: "enforce",
+				rules: [
+					{
+						purpose: "Code changes",
+						paths: ["**"],
+						verdict: { open_ship: "comments", seats: 2 },
+						override: [
+							{ if: "repo/change_risk = error", verdict: { seats: 3 } },
+							{ if: "repo/change_risk <= medium", verdict: { seats: 1 } },
+						],
+					},
+				],
+			},
+			{ change_risk: { ...CHANGE_RISK, budget: { time: 60, cost: 5 } } },
+		);
+		const hung = t.classifier.hang();
+		const pr = await open(t, 5);
+		await hung.reached;
+		await t.approvalsCheck(pr, "Waiting on repo/change_risk");
+
+		t.clock.advance(61_000);
+
+		const check = await t.approvalsCheck(pr, "Waiting on human review from any person (1/3)");
+		expect(check.output?.summary).toContain("`repo/change_risk`: no result (error)");
+	});
+
+	it("gives incomplete when a run ends with no answer, and a Rule's own if that needs it fails the Check", async () => {
+		const t = await start({
+			version: 1,
+			mode: "enforce",
+			rules: [{ purpose: "Low risk only", paths: ["**"], if: "repo/change_risk = low", verdict: { open_ship: "comments", seats: 1 } }],
+		});
+		t.classifier.reply(fauxAssistantMessage("It looks fine to me."));
+		const pr = await open(t, 6);
+
+		const check = await t.approvalsCheck(pr, "A classifier had no result");
+		expect(check.conclusion).toBe("failure");
+		expect(check.output?.summary).toContain("`repo/change_risk`: no result (incomplete)");
+	});
+
+	it("stops a run that passes its cost budget, and an override on = incomplete handles it", async () => {
+		const t = await start(
+			{
+				version: 1,
+				mode: "enforce",
+				rules: [
+					{
+						purpose: "Code changes",
+						paths: ["**"],
+						verdict: { open_ship: "comments", seats: 1 },
+						override: [
+							{ if: "repo/change_risk = incomplete", verdict: { open_ship: "blocks" } },
+							{ if: "repo/change_risk = low", verdict: { seats: 0 } },
+						],
+					},
+				],
+			},
+			{ change_risk: { ...CHANGE_RISK, budget: { cost: 0.001 } } },
+		);
+		t.classifier.prices = { input: 1_000_000, output: 1_000_000 };
+		t.classifier.replyWithClassification({ risk: "low" });
+		const pr = await open(t, 7);
+
+		const check = await t.approvalsCheck(pr, "Held by a policy rule");
+		expect(check.output?.summary).toContain("`repo/change_risk`: no result (incomplete)");
 	});
 });
