@@ -213,3 +213,81 @@ describe("A usage-limit error on a Personal sign-in", () => {
 		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ state: "working" });
 	});
 });
+
+const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
+const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
+
+/** Wait until a comment of Open Ship on pull request `number` matches `pattern`, then let the Run end. */
+async function commentLike(open: TestInstance, number: number, pattern: RegExp): Promise<string[]> {
+	await open.forge.waitFor(() => open.forge.comments("acme/app", number).some((c) => pattern.test(c.body)));
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	return open.forge.comments("acme/app", number).map((c) => c.body);
+}
+
+describe("fallback: none for the Runs that the opener pays for, and for the Steward", () => {
+	it("does not start the automatic Review of a Member with no sign-in, and starts it on the opener's sign-in", async () => {
+		const open = await start("none", { review: { trigger: "once" } });
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+
+		const unpaid = open.forge.addPullRequest({ repo: "acme/app", number: 13, author: "bob" });
+		await open.sendPullRequest("opened", unpaid);
+		await open.reviewCompleted(unpaid);
+		const paid = open.forge.addPullRequest({ repo: "acme/app", number: 14, author: "alice" });
+		await open.sendPullRequest("opened", paid);
+		await open.reviewCompleted(paid);
+
+		expect(open.lens.calls).toBe(0);
+		expect(open.subscription.accessTokens).toEqual(["access-alice"]);
+		const comments = signInComments(open, 13);
+		expect(comments).toHaveLength(1);
+		expect(comments[0]).toContain("**Open Ship** did not start this Review: @bob has no working Personal sign-in");
+		expect(comments[0]).toContain(MY_SIGN_IN);
+		expect(reviewCheck(open, unpaid)).toMatchObject({ conclusion: "neutral", output: { title: "Not started: no Personal sign-in pays" } });
+		expect(signInComments(open, 14)).toEqual([]);
+	});
+
+	it("does not start a Steward session of a Member with no sign-in: one comment with the link, and no round", async () => {
+		const open = await start("none", { review: { trigger: "manual" }, steward: { mode: "manual" } });
+		const pr = await open.forge.addGitPullRequest(
+			{ repo: "acme/app", number: 15, author: "carol" },
+			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
+		);
+		open.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "FAIL test/sum.test.ts > sum of no values" });
+
+		await open.sendLabel("labeled", pr, "open-ship-steward", { author: "bob" });
+		const comments = await commentLike(open, 15, /Open Ship Steward\*\* did not start/);
+
+		expect(open.steward.calls + open.subscription.calls).toBe(0);
+		expect(comments.filter((c) => c.includes("Open Ship Steward"))).toHaveLength(1);
+		expect(comments.find((c) => c.includes("Open Ship Steward"))).toContain(
+			"**Open Ship Steward** did not start: @bob has no working Personal sign-in",
+		);
+		expect(signInComments(open, 15)[0]).toContain(MY_SIGN_IN);
+		expect(open.forge.pushes).toEqual([]);
+	});
+
+	it("does not start a Classifier run on a pull request that a bot opened, and says that no Member pays", async () => {
+		const open = await start("none");
+		open.forge.setPolicy("acme/app", {
+			version: 1,
+			mode: "enforce",
+			rules: [{ purpose: "Code changes", paths: ["**"], verdict: { open_ship: "comments", seats: 2 }, override: [{ if: "repo/change_risk <= medium", verdict: { seats: 1 } }] }],
+		});
+		open.forge.setClassifier("acme/app", "change_risk", {
+			version: 1,
+			description: "How risky is this change to ship?",
+			model: "classifier",
+			prompt: "Rate how risky this change is to ship.",
+			outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
+		});
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 16, author: "renovate[bot]", authorType: "Bot" });
+
+		await open.sendPullRequest("opened", pr);
+		const comments = await commentLike(open, 16, /Classifier run/);
+
+		expect(open.classifier.calls + open.subscription.calls).toBe(0);
+		const stopped = comments.filter((c) => c.includes("Classifier run"));
+		expect(stopped).toHaveLength(1);
+		expect(stopped[0]).toContain("**Open Ship** did not start a Classifier run: No Member pays for this Run");
+	});
+});

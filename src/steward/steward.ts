@@ -394,9 +394,10 @@ export function createStewardEngine(options: {
 			}),
 			// Only a round makes model calls.
 			free: ["start", "look", "wait", "wake", "end"],
-			async stop(input, state, run, message) {
+			async stop(input, state, run, stop) {
 				await unregister(run, input);
-				await postOnce(run, input, "end spend", `**Open Ship Steward** stopped: ${message}`);
+				const verb = stop.reason === "not-paid" ? "did not start" : "stopped";
+				await postOnce(run, input, "end spend", `**Open Ship Steward** ${verb}: ${stop.message}`);
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			},
 		},

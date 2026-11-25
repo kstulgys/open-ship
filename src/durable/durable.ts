@@ -170,20 +170,17 @@ export interface Workflow<I extends Json, S extends Json> {
 }
 
 /**
- * Before each step that is not `free`, the Durable runtime asks whether the Run may continue. At a Spend limit, or when
- * nothing pays for the Run (`PaidBy` `none`), it runs `stop` instead of the step, and the Run ends. It also runs `stop`
- * when the provider rejects the Personal sign-in that pays for the Run. `stop` may run again after a restart, so its
+ * Before each step that is not `free`, the Durable runtime asks whether the Run may continue. At a Spend limit it runs
+ * `stop` instead of the step, and the Run ends. A Run that nothing pays for (`PaidBy` `none`) runs `stop` after its
+ * `start` step. The runtime also runs `stop` when the provider rejects the Personal sign-in that pays for the Run. `stop` may run again after a restart, so its
  * writes must be idempotent.
  */
 export interface WorkflowSpend<I, S> {
 	account(input: I): SpendAccount;
 	/** Steps that make no model call, so a Spend limit does not stop them. */
 	readonly free?: readonly string[];
-	/**
-	 * Clean up and tell the pull request why the Run stopped: `message` says why (it names the Spend limit, or the Payer
-	 * and the "My sign-in" page), and `title` is a short form of it for a Check title.
-	 */
-	stop(input: I, state: S, run: RunContext, message: string, title: string): Promise<void>;
+	/** Clean up and tell the pull request why the Run stopped. */
+	stop(input: I, state: S, run: RunContext, stop: RunStop): Promise<void>;
 }
 
 /** Where the Durable runtime reports the Spend of each subagent, and asks whether a Run may continue. */
@@ -488,13 +485,14 @@ function workflowTask(
 			const paidBy = input.paidBy ?? INSTANCE_PAYS;
 			const run = runContext(input.runName, paidBy, rt, c, models, workspaces, spend && account && { ...spend, account }, inbox, clock);
 			const stopRun = async (stop: RunStop): Promise<void> => {
-				await workflow.spend?.stop(input.input, checkpoint.state, run, stop.message, stop.title);
+				await workflow.spend?.stop(input.input, checkpoint.state, run, stop);
 				await rt.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), c);
 			};
+			// A Run that nothing pays for does only its first step (the Review creates its Check there), then ends.
+			if (workflow.spend && name !== workflow.start && paidBy.type === "none") return stopRun(notPaidStop(paidBy.payer, mySignInUrl));
 			const free = !workflow.spend || workflow.spend.free?.includes(name);
-			if (!free && paidBy.type === "none") return stopRun(notPaidStop(paidBy.payer, mySignInUrl));
 			const limit = !free && spend && account ? await spend.check(account) : undefined;
-			if (limit) return stopRun({ title: "Stopped: Spend limit reached", message: limit.message });
+			if (limit) return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: limit.message });
 			let result: StepResult<Json>;
 			try {
 				result = await step(input.input, checkpoint.state, run);
@@ -528,16 +526,24 @@ function workflowTask(
 	});
 }
 
-/** Why a Run ends before its next step: a short title for a Check, and the text for the Check and the comment. */
-interface RunStop {
+/**
+ * Why a Run ends before its next step. `spend`: a Spend limit; `not-paid`: nothing pays for the Run (`PaidBy` `none`),
+ * so it does not start; `sign-in-rejected`: the provider rejected the Personal sign-in that pays for it. `message` says
+ * why (it names the Spend limit, or the Payer and the "My sign-in" page); `title` is a short form for a Check title.
+ */
+export interface RunStop {
+	readonly reason: "spend" | "not-paid" | "sign-in-rejected";
 	readonly title: string;
 	readonly message: string;
 }
 
 type PersonalPaidBy = Extract<PaidBy, { type: "personal" }>;
 
-/** The provider rejected the Personal sign-in that pays for the Run, so the Member must connect again. */
-class PersonalSignInRejected extends Error {
+/**
+ * The provider rejected the Personal sign-in that pays for the Run, so the Member must connect again. `agent` and
+ * `agentWithin` throw it; a step that catches errors must throw it on, so that the runtime ends the Run.
+ */
+export class PersonalSignInRejected extends Error {
 	readonly paidBy: PersonalPaidBy;
 	constructor(paidBy: PersonalPaidBy) {
 		super(`The provider rejected the Personal sign-in of ${paidBy.login}`);
@@ -550,11 +556,12 @@ function notPaidStop(payer: string | undefined, mySignInUrl: string): RunStop {
 		payer === undefined
 			? `No Member pays for this Run: no Member caused it, or a bot did. On this Instance only Personal sign-ins pay for Runs, and a Member's Personal sign-in pays only for the Runs that the Member causes. See My sign-in: ${mySignInUrl}`
 			: `@${payer} has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @${payer}, connect your subscription on My sign-in, then start the Run again: ${mySignInUrl}`;
-	return { title: "Not started: no Personal sign-in pays", message };
+	return { reason: "not-paid", title: "Not started: no Personal sign-in pays", message };
 }
 
 function rejectedStop(paidBy: PersonalPaidBy, mySignInUrl: string): RunStop {
 	return {
+		reason: "sign-in-rejected",
 		title: "Stopped: Personal sign-in rejected",
 		message: `${paidBy.provider} rejected the Personal sign-in of @${paidBy.login}, so this Run ended. @${paidBy.login}, connect your subscription again on My sign-in: ${mySignInUrl}`,
 	};

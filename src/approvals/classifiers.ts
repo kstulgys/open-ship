@@ -7,7 +7,14 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { arr, obj, str } from "@earendil-works/pi-schema";
 import { parse } from "yaml";
-import { defineAgentOutput, defineWorkflow, type DurableRuntime, type Json, type StartRunResult } from "../durable/durable.ts";
+import {
+	defineAgentOutput,
+	defineWorkflow,
+	type DurableRuntime,
+	type Json,
+	PersonalSignInRejected,
+	type StartRunResult,
+} from "../durable/durable.ts";
 import { type Forge, prOf, type PullRequestRef, type RepoRef } from "../forge/forge.ts";
 import { MODEL_ROLE_NAMES, type ModelRoleName } from "../instance-config/instance-config.ts";
 import { exists } from "../shared/files.ts";
@@ -354,9 +361,18 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 		spend: {
 			account: (input) => ({ agent: "approvals", repo: `${input.owner}/${input.repo}`, pullRequest: input.number, baseRef: input.baseRef }),
 			free: ["start", "done"],
-			async stop(input, state, run, message) {
+			async stop(input, state, run, stop) {
 				if (state.checkout !== null) await removeCheckout(state.checkout);
-				await run.writeRecord(input.resultKey, { status: "error", reason: `Spend limit: ${message}` });
+				const reason = stop.reason === "spend" ? `Spend limit: ${stop.message}` : stop.message;
+				if (stop.reason !== "spend") {
+					// The Approvals Check shows only "error", so say why on the pull request: once for each head commit.
+					const marker = `<!-- open-ship-classifier-stop: ${input.headSha} ${stop.reason} -->`;
+					if (!(await forge.listComments(prOf(input))).some((c) => c.body.includes(marker))) {
+						const verb = stop.reason === "not-paid" ? "did not start" : "stopped";
+						await forge.postComment(prOf(input), `**Open Ship** ${verb} a Classifier run: ${stop.message}\n\n${marker}`);
+					}
+				}
+				await run.writeRecord(input.resultKey, { status: "error", reason });
 				await options.onDone?.(prOf(input), input.headSha, run.runName);
 			},
 		},
@@ -401,6 +417,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					else if (!answer.value) result = { status: "incomplete", reason: "the run ended with no answer" };
 					else result = checkAnswer(definition, answer.value);
 				} catch (error) {
+					if (error instanceof PersonalSignInRejected) throw error;
 					result = { status: "error", reason: `the run failed: ${(error as Error).message}` };
 				}
 				return { next: "done", state: { ...state, result } };

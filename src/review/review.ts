@@ -6,7 +6,14 @@ import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { arr, int, obj, oneOf, str } from "@earendil-works/pi-schema";
-import { defineAgentOutput, defineWorkflow, type DurableRuntime, type Json, type StartRunResult } from "../durable/durable.ts";
+import {
+	defineAgentOutput,
+	defineWorkflow,
+	type DurableRuntime,
+	type Json,
+	type RunStop,
+	type StartRunResult,
+} from "../durable/durable.ts";
 import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
 import type { ModelRoleName, ReviewLevel } from "../instance-config/instance-config.ts";
@@ -188,12 +195,12 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
 			}),
 			free: ["start", "checkout", "instructions", "post"],
-			async stop(input, state, run, message, title) {
+			async stop(input, state, run, stop) {
 				const repo = { owner: input.owner, name: input.repo };
 				const pr: PullRequestRef = { repo, number: input.number };
 				const marker = `<!-- open-ship-run: ${run.runName} spend -->`;
 				if (!(await forge.listComments(pr)).some((c) => c.body.includes(marker))) {
-					await forge.postComment(pr, `**Open Ship** stopped this Review: ${message}\n\n${marker}`);
+					await forge.postComment(pr, `**Open Ship** ${stopVerb(stop)} this Review: ${stop.message}\n\n${marker}`);
 				}
 				if (state.checkout !== null) {
 					await rm(state.checkout, { recursive: true, force: true });
@@ -203,7 +210,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await forge.updateCheck(repo, state.checkId, {
 						status: "completed",
 						conclusion: "neutral",
-						output: { title, summary: `Open Ship stopped this Review: ${message}` },
+						output: { title: stop.title, summary: `Open Ship ${stopVerb(stop)} this Review: ${stop.message}` },
 					});
 				}
 				await options.onDone?.(pr, input.headSha, run.runName);
@@ -505,4 +512,9 @@ function verifierPrompt(
 		instructionsPrompt(instructions),
 		earlierFindingsPrompt(earlier),
 	].join("\n");
+}
+
+/** A Run that nothing pays for did not start; the others stopped. */
+function stopVerb(stop: RunStop): string {
+	return stop.reason === "not-paid" ? "did not start" : "stopped";
 }
