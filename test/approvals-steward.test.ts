@@ -62,8 +62,8 @@ describe("The Steward and the Approvals Check", () => {
 
 		await t.forge.waitFor(() => prompts.length === 1);
 		expect(prompts[0]).toContain("The total starts at 1, so an empty list sums to 1.");
-		expect(prompts[0]).toContain("src/sum.ts:2");
-		// One wake for one head commit, however often the Policy is evaluated.
+		expect(prompts[0]).toContain("src/sum.ts line 2");
+		// The Steward works on the Finding once, however often the Policy is evaluated and the session is woken.
 		await t.sendReview(pr, { author: "reviewer", state: "commented" });
 		await t.settle();
 		await pause(300);

@@ -192,7 +192,7 @@ A condition is `true`, `false` or a text. It compares a fact with `=`, `!=`, `<`
 
 Parts that read only facts are evaluated first, so a fact that settles a condition starts no Review. While the Review runs, the Check waits with the title "Waiting on open-ship/code_review", and Open Ship does not approve. An override that reads a Review that is still running, or that ended with no result, stops the reading of the overrides: the Rule's own Verdict holds. A Rule whose own `if` needs a Review that ended with no result fails the Check with the title "A classifier had no result".
 
-When a Rule reads a Classifier, Open Ship posts one comment on the pull request that lists each Classifier result and the Policy state, and it edits that comment at each evaluation. When the Check waits on an open Important Finding, and a running Steward session is on the pull request, the Steward gets the Findings to fix, once per head commit. A Check that waits only on people does not wake the Steward.
+When a Rule reads a Classifier, Open Ship posts one comment on the pull request that lists each Classifier result and the Policy state, and it edits that comment at each evaluation. When the Check waits on an open Important Finding, and a Steward session runs on the pull request, Open Ship wakes the session to look at the open Important Findings, once per head commit. A Check that waits only on people does not wake the Steward.
 
 ### Protected files
 

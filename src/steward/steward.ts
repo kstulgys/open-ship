@@ -59,8 +59,6 @@ export type StewardEvent =
 	| { readonly type: "push" }
 	| { readonly type: "look" }
 	| { readonly type: "instruction"; readonly text: string; readonly author: string }
-	/** The Approvals Check waits on an item that a commit can fix, such as an open Important Finding. */
-	| { readonly type: "approvals"; readonly text: string }
 	| ({ readonly type: "review-comment" } & ReviewCommentWork)
 	| { readonly type: "stop"; readonly reason: StewardStop };
 
@@ -474,7 +472,6 @@ export function createStewardEngine(options: {
 				for (const event of events) {
 					if (event.type === "stop") return { next: "end", state: { ...state, end: { reason: event.reason, detail: null } } };
 					if (event.type === "instruction") instructions.push({ text: event.text, author: event.author });
-					if (event.type === "approvals") instructions.push({ text: event.text, author: "open-ship" });
 					if (event.type === "review-comment") {
 						const { type: _, ...comment } = event;
 						reviewComments.push(comment);

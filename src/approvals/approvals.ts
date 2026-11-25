@@ -92,7 +92,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const reviews = await forge.listSubmittedReviews(ref);
 
 		let result: CheckResult;
-		let wake: CodeReviewResult | undefined;
+		let wake = false;
 		if (!policy.ok) result = unusablePolicyResult(rawPolicyMode(text), policy.errors);
 		else if (headErrors.length > 0) result = breaksPolicyResult(policy.policy.mode, headErrors);
 		else {
@@ -116,14 +116,14 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					...facts,
 					classifier: async (name) => (name === CODE_REVIEW ? "pass" : classifier(name)),
 				});
-				if (passing.title !== result.title || passing.conclusion !== result.conclusion) wake = await codeReview;
+				if (passing.title !== result.title || passing.conclusion !== result.conclusion) wake = true;
 			}
 		}
 
 		await writeApproval(ref, pr.headSha, result.approve, reviews);
 		await writeResults(ref, pr.headSha, result);
 		await writeCheck(repo, ref, pr.headSha, result);
-		if (wake) await wakeSteward(ref, pr.headSha, result.title, wake);
+		if (wake) await wakeSteward(ref, pr.headSha);
 	}
 
 	async function gatherFacts(
@@ -234,23 +234,13 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	}
 
 	/**
-	 * Wake the Steward session of the pull request, if one runs, to fix the open Important Findings that hold the
-	 * Check. It wakes once per head commit, however often the Policy is evaluated.
+	 * Wake the Steward session of the pull request, if one runs, to look at the open Important Findings that hold the
+	 * Check. The session finds them itself and skips the ones it already worked on. It wakes once per head commit,
+	 * however often the Policy is evaluated.
 	 */
-	async function wakeSteward(ref: PullRequestRef, headSha: string, title: string, review: CodeReviewResult): Promise<void> {
-		if (!options.wakeSteward) return;
-		const short = headSha.slice(0, 7);
-		const items =
-			review.openFindings.length > 0
-				? review.openFindings.map((f) => `- \`${f.path}:${f.line}\`: ${f.body}`)
-				: [`- The Review of ${short} reports Important Findings: see the "Open Ship Review" Check.`];
-		const text = [
-			`The "${APPROVALS_CHECK_NAME}" Check on ${short} reads "${title}". It waits on the Review: \`${CODE_REVIEW}\` is fail while an Important Finding is open. Fix these Important Findings, so that the next Review passes:`,
-			"",
-			...items,
-		].join("\n");
+	async function wakeSteward(ref: PullRequestRef, headSha: string): Promise<void> {
 		const requestId = `${ref.repo.owner}/${ref.repo.name}#${ref.number}/approvals-wake/${headSha}`;
-		await options.wakeSteward(ref, requestId, { type: "approvals", text });
+		await options.wakeSteward?.(ref, requestId, { type: "look" });
 	}
 
 	/**
