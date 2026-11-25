@@ -64,6 +64,29 @@ export interface ModelRole {
 	readonly model: string;
 	readonly credential: string | undefined;
 	readonly thinking: ThinkingLevel | undefined;
+	/**
+	 * The model of this role for each provider of Personal sign-ins, by provider ID. A Run whose Payer has a Personal
+	 * sign-in of one of these providers calls that model; empty when the role has no `personal` map.
+	 */
+	readonly personal: ReadonlyMap<string, string>;
+}
+
+export const PERSONAL_FALLBACKS = ["instance", "none"] as const;
+
+/** The folder on the data volume with one encrypted Personal sign-in file for each Member. */
+export function personalSignInsFolder(dataDir: string): string {
+	return joinPath(dataDir, "personal-sign-ins");
+}
+
+/** Members connect their own subscriptions on the dashboard (ADR 0004). */
+export interface PersonalSignInSettings {
+	/**
+	 * What pays when the Payer has no working Personal sign-in: `instance`, the Instance Credential of the Model role;
+	 * `none`, nothing, and the Run does not start.
+	 */
+	readonly fallback: (typeof PERSONAL_FALLBACKS)[number];
+	/** The folder on the data volume with one encrypted file for each Member. */
+	readonly folder: string;
 }
 
 export interface GitHubSettings {
@@ -125,6 +148,8 @@ export interface InstanceConfig {
 	readonly spendLimit: number | undefined;
 	/** The dashboard settings; `undefined` when the dashboard is off. */
 	readonly dashboard: DashboardSettings | undefined;
+	/** The Personal sign-in settings; `undefined` when Personal sign-ins are off. */
+	readonly personalSignIns: PersonalSignInSettings | undefined;
 }
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -267,6 +292,7 @@ const TOP_KEYS = [
 	"sandbox",
 	"spend_limit",
 	"dashboard",
+	"personal_sign_ins",
 ];
 
 function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig | undefined {
@@ -278,7 +304,8 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const server = readServer(v, top.server ?? {});
 	const github = readGitHub(v, top.github, baseDir);
 	const credentials = readCredentials(v, top.credentials ?? {});
-	const signIns = readSignIns(v, top.sign_in_key_env, dataDir, credentials);
+	const personalSignIns = readPersonalSignIns(v, top.personal_sign_ins, dataDir);
+	const signIns = readSignIns(v, top.sign_in_key_env, dataDir, credentials, personalSignIns !== undefined);
 	const providers = readProviders(v, top.providers ?? {});
 	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers);
 	const repos = readRepos(v, top.repos);
@@ -286,6 +313,9 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const sandbox = readSandbox(v, top.sandbox ?? {});
 	const spendLimit = readSpendLimit(v, top.spend_limit);
 	const dashboard = readDashboard(v, top.dashboard, baseDir);
+	if (personalSignIns && top.dashboard === undefined) {
+		v.fail("personal_sign_ins", "needs the dashboard block: Members connect their Personal sign-ins on the dashboard");
+	}
 	if (!github) return undefined;
 	return {
 		dataDir,
@@ -301,7 +331,15 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 		sandbox,
 		spendLimit,
 		dashboard,
+		personalSignIns,
 	};
+}
+
+function readPersonalSignIns(v: Validator, raw: unknown, dataDir: string): PersonalSignInSettings | undefined {
+	if (raw === undefined) return undefined;
+	const settings = v.object("personal_sign_ins", raw ?? {}, ["fallback"]) ?? {};
+	const fallback = v.oneOf("personal_sign_ins.fallback", settings.fallback ?? "instance", PERSONAL_FALLBACKS) ?? "instance";
+	return { fallback, folder: personalSignInsFolder(dataDir) };
 }
 
 function readDashboard(v: Validator, raw: unknown, baseDir: string): DashboardSettings | undefined {
@@ -406,12 +444,19 @@ function readCredentials(v: Validator, raw: unknown): Map<string, Credential> {
 	return result;
 }
 
-function readSignIns(v: Validator, raw: unknown, dataDir: string, credentials: ReadonlyMap<string, Credential>): SignInSettings {
+function readSignIns(
+	v: Validator,
+	raw: unknown,
+	dataDir: string,
+	credentials: ReadonlyMap<string, Credential>,
+	personal: boolean,
+): SignInSettings {
 	const keyEnv = v.string("sign_in_key_env", raw ?? DEFAULT_SIGN_IN_KEY_ENV) ?? DEFAULT_SIGN_IN_KEY_ENV;
 	const key = v.env[keyEnv] || undefined;
-	const needed = [...credentials.values()].some((c) => c.type === "subscription");
-	if (needed && key === undefined) {
+	if (key === undefined && [...credentials.values()].some((c) => c.type === "subscription")) {
 		v.fail("sign_in_key_env", `the environment variable ${keyEnv} is not set; it holds the key of the Subscription sign-ins`);
+	} else if (key === undefined && personal) {
+		v.fail("sign_in_key_env", `the environment variable ${keyEnv} is not set; it holds the key of the Personal sign-ins`);
 	}
 	return { file: joinPath(dataDir, "sign-ins.enc"), keyEnv, key };
 }
@@ -451,7 +496,7 @@ function readModelRoles(
 	for (const name of MODEL_ROLE_NAMES) {
 		if (all[name] === undefined) continue;
 		const path = join("model_roles", name);
-		const entry = v.object(path, all[name], ["provider", "model", "credential", "thinking"]);
+		const entry = v.object(path, all[name], ["provider", "model", "credential", "thinking", "personal"]);
 		if (!entry) continue;
 		const provider = v.string(join(path, "provider"), entry.provider);
 		const model = v.string(join(path, "model"), entry.model);
@@ -474,7 +519,20 @@ function readModelRoles(
 			}
 			credentialOfProvider.set(provider, credential);
 		}
-		if (provider && model) result.set(name, { name, provider, model, credential, thinking });
+		const personal = readPersonalModels(v, join(path, "personal"), entry.personal);
+		if (provider && model) result.set(name, { name, provider, model, credential, thinking, personal });
+	}
+	return result;
+}
+
+/** A `personal` map of a Model role: provider ID to model ID. The Models module checks that both exist. */
+function readPersonalModels(v: Validator, path: string, raw: unknown): Map<string, string> {
+	const result = new Map<string, string>();
+	if (raw === undefined) return result;
+	const all = v.object(path, raw, Object.keys(raw ?? {}));
+	for (const [provider, model] of Object.entries(all ?? {})) {
+		const id = v.string(join(path, provider), model);
+		if (id !== undefined) result.set(provider, id);
 	}
 	return result;
 }

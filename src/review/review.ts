@@ -6,10 +6,18 @@ import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { arr, int, obj, oneOf, str } from "@earendil-works/pi-schema";
-import { defineAgentOutput, defineWorkflow, type DurableRuntime, type Json, type StartRunResult } from "../durable/durable.ts";
+import {
+	defineAgentOutput,
+	defineWorkflow,
+	type DurableRuntime,
+	type Json,
+	type StartRunResult,
+	stopVerb,
+} from "../durable/durable.ts";
 import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
 import type { ModelRoleName, ReviewLevel } from "../instance-config/instance-config.ts";
+import { payerLine } from "../models/models.ts";
 import { exists } from "../shared/files.ts";
 import { commentableLines, fileDiff } from "./diff.ts";
 import {
@@ -130,6 +138,8 @@ export interface ReviewRequest {
 	 * Review of the head commit is running.
 	 */
 	readonly trigger: "automatic" | "command";
+	/** The GitHub login of the Payer; none when no Member causes the Review. */
+	readonly payer?: string;
 }
 
 export interface ReviewEngineOptions {
@@ -151,7 +161,8 @@ export interface ReviewEngineOptions {
 export interface ReviewEngine {
 	readonly workflows: readonly ReturnType<typeof defineWorkflow<any, any>>[];
 	readonly outputs: readonly (typeof LensFindings | typeof VerifierVerdict | typeof FollowUpOutput)[];
-	start(runtime: DurableRuntime, request: ReviewRequest): Promise<StartRunResult>;
+	/** Start a Review. `spendStopped`: the Spend check before the start, as `DurableRuntime.startRun` takes it. */
+	start(runtime: DurableRuntime, request: ReviewRequest, spendStopped?: () => Promise<boolean>): Promise<StartRunResult>;
 }
 
 export function reviewRunName(repo: RepoRef, number: number, headSha: string): string {
@@ -185,13 +196,14 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				pullRequest: input.number,
 				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
 			}),
+			roles: (input) => ["lens", verifierRole(input.level)],
 			free: ["start", "checkout", "instructions", "post"],
-			async stop(input, state, run, message) {
+			async stop(input, state, run, stop) {
 				const repo = { owner: input.owner, name: input.repo };
 				const pr: PullRequestRef = { repo, number: input.number };
 				const marker = `<!-- open-ship-run: ${run.runName} spend -->`;
 				if (!(await forge.listComments(pr)).some((c) => c.body.includes(marker))) {
-					await forge.postComment(pr, `**Open Ship** stopped this Review: ${message}\n\n${marker}`);
+					await forge.postComment(pr, `**Open Ship** ${stopVerb(stop)} this Review: ${stop.message}\n\n${marker}`);
 				}
 				if (state.checkout !== null) {
 					await rm(state.checkout, { recursive: true, force: true });
@@ -201,7 +213,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await forge.updateCheck(repo, state.checkId, {
 						status: "completed",
 						conclusion: "neutral",
-						output: { title: "Stopped: Spend limit reached", summary: `Open Ship stopped this Review: ${message}` },
+						output: { title: stop.title, summary: `Open Ship ${stopVerb(stop)} this Review: ${stop.message}\n\n${payerLine(run.paidBy)}` },
 					});
 				}
 				await options.onDone?.(pr, input.headSha, run.runName);
@@ -219,7 +231,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						status: "in_progress",
 						output: {
 							title: `Reviewing (${levelName(input.level)})`,
-							summary: `Open Ship is reviewing this commit at the ${levelName(input.level)} Review level.`,
+							summary: `Open Ship is reviewing this commit at the ${levelName(input.level)} Review level.\n\n${payerLine(run.paidBy)}`,
 						},
 					}));
 				return { next: "checkout", state: { ...state, checkId: check.id } };
@@ -385,7 +397,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				}
 				if (findings !== null) await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
-				const output = checkOutput(findings, input.headSha, notes);
+				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy));
 				if (findings !== null && state.diffHash !== null) {
 					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
 					await run.writeRecord(lastReviewKey(pr), last);
@@ -406,12 +418,14 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 	return {
 		workflows: [review],
 		outputs: [LensFindings, VerifierVerdict, FollowUpOutput],
-		start(runtime, request) {
+		start(runtime, request, spendStopped) {
 			const { repo, pullRequest: pr } = request;
 			return runtime.startRun(review, {
+				...(spendStopped && { spendStopped }),
 				name: reviewRunName(repo, pr.number, pr.headSha),
 				requestId: `${request.deliveryId}/review`,
 				again: request.trigger === "command" ? "when-idle" : "never",
+				...(request.payer !== undefined && { payer: request.payer }),
 				input: {
 					owner: repo.owner,
 					repo: repo.name,
@@ -503,3 +517,4 @@ function verifierPrompt(
 		earlierFindingsPrompt(earlier),
 	].join("\n");
 }
+

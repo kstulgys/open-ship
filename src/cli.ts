@@ -1,13 +1,19 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
-// The open-ship command line. Commands: serve, setup, login, check-config.
+// The open-ship command line. Commands: serve, setup, login, check-config, personal-sign-ins.
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { parseArgs } from "node:util";
 import { createGitHubForge } from "./forge/github.ts";
 import { startSetup } from "./forge/setup.ts";
-import { InstanceConfigError, loadInstanceConfig } from "./instance-config/instance-config.ts";
+import { type InstanceConfig, InstanceConfigError, loadInstanceConfig } from "./instance-config/instance-config.ts";
 import { bootInstance } from "./instance.ts";
-import { type AuthInteraction, type AuthPrompt, checkCredentials, LoginError, signIn } from "./models/models.ts";
+import { type AuthInteraction, type AuthPrompt, LoginError, signIn } from "./models/models.ts";
+import {
+	checkConfigCommand,
+	type CommandOutput,
+	listPersonalSignInsCommand,
+	removePersonalSignInCommand,
+} from "./operator-commands.ts";
 
 const USAGE = `Usage: open-ship <command> [options]
 
@@ -21,7 +27,12 @@ Commands:
                             Sign in to a model subscription (anthropic, openai-codex, github-copilot, openrouter)
                             and store the sign-in, encrypted, in the data folder.
   check-config [--config <path>]
-                            Validate the Instance config and make one test call per Credential.
+                            Validate the Instance config and make one test call per Credential. Print the
+                            Personal sign-in settings, with no call on a Personal sign-in.
+  personal-sign-ins list [--config <path>]
+                            List the Personal sign-ins of the Members: login, provider, time of connection, state.
+  personal-sign-ins remove <login> [--config <path>]
+                            Delete the Personal sign-in of a Member.
 
 The config path defaults to $OPEN_SHIP_CONFIG or ./open-ship.yml.
 `;
@@ -137,17 +148,27 @@ function terminalInteraction(rl: Interface): AuthInteraction {
 
 async function checkConfig(args: string[]): Promise<number> {
 	const { configPath } = configPathOf(args);
+	return runCommand(configPath, (config) => checkConfigCommand(config, configPath));
+}
+
+const PERSONAL_SIGN_INS_USAGE = "Usage: open-ship personal-sign-ins list | remove <login> [--config <path>]";
+
+async function personalSignIns(args: string[]): Promise<number> {
+	const { configPath, positionals } = configPathOf(args);
+	const [action, login, ...rest] = positionals;
+	if (action === "list" && login === undefined) return runCommand(configPath, listPersonalSignInsCommand);
+	if (action === "remove" && login !== undefined && rest.length === 0) {
+		return runCommand(configPath, (config) => removePersonalSignInCommand(config, login));
+	}
+	console.error(`${PERSONAL_SIGN_INS_USAGE}\n\n${USAGE}`);
+	return 1;
+}
+
+/** Load the Instance config, run `command` on it and print what it gives. */
+async function runCommand(configPath: string, command: (config: InstanceConfig) => Promise<CommandOutput>): Promise<number> {
+	let config: InstanceConfig;
 	try {
-		const config = await loadInstanceConfig(configPath, process.env);
-		const report = await checkCredentials(config, { source: configPath });
-		console.log(`Instance config ${configPath} is valid.`);
-		for (const check of report) {
-			const name = `Credential ${check.credential} (${check.type})`;
-			if (check.status === "unused") console.log(`${name}: unused, no Model role names it`);
-			else if (check.status === "working") console.log(`${name} on ${check.model}: working`);
-			else console.log(`${name} on ${check.model}: failing: ${check.error}`);
-		}
-		return report.some((c) => c.status === "failing") ? 1 : 0;
+		config = await loadInstanceConfig(configPath, process.env);
 	} catch (error) {
 		if (error instanceof InstanceConfigError) {
 			console.error(error.message);
@@ -155,6 +176,10 @@ async function checkConfig(args: string[]): Promise<number> {
 		}
 		throw error;
 	}
+	const output = await command(config);
+	process.stdout.write(output.stdout);
+	process.stderr.write(output.stderr);
+	return output.code;
 }
 
 async function serve(args: string[]): Promise<number> {
@@ -237,6 +262,8 @@ async function main(argv: string[]): Promise<number> {
 			return login(rest);
 		case "check-config":
 			return checkConfig(rest);
+		case "personal-sign-ins":
+			return personalSignIns(rest);
 		case "setup":
 			return setup(rest);
 		case undefined:

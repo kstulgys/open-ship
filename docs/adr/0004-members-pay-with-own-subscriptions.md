@@ -1,0 +1,9 @@
+# Members pay with their own subscriptions, connected on the dashboard
+
+An Instance can let each Member connect their own model subscription on the dashboard, and the Runs that a Member causes then pay with it. Without this, one Operator sign-in pays for the whole team. That puts the team's load on one consumer plan and breaks its terms more clearly than one person's use of their own plan. This changes two earlier decisions. ADR 0001 deferred per-developer Credentials: they now exist inside one Instance for one team, keyed by GitHub login, with the Instance Credential as fallback, and still with no user accounts other than the dashboard GitHub sign-in. ADR 0002 kept the dashboard read-only: it now has exactly one kind of write, a Member's connect and disconnect of their own Personal sign-in, behind a CSRF check. Every other setting stays in files.
+
+## Considered Options
+
+- Keep the CLI `login` for the Operator and add a dashboard page for the same shared sign-in. Smaller, but one plan still pays for everyone.
+- A command-line connect for each Member. Members have no shell on the Instance host.
+- Import the sign-in from pi or Codex CLI. Codex refresh tokens rotate, so the two programs break each other.

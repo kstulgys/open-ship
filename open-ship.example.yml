@@ -31,7 +31,8 @@ credentials:
   #   provider: anthropic
 
 # The environment variable that holds the key of the stored Subscription
-# sign-ins. Needed only when a credential has type subscription.
+# sign-ins and Personal sign-ins. Needed only when a credential has type
+# subscription, or with personal_sign_ins.
 # sign_in_key_env: OPEN_SHIP_SIGN_IN_KEY
 
 # Providers to add to the pi-ai built-in ones, such as an OpenAI-compatible
@@ -53,6 +54,11 @@ model_roles:
     provider: anthropic
     model: claude-haiku-4-5
     credential: anthropic
+    # With personal_sign_ins: the model of this role for each provider of a
+    # Personal sign-in (anthropic, openai-codex or github-copilot).
+    # personal:
+    #   anthropic: claude-haiku-4-5
+    #   openai-codex: gpt-5.6-luna
   # lens:
   #   provider: ollama
   #   model: llama3.1:8b
@@ -86,7 +92,8 @@ sandbox:
   # memory: 4g
   # cpus: 2
 
-# The read-only web dashboard, on the same port as the webhooks. People sign in
+# The web dashboard, on the same port as the webhooks. It only reads, except for
+# the "My sign-in" page of Personal sign-ins. People sign in
 # with GitHub through the GitHub App. Only members of the organization can sign
 # in, and each person sees only the Repos they can read. Leave it out to turn
 # the dashboard off. "open-ship setup" writes the client ID to
@@ -100,3 +107,18 @@ sandbox:
 #   # The public URL of the Instance. GitHub sends people back to
 #   # <public_url>/auth/callback after sign-in. Default: the Host header.
 #   public_url: https://open-ship.example.com
+
+# Personal sign-ins: each Member connects their own model subscription on the
+# "My sign-in" page of the dashboard. Each Run that a Member causes (the
+# Payer: the commenter of a Command, the person who starts a Steward session,
+# or the opener of the pull request for an automatic Run) then calls the model
+# that the "personal" map of each Model role names for the provider of the
+# Payer's sign-in. Needs the dashboard block and the sign-in key. Read the
+# terms risk in the README first.
+# personal_sign_ins:
+#   # What pays when the Payer has no working Personal sign-in, or when a Model
+#   # role has no model for the provider of the Payer's sign-in: instance (the
+#   # Instance Credential of each Model role) or none (the Instance Credential
+#   # never pays: the Run does not start, and Open Ship links the Payer to
+#   # "My sign-in"). Default: instance.
+#   fallback: instance

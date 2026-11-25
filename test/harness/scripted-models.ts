@@ -187,10 +187,11 @@ export class ScriptedRole {
 	/** Set by a `holdStream` reply when its request arrives; the stream of that reply stops after its first text. */
 	#streamHold: { reached: () => void; released: Promise<void> } | undefined;
 
-	/** `cost`: the model's prices in US dollars per million tokens; default free. */
-	constructor(provider: string, options: { readonly cost?: FauxModelDefinition["cost"] } = {}) {
+	/** `cost`: the model's prices in US dollars per million tokens; default free. `models`: model IDs besides `scripted`. */
+	constructor(provider: string, options: { readonly cost?: FauxModelDefinition["cost"]; readonly models?: readonly string[] } = {}) {
 		this.provider = provider;
-		this.faux = fauxProvider({ provider, models: [{ id: "scripted", ...(options.cost && { cost: options.cost }) }] });
+		const ids = ["scripted", ...(options.models ?? [])];
+		this.faux = fauxProvider({ provider, models: ids.map((id) => ({ id, ...(options.cost && { cost: options.cost }) })) });
 		this.piProvider = this.faux.provider;
 		// One step always stays queued on the faux provider and hands each request to this role's own queue.
 		const dispatch: FauxResponseFactory = (context, options, state, model) => {
@@ -419,7 +420,7 @@ export class ScriptedRole {
 /**
  * A scripted model behind a Subscription sign-in: a pi-ai provider with an OAuth flow. Login asks for a pasted code;
  * the access token is `access-<code>`. Refresh returns `access-refreshed-<n>`. Each request records the token it was
- * sent with.
+ * sent with, and the model it went to. It has two models: `scripted` and `scripted-pro`.
  */
 export class ScriptedSubscription extends ScriptedRole {
 	/** How long a fresh token from login lives, in ms. Negative: login returns a token that has already expired. */
@@ -431,11 +432,24 @@ export class ScriptedSubscription extends ScriptedRole {
 	refreshes = 0;
 	/** The access token of each model request, in order. */
 	readonly accessTokens: (string | undefined)[] = [];
+	/** The model ID of each model request, in order. */
+	readonly modelIds: string[] = [];
+	/**
+	 * How `login` signs in. `paste-code`: it shows a URL and asks for the code to paste. `device-code`: it shows a
+	 * device code and waits until the test calls `approveDevice` or `denyDevice`, or the flow is cancelled.
+	 */
+	signInFlow: "paste-code" | "device-code" = "paste-code";
+	/** The device-code logins that wait for the provider, oldest first. */
+	readonly #devices: { resolve: (code: string) => void; reject: (error: Error) => void }[] = [];
+	#deviceCodes = 0;
 
 	constructor(provider: string) {
-		super(provider);
+		super(provider, { models: ["scripted-pro"] });
 		const base = this.piProvider;
-		const record = (options: { apiKey?: string } | undefined) => this.accessTokens.push(options?.apiKey);
+		const record = (model: { id: string }, options: { apiKey?: string } | undefined) => {
+			this.accessTokens.push(options?.apiKey);
+			this.modelIds.push(model.id);
+		};
 		const subscription = this;
 		(this as { piProvider: Provider }).piProvider = {
 			...base,
@@ -444,8 +458,15 @@ export class ScriptedSubscription extends ScriptedRole {
 					name: `${provider} (subscription)`,
 					isSubscription: true,
 					async login(interaction) {
-						interaction.notify({ type: "auth_url", url: `https://login.example/${provider}` });
-						const code = await interaction.prompt({ type: "manual_code", message: "Paste the code" });
+						let code: string;
+						if (subscription.signInFlow === "device-code") {
+							const userCode = `CODE-${++subscription.#deviceCodes}`;
+							interaction.notify({ type: "device_code", userCode, verificationUri: `https://login.example/${provider}/device`, expiresInSeconds: 900 });
+							code = await subscription.#device(interaction.signal);
+						} else {
+							interaction.notify({ type: "auth_url", url: `https://login.example/${provider}` });
+							code = await interaction.prompt({ type: "manual_code", message: "Paste the code" });
+						}
 						return {
 							type: "oauth",
 							access: `access-${code}`,
@@ -465,14 +486,51 @@ export class ScriptedSubscription extends ScriptedRole {
 				},
 			},
 			stream: (model, context, options) => {
-				record(options);
+				record(model, options);
 				return base.stream(model, context, options);
 			},
 			streamSimple: (model, context, options) => {
-				record(options);
+				record(model, options);
 				return base.streamSimple(model, context, options);
 			},
 		};
+	}
+
+	/** How many device-code logins wait for the provider. */
+	get devicesWaiting(): number {
+		return this.#devices.length;
+	}
+
+	/** The provider approves the oldest waiting device code: the login gets the token `access-<code>`. */
+	approveDevice(code: string): void {
+		this.#nextDevice().resolve(code);
+	}
+
+	/** The provider refuses the oldest waiting device code: the login fails with `message`. */
+	denyDevice(message: string): void {
+		this.#nextDevice().reject(new Error(message));
+	}
+
+	#nextDevice(): { resolve: (code: string) => void; reject: (error: Error) => void } {
+		const device = this.#devices.shift();
+		if (!device) throw new Error(`No device-code login of ${this.provider} waits`);
+		return device;
+	}
+
+	#device(signal: AbortSignal | undefined): Promise<string> {
+		return new Promise((resolve, reject) => {
+			const device = { resolve, reject };
+			this.#devices.push(device);
+			signal?.addEventListener(
+				"abort",
+				() => {
+					const index = this.#devices.indexOf(device);
+					if (index >= 0) this.#devices.splice(index, 1);
+					reject(new Error("Login cancelled"));
+				},
+				{ once: true },
+			);
+		});
 	}
 }
 

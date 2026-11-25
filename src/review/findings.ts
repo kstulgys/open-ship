@@ -121,16 +121,21 @@ export function severityLine(counts: SeverityCounts): string {
 	return `<!-- open-ship-severity: ${JSON.stringify(counts)} -->`;
 }
 
-/** The Check title and details. `null` Findings means the Review has no result, so the Severity line is left out. */
+/**
+ * The Check title and details. `null` Findings means the Review has no result, so the Severity line is left out.
+ * `payerLine` says who paid for the Review; it goes before the Severity line.
+ */
 export function checkOutput(
 	findings: readonly Finding[] | null,
 	headSha: string,
 	notes: readonly string[] = [],
+	payerLine?: string,
 ): { title: string; summary: string } {
+	const paid = payerLine === undefined ? "" : `\n\n${payerLine}`;
 	if (findings === null) {
 		return {
 			title: "Review did not finish",
-			summary: withNotes("No Lens gave a result, so Open Ship posted no Findings for this commit.", notes),
+			summary: `${withNotes("No Lens gave a result, so Open Ship posted no Findings for this commit.", notes)}${paid}`,
 		};
 	}
 	const counts = countBySeverity(findings);
@@ -138,7 +143,7 @@ export function checkOutput(
 	if (findings.length === 0) {
 		return {
 			title: "No findings",
-			summary: `${withNotes(`Open Ship found no problems in ${commit}.`, notes)}\n\n${severityLine(counts)}`,
+			summary: `${withNotes(`Open Ship found no problems in ${commit}.`, notes)}${paid}\n\n${severityLine(counts)}`,
 		};
 	}
 	const parts = [`Open Ship found ${plural(findings.length)} in ${commit}.`];
@@ -150,5 +155,5 @@ export function checkOutput(
 	}
 	const text = withNotes(parts.join("\n\n"), notes);
 	const title = plural(findings.length);
-	return { title: `${title[0]!.toUpperCase()}${title.slice(1)}: ${breakdown(counts)}`, summary: `${text}\n\n${severityLine(counts)}` };
+	return { title: `${title[0]!.toUpperCase()}${title.slice(1)}: ${breakdown(counts)}`, summary: `${text}${paid}\n\n${severityLine(counts)}` };
 }

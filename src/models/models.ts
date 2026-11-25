@@ -1,6 +1,10 @@
 // The Models module wraps pi-ai. It turns the Credentials, custom providers and Model roles of the Instance config
 // into one model collection, and it resolves a Model role to the model that does that job. It also runs the
-// Subscription sign-in (`login`) and the Credential test calls of `check-config`.
+// Subscription sign-in (`login`), the connect flow of Personal sign-ins and the Credential test calls of
+// `check-config`.
+//
+// A model call finds its credential by the provider ID of its model. A Run that a Personal sign-in pays for therefore
+// calls a copy of the provider under the ID `<provider>~<login>`, and that ID leads to the Member's own store.
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -33,10 +37,37 @@ import {
 	type Credential,
 	InstanceConfigError,
 	type ModelRoleName,
+	personalSignInsFolder,
 	type ProviderApi,
 	type ThinkingLevel,
 } from "../instance-config/instance-config.ts";
+import { PersonalSignInFiles, type PersonalSignInInfo } from "./personal-sign-ins.ts";
 import { SignInStore, SignInStoreError } from "./sign-in-store.ts";
+
+export type { PersonalSignInInfo, PersonalSignInState } from "./personal-sign-ins.ts";
+
+/**
+ * Who pays for the model calls of a Run: the Instance Credential of each Model role, one Member's Personal sign-in, or
+ * nothing. `none` comes from `personal_sign_ins.fallback: none`, and such a Run makes no model call. It has `payer` (a
+ * GitHub login; none when no Member causes the Run) when the Payer has no working Personal sign-in, and also `role`
+ * and `provider` when the Payer's Personal sign-in works but the Model role `role` has no model for its provider.
+ */
+export type PaidBy =
+	| { readonly type: "instance" }
+	| { readonly type: "personal"; readonly login: string; readonly provider: string }
+	| { readonly type: "none"; readonly payer?: string; readonly role?: ModelRoleName; readonly provider?: string };
+
+export const INSTANCE_PAYS: PaidBy = { type: "instance" };
+
+/** The payer line of the Check details and the Run page: who paid for the model calls of a Run. */
+export function payerLine(paidBy: PaidBy): string {
+	if (paidBy.type === "none") {
+		return paidBy.role === undefined
+			? "Not paid: no working Personal sign-in"
+			: `Not paid: the Personal sign-in of @${paidBy.payer} has no model for the ${paidBy.role} role`;
+	}
+	return paidBy.type === "personal" ? `Paid by @${paidBy.login} (${paidBy.provider} subscription)` : "Instance Credential";
+}
 
 /** The model a Model role resolves to. */
 export interface RoleModel {
@@ -45,13 +76,51 @@ export interface RoleModel {
 	readonly thinking: ThinkingLevel | undefined;
 	/** The role's Credential is a Subscription sign-in: its calls have tokens and no cost estimate. */
 	readonly subscription: boolean;
+	/** What pays for the calls: the Personal sign-in only when the role maps a model to its provider. */
+	readonly paidBy: PaidBy;
+}
+
+/** The Personal sign-ins of the Members, and the flow that connects one. */
+export interface PersonalSignIns {
+	/** The providers that a Member can connect: those that the `personal` maps of the Model roles name. */
+	readonly providers: readonly { readonly id: string; readonly name: string }[];
+	/** The Personal sign-in of a Member, without its Credential; `undefined` when the Member has none. */
+	read(login: string): Promise<PersonalSignInInfo | undefined>;
+	/**
+	 * Run the sign-in flow of `provider` for a Member, and store the result in place of the Member's earlier Personal
+	 * sign-in. Open Ship picks the flow's method itself (a device code, or a code to paste), so `interaction` gets only
+	 * what the Member must see or type. `now` gives the time of connection.
+	 */
+	connect(login: string, provider: string, interaction: AuthInteraction, now: () => number): Promise<void>;
+	/** Delete the Member's Personal sign-in, so the next Run uses the fallback. False: the Member has none. */
+	disconnect(login: string): Promise<boolean>;
 }
 
 export interface InstanceModels {
 	/** The pi-ai model collection that every model call goes through. */
 	readonly collection: Models;
-	/** The model of a Model role; throws for a role the Instance config does not map. */
-	role(name: ModelRoleName): RoleModel;
+	/**
+	 * The model of a Model role for a Run that `paidBy` pays for (default: the Instance Credential). A Personal
+	 * sign-in gets the model that the role's `personal` map names for its provider; a role with no model for that
+	 * provider uses its Instance Credential with `fallback: instance`. Throws for a role the Instance config does not
+	 * map, and for a role with no model for the provider with `fallback: none`: the Instance never pays then.
+	 */
+	role(name: ModelRoleName, paidBy?: PaidBy): RoleModel;
+	/**
+	 * What pays for a Run that `payer` (a GitHub login) causes and that calls the Model roles `roles`: the Payer's
+	 * Personal sign-in when it works, else the fallback: the Instance Credential, or nothing with `fallback: none`.
+	 * With `fallback: none`, a Personal sign-in pays only when each of `roles` has a model for its provider.
+	 * `undefined`: no Member causes the Run. A Run asks this once, when it starts, and keeps the answer.
+	 */
+	paidBy(payer: string | undefined, roles: readonly ModelRoleName[]): Promise<PaidBy>;
+	/**
+	 * Whether a model call of a Run that `paidBy` pays for, in one of the Model roles `roles`, can go to the Instance
+	 * Credential, so that the Spend limits apply to the Run: an Instance-paid Run, or a Run on a Personal sign-in with a
+	 * role that has no model for its provider (`fallback: instance` only).
+	 */
+	instanceMayPay(paidBy: PaidBy, roles: readonly ModelRoleName[]): boolean;
+	/** `undefined` when the Instance config does not turn Personal sign-ins on. */
+	readonly personalSignIns: PersonalSignIns | undefined;
 	/**
 	 * The estimated cost in US dollars of a model's usage: the cost the provider reported, or else the tokens at the
 	 * model's prices. Zero for a provider that the Instance reaches through a Subscription sign-in.
@@ -65,6 +134,19 @@ export interface CreateModelsOptions {
 	/** Where a validation error says the config came from. */
 	readonly source?: string;
 }
+
+/**
+ * The built-in providers whose sign-in works from a server: with a device code, or with a code that the Member pastes.
+ * pi-ai has no field that says this, so Open Ship keeps the list. The other methods need a callback to localhost.
+ */
+const SERVER_SIGN_INS: Readonly<Record<string, "device-code" | "paste-code">> = {
+	anthropic: "paste-code",
+	"openai-codex": "device-code",
+	"github-copilot": "device-code",
+};
+
+/** The options that pi-ai sign-in flows offer for those methods when they ask which method to use. */
+const SERVER_METHODS = ["copy_code", "device_code"];
 
 const API_STREAMS: Record<ProviderApi, () => ProviderStreams> = {
 	"openai-completions": openAICompletionsApi,
@@ -82,10 +164,19 @@ export async function createInstanceModels(
 ): Promise<InstanceModels> {
 	const source = options.source ?? "(config)";
 	const signIns = config.signIns.key === undefined ? undefined : await openSignIns(config, source);
+	const personalFiles =
+		config.personalSignIns && config.signIns.key !== undefined
+			? new PersonalSignInFiles(config.personalSignIns.folder, config.signIns.key)
+			: undefined;
 	const apiKeys = new InMemoryCredentialStore();
 	const apiKeyProviders = new Set<string>();
-	const collection = buildCollection(config, new InstanceCredentialStore(apiKeys, apiKeyProviders, signIns), options);
+	const collection = buildCollection(
+		config,
+		new InstanceCredentialStore(apiKeys, apiKeyProviders, signIns, personalFiles),
+		options,
+	);
 	const roles = [...config.modelRoles.values()];
+	const extraProviders = new Set((options.extraProviders ?? []).map((p) => p.id));
 
 	const issues: string[] = [];
 	for (const role of roles) {
@@ -94,6 +185,21 @@ export async function createInstanceModels(
 			issues.push(`${path}.provider: unknown provider ${role.provider}; add it under providers or use a pi-ai provider`);
 		} else if (!collection.getModel(role.provider, role.model)) {
 			issues.push(`${path}.model: provider ${role.provider} has no model ${role.model}`);
+		}
+	}
+	for (const role of roles) {
+		for (const [providerId, modelId] of role.personal) {
+			const path = `model_roles.${role.name}.personal.${providerId}`;
+			const provider = collection.getProvider(providerId);
+			// A provider that tests add stands in for a built-in one, so its OAuth flow counts.
+			const serverSignIn = provider?.auth.oauth !== undefined && (providerId in SERVER_SIGN_INS || extraProviders.has(providerId));
+			if (!provider) {
+				issues.push(`${path}: unknown provider ${providerId}`);
+			} else if (!serverSignIn) {
+				issues.push(`${path}: provider ${providerId} has no device-code or paste-code sign-in`);
+			} else if (!collection.getModel(providerId, modelId)) {
+				issues.push(`${path}: provider ${providerId} has no model ${modelId}`);
+			}
 		}
 	}
 	for (const credential of config.credentials.values()) {
@@ -121,18 +227,82 @@ export async function createInstanceModels(
 		await apiKeys.modify(role.provider, async () => ({ type: "api_key", key: credential.key }));
 	}
 
+	const personalProviders = [...new Set(roles.flatMap((r) => [...r.personal.keys()]))];
+	const fallback = config.personalSignIns?.fallback ?? "instance";
+	/** The first of `names` that the Instance config maps and that has no model for `provider`. */
+	function unmappedRole(names: readonly ModelRoleName[], provider: string): ModelRoleName | undefined {
+		return names.find((name) => {
+			const role = config.modelRoles.get(name);
+			return role !== undefined && !role.personal.has(provider);
+		});
+	}
+	/** Register the copy of `provider` that calls on the Personal sign-in of `login`; return its ID. */
+	function personalProviderOf(provider: string, login: string): string {
+		const id = personalProviderId(provider, login);
+		if (!collection.getProvider(id)) collection.setProvider(personalProvider(collection.getProvider(provider)!, id));
+		return id;
+	}
+	// The Runs that a restart resumes call these providers before any Run asks for a role.
+	for (const login of (await personalFiles?.logins()) ?? []) {
+		for (const provider of personalProviders) personalProviderOf(provider, login);
+	}
+
 	return {
 		collection,
-		role(name) {
+		role(name, paidBy = INSTANCE_PAYS) {
 			const role = config.modelRoles.get(name);
 			if (!role) throw new Error(`The Instance config maps no model to the ${name} role`);
+			const personalModel = paidBy.type === "personal" ? role.personal.get(paidBy.provider) : undefined;
+			if (paidBy.type === "personal" && personalModel !== undefined && personalFiles) {
+				return {
+					provider: personalProviderOf(paidBy.provider, paidBy.login),
+					modelId: personalModel,
+					thinking: role.thinking,
+					subscription: true,
+					paidBy,
+				};
+			}
+			if (paidBy.type === "personal" && fallback === "none") {
+				throw new Error(`The ${name} role has no model for ${paidBy.provider}, and with fallback: none the Instance Credential pays for nothing`);
+			}
 			const credential = role.credential ? config.credentials.get(role.credential) : undefined;
 			return {
 				provider: role.provider,
 				modelId: role.model,
 				thinking: role.thinking,
 				subscription: credential?.type === "subscription",
+				paidBy: INSTANCE_PAYS,
 			};
+		},
+		async paidBy(payer, runRoles) {
+			if (!personalFiles) return INSTANCE_PAYS;
+			const noSignIn: PaidBy = fallback === "none" ? { type: "none", ...(payer !== undefined && { payer }) } : INSTANCE_PAYS;
+			if (payer === undefined) return noSignIn;
+			// A file that the key cannot read is no working sign-in.
+			const signIn = await personalFiles.read(payer).catch(() => undefined);
+			if (signIn?.state !== "working") return noSignIn;
+			const login = payer.toLowerCase();
+			const unmapped = fallback === "none" ? unmappedRole(runRoles, signIn.provider) : undefined;
+			if (unmapped !== undefined) return { type: "none", payer: login, role: unmapped, provider: signIn.provider };
+			return { type: "personal", login, provider: signIn.provider };
+		},
+		instanceMayPay(paidBy, runRoles) {
+			if (paidBy.type !== "personal") return paidBy.type === "instance";
+			return fallback === "instance" && unmappedRole(runRoles, paidBy.provider) !== undefined;
+		},
+		personalSignIns: personalFiles && {
+			providers: personalProviders.map((id) => ({ id, name: collection.getProvider(id)!.auth.oauth!.name })),
+			read: (login) => personalFiles.read(login),
+			async connect(login, provider, interaction, now) {
+				if (!personalProviders.includes(provider)) throw new LoginError(`No Model role maps a model to provider ${provider}`);
+				const signInCollection = buildCollection(config, personalFiles.connectStore(login, now, interaction.signal), options);
+				const deviceId = await instanceDeviceId(config.dataDir);
+				await signInCollection.login(provider, "oauth", serverInteraction(interaction), {
+					getDeviceId: () => deviceId,
+					agentName: "open-ship",
+				});
+			},
+			disconnect: (login) => personalFiles.remove(login),
 		},
 		estimateCost(provider, modelId, usage) {
 			const viaSignIn = roles.some(
@@ -172,26 +342,38 @@ async function openSignIns(config: InstanceConfig, source: string): Promise<Sign
 }
 
 /**
- * API keys from the Instance config live in memory, under the providers whose Model roles use them. Every other
- * provider's credential is a Subscription sign-in in the encrypted store.
+ * API keys from the Instance config live in memory, under the providers whose Model roles use them. A provider ID
+ * `<provider>~<login>` leads to the Personal sign-in of that Member. Every other provider's credential is a
+ * Subscription sign-in in the encrypted store.
  */
 class InstanceCredentialStore implements CredentialStore {
 	readonly #apiKeys: CredentialStore;
 	readonly #apiKeyProviders: ReadonlySet<string>;
 	readonly #signIns: CredentialStore;
+	readonly #personal: PersonalSignInFiles | undefined;
 
-	constructor(apiKeys: CredentialStore, apiKeyProviders: ReadonlySet<string>, signIns: CredentialStore | undefined) {
+	constructor(
+		apiKeys: CredentialStore,
+		apiKeyProviders: ReadonlySet<string>,
+		signIns: CredentialStore | undefined,
+		personal: PersonalSignInFiles | undefined,
+	) {
 		this.#apiKeys = apiKeys;
 		this.#apiKeyProviders = apiKeyProviders;
 		this.#signIns = signIns ?? new InMemoryCredentialStore();
+		this.#personal = personal;
 	}
 
-	#for(providerId: string): CredentialStore {
-		return this.#apiKeyProviders.has(providerId) ? this.#apiKeys : this.#signIns;
+	/** The store of a provider ID, and the ID that the store keeps the credential under. */
+	#for(providerId: string): [CredentialStore, string] {
+		const personal = parsePersonalProviderId(providerId);
+		if (personal && this.#personal) return [this.#personal.store(personal.login), personal.provider];
+		return [this.#apiKeyProviders.has(providerId) ? this.#apiKeys : this.#signIns, providerId];
 	}
 
 	read(providerId: string): Promise<PiCredential | undefined> {
-		return this.#for(providerId).read(providerId);
+		const [store, id] = this.#for(providerId);
+		return store.read(id);
 	}
 
 	async list(): Promise<readonly CredentialInfo[]> {
@@ -202,12 +384,61 @@ class InstanceCredentialStore implements CredentialStore {
 		providerId: string,
 		fn: (current: PiCredential | undefined) => Promise<PiCredential | undefined>,
 	): Promise<PiCredential | undefined> {
-		return this.#for(providerId).modify(providerId, fn);
+		const [store, id] = this.#for(providerId);
+		return store.modify(id, fn);
 	}
 
 	delete(providerId: string): Promise<void> {
-		return this.#for(providerId).delete(providerId);
+		const [store, id] = this.#for(providerId);
+		return store.delete(id);
 	}
+}
+
+/** The provider ID of the calls on one Member's Personal sign-in. It has no `/`, because usage keys split on it. */
+function personalProviderId(provider: string, login: string): string {
+	return `${provider}~${login.toLowerCase()}`;
+}
+
+function parsePersonalProviderId(id: string): { provider: string; login: string } | undefined {
+	const tilde = id.lastIndexOf("~");
+	return tilde > 0 ? { provider: id.slice(0, tilde), login: id.slice(tilde + 1) } : undefined;
+}
+
+/**
+ * A copy of `base` under the provider ID of a Personal sign-in. Its models carry that ID, so pi-ai looks up the
+ * credential of each call in the Member's store; the call itself goes to `base` under the provider's own ID.
+ */
+function personalProvider(base: Provider, id: string): Provider {
+	const tagged = <T extends { provider: string }>(model: T): T => ({ ...model, provider: id });
+	const own = <T extends { provider: string }>(model: T): T => ({ ...model, provider: base.id });
+	return {
+		...base,
+		id,
+		getModels: () => base.getModels().map(tagged),
+		...(base.getAllModels && { getAllModels: () => base.getAllModels!().map(tagged) }),
+		stream: (model, context, options) => base.stream(own(model), context, options),
+		streamSimple: (model, context, options) => base.streamSimple(own(model), context, options),
+	};
+}
+
+/**
+ * Answer what a sign-in flow asks of the program, not of the person: the method (always one that works from a
+ * server) and the GitHub Enterprise domain of GitHub Copilot (blank: github.com). Pass the rest to `interaction`.
+ */
+function serverInteraction(interaction: AuthInteraction): AuthInteraction {
+	return {
+		...(interaction.signal && { signal: interaction.signal }),
+		notify: (event) => interaction.notify(event),
+		async prompt(prompt) {
+			if (prompt.type === "select") {
+				const method = prompt.options.find((o) => SERVER_METHODS.includes(o.id));
+				if (!method) throw new LoginError(`The sign-in has no method that works from a server: ${prompt.message}`);
+				return method.id;
+			}
+			if (prompt.type === "text") return "";
+			return interaction.prompt(prompt);
+		},
+	};
 }
 
 /** `login` cannot run: the provider is unknown or has no sign-in, or the key is not set. */
@@ -243,6 +474,52 @@ export async function signIn(
 	const deviceId = await instanceDeviceId(config.dataDir);
 	await collection.login(providerId, "oauth", interaction, { getDeviceId: () => deviceId, agentName: "open-ship" });
 	return { file: signIns.file };
+}
+
+/** A Member's Personal sign-in, without its Credential, as the Operator commands show it. */
+export interface PersonalSignInEntry extends PersonalSignInInfo {
+	/** The lower-case GitHub login of the Member. */
+	readonly login: string;
+}
+
+/** An Operator command on the Personal sign-ins cannot run: the key is not set, or a file cannot be read. */
+export class PersonalSignInsError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "PersonalSignInsError";
+	}
+}
+
+/** The Personal sign-ins on the data volume, by login. Reads each file with the sign-in key; makes no model call. */
+export async function listPersonalSignIns(config: InstanceConfig): Promise<readonly PersonalSignInEntry[]> {
+	const files = personalSignInFiles(config);
+	const entries: PersonalSignInEntry[] = [];
+	for (const login of (await files.logins()).sort()) {
+		const signIn = await files.read(login).catch((error: unknown) => {
+			throw new PersonalSignInsError(`Cannot read the Personal sign-in of ${login}: ${errorText(error)}`);
+		});
+		if (signIn) entries.push({ login, ...signIn });
+	}
+	return entries;
+}
+
+/** Delete the Personal sign-in of a Member. `false`: the Member has none. */
+export async function removePersonalSignIn(config: InstanceConfig, login: string): Promise<boolean> {
+	return personalSignInFiles(config)
+		.remove(login)
+		.catch((error: unknown) => {
+			throw new PersonalSignInsError(`Cannot remove the Personal sign-in of ${login}: ${errorText(error)}`);
+		});
+}
+
+/** The Personal sign-in files of the data volume. They are there also when the config turns Personal sign-ins off. */
+function personalSignInFiles(config: InstanceConfig): PersonalSignInFiles {
+	if (config.signIns.key === undefined) {
+		throw new PersonalSignInsError(
+			`The environment variable ${config.signIns.keyEnv} is not set. It holds the key of the Personal sign-ins.`,
+		);
+	}
+	return new PersonalSignInFiles(config.personalSignIns?.folder ?? personalSignInsFolder(config.dataDir), config.signIns.key);
 }
 
 /** A stable ID for this Instance, kept on the data volume. Some sign-in flows (OpenAI) send it. */

@@ -59,6 +59,19 @@ export class SessionKeys {
 		}
 	}
 
+	/** The CSRF token of a session: valid only together with the session cookie value that it was made for. */
+	csrf(session: string): string {
+		return this.#sign(`csrf:${session}`);
+	}
+
+	/** Whether `token` is the CSRF token of the session cookie value `session`. */
+	checkCsrf(session: string | undefined, token: string | null | undefined): boolean {
+		if (!session || !token) return false;
+		const expected = Buffer.from(this.csrf(session));
+		const given = Buffer.from(token);
+		return expected.length === given.length && timingSafeEqual(expected, given);
+	}
+
 	#sign(payload: string): string {
 		return createHmac("sha256", this.#key).update(payload).digest("base64url");
 	}

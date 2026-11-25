@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { connectPersonalSignIn, DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
 import { TestInstance, WEBHOOK_SECRET } from "./harness/test-instance.ts";
 
@@ -238,6 +239,46 @@ describe("The Sandbox holds no Forge token", () => {
 				expect(result.text).not.toContain(`${name}=`);
 			}
 		}
+	});
+});
+
+describe("The Sandbox holds no Personal sign-in", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("has no token or pasted code of a Personal sign-in in any environment variable or file that the Steward can reach", async () => {
+		const code = "canary-personal-3c1e";
+		instance = await TestInstance.start({
+			config: (c) => {
+				withDashboard(c);
+				c.personal_sign_ins = {};
+				c.model_roles.lens.personal = { "scripted-sub": "scripted" };
+			},
+			env: { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" },
+		});
+		instance.forge.addOrgMember("acme", "alice");
+		await connectPersonalSignIn((await signIn(instance, "alice")).browser, "scripted-sub", code);
+		const pr = await failingPullRequest(instance, 52);
+		const seen: ToolResultSeen[] = [];
+		instance.steward.replyWithToolCall("bash", { command: "env" });
+		// The local backend can read the data folder: the Personal sign-in there is encrypted. The command names the code
+		// in base64 only, because the Run stores the command in the data folder.
+		const pattern = Buffer.from(code).toString("base64");
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "bash", {
+			command: `grep -rlF -e "$(echo ${pattern} | base64 -d)" . "$HOME" "$TMPDIR" '${instance.dataDir}' || echo no-file-holds-the-sign-in`,
+		});
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked around." });
+
+		await instance.sendComment(pr, "@open-ship steward", { author: "alice" });
+		await stewardSettled(instance, pr);
+
+		const [env, files] = seen;
+		expect(env).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("PATH=") });
+		expect(files).toMatchObject({ toolName: "bash", text: expect.stringContaining("no-file-holds-the-sign-in") });
+		for (const result of [env!, files!]) expect(result.text).not.toContain(code);
 	});
 });
 

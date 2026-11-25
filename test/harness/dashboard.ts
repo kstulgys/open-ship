@@ -63,9 +63,78 @@ export class Browser {
 		return JSON.parse(text) as T;
 	}
 
+	/** POST a form, as a browser does; return the status and the redirect location. */
+	async post(path: string, form: Record<string, string>): Promise<{ status: number; body: string; location: string | null }> {
+		const response = await this.request(path, {
+			method: "POST",
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams(form).toString(),
+		});
+		return { status: response.status, body: await response.text(), location: response.headers.get("location") };
+	}
+
 	/** Open the live view of a Run. */
 	live(runName: string): Promise<LiveClient> {
 		return LiveClient.open(new URL(`/live?name=${encodeURIComponent(runName)}`, this.#instance.url.replace(/^http/, "ws")), this.cookieHeader);
+	}
+}
+
+/** The "My sign-in" page as JSON. */
+export type MySignIn = {
+	csrf: string;
+	providers: { id: string; name: string }[];
+	signIn: { provider: string; connectedAt: string; state: string } | null;
+	flow: {
+		provider: string;
+		status: string;
+		authUrl?: string;
+		deviceCode?: { userCode: string; verificationUri: string };
+		prompt?: { message: string };
+		error?: string;
+	} | null;
+};
+
+/**
+ * Connect a Personal sign-in on "My sign-in" with the paste-code flow: start the flow for `provider`, then paste
+ * `code` at its prompt. Returns the page as JSON while the flow waits for the code, and after the code.
+ */
+export async function connectPersonalSignIn(
+	browser: Browser,
+	provider: string,
+	code: string,
+): Promise<{ waiting: MySignIn; done: MySignIn }> {
+	const { csrf } = await browser.json<MySignIn>("/me/sign-in");
+	const started = await browser.post("/me/sign-in/connect", { csrf, provider });
+	if (started.status !== 303) throw new Error(`connect answered ${started.status}: ${started.body}`);
+	const waiting = await browser.json<MySignIn>("/me/sign-in");
+	if (!waiting.flow?.prompt) throw new Error(`The flow asks for no code: ${JSON.stringify(waiting.flow)}`);
+	const answered = await browser.post("/me/sign-in/answer", { csrf, code });
+	if (answered.status !== 303) throw new Error(`answer answered ${answered.status}: ${answered.body}`);
+	return { waiting, done: await browser.json<MySignIn>("/me/sign-in") };
+}
+
+/** Start a connect flow for `provider` on "My sign-in"; return the answer and the page as JSON after it. */
+export async function startConnect(browser: Browser, provider: string): Promise<{ status: number; body: string; page: MySignIn }> {
+	const { csrf } = await browser.json<MySignIn>("/me/sign-in");
+	const { status, body } = await browser.post("/me/sign-in/connect", { csrf, provider });
+	return { status, body, page: await browser.json<MySignIn>("/me/sign-in") };
+}
+
+/** Post a write of "My sign-in" (`cancel` or `disconnect`) with the CSRF token of the page. */
+export async function mySignInWrite(browser: Browser, action: "cancel" | "disconnect"): Promise<{ status: number; body: string }> {
+	const { csrf } = await browser.json<MySignIn>("/me/sign-in");
+	const { status, body } = await browser.post(`/me/sign-in/${action}`, { csrf });
+	return { status, body };
+}
+
+/** Read "My sign-in" as JSON until `until` holds, as the page does when it reloads while a flow waits. */
+export async function waitForMySignIn(browser: Browser, until: (page: MySignIn) => boolean, timeoutMs = 10_000): Promise<MySignIn> {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		const page = await browser.json<MySignIn>("/me/sign-in");
+		if (until(page)) return page;
+		if (Date.now() > deadline) throw new Error(`My sign-in did not change: ${JSON.stringify(page)}`);
+		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
 }
 

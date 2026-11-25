@@ -1,11 +1,16 @@
 // Server-rendered HTML of the dashboard. Every value from a Run, the Forge or a model is escaped. The live Run view is a
 // small inline script that opens the WebSocket and draws each view with textContent.
 import type { Json, RunSummary } from "../durable/durable.ts";
+import type { PersonalSignInSettings } from "../instance-config/instance-config.ts";
+import { payerLine } from "../models/models.ts";
+import type { FlowView } from "./connect-flows.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { monthOf, type SpendTotal } from "../spend/spend.ts";
 
 export interface PageUser {
 	readonly login: string;
+	/** The Instance has Personal sign-ins on: the header links to "My sign-in". */
+	readonly mySignIn?: boolean;
 }
 
 type RunRow = RunSummary & { spend: SpendTotal };
@@ -25,7 +30,7 @@ export function simplePage(title: string, body: string): string {
 
 export function layout(user: PageUser, title: string, body: string, script = ""): string {
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)} · Open Ship</title><style>${STYLE}</style></head>
-<body><header><b>Open Ship</b><a href="/">Runs</a><a href="/spend">Spend</a><span class="muted">Signed in as ${escapeHtml(user.login)}</span><a href="/auth/logout">Sign out</a></header>
+<body><header><b>Open Ship</b><a href="/">Runs</a><a href="/spend">Spend</a>${user.mySignIn ? '<a href="/me/sign-in">My sign-in</a>' : ""}<span class="muted">Signed in as ${escapeHtml(user.login)}</span><a href="/auth/logout">Sign out</a></header>
 <main><h1>${escapeHtml(title)}</h1>${body}</main>${script}</body></html>`;
 }
 
@@ -127,7 +132,7 @@ export function renderPull(
 export function renderRun(user: PageUser, data: { run: RunRow; findings: Json; pushes: readonly { run: string; sha: string; comment: string }[] }): string {
 	const { run } = data;
 	const pull = run.repo && run.pullRequest !== undefined ? ` · <a href="${pullHref(run.repo, run.pullRequest)}">${escapeHtml(run.repo)}#${run.pullRequest}</a>` : "";
-	const body = `<p>${escapeHtml(agentName(run))}${pull} · Status <span class="status" id="status">${escapeHtml(run.status)}</span> · Spend ${usd(run.spend)} (${run.spend.totalTokens} tokens)</p>
+	const body = `<p>${escapeHtml(agentName(run))}${pull} · Status <span class="status" id="status">${escapeHtml(run.status)}</span> · Spend ${usd(run.spend)} (${run.spend.totalTokens} tokens)${run.paidBy ? ` · <span id="payer">${escapeHtml(payerLine(run.paidBy))}</span>` : ""}</p>
 ${run.workflow === "openship.review" ? `<h2>Findings</h2>${findingsHtml(data.findings)}` : ""}
 ${run.workflow === "openship.steward" ? `<h2>Steward pushes</h2>${pushesHtml(data.pushes)}` : ""}
 <h2>Live view</h2><p class="muted" id="connection">Connecting…</p><div id="agents"></div>`;
@@ -167,13 +172,19 @@ ${run.workflow === "openship.steward" ? `<h2>Steward pushes</h2>${pushesHtml(dat
 	return layout(user, run.name, body, script);
 }
 
+/** Spend by Agent, in all the Repos and in each one. */
+interface SpendBreakdown {
+	total: SpendTotal;
+	agents: Record<string, SpendTotal>;
+	repos: readonly { repo: string; total: SpendTotal; agents: Record<string, SpendTotal> }[];
+}
+
 export function renderSpend(
 	user: PageUser,
-	data: {
+	data: SpendBreakdown & {
 		month: string;
-		total: SpendTotal;
-		agents: Record<string, SpendTotal>;
-		repos: readonly { repo: string; total: SpendTotal; agents: Record<string, SpendTotal> }[];
+		/** The tokens that the Member's own Personal sign-in paid for; only when Personal sign-ins are on. */
+		mine?: SpendBreakdown;
 	},
 ): string {
 	const start = new Date(`${data.month}-01T00:00:00Z`);
@@ -194,6 +205,88 @@ export function renderSpend(
 		`Spend ${data.month}`,
 		`<p><a href="/spend?month=${shift(-1)}">Earlier month</a> · <a href="/spend?month=${shift(1)}">Later month</a></p>
 <p>Total of the Repos you can read for ${escapeHtml(data.month)} (UTC): <b id="total">${usd(data.total)}</b>, ${data.total.totalTokens} tokens. Calls on a Subscription sign-in count tokens only.</p>
-<table><thead>${head}</thead><tbody>${rows}${all}</tbody></table>`,
+<table><thead>${head}</thead><tbody>${rows}${all}</tbody></table>${data.mine ? mySpend(data.month, data.mine) : ""}`,
 	);
+}
+
+/** The "My Spend" part of the Spend page: tokens only, because the Member's plan pays for them, not the Instance. */
+function mySpend(month: string, mine: SpendBreakdown): string {
+	const agents = Object.keys(mine.agents);
+	const cell = (t: SpendTotal) => `<td class="n">${t.totalTokens}</td>`;
+	const head = `<tr><th></th>${agents.map((a) => `<th class="n">${escapeHtml(a)} tokens</th>`).join("")}<th class="n">Total tokens</th></tr>`;
+	const rows = mine.repos
+		.map((r) => `<tr><td>${escapeHtml(r.repo)}</td>${agents.map((a) => cell(r.agents[a]!)).join("")}${cell(r.total)}</tr>`)
+		.join("");
+	const all = `<tr><th>Repos you can read</th>${agents.map((a) => cell(mine.agents[a]!)).join("")}${cell(mine.total)}</tr>`;
+	return `<h2>My Spend</h2>
+<p>Tokens that your Personal sign-in paid for in ${escapeHtml(month)} (UTC): <b id="my-total">${mine.total.totalTokens}</b>. Your plan pays for them, so they do not count toward the Spend limits.</p>
+<table><thead>${head}</thead><tbody>${rows}${all}</tbody></table>`;
+}
+
+/** The "My sign-in" page of the signed-in Member. */
+export interface MySignInData {
+	readonly csrf: string;
+	/** What pays when the Member has no working Personal sign-in. */
+	readonly fallback: PersonalSignInSettings["fallback"];
+	readonly providers: readonly { readonly id: string; readonly name: string }[];
+	/** `connectedAt` as an ISO time. */
+	readonly signIn: { readonly provider: string; readonly connectedAt: string; readonly state: string } | null;
+	readonly flow: FlowView | null;
+}
+
+export function renderMySignIn(user: PageUser, data: MySignInData): string {
+	const csrf = `<input type="hidden" name="csrf" value="${escapeHtml(data.csrf)}">`;
+	const intro = `<p>Connect your own model subscription here. Your subscription then pays for the Runs that you cause: the Reviews that you ask for with a Command, the Steward sessions that you start and the automatic Runs on the pull requests that you open.</p>
+<p>Read the terms of your provider before you connect. When an automated service uses a consumer subscription, this can break the terms of your provider, also when the subscription pays only for your own work.</p>
+<p>Open Ship keeps your sign-in encrypted on the data volume of this Instance. The Operator of this Instance can decrypt your sign-in.</p>`;
+	const noSignIn =
+		data.fallback === "none"
+			? "You have no Personal sign-in. Runs that you cause do not start until you connect one."
+			: "You have no Personal sign-in. Runs that you cause use the Instance Credential.";
+	const reconnect =
+		data.signIn?.state === "needs-reconnect"
+			? `<p>The provider rejected this sign-in. Connect your subscription again below. Until then, ${data.fallback === "none" ? "Runs that you cause do not start" : "Runs that you cause use the Instance Credential"}.</p>`
+			: "";
+	const current = data.signIn
+		? `<table><tr><th>Provider</th><th>Connected</th><th>State</th></tr><tr><td>${escapeHtml(data.signIn.provider)}</td><td>${escapeHtml(data.signIn.connectedAt.replace("T", " ").slice(0, 19))} UTC</td><td>${escapeHtml(data.signIn.state.replace("-", " "))}</td></tr></table>${reconnect}`
+		: `<p>${noSignIn}</p>`;
+	const disconnect = data.signIn
+		? `<form method="post" action="/me/sign-in/disconnect">${csrf}<button>Disconnect</button> <span class="muted">Open Ship deletes your sign-in. The Runs that start after this use the fallback.</span></form>`
+		: "";
+	const flow = data.flow;
+	let flowHtml = "";
+	if (flow) {
+		const parts = [`<h2>Sign-in to ${escapeHtml(flow.provider)}</h2>`];
+		if (flow.status === "failed") parts.push(`<p>The sign-in failed: ${escapeHtml(flow.error ?? "")}</p>`);
+		else {
+			if (flow.authUrl) {
+				parts.push(`<p><a href="${escapeHtml(flow.authUrl)}" target="_blank" rel="noopener noreferrer">Open the sign-in page of the provider</a></p>`);
+			}
+			if (flow.instructions) parts.push(`<p>${escapeHtml(flow.instructions)}</p>`);
+			if (flow.deviceCode) {
+				const { userCode, verificationUri } = flow.deviceCode;
+				parts.push(
+					`<p>Open <a href="${escapeHtml(verificationUri)}" target="_blank" rel="noopener noreferrer">${escapeHtml(verificationUri)}</a> and enter this code:</p><p><code>${escapeHtml(userCode)}</code></p>`,
+				);
+			}
+			if (flow.progress) parts.push(`<p class="muted">${escapeHtml(flow.progress)}</p>`);
+			if (flow.status === "prompt" && flow.prompt) {
+				parts.push(`<form method="post" action="/me/sign-in/answer">${csrf}<label>${escapeHtml(flow.prompt.message)} <input name="code" autocomplete="off" required${flow.prompt.placeholder ? ` placeholder="${escapeHtml(flow.prompt.placeholder)}"` : ""}></label> <button>Send</button></form>`);
+			} else {
+				// The flow waits for the provider: read the page again soon.
+				parts.push(`<p class="muted">Waiting for the provider. This page reloads.</p><meta http-equiv="refresh" content="3">`);
+			}
+		}
+		const end = flow.status === "failed" ? "Close" : "Cancel the sign-in";
+		parts.push(`<form method="post" action="/me/sign-in/cancel">${csrf}<button>${end}</button></form>`);
+		flowHtml = parts.join("");
+	}
+	const connect = data.providers
+		.map(
+			(p) =>
+				`<form method="post" action="/me/sign-in/connect">${csrf}<input type="hidden" name="provider" value="${escapeHtml(p.id)}"><button>Connect ${escapeHtml(p.name)}</button> <span class="muted">${escapeHtml(p.id)}</span></form>`,
+		)
+		.join("");
+	const body = `${intro}<h2>Your sign-in</h2>${current}${disconnect}${flowHtml}<h2>Connect a subscription</h2><p>A new connection replaces your earlier one.</p>${connect}`;
+	return layout(user, "My sign-in", body);
 }

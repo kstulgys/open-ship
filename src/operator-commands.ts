@@ -1,0 +1,102 @@
+// The text that the Operator commands print: `check-config` and `personal-sign-ins`. The command line prints it, and
+// tests read it through the TestInstance, so both see the same lines.
+import { InstanceConfigError, type InstanceConfig } from "./instance-config/instance-config.ts";
+import {
+	checkCredentials,
+	type CreateModelsOptions,
+	listPersonalSignIns,
+	PersonalSignInsError,
+	removePersonalSignIn,
+} from "./models/models.ts";
+
+/** What a command prints, and its exit code. */
+export interface CommandOutput {
+	readonly code: number;
+	readonly stdout: string;
+	readonly stderr: string;
+}
+
+/**
+ * `check-config`: one test call for each Credential, then the Personal sign-in settings. It makes no call on a
+ * Personal sign-in. Exit code 1 when a Credential fails, or when the Models module refuses the config.
+ */
+export async function checkConfigCommand(
+	config: InstanceConfig,
+	configPath: string,
+	options: CreateModelsOptions = {},
+): Promise<CommandOutput> {
+	let report: Awaited<ReturnType<typeof checkCredentials>>;
+	try {
+		report = await checkCredentials(config, { ...options, source: configPath });
+	} catch (error) {
+		if (error instanceof InstanceConfigError) return { code: 1, stdout: "", stderr: `${error.message}\n` };
+		throw error;
+	}
+	const lines = [`Instance config ${configPath} is valid.`];
+	for (const check of report) {
+		const name = `Credential ${check.credential} (${check.type})`;
+		if (check.status === "unused") lines.push(`${name}: unused, no Model role names it`);
+		else if (check.status === "working") lines.push(`${name} on ${check.model}: working`);
+		else lines.push(`${name} on ${check.model}: failing: ${check.error}`);
+	}
+	lines.push(...personalSignInLines(config));
+	return { code: report.some((c) => c.status === "failing") ? 1 : 0, stdout: text(lines), stderr: "" };
+}
+
+/** The Personal sign-in settings, and the model that each Model role calls on a Personal sign-in of each provider. */
+function personalSignInLines(config: InstanceConfig): string[] {
+	const settings = config.personalSignIns;
+	if (!settings) return ["Personal sign-ins: off"];
+	const lines = [`Personal sign-ins: on, fallback: ${settings.fallback}`];
+	// A role with no model for the provider of a Personal sign-in uses the fallback: the Instance Credential, or nothing.
+	const unmapped =
+		settings.fallback === "none"
+			? "a Run on a Personal sign-in that needs it does not start"
+			: "on a Personal sign-in, its calls use the Instance Credential";
+	for (const role of config.modelRoles.values()) {
+		if (role.personal.size === 0) lines.push(`Model role ${role.name} has no personal map: ${unmapped}`);
+		for (const [provider, model] of role.personal) {
+			lines.push(`Model role ${role.name} on a Personal sign-in of ${provider}: ${provider}/${model}`);
+		}
+	}
+	return lines;
+}
+
+/** `personal-sign-ins list`: the login, provider, time of connection and state of each Personal sign-in, never its Credential. */
+export async function listPersonalSignInsCommand(config: InstanceConfig): Promise<CommandOutput> {
+	return operatorCommand(async () => {
+		const entries = await listPersonalSignIns(config);
+		if (entries.length === 0) return "No Member has a Personal sign-in.";
+		return table([
+			["Login", "Provider", "Connected", "State"],
+			...entries.map((e) => [e.login, e.provider, new Date(e.connectedAt).toISOString(), e.state]),
+		]);
+	});
+}
+
+/** `personal-sign-ins remove <login>`: delete the Personal sign-in of a Member. Exit code 1 when there is none. */
+export async function removePersonalSignInCommand(config: InstanceConfig, login: string): Promise<CommandOutput> {
+	return operatorCommand(async () => {
+		if (!(await removePersonalSignIn(config, login))) throw new PersonalSignInsError(`No Personal sign-in for ${login}.`);
+		return `Removed the Personal sign-in of ${login.toLowerCase()}.`;
+	});
+}
+
+async function operatorCommand(run: () => Promise<string>): Promise<CommandOutput> {
+	try {
+		return { code: 0, stdout: `${await run()}\n`, stderr: "" };
+	} catch (error) {
+		if (error instanceof PersonalSignInsError) return { code: 1, stdout: "", stderr: `${error.message}\n` };
+		throw error;
+	}
+}
+
+/** Columns of text, each as wide as its longest cell. */
+function table(rows: readonly (readonly string[])[]): string {
+	const widths = rows[0]!.map((_, i) => Math.max(...rows.map((row) => row[i]!.length)));
+	return rows.map((row) => row.map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!))).join("  ")).join("\n");
+}
+
+function text(lines: readonly string[]): string {
+	return lines.map((line) => `${line}\n`).join("");
+}

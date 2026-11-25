@@ -1,16 +1,20 @@
-// The dashboard: a read-only HTTP and WebSocket server in the Instance process. People sign in with GitHub OAuth through
-// the GitHub App; a member of the organization that the Instance config names sees the Runs of the Repos they can read,
-// a live view of each Run, Findings, Steward pushes and Spend. No route changes Instance state (ADR 0002).
+// The dashboard: an HTTP and WebSocket server in the Instance process. People sign in with GitHub OAuth through the
+// GitHub App; a member of the organization that the Instance config names sees the Runs of the Repos they can read, a
+// live view of each Run, Findings, Steward pushes and Spend. No route changes Instance state (ADR 0002), with one
+// exception (ADR 0004): with Personal sign-ins on, a Member connects and disconnects their own Personal sign-in on "My sign-in". Those
+// writes need the session cookie and a CSRF token of that session.
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import type { Json, RunSummary, RunView, RunWatch } from "../durable/durable.ts";
+import { type Clock, type Json, type RunSummary, type RunView, type RunWatch, SYSTEM_CLOCK } from "../durable/durable.ts";
 import type { Forge, ForgeSignIn } from "../forge/forge.ts";
-import type { DashboardSettings } from "../instance-config/instance-config.ts";
+import type { DashboardSettings, PersonalSignInSettings } from "../instance-config/instance-config.ts";
+import type { PersonalSignIns } from "../models/models.ts";
 import { reviewFindingsKey } from "../review/review.ts";
 import { SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
 import { escapeHtml } from "../shared/html.ts";
-import { layout, type PageUser, renderPull, renderRun, renderRuns, renderSpend, simplePage } from "./pages.ts";
+import { ConnectFlows } from "./connect-flows.ts";
+import { layout, type MySignInData, type PageUser, renderMySignIn, renderPull, renderRun, renderRuns, renderSpend, simplePage } from "./pages.ts";
 import { cookie, readCookies, SESSION_COOKIE, SESSION_SECONDS, SessionKeys, type SessionUser, STATE_COOKIE } from "./session.ts";
 import { acceptWebSocket, refuseUpgrade, type WebSocketConnection } from "./websocket.ts";
 
@@ -31,6 +35,10 @@ export interface DashboardOptions {
 	readonly runs: DashboardRuns;
 	readonly spend: Pick<SpendLedger, "run" | "total" | "month">;
 	readonly log: (message: string, error?: unknown) => void;
+	/** Personal sign-ins, with the fallback of the Instance config; without it, there is no "My sign-in" page. */
+	readonly personal?: { readonly signIns: PersonalSignIns; readonly fallback: PersonalSignInSettings["fallback"] };
+	/** The Instance clock: the time of connection and the time limit of a connect flow. Default: the system clock. */
+	readonly clock?: Clock;
 }
 
 export interface Dashboard {
@@ -41,6 +49,11 @@ export interface Dashboard {
 	/** Close every live view. */
 	close(): Promise<void>;
 }
+
+/** The only routes that change state: a Member's own connect flow and Personal sign-in (ADR 0004). */
+const SIGN_IN_WRITES = new Set(["/me/sign-in/connect", "/me/sign-in/answer", "/me/sign-in/cancel", "/me/sign-in/disconnect"]);
+/** The largest form body that a write route reads. */
+const FORM_LIMIT = 16_384;
 
 /** How long a Repo permission answer from the Forge is reused. */
 const PERMISSION_TTL_MS = 60_000;
@@ -62,6 +75,8 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	const secure = settings.publicUrl?.startsWith("https://") ?? false;
 	const permissions = new Map<string, { readable: boolean; at: number }>();
 	const live = new Set<{ connection: WebSocketConnection; watch?: RunWatch }>();
+	const personal = options.personal;
+	const flows = personal && new ConnectFlows(personal.signIns, options.clock ?? SYSTEM_CLOCK);
 	let closing = false;
 
 	async function canRead(user: SessionUser, repo: string | undefined): Promise<boolean> {
@@ -183,7 +198,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			else res.writeHead(302, { location: "/auth/login" }).end();
 			return;
 		}
-		const page: PageUser = { login: user.login };
+		const page: PageUser = { login: user.login, mySignIn: flows !== undefined };
 		const notFound = () => send(404, { error: "not found" }, () => layout(page, "Not found", "<p>There is nothing here, or you cannot read the Repo it belongs to.</p>"));
 
 		if (path === "/") {
@@ -219,6 +234,19 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			send(200, data, () => renderRun(page, data));
 			return;
 		}
+		if (path === "/me/sign-in" && personal && flows) {
+			const session = readCookies(req.headers.cookie).get(SESSION_COOKIE) ?? "";
+			const signIn = await personal.signIns.read(user.login);
+			const data: MySignInData = {
+				csrf: keys.csrf(session),
+				fallback: personal.fallback,
+				providers: personal.signIns.providers,
+				signIn: signIn ? { provider: signIn.provider, connectedAt: new Date(signIn.connectedAt).toISOString(), state: signIn.state } : null,
+				flow: flows.view(user.login) ?? null,
+			};
+			send(200, data, () => renderMySignIn(page, data));
+			return;
+		}
 		if (path === "/spend") {
 			const month = /^\d{4}-\d{2}$/.test(url.searchParams.get("month") ?? "") ? url.searchParams.get("month")! : spend.month();
 			// Totals sum only the Repos this person can read, so the page tells nothing about the others.
@@ -229,11 +257,56 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 				total: spend.total({ month, repo }),
 				agents: Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repo, agent })])),
 			}));
-			const data = { month, total: spend.total({ month, repos: readable }), agents, repos };
+			// "My Spend": the tokens that the Member's own Personal sign-in paid for, in the same Repos.
+			const payer = user.login;
+			const mine = personal && {
+				total: spend.total({ month, repos: readable, payer }),
+				agents: Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repos: readable, agent, payer })])),
+				repos: readable.map((repo) => ({
+					repo,
+					total: spend.total({ month, repo, payer }),
+					agents: Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repo, agent, payer })])),
+				})),
+			};
+			const data = { month, total: spend.total({ month, repos: readable }), agents, repos, ...(mine && { mine }) };
 			send(200, data, () => renderSpend(page, data));
 			return;
 		}
 		notFound();
+	}
+
+	/**
+	 * A write of "My sign-in": the signed-in Member starts their connect flow, answers its prompt or cancels it, or
+	 * disconnects their Personal sign-in.
+	 */
+	async function write(req: IncomingMessage, res: ServerResponse, path: string, connectFlows: ConnectFlows): Promise<void> {
+		const text = (status: number, message: string): void => {
+			res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" }).end(message);
+		};
+		const body = await readForm(req);
+		if (body === undefined) return text(413, "The form is too large.");
+		const session = readCookies(req.headers.cookie).get(SESSION_COOKIE);
+		const user = keys.read(session);
+		if (!user || !keys.checkCsrf(session, body.get("csrf"))) {
+			return text(403, "The request has no valid session or CSRF token. Open My sign-in again and send the form from there.");
+		}
+		if (path === "/me/sign-in/connect") {
+			const provider = body.get("provider") ?? "";
+			if (!personal!.signIns.providers.some((p) => p.id === provider)) return text(400, "No Model role maps a model to this provider.");
+			if ((await connectFlows.start(user.login, provider)) === "busy") {
+				const open = connectFlows.view(user.login)?.provider ?? provider;
+				return text(409, `A sign-in to ${open} is in progress. Finish it or cancel it first.`);
+			}
+		} else if (path === "/me/sign-in/cancel") {
+			if (!connectFlows.cancel(user.login)) return text(409, "No sign-in is in progress.");
+		} else if (path === "/me/sign-in/disconnect") {
+			// Disconnect also cancels the open flow, so that the flow cannot bring a sign-in back.
+			const cancelled = connectFlows.cancel(user.login);
+			if (!(await personal!.signIns.disconnect(user.login)) && !cancelled) return text(409, "You have no Personal sign-in.");
+		} else if (!(await connectFlows.answer(user.login, body.get("code") ?? ""))) {
+			return text(409, "No sign-in waits for a code.");
+		}
+		res.writeHead(303, { location: "/me/sign-in" }).end();
 	}
 
 	async function upgrade(req: IncomingMessage, socket: Duplex): Promise<void> {
@@ -268,6 +341,10 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	return {
 		async handle(req, res) {
 			const url = new URL(req.url ?? "/", "http://localhost");
+			if (req.method === "POST" && flows && SIGN_IN_WRITES.has(url.pathname)) {
+				await write(req, res, url.pathname, flows);
+				return;
+			}
 			if (req.method !== "GET" && req.method !== "HEAD") {
 				res.writeHead(405, { allow: "GET, HEAD", "content-type": "text/plain" }).end("The dashboard only reads.");
 				return;
@@ -282,12 +359,25 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		},
 		async close() {
 			closing = true;
+			flows?.close();
 			const entries = [...live];
 			live.clear();
 			for (const entry of entries) entry.connection.close(1001);
 			await Promise.all(entries.map((e) => e.watch?.stop()));
 		},
 	};
+}
+
+/** The fields of a form body; `undefined` when the body is larger than `FORM_LIMIT`. */
+async function readForm(req: IncomingMessage): Promise<URLSearchParams | undefined> {
+	const chunks: Buffer[] = [];
+	let size = 0;
+	for await (const chunk of req) {
+		size += (chunk as Buffer).length;
+		if (size > FORM_LIMIT) return undefined;
+		chunks.push(chunk as Buffer);
+	}
+	return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
 function sameOrigin(origin: string, host: string | undefined, publicUrl: string | undefined): boolean {

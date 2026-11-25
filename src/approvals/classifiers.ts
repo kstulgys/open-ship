@@ -7,9 +7,18 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { arr, obj, str } from "@earendil-works/pi-schema";
 import { parse } from "yaml";
-import { defineAgentOutput, defineWorkflow, type DurableRuntime, type Json, type StartRunResult } from "../durable/durable.ts";
+import {
+	defineAgentOutput,
+	defineWorkflow,
+	type DurableRuntime,
+	type Json,
+	PersonalSignInRejected,
+	type StartRunResult,
+	stopVerb,
+} from "../durable/durable.ts";
 import { type Forge, prOf, type PullRequestRef, type RepoRef } from "../forge/forge.ts";
 import { MODEL_ROLE_NAMES, type ModelRoleName } from "../instance-config/instance-config.ts";
+import { payerLine } from "../models/models.ts";
 import { exists } from "../shared/files.ts";
 import {
 	type AnswerValue,
@@ -279,7 +288,12 @@ function comparisonError(definition: ClassifierDefinition, output: string | unde
 
 /** What a Classifier run stores for a head commit. */
 export type ClassifierResult =
-	| { readonly status: "answered"; readonly outputs: Readonly<Record<string, string | number>> }
+	| {
+			readonly status: "answered";
+			readonly outputs: Readonly<Record<string, string | number>>;
+			/** The payer line of the run: who paid for its model calls. */
+			readonly payerLine?: string;
+	  }
 	| { readonly status: "error" | "incomplete"; readonly reason: string };
 
 type Classification = { answers: { output: string; value: string }[] };
@@ -321,6 +335,8 @@ export interface ClassifierRequest {
 	readonly definition: ClassifierDefinition;
 	/** 1 for the first run on a head commit; each `@open-ship approvals rerun` adds one. */
 	readonly round: number;
+	/** The GitHub login of the Payer: the opener of the pull request; none when a bot opened it. */
+	readonly payer?: string;
 }
 
 export interface ClassifierEngineOptions {
@@ -351,10 +367,19 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 		initial: () => ({ checkout: null, result: null }),
 		spend: {
 			account: (input) => ({ agent: "approvals", repo: `${input.owner}/${input.repo}`, pullRequest: input.number, baseRef: input.baseRef }),
+			roles: (input) => [(input.definition as ClassifierDefinition).model],
 			free: ["start", "done"],
-			async stop(input, state, run, message) {
+			async stop(input, state, run, stop) {
 				if (state.checkout !== null) await removeCheckout(state.checkout);
-				await run.writeRecord(input.resultKey, { status: "error", reason: `Spend limit: ${message}` });
+				const reason = stop.reason === "spend" ? `Spend limit: ${stop.message}` : stop.message;
+				if (stop.reason !== "spend") {
+					// The Approvals Check shows only "error", so say why on the pull request: once for each head commit.
+					const marker = `<!-- open-ship-classifier-stop: ${input.headSha} ${stop.reason} -->`;
+					if (!(await forge.listComments(prOf(input))).some((c) => c.body.includes(marker))) {
+						await forge.postComment(prOf(input), `**Open Ship** ${stopVerb(stop)} a Classifier run: ${stop.message}\n\n${marker}`);
+					}
+				}
+				await run.writeRecord(input.resultKey, { status: "error", reason });
 				await options.onDone?.(prOf(input), input.headSha, run.runName);
 			},
 		},
@@ -397,8 +422,9 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					if (answer.stopped === "time") result = { status: "error", reason: `the run took longer than its budget of ${definition.budget.timeSeconds} s` };
 					else if (answer.stopped === "cost") result = { status: "incomplete", reason: `the run passed its budget of $${definition.budget.costUsd}` };
 					else if (!answer.value) result = { status: "incomplete", reason: "the run ended with no answer" };
-					else result = checkAnswer(definition, answer.value);
+					else result = checkAnswer(definition, answer.value, payerLine(run.paidBy));
 				} catch (error) {
+					if (error instanceof PersonalSignInRejected) throw error;
 					result = { status: "error", reason: `the run failed: ${(error as Error).message}` };
 				}
 				return { next: "done", state: { ...state, result } };
@@ -417,12 +443,14 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 		workflows: [workflow],
 		outputs: [ClassificationOutput],
 		/** Start the run of a Classifier on a head commit, unless it exists. */
-		start(runtime: DurableRuntime, request: ClassifierRequest): Promise<StartRunResult> {
+		start(runtime: DurableRuntime, request: ClassifierRequest, spendStopped?: () => Promise<boolean>): Promise<StartRunResult> {
 			const { pr, definition } = request;
 			const name = classifierRunName(pr, definition.name, request.headSha, definition.hash, request.round);
 			return runtime.startRun(workflow, {
 				name,
 				requestId: `${name}/start`,
+				payer: request.payer,
+				...(spendStopped && { spendStopped }),
 				input: {
 					owner: pr.repo.owner,
 					repo: pr.repo.name,
@@ -448,11 +476,11 @@ export function answerOf(definition: ClassifierDefinition, result: ClassifierRes
 		if (value === undefined) return "incomplete";
 		outputs[name] = out.type === "numeric" ? { type: "numeric", value: Number(value) } : { type: out.type, value: String(value), values: out.values };
 	}
-	return { outputs };
+	return { outputs, ...(result.payerLine !== undefined && { payerLine: result.payerLine }) };
 }
 
-/** Check that an answer gives a valid value for every output. */
-function checkAnswer(definition: ClassifierDefinition, classification: Classification): ClassifierResult {
+/** Check that an answer gives a valid value for every output. `runPayerLine` is the payer line of the run. */
+function checkAnswer(definition: ClassifierDefinition, classification: Classification, runPayerLine: string): ClassifierResult {
 	const given = new Map<string, string>();
 	for (const a of classification.answers ?? []) given.set(String(a.output).trim(), String(a.value).trim());
 	const outputs: Record<string, string | number> = {};
@@ -470,7 +498,7 @@ function checkAnswer(definition: ClassifierDefinition, classification: Classific
 			outputs[name] = value;
 		}
 	}
-	return { status: "answered", outputs };
+	return { status: "answered", outputs, payerLine: runPayerLine };
 }
 
 function classifierInstructions(definition: ClassifierDefinition, code: boolean): string {

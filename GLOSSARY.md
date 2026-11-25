@@ -12,6 +12,10 @@ _Avoid_: tenant, server, installation
 The person who deploys an Instance and edits its Instance config.
 _Avoid_: admin, owner
 
+**Member**:
+A person who signs in to the dashboard of an Instance. Only members of the organization that the Instance config names can sign in.
+_Avoid_: user, account, developer
+
 **Instance config**:
 The settings file of an Instance: Credentials, Model roles, connected Repos and Sandbox choice.
 _Avoid_: server settings, env
@@ -37,6 +41,14 @@ _Avoid_: token, secret, auth
 **Subscription sign-in**:
 A Credential that uses a person's model subscription (for example Claude Pro/Max or ChatGPT) through an OAuth sign-in.
 _Avoid_: OAuth token, plan
+
+**Personal sign-in**:
+A Subscription sign-in that one Member connects for themselves on the dashboard. It pays for the Runs that this Member is the Payer of. A Credential in the Instance config is not a Personal sign-in.
+_Avoid_: user credential, my subscription, account link
+
+**Payer**:
+The Member whose Personal sign-in pays for a Run: the person who commented the Command, the person who started the Steward session, or the person who opened the pull request for an automatic Run. A Run that no Member pays for uses a Credential from the Instance config.
+_Avoid_: owner, billed user, sponsor
 
 **Model role**:
 A named job that a model does, such as lens, verifier, steward or classifier. The Instance config maps each Model role to one model and one Credential.

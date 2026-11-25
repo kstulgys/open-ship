@@ -5,6 +5,7 @@ import { stringify } from "yaml";
 import { loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
 import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
+import { type CommandOutput, checkConfigCommand, listPersonalSignInsCommand, removePersonalSignInCommand } from "../../src/operator-commands.ts";
 import type { SubmittedReviewState } from "../../src/forge/forge.ts";
 import { type FakeCheck, FakeForge, type FakePullRequest, type FakeReviewComment } from "./fake-forge.ts";
 import { TestClock } from "./test-clock.ts";
@@ -63,6 +64,8 @@ export class TestInstance {
 	readonly classifier = new ScriptedRole("scripted-classifier");
 	/** A scripted model behind a Subscription sign-in, as provider `scripted-sub`. No role uses it by default. */
 	readonly subscription = new ScriptedSubscription("scripted-sub");
+	/** A second scripted Subscription sign-in, as provider `scripted-sub-b`. No role uses it by default. */
+	readonly subscriptionB = new ScriptedSubscription("scripted-sub-b");
 	/** Not mapped by the default config; a test maps the deep_verifier role to it. */
 	readonly deepVerifier = new ScriptedRole("scripted-deep_verifier");
 	/** The Instance clock. `clock.advance(ms)` moves it forward; it stays the same across restarts. */
@@ -184,7 +187,7 @@ export class TestInstance {
 	}
 
 	#extraProviders() {
-		return [this.lens, this.verifier, this.steward, this.classifier, this.deepVerifier, this.subscription].map(
+		return [this.lens, this.verifier, this.steward, this.classifier, this.deepVerifier, this.subscription, this.subscriptionB].map(
 			(r) => r.piProvider,
 		);
 	}
@@ -208,6 +211,22 @@ export class TestInstance {
 	async checkConfig(): Promise<readonly CredentialCheck[]> {
 		const config = await loadInstanceConfig(this.configPath, this.env);
 		return checkCredentials(config, { extraProviders: this.#extraProviders(), source: this.configPath });
+	}
+
+	/** Run `check-config` against this Instance's config, and return what it prints. */
+	async checkConfigOutput(): Promise<CommandOutput> {
+		const config = await loadInstanceConfig(this.configPath, this.env);
+		return checkConfigCommand(config, this.configPath, { extraProviders: this.#extraProviders() });
+	}
+
+	/** Run `personal-sign-ins list` against this Instance's config and data folder, and return what it prints. */
+	async personalSignIns(): Promise<CommandOutput> {
+		return listPersonalSignInsCommand(await loadInstanceConfig(this.configPath, this.env));
+	}
+
+	/** Run `personal-sign-ins remove <login>` against this Instance's config and data folder, and return what it prints. */
+	async removePersonalSignIn(login: string): Promise<CommandOutput> {
+		return removePersonalSignInCommand(await loadInstanceConfig(this.configPath, this.env), login);
 	}
 
 	/** Stop the Instance as a crash or a deploy would, keeping its storage. */

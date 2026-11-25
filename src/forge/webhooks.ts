@@ -10,6 +10,8 @@ export interface PullRequestInfo {
 	/** The head branch lives in another repository. */
 	readonly fork: boolean;
 	readonly author: string;
+	/** The account that opened the pull request is a bot. */
+	readonly authorIsBot: boolean;
 	readonly headRef: string;
 	readonly headSha: string;
 	readonly baseRef: string;
@@ -176,6 +178,7 @@ function toPullRequestInfo(pr: Record<string, any>): PullRequestInfo {
 		// A deleted fork has no head repository; it is still not this Repo.
 		fork: typeof headRepo !== "string" || headRepo.toLowerCase() !== baseRepo.toLowerCase(),
 		author: pr.user?.login ?? "",
+		authorIsBot: pr.user?.type === "Bot",
 		headRef: pr.head.ref,
 		headSha: pr.head.sha,
 		baseRef: pr.base.ref,

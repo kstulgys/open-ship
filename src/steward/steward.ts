@@ -19,6 +19,7 @@ import {
 	type RunContext,
 	type SignalRunResult,
 	type StartRunResult,
+	stopVerb,
 } from "../durable/durable.ts";
 import {
 	canWrite,
@@ -35,6 +36,7 @@ import {
 } from "../forge/forge.ts";
 import { earlierFinding } from "../review/continuity.ts";
 import { isImportantFindingComment } from "../review/findings.ts";
+import { payerLine } from "../models/models.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 
@@ -47,6 +49,11 @@ export interface StewardRequest {
 	readonly deliveryId: string;
 	/** The Repo config started the session, not a person: a refusal posts no tip comment. */
 	readonly automatic?: boolean;
+	/**
+	 * The GitHub login of the Payer: the person who started the session, or the opener when the Repo config started it.
+	 * The session keeps its first Payer for every round, also when another person asks again or gives an instruction.
+	 */
+	readonly payer?: string;
 }
 
 export type StewardRequestResult = StartRunResult | "refused";
@@ -71,7 +78,8 @@ export interface StewardEngine {
 	 * Start a Steward session on a pull request, or post a tip comment that says why the Steward will not work on it.
 	 * When a session runs already, it looks at the pull request again.
 	 */
-	request(runtime: DurableRuntime, request: StewardRequest): Promise<StewardRequestResult>;
+	/** Start a session, or wake the running one. `spendStopped`: the Spend check before the start, as `DurableRuntime.startRun` takes it. */
+	request(runtime: DurableRuntime, request: StewardRequest, spendStopped?: () => Promise<boolean>): Promise<StewardRequestResult>;
 	/** Send an event to the session of a pull request; `no-run` when no session runs. */
 	signal(runtime: DurableRuntime, pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<SignalRunResult>;
 	/** A branch moved: each session whose pull request has this base branch looks for a merge conflict. */
@@ -173,6 +181,8 @@ type StewardScope = {
 	conflictFiles?: string[];
 	/** The review comments of the round, by comment ID: the comment that a reply goes to. */
 	replyTo?: Record<string, number>;
+	/** The payer line of the session, for the push comment. A round from before the Payer existed has none. */
+	payerLine?: string;
 };
 
 const StewardDone = defineAgentOutput<{ summary: string }>({
@@ -387,11 +397,12 @@ export function createStewardEngine(options: {
 				pullRequest: input.number,
 				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
 			}),
+			roles: () => ["steward"],
 			// Only a round makes model calls.
 			free: ["start", "look", "wait", "wake", "end"],
-			async stop(input, state, run, message) {
+			async stop(input, state, run, stop) {
 				await unregister(run, input);
-				await postOnce(run, input, "end spend", `**Open Ship Steward** stopped: ${message}`);
+				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			},
 		},
@@ -444,7 +455,7 @@ export function createStewardEngine(options: {
 						run,
 						input,
 						"waiting",
-						`**Open Ship Steward** is on this pull request. No check failed on ${shortSha(pull.headSha)}, so there is nothing to fix now. It waits for a failing check, a merge conflict, a review comment, an Important Finding or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.`,
+						`**Open Ship Steward** is on this pull request. No check failed on ${shortSha(pull.headSha)}, so there is nothing to fix now. It waits for a failing check, a merge conflict, a review comment, an Important Finding or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.\n\n${payerLine(run.paidBy)}`,
 					);
 				}
 				const recheckAt = recheck ? run.now() + MERGE_CHECK_MS : null;
@@ -496,6 +507,7 @@ export function createStewardEngine(options: {
 					stopsAtStart: state.stopsAtStart,
 					conflictFiles,
 					replyTo: Object.fromEntries((state.reviewComments ?? []).map((c) => [String(c.id), c.replyTo])),
+					payerLine: payerLine(run.paidBy),
 				};
 				const key = `steward/round-${state.round}`;
 				const result = await run.agent(key, {
@@ -520,7 +532,7 @@ export function createStewardEngine(options: {
 					(await forge.listReviewThreads(pr)).some((t) => t.comments.some((c) => c.body.includes(`<!-- ${MARKER}: ${roundName} reply `)));
 				if (!pushed && !replied) {
 					const why = result?.summary ?? "The Steward ended without a summary.";
-					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}`);
+					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}\n\n${payerLine(run.paidBy)}`);
 				}
 				await disposeWorkspace(run, sandboxId);
 
@@ -607,7 +619,7 @@ export function createStewardEngine(options: {
 		workflows: [session],
 		outputs: [StewardDone],
 		tools: [push, reply],
-		async request(runtime, request) {
+		async request(runtime, request, spendStopped) {
 			const pull = await forge.getPullRequest(request.pr);
 			if (!pull.open) return "refused";
 			const refusal = await refusalOf(forge, request.pr, pull);
@@ -623,6 +635,8 @@ export function createStewardEngine(options: {
 				requestId: request.deliveryId,
 				input: { owner: repo.owner, repo: repo.name, number, baseRef: pull.baseRef },
 				again: "when-idle",
+				payer: request.payer,
+				...(spendStopped && { spendStopped }),
 			});
 			if (started === "run-active") await runtime.signalRun(name, request.deliveryId, { type: "look" });
 			return started;
@@ -824,5 +838,6 @@ function pushComment(
 			? [`git revert -m 1 ${newSha}`]
 			: commits.map((c) => `git revert --no-edit ${c.merge ? "-m 1 " : ""}${c.sha}`);
 	lines.push("", "To undo this push, run:", "", "```sh", ...revert, "```");
+	if (scope.payerLine !== undefined) lines.push("", scope.payerLine);
 	return lines.join("\n");
 }

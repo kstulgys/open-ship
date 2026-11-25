@@ -411,9 +411,10 @@ const CLASSIFIER_TEXT: Readonly<Record<Extract<ClassifierValue, string>, string>
 /** A Classifier result in a few words, for the Check summary and the results comment. */
 export function classifierText(value: ClassifierValue): string {
 	if (typeof value === "string") return CLASSIFIER_TEXT[value];
-	return Object.entries(value.outputs)
+	const answers = Object.entries(value.outputs)
 		.map(([name, answer]) => `${name} = ${answer.value}`)
 		.join(", ");
+	return value.payerLine === undefined ? answers : `${answers} · ${value.payerLine}`;
 }
 
 function sum(values: readonly number[]): number {

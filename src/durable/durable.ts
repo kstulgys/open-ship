@@ -24,7 +24,7 @@ import {
 import { num, obj } from "@earendil-works/pi-schema";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
-import type { InstanceModels } from "../models/models.ts";
+import { INSTANCE_PAYS, type InstanceModels, type PaidBy, type RoleModel } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
 import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
 import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
@@ -116,6 +116,8 @@ export interface AgentRequest<T> {
 
 export interface RunContext {
 	readonly runName: string;
+	/** What pays for the model calls of this Run, as decided when it started. */
+	readonly paidBy: PaidBy;
 	/**
 	 * Run a model as a subagent of this Run until it calls `output`, and return the value; `undefined` when it ended
 	 * without one. After a restart the same key finds the same subagent and its earlier result.
@@ -171,14 +173,19 @@ export interface Workflow<I extends Json, S extends Json> {
 
 /**
  * Before each step that is not `free`, the Durable runtime asks whether the Run may continue. At a Spend limit it runs
- * `stop` instead of the step, and the Run ends. `stop` may run again after a restart, so its writes must be idempotent.
+ * `stop` instead of the step, and the Run ends; only a Run whose model calls can go to the Instance Credential has a
+ * Spend limit. A Run that nothing pays for (`PaidBy` `none`) runs `stop` after its `start` step. The runtime also
+ * runs `stop` when the provider rejects the Personal sign-in that pays for the Run. `stop` may run again after a
+ * restart, so its writes must be idempotent.
  */
 export interface WorkflowSpend<I, S> {
 	account(input: I): SpendAccount;
+	/** The Model roles that the Run may call. They decide what pays, so they must not change during the Run. */
+	roles(input: I): readonly ModelRoleName[];
 	/** Steps that make no model call, so a Spend limit does not stop them. */
 	readonly free?: readonly string[];
-	/** Clean up and tell the pull request why the Run stopped. `message` names the Spend limit. */
-	stop(input: I, state: S, run: RunContext, message: string): Promise<void>;
+	/** Clean up and tell the pull request why the Run stopped. */
+	stop(input: I, state: S, run: RunContext, stop: RunStop): Promise<void>;
 }
 
 /** Where the Durable runtime reports the Spend of each subagent, and asks whether a Run may continue. */
@@ -251,8 +258,11 @@ const Wake = defineSignal({ name: "openship.wake", version: 1, schema: obj({ seq
 // ---------------------------------------------------------------------------------------------------------------
 // Runtime
 
-/** `run-active`: a Run of this name is still running (only with `again: "when-idle"`). */
-export type StartRunResult = "started" | "duplicate-request" | "run-exists" | "run-active";
+/**
+ * `run-active`: a Run of this name is still running (only with `again: "when-idle"`). `spend-stopped`: the
+ * `spendStopped` check of the start stopped it.
+ */
+export type StartRunResult = "started" | "duplicate-request" | "run-exists" | "run-active" | "spend-stopped";
 
 /** `no-run`: no Run of this name is running, so nothing took the event. */
 export type SignalRunResult = "delivered" | "duplicate-request" | "no-run";
@@ -283,6 +293,17 @@ export interface DurableRuntime {
 			 * the name has ended, start another one, named `<name>/2` and so on; while one runs, start nothing.
 			 */
 			readonly again?: "never" | "when-idle";
+			/**
+			 * The Payer: the GitHub login of the Member who causes the Run. When the Payer's Personal sign-in works,
+			 * it pays for the Run. The Run keeps this choice, so a restart does not change it.
+			 */
+			readonly payer?: string;
+			/**
+			 * The Spend check before the Run starts: true when a Spend limit stops it (and the caller said so on the pull
+			 * request). The runtime calls it only when a model call of the Run can go to the Instance Credential, as the
+			 * Payer decision of this start says.
+			 */
+			readonly spendStopped?: () => Promise<boolean>;
 		},
 	): Promise<StartRunResult>;
 	/**
@@ -316,9 +337,12 @@ export interface OpenDurableOptions {
 	readonly spend?: DurableSpend;
 	/** The clock that sleeping Runs wake on; default the system clock. */
 	readonly clock?: Clock;
+	/** The URL of the "My sign-in" page of the dashboard, for the comments of Runs that no Personal sign-in pays for. */
+	readonly mySignInUrl?: string;
 }
 
-type TaskInput = { runName: string; input: Json };
+/** `paidBy`: decided when the Run starts. Runs that started before it existed have none: the Instance pays. */
+type TaskInput = { runName: string; input: Json; paidBy?: PaidBy };
 /** `cursor`: the sequence number of the last event the Run took. */
 type TaskState = { phase: string; state: Json; cursor?: number };
 
@@ -327,7 +351,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 	const workspaces = workspaceEnvs(options.workspaces ?? (async () => undefined));
 	const clock = options.clock ?? SYSTEM_CLOCK;
 	const tasks = new Map(
-		options.workflows.map((w) => [w.name, workflowTask(w, models, workspaces, options.spend, clock)] as const),
+		options.workflows.map((w) => [w.name, workflowTask(w, models, workspaces, options.spend, clock, options.mySignInUrl ?? "/me/sign-in")] as const),
 	);
 	const registry = createRegistry();
 	registry.install(
@@ -368,6 +392,10 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 		async startRun(workflow, run) {
 			const task = tasks.get(workflow.name);
 			if (!task) throw new Error(`Workflow ${workflow.name} is not registered`);
+			// The one Payer decision of the Run: the Spend checks and every step use it.
+			const roles = workflow.spend?.roles(run.input) ?? [];
+			const paidBy = await models.paidBy(run.payer, roles);
+			if (run.spendStopped && models.instanceMayPay(paidBy, roles) && (await run.spendStopped())) return "spend-stopped";
 			return harness.commit(async (tx): Promise<StartRunResult> => {
 				const request = await tx.doc(Requests, run.requestId, null);
 				if (request.handled) return "duplicate-request";
@@ -390,7 +418,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 				const conversation = await tx.createConversation({ ownership: { kind: "ownerless" } });
 				index.conversationId = conversation.id;
 				if (series) series.latest = conversation.id;
-				await tx.createTask(task, { runName: name, input: run.input }, {
+				await tx.createTask(task, { runName: name, input: run.input, paidBy } satisfies TaskInput, {
 					ownership: { kind: "conversation" },
 					conversationId: conversation.id,
 				});
@@ -444,7 +472,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 
 type Workspaces = ReturnType<typeof workspaceEnvs>;
 
-const SYSTEM_CLOCK: Clock = {
+export const SYSTEM_CLOCK: Clock = {
 	now: () => Date.now(),
 	setTimer(callback, delayMs, background) {
 		const timer = setTimeout(callback, Math.min(Math.max(delayMs, 0), 2 ** 31 - 1));
@@ -462,6 +490,7 @@ function workflowTask(
 	workspaces: Workspaces,
 	spend: DurableSpend | undefined,
 	clock: Clock,
+	mySignInUrl: string,
 ) {
 	const phases: Record<string, (task: any, runtime: any, context: Context) => Promise<void>> = {};
 	for (const [name, step] of Object.entries(workflow.steps)) {
@@ -470,15 +499,26 @@ function workflowTask(
 			const checkpoint = task.state.checkpoint as TaskState;
 			const account = workflow.spend?.account(input.input);
 			const inbox = { cursor: checkpoint.cursor ?? 0, taken: checkpoint.cursor ?? 0 };
-			const run = runContext(input.runName, rt, c, models, workspaces, spend && account && { ...spend, account }, inbox, clock);
-			const stop =
-				spend && account && workflow.spend && !workflow.spend.free?.includes(name) ? await spend.check(account) : undefined;
-			if (stop && workflow.spend) {
-				await workflow.spend.stop(input.input, checkpoint.state, run, stop.message);
+			const paidBy = input.paidBy ?? INSTANCE_PAYS;
+			const run = runContext(input.runName, paidBy, rt, c, models, workspaces, spend && account && { ...spend, account }, inbox, clock);
+			const stopRun = async (stop: RunStop): Promise<void> => {
+				await workflow.spend?.stop(input.input, checkpoint.state, run, stop);
 				await rt.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), c);
-				return;
+			};
+			// A Run that nothing pays for does only its first step (the Review creates its Check there), then ends.
+			if (workflow.spend && name !== workflow.start && paidBy.type === "none") return stopRun(notPaidStop(paidBy, mySignInUrl));
+			// The Spend limits count only what the Instance pays: they apply when a model call can go to the Instance Credential.
+			const limited =
+				workflow.spend && !workflow.spend.free?.includes(name) && models.instanceMayPay(paidBy, workflow.spend.roles(input.input));
+			const limit = spend && account && limited ? await spend.check(account) : undefined;
+			if (limit) return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: limit.message });
+			let result: StepResult<Json>;
+			try {
+				result = await step(input.input, checkpoint.state, run);
+			} catch (error) {
+				if (!(error instanceof PersonalSignInRejected) || !workflow.spend) throw error;
+				return stopRun(rejectedStop(error.paidBy, mySignInUrl));
 			}
-			const result = await step(input.input, checkpoint.state, run);
 			await rt.commit(async (tx: any) => {
 				if (inbox.taken > inbox.cursor) {
 					const doc = await tx.doc(Inbox, input.runName, null);
@@ -505,8 +545,60 @@ function workflowTask(
 	});
 }
 
+/**
+ * Why a Run ends before its next step. `spend`: a Spend limit; `not-paid`: nothing pays for the Run (`PaidBy` `none`),
+ * so it does not start; `sign-in-rejected`: the provider rejected the Personal sign-in that pays for it. `message` says
+ * why (it names the Spend limit, or the Payer and the "My sign-in" page); `title` is a short form for a Check title.
+ */
+export interface RunStop {
+	readonly reason: "spend" | "not-paid" | "sign-in-rejected";
+	readonly title: string;
+	readonly message: string;
+}
+
+type PersonalPaidBy = Extract<PaidBy, { type: "personal" }>;
+
+/**
+ * The provider rejected the Personal sign-in that pays for the Run, so the Member must connect again. `agent` and
+ * `agentWithin` throw it; a step that catches errors must throw it on, so that the runtime ends the Run.
+ */
+export class PersonalSignInRejected extends Error {
+	readonly paidBy: PersonalPaidBy;
+	constructor(paidBy: PersonalPaidBy) {
+		super(`The provider rejected the Personal sign-in of ${paidBy.login}`);
+		this.paidBy = paidBy;
+	}
+}
+
+/** How a Run that `stop` ended says so: a Run that nothing pays for did not start; the others stopped. */
+export function stopVerb(stop: RunStop): string {
+	return stop.reason === "not-paid" ? "did not start" : "stopped";
+}
+
+function notPaidStop(paidBy: Extract<PaidBy, { type: "none" }>, mySignInUrl: string): RunStop {
+	const { payer, role, provider } = paidBy;
+	let message: string;
+	if (payer === undefined) {
+		message = `No Member pays for this Run: no Member caused it, or a bot did. On this Instance only Personal sign-ins pay for Runs, and a Member's Personal sign-in pays only for the Runs that the Member causes. See My sign-in: ${mySignInUrl}`;
+	} else if (role !== undefined) {
+		message = `The Personal sign-in of @${payer} (${provider}) has no model for the ${role} role, and on this Instance only Personal sign-ins pay for Runs. The Operator can map a model of ${provider} to the ${role} role, or @${payer} can connect a subscription of a provider that each role has a model for, on My sign-in: ${mySignInUrl}`;
+	} else {
+		message = `@${payer} has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @${payer}, connect your subscription on My sign-in, then start the Run again: ${mySignInUrl}`;
+	}
+	return { reason: "not-paid", title: "Not started: no Personal sign-in pays", message };
+}
+
+function rejectedStop(paidBy: PersonalPaidBy, mySignInUrl: string): RunStop {
+	return {
+		reason: "sign-in-rejected",
+		title: "Stopped: Personal sign-in rejected",
+		message: `${paidBy.provider} rejected the Personal sign-in of @${paidBy.login}, so this Run ended. @${paidBy.login}, connect your subscription again on My sign-in: ${mySignInUrl}`,
+	};
+}
+
 function runContext(
 	runName: string,
+	paidBy: PaidBy,
 	rt: any,
 	c: Context,
 	models: InstanceModels,
@@ -528,7 +620,7 @@ function runContext(
 
 	/** Create the subagent conversation of `key` the first time; return its id. */
 	async function subagent<T>(key: string, request: AgentRequest<T>): Promise<ConversationId> {
-		const model = models.role(request.role);
+		const model = models.role(request.role, paidBy);
 		let childId: ConversationId | undefined;
 		await rt.commit(async (tx: any) => {
 			const index = await tx.doc(SubagentIndex, `${rt.taskId}/${key}`, null);
@@ -562,14 +654,21 @@ function runContext(
 	}
 
 	async function finish<T>(key: string, request: AgentRequest<T>, childId: ConversationId): Promise<T | undefined> {
-		const model = models.role(request.role);
-		if (spend) await recordSpend(spend, `${runName}/${key}`, runName, model.subscription, await rt.snapshot(UsageDoc, childId, c));
+		const model = models.role(request.role, paidBy);
+		if (spend) await recordSpend(spend, `${runName}/${key}`, runName, model, await rt.snapshot(UsageDoc, childId, c));
 		const output = await rt.snapshot(AgentOutputDoc, childId, c);
-		return (output?.value ?? undefined) as T | undefined;
+		const value = (output?.value ?? undefined) as T | undefined;
+		// A model call that a rejected refresh failed sets the Member's state to needs-reconnect: the Run ends.
+		if (value === undefined && paidBy.type === "personal") {
+			const signIn = await models.personalSignIns?.read(paidBy.login).catch(() => undefined);
+			if (signIn?.state === "needs-reconnect") throw new PersonalSignInRejected(paidBy);
+		}
+		return value;
 	}
 
 	return {
 		runName,
+		paidBy,
 		now: () => rt.now(),
 		async events() {
 			const doc = (await rt.snapshot(Inbox, runName, c)) as { events: { seq: number; event: Json }[] } | undefined;
@@ -676,7 +775,7 @@ async function recordSpend(
 	spend: DurableSpend & { readonly account: SpendAccount },
 	key: string,
 	runName: string,
-	subscription: boolean,
+	model: RoleModel,
 	usage: { models: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: { total: number } }> } | undefined,
 ): Promise<void> {
 	for (const [name, u] of Object.entries(usage?.models ?? {})) {
@@ -688,7 +787,8 @@ async function recordSpend(
 			provider: name.slice(0, slash),
 			model: name.slice(slash + 1),
 			tokens: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens },
-			cost: subscription ? null : u.cost.total,
+			cost: model.subscription ? null : u.cost.total,
+			payer: model.paidBy.type === "personal" ? model.paidBy.login : null,
 		});
 	}
 }

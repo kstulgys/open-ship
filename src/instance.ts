@@ -7,7 +7,7 @@ import { createClassifierEngine } from "./approvals/classifiers.ts";
 import { createDashboard, type Dashboard } from "./dashboard/dashboard.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
 import { type Clock, type DurableRuntime, openDurableRuntime } from "./durable/durable.ts";
-import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "./forge/forge.ts";
+import { type Forge, type ForgeSignIn, openerOf, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readWebhook } from "./forge/webhooks.ts";
 import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
@@ -103,9 +103,9 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			const loaded = await loadRepoConfig(forge, request.pr.repo, request.baseRef);
 			const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 			const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
-			if (await spendGuard.check(account, limits)) return false;
-			await classifiers.start(await opened, request);
-			return true;
+			// The Durable runtime checks the Spend only when the Instance Credential may pay for the run.
+			const started = await classifiers.start(await opened, request, async () => (await spendGuard.check(account, limits)) !== undefined);
+			return started !== "spend-stopped";
 		},
 		// A Policy that reads `open-ship/code_review` starts the Review it needs, but only where the Repo config allows an
 		// automatic Review (a Repo config, a trigger other than manual, no draft, no fork) and no Spend limit is reached.
@@ -119,26 +119,33 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			const fork = pr.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase();
 			if (repoConfig.review.trigger === "manual" || pr.draft || fork) return false;
 			const account = { agent: "review" as const, repo: repoFullName(ref.repo), pullRequest: ref.number, baseRef: pr.baseRef };
-			if (await spendGuard.check(account, repoConfig.spendLimits)) return false;
-			await review.start(await opened, {
-				repo: ref.repo,
-				pullRequest: {
-					number: pr.number,
-					title: pr.title,
-					body: pr.body,
-					draft: pr.draft,
-					fork,
-					author: pr.author,
-					headRef: pr.headRef,
-					headSha: pr.headSha,
-					baseRef: pr.baseRef,
-					baseSha: pr.baseSha,
+			const spendStopped = async () => (await spendGuard.check(account, repoConfig.spendLimits)) !== undefined;
+			const started = await review.start(
+				await opened,
+				{
+					repo: ref.repo,
+					pullRequest: {
+						number: pr.number,
+						title: pr.title,
+						body: pr.body,
+						draft: pr.draft,
+						fork,
+						author: pr.author,
+						authorIsBot: pr.authorIsBot,
+						headRef: pr.headRef,
+						headSha: pr.headSha,
+						baseRef: pr.baseRef,
+						baseSha: pr.baseSha,
+					},
+					deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}`,
+					level: repoConfig.review.level,
+					trigger: "automatic",
+					// The opener of the pull request pays, as for any automatic Review.
+					payer: openerOf(pr),
 				},
-				deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}`,
-				level: repoConfig.review.level,
-				trigger: "automatic",
-			});
-			return true;
+				spendStopped,
+			);
+			return started !== "spend-stopped";
 		},
 	});
 	if (config.sandbox.backend === "local") {
@@ -170,6 +177,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		onError: (report) => log("Durable runtime report", report),
 		spend: { record: (entry) => ledger.record(entry), check: (account) => spendGuard.check(account) },
 		clock: options.clock,
+		mySignInUrl: `${config.dashboard?.publicUrl ?? ""}/me/sign-in`,
 	});
 	runtimeReady(runtime);
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
@@ -179,12 +187,17 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		forge,
 		spend: spendGuard,
 		targets: {
-			startReview: (request) => review.start(runtime, request),
+			startReview: (request, spendStopped) => review.start(runtime, request, spendStopped),
 			checkRepoConfig: (request) => configCheck.start(runtime, request),
 			evaluateApprovals: (request) => approvals.start(runtime, request),
-			reviewSubscribed: async (pr) => (await runtime.readRecord(subscriptionKey(pr))) === true,
-			setReviewSubscription: (pr, subscribed) => runtime.writeRecord(subscriptionKey(pr), subscribed),
-			startSteward: (request) => steward.request(runtime, request),
+			async reviewSubscription(pr) {
+				// The record holds the login of the commenter; `true` is a subscription from before the Payer existed.
+				const value = await runtime.readRecord(subscriptionKey(pr));
+				if (typeof value === "string") return { payer: value };
+				return value === true ? {} : undefined;
+			},
+			setReviewSubscription: (pr, payer) => runtime.writeRecord(subscriptionKey(pr), payer ?? false),
+			startSteward: (request, spendStopped) => steward.request(runtime, request, spendStopped),
 			signalSteward: (pr, deliveryId, event) => steward.signal(runtime, pr, deliveryId, event),
 			stewardBaseMoved: (repo, branch, deliveryId) => steward.baseMoved(runtime, repo, branch, deliveryId),
 		},
@@ -203,6 +216,9 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 				runs: runtime,
 				spend: ledger,
 				log,
+				...(models.personalSignIns &&
+					config.personalSignIns && { personal: { signIns: models.personalSignIns, fallback: config.personalSignIns.fallback } }),
+				...(options.clock && { clock: options.clock }),
 			}));
 	} catch (error) {
 		await runtime.close();
