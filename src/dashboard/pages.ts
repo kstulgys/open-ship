@@ -1,22 +1,14 @@
 // Server-rendered HTML of the dashboard. Every value from a Run, the Forge or a model is escaped. The live Run view is a
 // small inline script that opens the WebSocket and draws each view with textContent.
 import type { Json, RunSummary } from "../durable/durable.ts";
-import type { SpendTotal } from "../spend/spend.ts";
+import { escapeHtml } from "../shared/html.ts";
+import { monthOf, type SpendTotal } from "../spend/spend.ts";
 
 export interface PageUser {
 	readonly login: string;
 }
 
 type RunRow = RunSummary & { spend: SpendTotal };
-
-export function escapeHtml(text: string): string {
-	return text
-		.replaceAll("&", "&amp;")
-		.replaceAll("<", "&lt;")
-		.replaceAll(">", "&gt;")
-		.replaceAll('"', "&quot;")
-		.replaceAll("'", "&#39;");
-}
 
 const STYLE = `body{font:14px/1.5 system-ui,sans-serif;margin:0;color:#1f2328;background:#fff}
 header{display:flex;gap:16px;align-items:center;padding:10px 24px;border-bottom:1px solid #d0d7de}
@@ -188,7 +180,7 @@ export function renderSpend(
 	const shift = (months: number) => {
 		const d = new Date(start);
 		d.setUTCMonth(d.getUTCMonth() + months);
-		return d.toISOString().slice(0, 7);
+		return monthOf(d);
 	};
 	const agents = Object.keys(data.agents);
 	const cell = (t: SpendTotal) => `<td class="n">${usd(t)}</td><td class="n">${t.totalTokens}</td>`;

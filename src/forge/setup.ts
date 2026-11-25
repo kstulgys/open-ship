@@ -9,6 +9,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Octokit } from "@octokit/rest";
 import { parseDocument } from "yaml";
+import { escapeHtml } from "../shared/html.ts";
 
 /** Repository permissions that Open Ship needs, plus `members` (organization) for Seats in team rules. */
 export const APP_PERMISSIONS = {
@@ -230,11 +231,3 @@ function page(res: ServerResponse, status: number, title: string, body: string):
 		.end(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`);
 }
 
-function escapeHtml(text: string): string {
-	return text
-		.replaceAll("&", "&amp;")
-		.replaceAll("<", "&lt;")
-		.replaceAll(">", "&gt;")
-		.replaceAll('"', "&quot;")
-		.replaceAll("'", "&#39;");
-}

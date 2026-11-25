@@ -3,6 +3,7 @@
 import { parse } from "yaml";
 import type { Forge, RepoRef } from "../forge/forge.ts";
 import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
+import { oneOf } from "../shared/validation.ts";
 
 export { REVIEW_LEVELS, type ReviewLevel };
 
@@ -76,11 +77,11 @@ export function parseRepoConfig(text: string): RepoConfigResult {
 
 	const config: RepoConfig = {
 		review: {
-			trigger: oneOf(errors, "review.trigger", review.trigger, REVIEW_TRIGGERS, "once"),
-			level: review.level === undefined ? undefined : oneOf(errors, "review.level", review.level, REVIEW_LEVELS, "standard"),
+			trigger: oneOf(errors, label("review.trigger"), review.trigger, REVIEW_TRIGGERS, "once"),
+			level: review.level === undefined ? undefined : oneOf(errors, label("review.level"), review.level, REVIEW_LEVELS, "standard"),
 		},
 		steward: {
-			mode: oneOf(errors, "steward.mode", steward.mode, STEWARD_MODES, "off"),
+			mode: oneOf(errors, label("steward.mode"), steward.mode, STEWARD_MODES, "off"),
 			authors: {
 				include: logins(errors, "steward.authors.include", authors.include),
 				exclude: logins(errors, "steward.authors.exclude", authors.exclude),
@@ -116,12 +117,6 @@ function object(errors: string[], path: string, value: unknown, keys: readonly s
 	return value as Raw;
 }
 
-function oneOf<T extends string>(errors: string[], path: string, value: unknown, allowed: readonly T[], fallback: T): T {
-	if (value === undefined) return fallback;
-	if (typeof value === "string" && (allowed as readonly string[]).includes(value)) return value as T;
-	errors.push(`${label(path)}: must be one of ${allowed.join(", ")} (found ${JSON.stringify(value)})`);
-	return fallback;
-}
 
 function logins(errors: string[], path: string, value: unknown): string[] {
 	if (value === undefined) return [];

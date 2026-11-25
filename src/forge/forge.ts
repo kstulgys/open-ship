@@ -15,6 +15,16 @@ export function repoFullName(repo: RepoRef): string {
 	return `${repo.owner}/${repo.name}`;
 }
 
+/** The pull request that a Run input names with `owner`, `repo` and `number`. */
+export function prOf(input: { readonly owner: string; readonly repo: string; readonly number: number }): PullRequestRef {
+	return { repo: { owner: input.owner, name: input.repo }, number: input.number };
+}
+
+/** The first 7 characters of a commit SHA, as people read it in a comment or a Check. */
+export function shortSha(sha: string): string {
+	return sha.slice(0, 7);
+}
+
 export type CheckStatus = "queued" | "in_progress" | "completed";
 export type CheckConclusion = "neutral" | "success" | "failure" | "cancelled" | "skipped" | "action_required";
 

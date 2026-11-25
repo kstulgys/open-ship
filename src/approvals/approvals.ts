@@ -8,7 +8,7 @@
 import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../durable/durable.ts";
 import { diffFiles } from "../forge/diff.ts";
 import type { StewardEvent } from "../steward/steward.ts";
-import { canWrite, type Forge, type Permission, type PullRequestRef, type RepoRef, type SubmittedReview } from "../forge/forge.ts";
+import { canWrite, type Forge, type Permission, type PullRequestRef, type RepoRef, shortSha, type SubmittedReview } from "../forge/forge.ts";
 import { breaksPolicyResult, type CheckResult, evaluatePolicy, type Person, type PullRequestFacts, unusablePolicyResult } from "./evaluate.ts";
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
 import { type ClassifierName, type ClassifierValue, CODE_REVIEW, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
@@ -287,13 +287,13 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const message =
 				review.commitId === headSha
 					? "The Policy no longer lets Open Ship approve this pull request."
-					: `A new commit was pushed. Open Ship approved ${review.commitId.slice(0, 7)} only.`;
+					: `A new commit was pushed. Open Ship approved ${shortSha(review.commitId)} only.`;
 			await forge.dismissReview(ref, review.id, message);
 		}
 		if (approve && !active.some((r) => r.commitId === headSha)) {
 			await forge.postApproval(ref, {
 				commitId: headSha,
-				body: `Open Ship approves ${headSha.slice(0, 7)}: every Rule of the Policy that applies lets Open Ship approve, and every Seat is filled.\n\n${APPROVAL_MARKER}`,
+				body: `Open Ship approves ${shortSha(headSha)}: every Rule of the Policy that applies lets Open Ship approve, and every Seat is filled.\n\n${APPROVAL_MARKER}`,
 			});
 		}
 	}
@@ -338,7 +338,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	async function writeResults(ref: PullRequestRef, headSha: string, result: CheckResult): Promise<void> {
 		const existing = (await forge.listComments(ref)).find((c) => c.body.includes(RESULTS_MARKER));
 		if (!existing && result.classifiers.size === 0 && result.advisory.size === 0) return;
-		const body = [`**Open Ship Approvals** for ${headSha.slice(0, 7)}: ${result.title}`, "", result.summary, "", RESULTS_MARKER].join("\n");
+		const body = [`**Open Ship Approvals** for ${shortSha(headSha)}: ${result.title}`, "", result.summary, "", RESULTS_MARKER].join("\n");
 		if (!existing) await forge.postComment(ref, body);
 		else if (existing.body !== body) await forge.editComment(ref.repo, existing.id, body);
 	}
@@ -381,7 +381,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	/** List the errors of the policy files that a pull request changes, in one comment that later pushes edit in place. */
 	async function commentOnPolicy(ref: PullRequestRef, headSha: string, changed: readonly string[], errors: readonly string[]): Promise<void> {
 		const existing = (await forge.listComments(ref)).find((c) => c.body.includes(POLICY_COMMENT_MARKER));
-		const short = headSha.slice(0, 7);
+		const short = shortSha(headSha);
 		const names = changed.map((p) => `\`${p}\``).join(", ");
 		const one = changed.length === 1;
 		let body: string;

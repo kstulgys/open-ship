@@ -9,7 +9,8 @@ import type { Forge, ForgeSignIn } from "../forge/forge.ts";
 import type { DashboardSettings } from "../instance-config/instance-config.ts";
 import { reviewFindingsKey } from "../review/review.ts";
 import { SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
-import { escapeHtml, layout, type PageUser, renderPull, renderRun, renderRuns, renderSpend, simplePage } from "./pages.ts";
+import { escapeHtml } from "../shared/html.ts";
+import { layout, type PageUser, renderPull, renderRun, renderRuns, renderSpend, simplePage } from "./pages.ts";
 import { cookie, readCookies, SESSION_COOKIE, SESSION_SECONDS, SessionKeys, type SessionUser, STATE_COOKIE } from "./session.ts";
 import { acceptWebSocket, refuseUpgrade, type WebSocketConnection } from "./websocket.ts";
 

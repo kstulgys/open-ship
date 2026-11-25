@@ -3,6 +3,7 @@
 import { parse } from "yaml";
 import { CLASSIFIER_NAME, type Condition, classifierReads, parseCondition, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
 import { patternError } from "./paths.ts";
+import { oneOf } from "../shared/validation.ts";
 
 export const POLICY_PATH = ".open-ship/approvals.yml";
 
@@ -87,7 +88,7 @@ export function parsePolicy(text: string): PolicyResult {
 	const errors: string[] = [];
 	const top = mapping(errors, "", raw ?? {}, ["version", "mode", "rules"]) ?? {};
 	if (top.version !== 1) errors.push("`version`: must be 1");
-	const mode = oneOf(errors, "mode", top.mode, POLICY_MODES, "observe");
+	const mode = oneOf(errors, "`mode`", top.mode, POLICY_MODES, "observe");
 	const rules: Rule[] = [];
 	if (top.rules !== undefined && !Array.isArray(top.rules)) errors.push("`rules`: must be a list");
 	else (top.rules ?? []).forEach((value: unknown, index: number) => {
@@ -205,7 +206,7 @@ function parseOverrides(errors: string[], path: string, value: unknown): Overrid
 			errors.push(`\`${at}.verdict\`: must write open_ship, seats or both`);
 			return;
 		}
-		const openShip = verdict.open_ship === undefined ? undefined : oneOf(errors, `${at}.verdict.open_ship`, verdict.open_ship, OPEN_SHIP_ACTIONS, "blocks");
+		const openShip = verdict.open_ship === undefined ? undefined : oneOf(errors, `\`${at}.verdict.open_ship\``, verdict.open_ship, OPEN_SHIP_ACTIONS, "blocks");
 		const seats = verdict.seats === undefined ? undefined : parseSeats(errors, `${at}.verdict.seats`, verdict.seats);
 		if (condition) overrides.push({ if: condition, ...(openShip && { openShip }), ...(seats && { seats }) });
 	});
@@ -220,7 +221,7 @@ function parseVerdict(errors: string[], path: string, value: unknown): Verdict |
 	const raw = mapping(errors, path, value, ["open_ship", "seats"]);
 	if (!raw) return undefined;
 	if (raw.open_ship === undefined) errors.push(`\`${path}.open_ship\`: is required (one of ${OPEN_SHIP_ACTIONS.join(", ")})`);
-	const openShip = oneOf(errors, `${path}.open_ship`, raw.open_ship, OPEN_SHIP_ACTIONS, "blocks");
+	const openShip = oneOf(errors, `\`${path}.open_ship\``, raw.open_ship, OPEN_SHIP_ACTIONS, "blocks");
 	// No Seats: nobody has to approve.
 	const seats = raw.seats === undefined ? [] : parseSeats(errors, `${path}.seats`, raw.seats);
 	return { openShip, seats };
@@ -300,9 +301,3 @@ function mapping(errors: string[], path: string, value: unknown, keys: readonly 
 	return value as Raw;
 }
 
-function oneOf<T extends string>(errors: string[], path: string, value: unknown, allowed: readonly T[], fallback: T): T {
-	if (value === undefined) return fallback;
-	if (typeof value === "string" && (allowed as readonly string[]).includes(value)) return value as T;
-	errors.push(`\`${path}\`: must be one of ${allowed.join(", ")} (found ${JSON.stringify(value)})`);
-	return fallback;
-}

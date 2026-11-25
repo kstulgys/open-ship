@@ -3,13 +3,14 @@
 // Candidate finding. Rank: Findings get their final Severity and an order. Post: inline comments, a summary in the
 // review body, and an "Open Ship Review" Check that always ends neutral.
 import { createHash } from "node:crypto";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { arr, int, obj, oneOf, str } from "@earendil-works/pi-schema";
 import { defineAgentOutput, defineWorkflow, type DurableRuntime, type Json, type StartRunResult } from "../durable/durable.ts";
-import type { Forge, PullRequestRef, RepoRef } from "../forge/forge.ts";
+import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
 import type { ModelRoleName, ReviewLevel } from "../instance-config/instance-config.ts";
+import { exists } from "../shared/files.ts";
 import { commentableLines, fileDiff } from "./diff.ts";
 import {
 	type Candidate,
@@ -349,7 +350,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				const repo = { owner: input.owner, name: input.repo };
 				const pr: PullRequestRef = { repo, number: input.number };
 				if (state.reused) {
-					const commit = state.reused.headSha.slice(0, 7);
+					const commit = shortSha(state.reused.headSha);
 					if (state.checkId !== null) {
 						await forge.updateCheck(repo, state.checkId, {
 							status: "completed",
@@ -452,14 +453,6 @@ function levelName(level: ReviewLevel): string {
 	return level[0]!.toUpperCase() + level.slice(1);
 }
 
-async function exists(path: string): Promise<boolean> {
-	try {
-		await stat(path);
-		return true;
-	} catch {
-		return false;
-	}
-}
 
 function lensPrompt(
 	input: ReviewInput,

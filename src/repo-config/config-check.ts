@@ -1,7 +1,7 @@
 // The Repo config check: a Run that validates the Repo config that a pull request changes and lists the errors in
 // one comment, which later pushes edit in place.
 import { defineWorkflow, type DurableRuntime, type StartRunResult } from "../durable/durable.ts";
-import type { Forge, PullRequestRef, RepoRef } from "../forge/forge.ts";
+import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import { parseRepoConfig, REPO_CONFIG_PATH } from "./repo-config.ts";
 
 const MARKER = "<!-- open-ship-repo-config-check -->";
@@ -58,7 +58,7 @@ export function createRepoConfigCheck(forge: Forge) {
 function errorComment(errors: readonly string[], headSha: string): string {
 	const count = errors.length === 1 ? "1 error" : `${errors.length} errors`;
 	return [
-		`**Open Ship**: \`${REPO_CONFIG_PATH}\` in this pull request has ${count} (at ${headSha.slice(0, 7)}). Open Ship keeps using the Repo config on the base branch until a valid one is merged.`,
+		`**Open Ship**: \`${REPO_CONFIG_PATH}\` in this pull request has ${count} (at ${shortSha(headSha)}). Open Ship keeps using the Repo config on the base branch until a valid one is merged.`,
 		"",
 		...errors.map((e) => `- ${e}`),
 		"",
@@ -67,5 +67,5 @@ function errorComment(errors: readonly string[], headSha: string): string {
 }
 
 function validComment(headSha: string): string {
-	return `**Open Ship**: \`${REPO_CONFIG_PATH}\` in this pull request is valid (at ${headSha.slice(0, 7)}).\n\n${MARKER}`;
+	return `**Open Ship**: \`${REPO_CONFIG_PATH}\` in this pull request is valid (at ${shortSha(headSha)}).\n\n${MARKER}`;
 }

@@ -24,12 +24,14 @@ import {
 	canWrite,
 	type CheckFailure,
 	type Forge,
+	prOf,
 	type PullRequest,
 	type PullRequestRef,
 	PushRejected,
 	type RepoRef,
 	repoFullName,
 	type ReviewThread,
+	shortSha,
 } from "../forge/forge.ts";
 import { earlierFinding } from "../review/continuity.ts";
 import { isImportantFindingComment } from "../review/findings.ts";
@@ -442,7 +444,7 @@ export function createStewardEngine(options: {
 						run,
 						input,
 						"waiting",
-						`**Open Ship Steward** is on this pull request. No check failed on ${pull.headSha.slice(0, 7)}, so there is nothing to fix now. It waits for a failing check, a merge conflict, a review comment, an Important Finding or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.`,
+						`**Open Ship Steward** is on this pull request. No check failed on ${shortSha(pull.headSha)}, so there is nothing to fix now. It waits for a failing check, a merge conflict, a review comment, an Important Finding or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.`,
 					);
 				}
 				const recheckAt = recheck ? run.now() + MERGE_CHECK_MS : null;
@@ -650,9 +652,6 @@ function repoOf(input: StewardInput): RepoRef {
 	return { owner: input.owner, name: input.repo };
 }
 
-function prOf(input: StewardInput): PullRequestRef {
-	return { repo: repoOf(input), number: input.number };
-}
 
 /**
  * Why the Steward must not work on a pull request, as a tip comment; `undefined` when it may. The Steward pushes code,
@@ -810,7 +809,7 @@ function pushComment(
 ): string {
 	const count = commits.length === 1 ? "1 commit" : `${commits.length} commits`;
 	const lines = [`**Open Ship Steward** pushed ${count} to \`${scope.headRef}\`:`, ""];
-	for (const c of [...commits].reverse()) lines.push(`- ${c.sha.slice(0, 7)} ${c.subject}`);
+	for (const c of [...commits].reverse()) lines.push(`- ${shortSha(c.sha)} ${c.subject}`);
 	if (numstat.length > 0) {
 		lines.push("", "Files changed:");
 		for (const row of numstat) {
