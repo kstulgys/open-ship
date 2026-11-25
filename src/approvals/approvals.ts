@@ -17,6 +17,7 @@ export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
 const POLICY_COMMENT_MARKER = "<!-- open-ship-policy-check -->";
 const APPROVAL_MARKER = "<!-- open-ship-approval -->";
+const RESULTS_MARKER = "<!-- open-ship-approvals-results -->";
 
 type ApprovalsInput = { owner: string; repo: string; number: number; headSha: string };
 
@@ -101,6 +102,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		}
 
 		await writeApproval(ref, pr.headSha, result.approve, reviews);
+		await writeResults(ref, pr.headSha, result);
 		await writeCheck(repo, ref, pr.headSha, result);
 	}
 
@@ -213,6 +215,19 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			...(result.conclusion && { conclusion: result.conclusion }),
 			output,
 		});
+	}
+
+	/**
+	 * Keep one results comment on a pull request whose Policy reads a Classifier: the Check title, each Classifier
+	 * result and the Policy state. Each evaluation edits it in place. A pull request whose Policy reads no Classifier
+	 * gets none, but a comment that exists is kept up to date.
+	 */
+	async function writeResults(ref: PullRequestRef, headSha: string, result: CheckResult): Promise<void> {
+		const existing = (await forge.listComments(ref)).find((c) => c.body.includes(RESULTS_MARKER));
+		if (!existing && result.classifiers.size === 0) return;
+		const body = [`**Open Ship Approvals** for ${headSha.slice(0, 7)}: ${result.title}`, "", result.summary, "", RESULTS_MARKER].join("\n");
+		if (!existing) await forge.postComment(ref, body);
+		else if (existing.body !== body) await forge.editComment(ref.repo, existing.id, body);
 	}
 
 	/** List the errors of the Policy that a pull request changes, in one comment that later pushes edit in place. */

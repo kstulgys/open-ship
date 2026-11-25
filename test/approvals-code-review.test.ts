@@ -38,6 +38,10 @@ describe("The built-in Review Classifier open-ship/code_review", () => {
 		return pr;
 	}
 
+	function resultsComments(t: TestInstance, pr: FakePullRequest) {
+		return t.forge.comments(REPO, pr.number).filter((c) => c.body.startsWith("**Open Ship Approvals**"));
+	}
+
 	function reviewChecks(t: TestInstance, pr: FakePullRequest) {
 		return t.forge.checks(REPO).filter((c) => c.headSha === pr.headSha && c.name === REVIEW_CHECK);
 	}
@@ -88,6 +92,49 @@ describe("The built-in Review Classifier open-ship/code_review", () => {
 		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
 	});
 
+	it("posts one results comment with the Classifier results and the Policy state, and edits it in place", async () => {
+		const t = await start(RELAX_ON_CLEAN_REVIEW);
+		const held = t.lens.hold();
+		const pr = await open(t, 6);
+		await held.reached;
+		await t.approvalsCheck(pr, "Waiting on open-ship/code_review");
+
+		const first = resultsComments(t, pr);
+		expect(first).toHaveLength(1);
+		expect(first[0]!.body).toContain("Waiting on open-ship/code_review");
+		expect(first[0]!.body).toContain("`open-ship/code_review`: running");
+		expect(first[0]!.body).toContain("Policy mode: enforce");
+
+		held.release([]);
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		await t.sendReview(pr, { author: "maintainer", state: "approved" });
+		await t.settle();
+
+		const after = resultsComments(t, pr);
+		expect(after).toHaveLength(1);
+		expect(after[0]!.id).toBe(first[0]!.id);
+		expect(after[0]!.body).toContain("`open-ship/code_review`: pass");
+		expect(after[0]!.body).toContain("Passed with no approval from Open Ship");
+	});
+
+	it("posts no second results comment when the Instance stops right after posting the first", async () => {
+		const t = await start(RELAX_ON_CLEAN_REVIEW);
+		const posting = t.forge.holdNext("postComment");
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 7 });
+		await t.sendPullRequest("opened", pr);
+		await posting.reached;
+
+		const stopped = t.stop();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		posting.release();
+		await stopped;
+		await t.boot();
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		await t.settle();
+
+		expect(resultsComments(t, pr)).toHaveLength(1);
+	});
+
 	it("starts no Review when facts settle the condition", async () => {
 		const t = await start({
 			version: 1,
@@ -108,5 +155,6 @@ describe("The built-in Review Classifier open-ship/code_review", () => {
 
 		expect(reviewChecks(t, pr)).toEqual([]);
 		expect(check.output?.summary).not.toContain("open-ship/code_review");
+		expect(resultsComments(t, pr)).toEqual([]);
 	});
 });
