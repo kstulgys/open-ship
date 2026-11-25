@@ -161,7 +161,7 @@ rules:
 - `mode`: start with `observe`. In Observe mode the Check ends neutral, its title starts with "(observe mode)", and Open Ship never approves. In `enforce` mode the Check passes, fails or waits.
 - `paths`: glob patterns from the Repo root. `*` matches inside one folder, `**` matches any number of folders, and a pattern that ends in `/` matches the whole folder. A pattern that starts with `!` excludes. The last pattern that matches a path decides.
 - `verdict.open_ship`: `approves` (Open Ship may approve), `comments` (Open Ship never approves) or `blocks` (the Check fails). The strictest Verdict of the Rules that apply wins.
-- `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, a login, `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`.
+- `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, a login, `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`. A bot's approval fills only a Seat whose People list names bots with `bots` or `bot:<name>`; `everyone` does not let a bot fill a Seat.
 
 Only approvals of the head commit count, and only from people with write access. A person with write access who opens a pull request fills one Seat, unless the People list excludes the authors. One approval fills at most one Seat of a Rule.
 

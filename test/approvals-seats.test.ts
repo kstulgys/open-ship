@@ -88,6 +88,23 @@ describe("Approvals Seats and People lists", () => {
 		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
 	});
 
+	it("counts a bot approval only toward a Seat whose People list names bots", async () => {
+		const t = await start([rule("Anyone", ["**"], "approves", [{ count: 2, from: ["everyone"] }])]);
+		const pr = await open(t, 10);
+		await t.approvalsCheck(pr, "Waiting on human review from anyone (1/2)");
+
+		await t.sendReview(pr, { author: "checker[bot]", state: "approved", authorType: "Bot" });
+		await t.settle();
+		await t.approvalsCheck(pr, "Waiting on human review from anyone (1/2)");
+	});
+
+	it("counts a bot approval toward a Seat whose People list names bots", async () => {
+		const named = await start([rule("Bots", ["**"], "approves", [{ count: 1, from: ["humans"] }, { count: 1, from: ["bots"] }])]);
+		const botPr = await open(named, 11);
+		await named.sendReview(botPr, { author: "checker[bot]", state: "approved", authorType: "Bot" });
+		await named.approvalsCheck(botPr, "Passed and approved by Open Ship");
+	});
+
 	it("does not let one approval fill two Seats of the same Rule", async () => {
 		const t = await start([rule("Two groups", ["**"], "approves", [{ count: 1, from: ["@alice"] }, { count: 1, from: ["humans", "!pr/authors"] }])]);
 		const pr = await open(t, 7);
