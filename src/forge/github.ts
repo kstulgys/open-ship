@@ -15,6 +15,7 @@ import type {
 	Forge,
 	IssueComment,
 	Permission,
+	PostApproval,
 	PostedReview,
 	PostReview,
 	PullRequest,
@@ -22,11 +23,19 @@ import type {
 	PushCommits,
 	RepoRef,
 	ReviewThread,
+	SubmittedReview,
+	SubmittedReviewState,
 	UpdateCheck,
 } from "./forge.ts";
 import { PushRejected, repoFullName } from "./forge.ts";
 
 const PERMISSIONS: readonly Permission[] = ["admin", "maintain", "write", "triage", "read", "none"];
+const REVIEW_STATES: Readonly<Record<string, SubmittedReviewState>> = {
+	APPROVED: "approved",
+	CHANGES_REQUESTED: "changes_requested",
+	COMMENTED: "commented",
+	DISMISSED: "dismissed",
+};
 const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "startup_failure"]);
 /** The end of a check log that the Steward reads. */
 const LOG_TAIL_CHARS = 30_000;
@@ -117,6 +126,59 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			clients.set(key, found);
 		}
 		return found;
+	}
+
+	/** The installation client for an organization, for calls that are not about one Repo (team members). */
+	function orgClient(org: string): Promise<Octokit> {
+		const key = `org:${org.toLowerCase()}`;
+		let found = clients.get(key);
+		if (!found) {
+			found = (async () => {
+				const a = getApp();
+				const { data } = await a.octokit.request("GET /orgs/{org}/installation", { org });
+				return (await a.getInstallationOctokit(data.id)) as unknown as Octokit;
+			})();
+			found.catch(() => clients.delete(key));
+			clients.set(key, found);
+		}
+		return found;
+	}
+
+	let appLogin: Promise<string> | undefined;
+	/** The login that the GitHub App writes reviews and comments as: `<slug>[bot]`. */
+	function ownLogin(): Promise<string> {
+		if (!appLogin) {
+			appLogin = getApp()
+				.octokit.request("GET /app")
+				.then(({ data }) => `${(data as { slug: string }).slug}[bot]`);
+			appLogin.catch(() => {
+				appLogin = undefined;
+			});
+		}
+		return appLogin;
+	}
+
+	type ReviewData = {
+		id: number;
+		user: { login: string; type?: string } | null;
+		state: string;
+		commit_id: string | null;
+		body: string | null;
+	};
+
+	function toSubmitted(r: ReviewData, own: string): SubmittedReview | undefined {
+		const state = REVIEW_STATES[r.state];
+		if (!state) return undefined;
+		const author = r.user?.login ?? "";
+		return {
+			id: r.id,
+			author,
+			authorIsBot: r.user?.type === "Bot",
+			mine: author.toLowerCase() === own.toLowerCase(),
+			state,
+			commitId: r.commit_id ?? "",
+			body: r.body ?? "",
+		};
 	}
 
 	/** Environment for host git that sends the installation token as a header, so the token is never on disk. */
@@ -461,6 +523,88 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				body,
 			});
 			return { id: data.id, body: data.body ?? "", author: data.user?.login ?? "" };
+		},
+
+		async getDefaultBranch(repo: RepoRef): Promise<string> {
+			const octokit = await client(repo);
+			const { data } = await octokit.rest.repos.get({ owner: repo.owner, repo: repo.name });
+			return data.default_branch;
+		},
+
+		async listSubmittedReviews(pr: PullRequestRef): Promise<readonly SubmittedReview[]> {
+			const octokit = await client(pr.repo);
+			const own = await ownLogin();
+			const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				per_page: 100,
+			});
+			return reviews.map((r) => toSubmitted(r as ReviewData, own)).filter((r) => r !== undefined);
+		},
+
+		async postApproval(pr: PullRequestRef, approval: PostApproval): Promise<SubmittedReview> {
+			const octokit = await client(pr.repo);
+			const { data } = await octokit.rest.pulls.createReview({
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				commit_id: approval.commitId,
+				body: approval.body,
+				event: "APPROVE",
+			});
+			const own = await ownLogin();
+			return toSubmitted(data as ReviewData, own) ?? {
+				id: data.id,
+				author: own,
+				authorIsBot: true,
+				mine: true,
+				state: "approved",
+				commitId: approval.commitId,
+				body: approval.body,
+			};
+		},
+
+		async dismissReview(pr: PullRequestRef, reviewId: number, message: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			await octokit.rest.pulls.dismissReview({
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				review_id: reviewId,
+				message,
+			});
+		},
+
+		async listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]> {
+			const octokit = await client(pr.repo);
+			const commits = await octokit.paginate(octokit.rest.pulls.listCommits, {
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				per_page: 100,
+			});
+			const logins = new Set<string>();
+			for (const c of commits) {
+				if (c.author?.login) logins.add(c.author.login);
+				if (c.committer?.login && c.committer.login !== "web-flow") logins.add(c.committer.login);
+			}
+			return [...logins];
+		},
+
+		async listTeamMembers(org: string, team: string): Promise<readonly string[]> {
+			const octokit = await orgClient(org);
+			try {
+				const members = await octokit.paginate(octokit.rest.teams.listMembersInOrg, {
+					org,
+					team_slug: team,
+					per_page: 100,
+				});
+				return members.map((m) => m.login);
+			} catch (error) {
+				if ((error as { status?: number }).status === 404) return [];
+				throw error;
+			}
 		},
 	};
 }

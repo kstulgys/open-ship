@@ -117,6 +117,24 @@ export function reviewCommentPayload(pr: FakePullRequest, comment: FakeReviewCom
 	};
 }
 
+/** A GitHub-shaped `pull_request_review` webhook payload. */
+export function pullRequestReviewPayload(
+	action: "submitted" | "dismissed",
+	pr: FakePullRequest,
+	review: { readonly id: number; readonly author: string; readonly authorType: "User" | "Bot"; readonly state: string; readonly commitId: string },
+): Record<string, unknown> {
+	const { pull_request, repository } = pullRequestPayload("opened", pr) as { pull_request: unknown; repository: unknown };
+	const user = { login: review.author, type: review.authorType };
+	return {
+		action,
+		review: { id: review.id, user, state: review.state, commit_id: review.commitId, body: "" },
+		pull_request,
+		repository,
+		installation: { id: 42 },
+		sender: user,
+	};
+}
+
 /** A GitHub-shaped `push` webhook payload: `branch` moved from `before` to `after`. */
 export function pushPayload(repo: string, branch: string, before: string, after: string): Record<string, unknown> {
 	const [owner, name] = repo.split("/") as [string, string];

@@ -26,6 +26,7 @@ The `setup` command creates the GitHub App from a manifest, so you do not set pe
 
 - writes the private key, the webhook secret and the OAuth client secret to `<data_dir>/github-app/` (mode 0600), and the app ID, slug and client ID to `<data_dir>/github-app/app.json`;
 - sets `github.app_id`, `github.private_key_file` and `github.webhook_secret_file` in the Instance config, and keeps the comments in the file. When the Instance config does not exist yet, `setup` creates it from the example;
+- adds `<public URL>/auth/callback` as the OAuth callback URL of the app, for the dashboard sign-in;
 - prints the link that installs the app on your Repos.
 
 The app gets these permissions: contents write, pull requests write, checks write, issues write, statuses read, members read (organization) and metadata read. It subscribes to these events: `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `issue_comment`, `check_run`, `check_suite` and `status`.
@@ -136,6 +137,40 @@ Open Ship reads at most 20,000 characters from one file and 60,000 characters fr
 
 Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again.
 
+## Turn on Approvals in a Repo
+
+Approvals reads a Policy: the file `.open-ship/approvals.yml` on the default branch of the Repo. A Repo with a Policy gets an "Open Ship Approvals" Check on each pull request. Open Ship reads the Policy only from the default branch, so a pull request cannot change the rules that judge it. When a pull request changes the Policy, Open Ship posts a comment that lists each error in the new file, and the Check fails until the errors are fixed.
+
+```yaml
+version: 1
+mode: observe            # or enforce
+rules:
+  - purpose: Docs changes are routine
+    paths: ["docs/**", "*.md"]
+    verdict:
+      open_ship: approves
+  - purpose: Payments code needs a payments owner who did not write it
+    paths: ["src/payments/**", "!src/payments/fixtures/**"]
+    verdict:
+      open_ship: comments
+      seats:
+        - count: 1
+          from: ["acme/payments", "!pr/authors"]
+```
+
+- `mode`: start with `observe`. In Observe mode the Check ends neutral, its title starts with "(observe mode)", and Open Ship never approves. In `enforce` mode the Check passes, fails or waits.
+- `paths`: glob patterns from the Repo root. `*` matches inside one folder, `**` matches any number of folders, and a pattern that ends in `/` matches the whole folder. A pattern that starts with `!` excludes. The last pattern that matches a path decides.
+- `verdict.open_ship`: `approves` (Open Ship may approve), `comments` (Open Ship never approves) or `blocks` (the Check fails). The strictest Verdict of the Rules that apply wins.
+- `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, a login, `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`.
+
+Only approvals of the head commit count, and only from people with write access. A person with write access who opens a pull request fills one Seat, unless the People list excludes the authors. One approval fills at most one Seat of a Rule.
+
+A file that no Rule covers asks nobody, and Open Ship does not approve a pull request that has one. When every Rule that applies says `approves` and every Seat is filled, Open Ship posts an approving review. Open Ship dismisses that review when a new commit is pushed.
+
+A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy, the Classifier definitions in `.open-ship/classifiers/`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
+
+GitHub counts Open Ship's approving review as one approval. In branch protection, require the "Open Ship Approvals" Check, require at most one approval, and turn on "Dismiss stale pull request approvals when new commits are pushed". Put larger Seat counts in the Policy.
+
 ## Spend limits
 
 Open Ship records the Spend of each model call in `<data_dir>/spend.sqlite`: the tokens and the estimated cost in US dollars, against the Run, the Agent, the Repo and the calendar month (UTC). The cost comes from the price list of the model in pi-ai. A call on a Subscription sign-in records tokens and no cost, so it never counts toward a Spend limit.
@@ -174,6 +209,31 @@ People with write access can steer it:
 - `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused.
 
 A session also ends when the pull request closes, after 7 days with no activity, and at a Spend limit (see Spend limits). It posts a comment that says why, except on a closed pull request. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
+
+## Dashboard
+
+The dashboard is a read-only web page set on the same port as the webhooks. It shows:
+
+- the Runs of each Repo and pull request, with their status and Spend;
+- the Findings that each Review posted, and the Steward pushes with their commits;
+- a live view of each Run: the model output and the tool calls as they stream, for each Lens, verifier or Steward round;
+- the Spend for each Agent and each Repo in a calendar month (UTC). Calls on a Subscription sign-in show tokens only.
+
+To turn the dashboard on, add `dashboard` to the Instance config (see `open-ship.example.yml`):
+
+```yaml
+dashboard:
+  organization: acme
+  client_id: Iv1.0123456789abcdef        # from <data_dir>/github-app/app.json
+  client_secret_file: /data/github-app/client-secret
+  public_url: https://open-ship.example.com
+```
+
+People sign in with GitHub, through the OAuth flow of the GitHub App. A person can sign in only when they are a member of `organization`. Each person sees only the Runs of connected Repos where they have read access. Open Ship asks GitHub for the permission again after one minute. A sign-in lasts 12 hours, and the next sign-in checks the membership again. The session cookie is signed with a key in `<data_dir>/dashboard/session-key`, so a restart does not sign people out.
+
+GitHub sends people back to `<public_url>/auth/callback`. `setup` adds this callback URL to the GitHub App. For an app that you made before, add the callback URL in the app settings on GitHub.
+
+The dashboard cannot change settings or start Runs: it answers only GET requests (ADR 0002). The live view uses a WebSocket at `/live`. After a reconnect or a restart of the Instance, the page connects again and shows the current state of the Run. Streamed text reaches storage within about 1 second, so a crash can lose the last second of streamed text from the view.
 
 ## VPS with Docker Compose
 
