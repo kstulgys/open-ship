@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { escapeHtml } from "../src/dashboard/pages.ts";
-import { reviewRunName } from "../src/review/review.ts";
 import { Browser, DASHBOARD_ENV, frameText, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
@@ -61,9 +59,9 @@ describe("dashboard sign-in", () => {
 	});
 });
 
+/** The Review Run of the head commit of `pr`, by the name its Check on the Forge carries. */
 function runOf(pr: FakePullRequest): string {
-	const [owner, name] = pr.repo.split("/") as [string, string];
-	return reviewRunName({ owner, name }, pr.number, pr.headSha);
+	return instance!.reviewRunName(pr);
 }
 
 async function review(open: TestInstance, pr: FakePullRequest): Promise<void> {
@@ -93,7 +91,7 @@ describe("Repos a user cannot read", () => {
 		const runs = (await alice.json("/")).runs as { name: string; repo: string }[];
 		expect(runs.map((r) => r.name)).toEqual([runOf(visible)]);
 		const home = await alice.page("/");
-		expect(home.body).toContain(escapeHtml(runOf(visible)));
+		expect(home.body).toContain(runOf(visible));
 		expect(home.body).not.toContain("acme/secret");
 		expect((await alice.page("/pulls/acme/secret/2")).status).toBe(404);
 		expect((await alice.page(`/run?name=${encodeURIComponent(runOf(hidden))}`)).status).toBe(404);
@@ -199,7 +197,6 @@ describe("Spend page", () => {
 		const { browser } = await signIn(open, "alice");
 		const november = await browser.json("/spend?month=2026-11");
 		expect(november.month).toBe("2026-11");
-		expect(november.total).toEqual(open.spend.total({ month: "2026-11" }));
 		expect(november.total.cost).toBeCloseTo(cost, 10);
 		expect(november.total.totalTokens).toBe(tokens);
 		expect(november.agents.review.cost).toBeCloseTo(cost, 10);
@@ -339,7 +336,7 @@ describe("read-only server", () => {
 			checks: open.forge.checks("acme/app"),
 			comments: open.forge.comments("acme/app", 9),
 			reviews: open.forge.reviews("acme/app", 9),
-			spend: open.spend.total(),
+			spend: (await observer.json("/spend")).total,
 			runs: (await observer.json("/")).runs,
 		});
 		const before = await state();

@@ -197,6 +197,13 @@ export class TestInstance {
 		return { urls: interaction.urls };
 	}
 
+	/** The name of the Review Run of the head commit of `pr`, as its "Open Ship Review" Check on the Forge carries it. */
+	reviewRunName(pr: FakePullRequest): string {
+		const check = this.forge.checks(pr.repo).find((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
+		if (!check?.externalId) throw new Error(`No Open Ship Review Check on ${pr.repo}#${pr.number} at ${pr.headSha}`);
+		return check.externalId;
+	}
+
 	/** Run `check-config`: one small test call per Credential. */
 	async checkConfig(): Promise<readonly CredentialCheck[]> {
 		const config = await loadInstanceConfig(this.configPath, this.env);
