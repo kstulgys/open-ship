@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { arr, int, obj, oneOf, str } from "@earendil-works/pi-schema";
-import { defineAgentOutput, defineWorkflow, type DurableRuntime, type StartRunResult } from "../durable/durable.ts";
+import { defineAgentOutput, defineWorkflow, type DurableRuntime, type Json, type StartRunResult } from "../durable/durable.ts";
 import type { Forge, PullRequestRef, RepoRef } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
 import type { ModelRoleName, ReviewLevel } from "../instance-config/instance-config.ts";
@@ -374,6 +374,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						});
 					}
 				}
+				if (findings !== null) await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
 				const output = checkOutput(findings, input.headSha, notes);
 				if (findings !== null && state.diffHash !== null) {
@@ -416,6 +417,11 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			});
 		},
 	};
+}
+
+/** The record that holds the Findings a Review posted, for the dashboard. */
+export function reviewFindingsKey(runName: string): string {
+	return `${runName}/findings`;
 }
 
 function lastReviewKey(pr: PullRequestRef): string {

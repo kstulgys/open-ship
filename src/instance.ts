@@ -3,9 +3,11 @@ import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createApprovalsEngine } from "./approvals/approvals.ts";
+import { createDashboard, type Dashboard } from "./dashboard/dashboard.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
 import { type Clock, openDurableRuntime } from "./durable/durable.ts";
-import { type Forge, type PullRequestRef, repoFullName } from "./forge/forge.ts";
+import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "./forge/forge.ts";
+import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readWebhook } from "./forge/webhooks.ts";
 import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
@@ -35,6 +37,8 @@ export interface StartInstanceOptions {
 	readonly log?: (message: string, error?: unknown) => void;
 	/** The clock that sets the month of the Spend ledger. Tests move it. */
 	readonly now?: () => Date;
+	/** Dashboard sign-in. Default: GitHub OAuth through the GitHub App. */
+	readonly signIn?: ForgeSignIn;
 	/** The clock that sleeping Runs wake on; default the system clock. Tests move a clock forward. */
 	readonly clock?: Clock;
 }
@@ -47,6 +51,7 @@ export async function bootInstance(options: {
 	readonly extraProviders?: CreateModelsOptions["extraProviders"];
 	readonly log?: StartInstanceOptions["log"];
 	readonly now?: StartInstanceOptions["now"];
+	readonly signIn?: ForgeSignIn;
 	readonly clock?: Clock;
 }): Promise<Instance> {
 	const config = await loadInstanceConfig(options.configPath, options.env);
@@ -58,6 +63,7 @@ export async function bootInstance(options: {
 		configSource: options.configPath,
 		log: options.log,
 		now: options.now,
+		signIn: options.signIn,
 		clock: options.clock,
 	});
 }
@@ -149,6 +155,26 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		},
 	});
 
+	let dashboard: Dashboard | undefined;
+	try {
+		dashboard =
+			config.dashboard &&
+			(await createDashboard({
+				settings: config.dashboard,
+				dataDir: config.dataDir,
+				repos: config.repos,
+				forge,
+				signIn: options.signIn ?? createGitHubSignIn(config.github),
+				runs: runtime,
+				spend: ledger,
+				log,
+			}));
+	} catch (error) {
+		await runtime.close();
+		ledger.close();
+		throw error;
+	}
+
 	const server = createServer((req, res) => {
 		handle(req, res).catch((error) => {
 			log("Request failed", error);
@@ -157,6 +183,10 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	});
 	async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const path = new URL(req.url ?? "/", "http://localhost").pathname;
+		if (dashboard && path !== WEBHOOK_PATH) {
+			await dashboard.handle(req, res);
+			return;
+		}
 		if (req.method !== "POST" || path !== WEBHOOK_PATH) {
 			res.writeHead(404).end("not found");
 			return;
@@ -171,6 +201,11 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		res.writeHead(202).end("accepted");
 	}
 
+	server.on("upgrade", (req, socket) => {
+		if (dashboard) dashboard.upgrade(req, socket);
+		else socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+	});
+
 	try {
 		await listen(server, config.server.port, config.server.host);
 	} catch (error) {
@@ -184,6 +219,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	return {
 		url: `http://${host}:${address.port}`,
 		async close() {
+			await dashboard?.close();
 			await new Promise<void>((resolve) => {
 				server.close(() => resolve());
 				server.closeAllConnections();

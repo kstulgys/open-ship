@@ -1,0 +1,311 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { escapeHtml } from "../src/dashboard/pages.ts";
+import { reviewRunName } from "../src/review/review.ts";
+import { Browser, DASHBOARD_ENV, frameText, signIn, withDashboard } from "./harness/dashboard.ts";
+import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { TestInstance } from "./harness/test-instance.ts";
+
+
+const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
+const BROKEN_SUM =
+	"export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
+
+let instance: TestInstance | undefined;
+
+afterEach(async () => {
+	await instance?.close();
+	instance = undefined;
+});
+
+async function startDashboard(): Promise<TestInstance> {
+	instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+	return instance;
+}
+
+describe("dashboard sign-in", () => {
+	it("signs in a member of the organization and refuses anyone else", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+
+		const outsider = await signIn(open, "mallory");
+		expect(outsider.status).toBe(403);
+		expect(outsider.body).toContain("acme");
+		expect((await outsider.browser.page("/")).status).toBe(302);
+
+		const member = await signIn(open, "alice");
+		expect(member.status).toBe(302);
+		const home = await member.browser.page("/");
+		expect(home.status).toBe(200);
+		expect(home.body).toContain("alice");
+	});
+
+	it("sends a visitor who is not signed in to GitHub sign-in", async () => {
+		const open = await startDashboard();
+		const response = await fetch(new URL("/", open.url), { redirect: "manual" });
+		expect(response.status).toBe(302);
+		expect(response.headers.get("location")).toBe("/auth/login");
+		const login = await fetch(new URL("/auth/login", open.url), { redirect: "manual" });
+		const github = new URL(login.headers.get("location") ?? "");
+		expect(github.origin + github.pathname).toBe("https://github.com/login/oauth/authorize");
+		expect(github.searchParams.get("client_id")).toBe("Iv1.dashboard");
+		expect(github.searchParams.get("redirect_uri")).toBe(new URL("/auth/callback", open.url).href);
+	});
+
+	it("refuses a callback whose state does not match the sign-in that started it", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const code = open.forge.signInCode("alice");
+		const response = await fetch(new URL(`/auth/callback?code=${code}&state=forged`, open.url), { redirect: "manual" });
+		expect(response.status).toBe(400);
+		expect(response.headers.getSetCookie().join()).not.toContain("open_ship_session=");
+	});
+});
+
+function runOf(pr: FakePullRequest): string {
+	const [owner, name] = pr.repo.split("/") as [string, string];
+	return reviewRunName({ owner, name }, pr.number, pr.headSha);
+}
+
+async function review(open: TestInstance, pr: FakePullRequest): Promise<void> {
+	await open.sendComment(pr, "@open-ship review");
+	await open.reviewCompleted(pr);
+}
+
+describe("Repos a user cannot read", () => {
+	it("hides their Runs from the pages and refuses their live view", async () => {
+		instance = await TestInstance.start({
+			config: (c) => {
+				withDashboard(c);
+				c.repos = ["acme/app", "acme/secret"];
+			},
+			env: DASHBOARD_ENV,
+		});
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.addOrgMember("acme", "bob");
+		open.forge.setPermission("acme/secret", "alice", "none");
+		const visible = open.forge.addPullRequest({ repo: "acme/app", number: 1 });
+		const hidden = open.forge.addPullRequest({ repo: "acme/secret", number: 2 });
+		await review(open, visible);
+		await review(open, hidden);
+
+		const { browser: alice } = await signIn(open, "alice");
+		const runs = (await alice.json("/")).runs as { name: string; repo: string }[];
+		expect(runs.map((r) => r.name)).toEqual([runOf(visible)]);
+		const home = await alice.page("/");
+		expect(home.body).toContain(escapeHtml(runOf(visible)));
+		expect(home.body).not.toContain("acme/secret");
+		expect((await alice.page("/pulls/acme/secret/2")).status).toBe(404);
+		expect((await alice.page(`/run?name=${encodeURIComponent(runOf(hidden))}`)).status).toBe(404);
+		expect((await alice.json("/spend")).repos.map((r: { repo: string }) => r.repo)).toEqual(["acme/app"]);
+		await expect(alice.live(runOf(hidden))).rejects.toThrow();
+
+		const ownLive = await alice.live(runOf(visible));
+		expect((await ownLive.waitFor(() => true)).run.name).toBe(runOf(visible));
+		ownLive.close();
+
+		const { browser: bob } = await signIn(open, "bob");
+		const all = (await bob.json("/")).runs as { name: string }[];
+		expect(all.map((r) => r.name).sort()).toEqual([runOf(visible), runOf(hidden)].sort());
+	});
+
+	it("refuses the live view to a visitor who is not signed in", async () => {
+		const open = await startDashboard();
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 3 });
+		await review(open, pr);
+		await expect(new Browser(open).live(runOf(pr))).rejects.toThrow();
+	});
+});
+
+const STREAMED =
+	"Reading the diff of src/sum.ts first. The loop now starts the total at 1, so the sum of no values is 1 and not 0. " +
+	"Every caller that sums an empty list gets the wrong answer.";
+
+describe("live Run view", () => {
+	it("sends the current view first, then live updates as the model streams", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 4 });
+		const hold = open.lens.holdStream(STREAMED, [{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await open.sendComment(pr, "@open-ship review");
+		await hold.reached;
+		// pi-durable hands streamed text to watchers every 100 ms.
+		await new Promise((resolve) => setTimeout(resolve, 300));
+
+		const live = await browser.live(runOf(pr));
+		const first = await live.waitFor(() => true);
+		expect(first.type).toBe("view");
+		expect(first.run).toMatchObject({ name: runOf(pr), status: "running", repo: "acme/app", pullRequest: 4 });
+		const partial = first.agents.map((a: { streaming?: string }) => a.streaming ?? "").find((s: string) => s !== "");
+		expect(partial).toBeTruthy();
+		expect(STREAMED.startsWith(partial)).toBe(true);
+		expect(frameText(first)).not.toContain(STREAMED);
+
+		hold.release();
+		const done = await live.waitFor((f) => f.run.status === "completed");
+		expect(frameText(done)).toContain(STREAMED);
+		expect(frameText(done)).toContain("submit_findings");
+		live.close();
+	});
+
+	it("starts again from the current state after an Instance restart", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 5 });
+		const hold = open.lens.holdStream(STREAMED);
+		await open.sendComment(pr, "@open-ship review");
+		await hold.reached;
+
+		const before = await browser.live(runOf(pr));
+		await before.waitFor((f) => f.agents.some((a: { streaming?: string }) => a.streaming));
+		await open.restart();
+		await before.waitClosed();
+
+		// The session cookie outlives the restart.
+		const after = await browser.live(runOf(pr));
+		const first = await after.waitFor(() => true);
+		expect(first.run.name).toBe(runOf(pr));
+		expect(first.agents.length).toBeGreaterThan(0);
+		const done = await after.waitFor((f) => f.run.status === "completed");
+		expect(done.agents.every((a: { busy: boolean }) => !a.busy)).toBe(true);
+		after.close();
+
+		const reconnected = await browser.live(runOf(pr));
+		expect((await reconnected.waitFor(() => true)).run.status).toBe("completed");
+		reconnected.close();
+	});
+});
+
+const PRICES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
+
+describe("Spend page", () => {
+	it("totals Spend per Agent and Repo for a month as the Spend ledger records it", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		open.now = new Date("2026-11-20T10:00:00Z");
+		open.lens.prices = PRICES;
+		open.verifier.prices = PRICES;
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 6 });
+		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await review(open, pr);
+
+		const usages = [...open.lens.usages, ...open.verifier.usages];
+		const cost = usages.reduce((sum, u) => sum + u.cost.total, 0);
+		const tokens = usages.reduce((sum, u) => sum + u.totalTokens, 0);
+		expect(cost).toBeGreaterThan(0);
+
+		const { browser } = await signIn(open, "alice");
+		const november = await browser.json("/spend?month=2026-11");
+		expect(november.month).toBe("2026-11");
+		expect(november.total).toEqual(open.spend.total({ month: "2026-11" }));
+		expect(november.total.cost).toBeCloseTo(cost, 10);
+		expect(november.total.totalTokens).toBe(tokens);
+		expect(november.agents.review.cost).toBeCloseTo(cost, 10);
+		expect(november.agents.steward.totalTokens).toBe(0);
+		expect(november.repos).toEqual([
+			{ repo: "acme/app", total: november.total, agents: november.agents },
+		]);
+		const page = await browser.page("/spend?month=2026-11");
+		expect(page.body).toContain(`${tokens} tokens`);
+
+		const october = await browser.json("/spend?month=2026-10");
+		expect(october.total.totalTokens).toBe(0);
+
+		const runs = (await browser.json("/")).runs as { spend: { cost: number } }[];
+		expect(runs[0]!.spend.cost).toBeCloseTo(cost, 10);
+	});
+});
+
+describe("pull request page", () => {
+	it("lists the Runs of a pull request with the Findings each Review posted", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 7 });
+		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1, so <b>sum([])</b> is 1." }]);
+		await review(open, pr);
+
+		const { browser } = await signIn(open, "alice");
+		const data = await browser.json("/pulls/acme/app/7");
+		expect(data.runs.map((r: { name: string }) => r.name)).toEqual([runOf(pr)]);
+		expect(data.findings).toEqual([
+			{ run: runOf(pr), findings: [expect.objectContaining({ path: "src/sum.ts", line: 2, severity: "important" })] },
+		]);
+		const page = await browser.page("/pulls/acme/app/7");
+		expect(page.body).toContain("so &lt;b&gt;sum([])&lt;/b&gt; is 1.");
+		expect(page.body).not.toContain("<b>sum([])</b>");
+		const run = await browser.page(`/run?name=${encodeURIComponent(runOf(pr))}`);
+		expect(run.status).toBe(200);
+		expect(run.body).toContain("src/sum.ts:2");
+	});
+
+	it("lists each Steward push with the commit it pushed", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const pr = await open.forge.addGitPullRequest(
+			{ repo: "acme/app", number: 8 },
+			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
+		);
+		open.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
+		open.steward.replyWithToolCall("edit", {
+			path: "src/sum.ts",
+			edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }],
+		});
+		open.steward.replyWithToolCall("push", { message: "Start the sum at 0" });
+		open.steward.replyWithToolCall("finish_steward", { summary: "Fixed the start value." });
+		await open.sendComment(pr, "@open-ship steward");
+		await open.forge.waitFor((f) => f.comments(pr.repo, pr.number).length > 0 && open.steward.pending === 0);
+		const [commit] = await open.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+
+		const { browser } = await signIn(open, "alice");
+		const data = await browser.json("/pulls/acme/app/8");
+		expect(data.pushes).toEqual([expect.objectContaining({ sha: commit!.sha })]);
+		expect(data.pushes[0].comment).toContain(`git revert ${commit!.sha}`);
+		const steward = data.runs.find((r: { workflow: string }) => r.workflow === "openship.steward");
+		const runPage = await browser.json(`/run?name=${encodeURIComponent(steward.name)}`);
+		expect(runPage.pushes.map((p: { sha: string }) => p.sha)).toEqual([commit!.sha]);
+		expect(data.runs.some((r: { workflow: string }) => r.workflow === "openship.steward")).toBe(true);
+		expect((await browser.page("/pulls/acme/app/8")).body).toContain(commit!.sha.slice(0, 12));
+	});
+});
+
+describe("read-only server", () => {
+	it("has no route that changes Instance state", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 9 });
+		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await review(open, pr);
+		const { browser } = await signIn(open, "alice");
+		const { browser: observer } = await signIn(open, "alice");
+		const paths = [
+			"/",
+			"/pulls/acme/app/9",
+			`/run?name=${encodeURIComponent(runOf(pr))}`,
+			"/spend",
+			"/live",
+			"/auth/login",
+			"/auth/callback",
+			"/auth/logout",
+			"/anything-else",
+		];
+		const state = async () => ({
+			checks: open.forge.checks("acme/app"),
+			comments: open.forge.comments("acme/app", 9),
+			reviews: open.forge.reviews("acme/app", 9),
+			spend: open.spend.total(),
+			runs: (await observer.json("/")).runs,
+		});
+		const before = await state();
+
+		for (const path of paths) {
+			for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+				const response = await browser.request(path, { method, body: method === "DELETE" ? undefined : "{}" });
+				expect({ path, method, status: response.status }).toEqual({ path, method, status: 405 });
+			}
+			await browser.request(path);
+		}
+		expect(await state()).toEqual(before);
+	});
+});

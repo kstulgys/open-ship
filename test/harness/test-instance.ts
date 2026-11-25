@@ -166,6 +166,7 @@ export class TestInstance {
 			forge: this.forge,
 			extraProviders: this.#extraProviders(),
 			now: () => this.now ?? new Date(),
+			signIn: this.forge,
 			clock: this.clock,
 		});
 	}

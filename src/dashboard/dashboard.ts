@@ -1,0 +1,307 @@
+// The dashboard: a read-only HTTP and WebSocket server in the Instance process. People sign in with GitHub OAuth through
+// the GitHub App; a member of the organization that the Instance config names sees the Runs of the Repos they can read,
+// a live view of each Run, Findings, Steward pushes and Spend. No route changes Instance state (ADR 0002).
+import { randomBytes } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
+import type { Json, RunSummary, RunView, RunWatch } from "../durable/durable.ts";
+import type { Forge, ForgeSignIn } from "../forge/forge.ts";
+import type { DashboardSettings } from "../instance-config/instance-config.ts";
+import { reviewFindingsKey } from "../review/review.ts";
+import { SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
+import { escapeHtml, layout, type PageUser, renderPull, renderRun, renderRuns, renderSpend, simplePage } from "./pages.ts";
+import { cookie, readCookies, SESSION_COOKIE, SESSION_SECONDS, SessionKeys, type SessionUser, STATE_COOKIE } from "./session.ts";
+import { acceptWebSocket, refuseUpgrade, type WebSocketConnection } from "./websocket.ts";
+
+/** What the dashboard reads from the Durable runtime. */
+export interface DashboardRuns {
+	listRuns(): Promise<RunSummary[]>;
+	watchRun(name: string, listener: (view: RunView) => void): Promise<RunWatch | undefined>;
+	readRecord(key: string): Promise<Json>;
+}
+
+export interface DashboardOptions {
+	readonly settings: DashboardSettings;
+	readonly dataDir: string;
+	/** Connected Repos, `owner/name` in lower case. */
+	readonly repos: readonly string[];
+	readonly forge: Pick<Forge, "getPermission" | "listComments">;
+	readonly signIn: ForgeSignIn;
+	readonly runs: DashboardRuns;
+	readonly spend: Pick<SpendLedger, "run" | "total" | "month">;
+	readonly log: (message: string, error?: unknown) => void;
+}
+
+export interface Dashboard {
+	/** Answer a dashboard request. */
+	handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
+	/** Answer a WebSocket upgrade for the live Run view. */
+	upgrade(req: IncomingMessage, socket: Duplex): void;
+	/** Close every live view. */
+	close(): Promise<void>;
+}
+
+/** How long a Repo permission answer from the Forge is reused. */
+const PERMISSION_TTL_MS = 60_000;
+const STATE_SECONDS = 600;
+
+/** A Steward push, as its comment on the pull request records it. */
+export interface StewardPush {
+	readonly run: string;
+	readonly sha: string;
+	readonly comment: string;
+}
+
+/** The marker names the Steward Run, or one round of it (`<run> round <n>`). */
+const PUSH_MARKER = /<!-- open-ship-steward: (.+?) push ([0-9a-f]{7,64}) -->/;
+
+export async function createDashboard(options: DashboardOptions): Promise<Dashboard> {
+	const { settings, forge, runs, spend } = options;
+	const keys = await SessionKeys.open(options.dataDir);
+	const secure = settings.publicUrl?.startsWith("https://") ?? false;
+	const permissions = new Map<string, { readable: boolean; at: number }>();
+	const live = new Set<{ connection: WebSocketConnection; watch?: RunWatch }>();
+	let closing = false;
+
+	async function canRead(user: SessionUser, repo: string | undefined): Promise<boolean> {
+		if (repo === undefined) return false;
+		const full = repo.toLowerCase();
+		if (!options.repos.includes(full)) return false;
+		const key = `${user.login.toLowerCase()}:${full}`;
+		const cached = permissions.get(key);
+		if (cached && Date.now() - cached.at < PERMISSION_TTL_MS) return cached.readable;
+		const [owner = "", name = ""] = full.split("/");
+		const readable = (await forge.getPermission({ owner, name }, user.login)) !== "none";
+		permissions.set(key, { readable, at: Date.now() });
+		return readable;
+	}
+
+	async function readableRepos(user: SessionUser): Promise<string[]> {
+		const result: string[] = [];
+		for (const repo of options.repos) if (await canRead(user, repo)) result.push(repo);
+		return result;
+	}
+
+	async function visibleRuns(user: SessionUser): Promise<RunSummary[]> {
+		const repos = new Set(await readableRepos(user));
+		return (await runs.listRuns()).filter((r) => r.repo !== undefined && repos.has(r.repo.toLowerCase()));
+	}
+
+	function userOf(req: IncomingMessage): SessionUser | undefined {
+		return keys.read(readCookies(req.headers.cookie).get(SESSION_COOKIE));
+	}
+
+	function callbackUrl(req: IncomingMessage): string {
+		const base = settings.publicUrl ?? `http://${req.headers.host ?? "localhost"}`;
+		return `${base}/auth/callback`;
+	}
+
+	function withSpend(run: RunSummary): RunSummary & { spend: SpendTotal } {
+		return { ...run, spend: spend.run(run.name) };
+	}
+
+	async function findingsOf(run: RunSummary): Promise<Json> {
+		return run.workflow === "openship.review" ? await runs.readRecord(reviewFindingsKey(run.name)) : null;
+	}
+
+	async function pushesOf(repo: string, number: number): Promise<StewardPush[]> {
+		const [owner = "", name = ""] = repo.split("/");
+		const comments = await forge.listComments({ repo: { owner, name }, number });
+		const pushes: StewardPush[] = [];
+		for (const comment of comments) {
+			const match = PUSH_MARKER.exec(comment.body);
+			if (match) {
+				const run = match[1]!.replace(/ round \d+$/, "");
+				pushes.push({ run, sha: match[2]!, comment: comment.body.replace(PUSH_MARKER, "").trim() });
+			}
+		}
+		return pushes;
+	}
+
+	async function route(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+		const json = (req.headers.accept ?? "").includes("application/json");
+		const send = (status: number, data: unknown, html: () => string) => {
+			if (json) {
+				res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(JSON.stringify(data));
+			} else {
+				res.writeHead(status, htmlHeaders()).end(html());
+			}
+		};
+		const path = url.pathname;
+
+		if (path === "/auth/login") {
+			const state = randomBytes(16).toString("hex");
+			const location = options.signIn.authorizeUrl({ clientId: settings.clientId, state, redirectUri: callbackUrl(req) });
+			res.writeHead(302, { location, "set-cookie": cookie(STATE_COOKIE, state, { maxAge: STATE_SECONDS, secure }) }).end();
+			return;
+		}
+		if (path === "/auth/callback") {
+			const state = url.searchParams.get("state");
+			const code = url.searchParams.get("code");
+			const expected = readCookies(req.headers.cookie).get(STATE_COOKIE);
+			if (!state || !code || !expected || state !== expected) {
+				res.writeHead(400, htmlHeaders()).end(simplePage("Sign-in failed", "<p>The answer from GitHub does not belong to this sign-in. <a href=\"/auth/login\">Sign in again</a>.</p>"));
+				return;
+			}
+			const clearState = cookie(STATE_COOKIE, "", { maxAge: 0, secure });
+			const user = await options.signIn.signIn({
+				clientId: settings.clientId,
+				clientSecret: settings.clientSecret,
+				code,
+				redirectUri: callbackUrl(req),
+				organization: settings.organization,
+			});
+			if (!user) {
+				res.writeHead(400, { ...htmlHeaders(), "set-cookie": clearState }).end(simplePage("Sign-in failed", "<p>GitHub refused the sign-in code. <a href=\"/auth/login\">Sign in again</a>.</p>"));
+				return;
+			}
+			if (!user.member) {
+				res
+					.writeHead(403, { ...htmlHeaders(), "set-cookie": clearState })
+					.end(simplePage("Not a member", `<p>${escapeHtml(user.login)} is not a member of the ${escapeHtml(settings.organization)} organization, so this dashboard does not let you in.</p>`));
+				return;
+			}
+			res
+				.writeHead(302, {
+					location: "/",
+					"set-cookie": [clearState, cookie(SESSION_COOKIE, keys.issue(user), { maxAge: SESSION_SECONDS, secure })],
+				})
+				.end();
+			return;
+		}
+		if (path === "/auth/logout") {
+			res
+				.writeHead(200, { ...htmlHeaders(), "set-cookie": cookie(SESSION_COOKIE, "", { maxAge: 0, secure }) })
+				.end(simplePage("Signed out", "<p>You are signed out. <a href=\"/auth/login\">Sign in again</a>.</p>"));
+			return;
+		}
+
+		const user = userOf(req);
+		if (!user) {
+			if (json) send(401, { error: "Sign in first: /auth/login" }, () => "");
+			else res.writeHead(302, { location: "/auth/login" }).end();
+			return;
+		}
+		const page: PageUser = { login: user.login };
+		const notFound = () => send(404, { error: "not found" }, () => layout(page, "Not found", "<p>There is nothing here, or you cannot read the Repo it belongs to.</p>"));
+
+		if (path === "/") {
+			const list = (await visibleRuns(user)).map(withSpend);
+			send(200, { user: user.login, runs: list }, () => renderRuns(page, list));
+			return;
+		}
+		const pull = /^\/pulls\/([\w.-]+)\/([\w.-]+)\/(\d+)$/.exec(path);
+		if (pull) {
+			const repo = `${pull[1]}/${pull[2]}`.toLowerCase();
+			const number = Number(pull[3]);
+			if (!(await canRead(user, repo))) return notFound();
+			const list = (await runs.listRuns())
+				.filter((r) => r.repo?.toLowerCase() === repo && r.pullRequest === number)
+				.map(withSpend);
+			const findings = await Promise.all(list.map(async (r) => ({ run: r.name, findings: await findingsOf(r) })));
+			const pushes = await pushesOf(repo, number);
+			const total = spend.total({ repo, pullRequest: number });
+			const data = { repo, pullRequest: number, runs: list, findings: findings.filter((f) => f.findings !== null), pushes, spend: total };
+			send(200, data, () => renderPull(page, data));
+			return;
+		}
+		if (path === "/run") {
+			const name = url.searchParams.get("name") ?? "";
+			const run = (await runs.listRuns()).find((r) => r.name === name);
+			if (!run || !(await canRead(user, run.repo))) return notFound();
+			const findings = await findingsOf(run);
+			const pushes =
+				run.workflow === "openship.steward" && run.repo && run.pullRequest !== undefined
+					? (await pushesOf(run.repo, run.pullRequest)).filter((p) => p.run === run.name)
+					: [];
+			const data = { run: withSpend(run), findings, pushes };
+			send(200, data, () => renderRun(page, data));
+			return;
+		}
+		if (path === "/spend") {
+			const month = /^\d{4}-\d{2}$/.test(url.searchParams.get("month") ?? "") ? url.searchParams.get("month")! : spend.month();
+			const agents = Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, agent })]));
+			const repos = (await readableRepos(user)).map((repo) => ({
+				repo,
+				total: spend.total({ month, repo }),
+				agents: Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repo, agent })])),
+			}));
+			const data = { month, total: spend.total({ month }), agents, repos };
+			send(200, data, () => renderSpend(page, data));
+			return;
+		}
+		notFound();
+	}
+
+	async function upgrade(req: IncomingMessage, socket: Duplex): Promise<void> {
+		const url = new URL(req.url ?? "/", "http://localhost");
+		if (url.pathname !== "/live") return refuseUpgrade(socket, 404, "Not Found");
+		const origin = req.headers.origin;
+		if (origin !== undefined && !sameOrigin(origin, req.headers.host, settings.publicUrl)) return refuseUpgrade(socket, 403, "Forbidden");
+		const user = userOf(req);
+		if (!user) return refuseUpgrade(socket, 401, "Unauthorized");
+		const name = url.searchParams.get("name") ?? "";
+		const run = (await runs.listRuns()).find((r) => r.name === name);
+		if (!run || !(await canRead(user, run.repo))) return refuseUpgrade(socket, 404, "Not Found");
+		if (closing) return refuseUpgrade(socket, 503, "Service Unavailable");
+		const connection = acceptWebSocket(req, socket);
+		if (!connection) return;
+		const entry: { connection: WebSocketConnection; watch?: RunWatch } = { connection };
+		live.add(entry);
+		connection.closed.then(async () => {
+			live.delete(entry);
+			await entry.watch?.stop();
+		});
+		const watch = await runs.watchRun(name, (view) => connection.send(JSON.stringify({ type: "view", ...view })));
+		if (!watch) {
+			connection.close(1011);
+			return;
+		}
+		entry.watch = watch;
+		// The storage closed: the Instance stops. A client connects again and gets the current view.
+		watch.closed.then(() => connection.close(1012));
+	}
+
+	return {
+		async handle(req, res) {
+			const url = new URL(req.url ?? "/", "http://localhost");
+			if (req.method !== "GET" && req.method !== "HEAD") {
+				res.writeHead(405, { allow: "GET, HEAD", "content-type": "text/plain" }).end("The dashboard only reads.");
+				return;
+			}
+			await route(req, res, url);
+		},
+		upgrade(req, socket) {
+			upgrade(req, socket).catch((error) => {
+				options.log("Live view failed", error);
+				if (socket.writable) refuseUpgrade(socket, 500, "Internal Server Error");
+			});
+		},
+		async close() {
+			closing = true;
+			const entries = [...live];
+			live.clear();
+			for (const entry of entries) entry.connection.close(1001);
+			await Promise.all(entries.map((e) => e.watch?.stop()));
+		},
+	};
+}
+
+function sameOrigin(origin: string, host: string | undefined, publicUrl: string | undefined): boolean {
+	try {
+		const url = new URL(origin);
+		if (publicUrl !== undefined && url.origin === new URL(publicUrl).origin) return true;
+		return url.host === host;
+	} catch {
+		return false;
+	}
+}
+
+function htmlHeaders(): Record<string, string> {
+	return {
+		"content-type": "text/html; charset=utf-8",
+		"cache-control": "no-store",
+		"x-frame-options": "DENY",
+		"content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
+	};
+}
