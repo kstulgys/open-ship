@@ -194,6 +194,54 @@ Parts that read only facts are evaluated first, so a fact that settles a conditi
 
 When a Rule reads a Classifier, Open Ship posts one comment on the pull request that lists each Classifier result and the Policy state, and it edits that comment at each evaluation. When the Check waits on an open Important Finding, and a Steward session runs on the pull request, Open Ship wakes the session to look at the open Important Findings, once per head commit. A Check that waits only on people does not wake the Steward.
 
+### Custom Classifiers
+
+A custom Classifier asks a model one question about a pull request. Define it in `.open-ship/classifiers/<name>/def.yml` on the default branch. The name has lower-case letters, digits and `_`, at most 64.
+
+```yaml
+version: 1
+description: How risky is this change to ship?
+model: classifier            # a Model role of the Instance config
+prompt: |
+  Rate how risky this change is to ship.
+  high: it touches sign-in, billing or a data migration.
+  medium: it changes behavior that a user can see.
+  low: anything else. When two levels fit, pick the higher one.
+outputs:
+  risk: { type: ordinal, values: [low, medium, high] }
+budget: { time: 300, cost: 2 }   # seconds and US dollars; default 600 and 10
+tools: [code]                    # optional: read the head commit with read, grep, find and ls
+```
+
+- `prompt`: the question. Write it in `def.yml` or in `prompt.md` beside it, not in both.
+- `outputs`: one or more typed answers. `criteria` is one word of `values` with no order (compare with `=` and `!=`). `ordinal` is one word of `values`, least first (all six operators compare the places on the scale). `numeric` is a whole number from `min` to `max`. The words `true`, `false`, `error`, `incomplete` and `complete` cannot name an output or be an answer.
+- `budget`: a run that takes longer than `time` stops with the result `error`. A run that costs more than `cost` stops with the result `incomplete`, and so does a run that ends with no valid answer.
+
+A Rule reads the answer as `repo/<name>` (a Classifier with one output) or `repo/<name>.<output>`, for example `"repo/change_risk <= medium"`. `repo/<name> = error` and `repo/<name> = incomplete` are true when the run ended with that result. The Policy cannot be used when it reads a Classifier that has no definition, an output that does not exist, or a word that the output never answers. A Policy reads at most 16 custom Classifiers.
+
+A missing answer works as for `open-ship/code_review`: an override that needs it stops the reading of the overrides, unless an override above it reads `= error` or `= incomplete`, and a Rule whose own `if` needs it fails the Check with the title "A classifier had no result". An override on `= error` or `= incomplete` must not ask for less than the Rule's own Verdict: a run with too much to read can end with no answer.
+
+Open Ship runs a Classifier when a condition needs its answer, and it keeps the answer for the head commit. A changed definition runs it again. While it runs, the Check waits with the title "Waiting on repo/<name>". Classifier runs count against the Approvals Spend limit. At the limit, a Classifier has the result `error`.
+
+`advisory` on a Rule lists Classifiers that run where the Rule's paths match and decide nothing. Their answers show in the results comment and in the Check summary. A Rule with `advisory` can leave out `verdict` (and then has no `if` and no `override`): it covers no file and asks nobody.
+
+```yaml
+  - purpose: Try the risk rating before a Rule reads it
+    paths: ["src/**"]
+    advisory: [repo/change_risk]
+```
+
+A pull request that changes a Classifier definition gets a comment that lists its errors, and its Check fails with the title "This change breaks a policy file" until the errors are fixed.
+
+On a pull request from a fork, no Classifier answer counts, `open-ship/code_review` included, until a person with write access vouches for the head commit with `@open-ship approvals rerun <full sha>`. Until then the Check waits with the title "Waiting on a maintainer to vouch for this commit", and no custom Classifier runs.
+
+### Approvals Commands
+
+People with write access can comment these Commands on a pull request:
+
+- `@open-ship approve`: fills a Seat for you on the latest commit, as an approving review would. `@open-ship approve <sha>` fills it on the named commit only. Edit or delete the comment to take the approval back.
+- `@open-ship approvals rerun`: runs the custom Classifiers of the head commit again, and evaluates the Policy again. `@open-ship approvals rerun <full sha>` also vouches for that commit of a fork pull request.
+
 ### Protected files
 
 A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy, the Classifier definitions in `.open-ship/classifiers/`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.

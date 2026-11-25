@@ -53,6 +53,8 @@ export interface CheckResult {
 	readonly approve: boolean;
 	/** Each Classifier that a condition read, with its result. */
 	readonly classifiers: ReadonlyMap<ClassifierName, ClassifierValue>;
+	/** Each advisory Classifier of a Rule whose paths matched, with its result. It decides nothing. */
+	readonly advisory: ReadonlyMap<ClassifierName, ClassifierValue>;
 }
 
 /** Check titles. Keep them stable once released: people and tools read them. */
@@ -68,6 +70,7 @@ export const TITLES = {
 	unusablePolicy: () => "The policy file on the default branch cannot be used",
 	observe: (title: string) => `(observe mode) ${title}`,
 	waitingOnClassifier: (name: string) => `Waiting on ${name}`,
+	waitingOnVouch: () => "Waiting on a maintainer to vouch for this commit",
 	classifierNoResult: () => "A classifier had no result",
 } as const;
 
@@ -117,11 +120,16 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	const applicable: { rule: Rule; files: string[]; verdict: Verdict }[] = [];
 	/** The Classifiers that a Rule waits on: a condition could not be read yet. */
 	const pending = new Set<ClassifierName>();
+	const advisory = new Map<ClassifierName, ClassifierValue>();
 	let noResult = false;
 	for (const rule of policy.rules) {
 		const matcher = compilePaths(rule.paths);
 		const matched = facts.files.filter((f) => paths(f).some((p) => matcher.matches(p)));
 		if (matched.length === 0) continue;
+		// Advisory Classifiers run where the Rule's paths match. Their results are shown and read by no condition.
+		for (const name of rule.advisory) if (!advisory.has(name)) advisory.set(name, await facts.classifier(name));
+		const verdictOfRule = rule.verdict;
+		if (verdictOfRule === undefined) continue;
 		for (const f of matched) covered.add(f.path);
 		const conditionFacts: ConditionFacts = {
 			count: (fact) => countFact(fact, facts.files, matched),
@@ -134,13 +142,13 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 		};
 		const waitOn = (value: Truth) => {
 			if (value !== "pending") return;
-			for (const [name, result] of classifiers) if (result === "pending") pending.add(name);
+			for (const [name, result] of classifiers) if (result === "pending" || result === "unvouched") pending.add(name);
 		};
 		const own: Truth = rule.if ? await evaluateCondition(rule.if, conditionFacts) : "true";
 		if (own === "false") continue;
 		if (own === "error") noResult = true;
 		waitOn(own);
-		let verdict = rule.verdict;
+		let verdict: Verdict = verdictOfRule;
 		// The first true override is chosen. An override that cannot be read yet stops the reading: the Rule's own
 		// Verdict holds until its Classifier answers.
 		if (own === "true") {
@@ -178,7 +186,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	const uncovered = facts.files.map((f) => f.path).filter((p) => !covered.has(p) && !protectedFiles.includes(p));
 	const coveredNotApplied = [...covered].filter((p) => !applied.has(p));
 
-	const summary = summaryText(policy.mode, requirements, seatStates, uncovered, classifiers);
+	const summary = summaryText(policy.mode, requirements, seatStates, uncovered, classifiers, advisory);
 	const result = (status: CheckStatus, conclusion: CheckConclusion | undefined, title: string, approve = false): CheckResult => ({
 		status,
 		conclusion,
@@ -186,6 +194,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 		summary,
 		approve,
 		classifiers,
+		advisory,
 	});
 	let outcome: CheckResult;
 	const changes = facts.changesRequestedBy[0];
@@ -196,7 +205,10 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	else if (noResult) outcome = result("completed", "failure", TITLES.classifierNoResult());
 	else if (requirements.length === 0) outcome = result("completed", "success", TITLES.nothingCovered());
 	// While a Classifier runs, the Check never passes and Open Ship never approves: a late result can ask for more.
-	else if (waitingOn !== undefined) outcome = result("in_progress", undefined, TITLES.waitingOnClassifier(waitingOn));
+	else if (waitingOn !== undefined) {
+		const title = classifiers.get(waitingOn) === "unvouched" ? TITLES.waitingOnVouch() : TITLES.waitingOnClassifier(waitingOn);
+		outcome = result("in_progress", undefined, title);
+	}
 	else if (firstOpen) outcome = result("in_progress", undefined, TITLES.waiting(describePeople(firstOpen.from), filled, needed));
 	else if (strictest === "approves" && uncovered.length === 0) outcome = result("completed", "success", TITLES.approved(), true);
 	else outcome = result("completed", "success", TITLES.passedWithoutApproval());
@@ -219,9 +231,10 @@ export function breaksPolicyResult(mode: PolicyMode, errors: readonly string[]):
 		status: "completed",
 		conclusion: "failure",
 		title: TITLES.breaksPolicy(),
-		summary: [`This pull request changes \`${POLICY_PATH}\` and the new file has errors:`, "", ...errors.map((e) => `- ${e}`)].join("\n"),
+		summary: ["This pull request changes policy files, and the new files have errors:", "", ...errors.map((e) => `- ${e}`)].join("\n"),
 		approve: false,
 		classifiers: new Map(),
+		advisory: new Map(),
 	});
 }
 
@@ -236,6 +249,7 @@ export function unusablePolicyResult(mode: PolicyMode, errors: readonly string[]
 		),
 		approve: false,
 		classifiers: new Map(),
+		advisory: new Map(),
 	});
 }
 
@@ -249,6 +263,7 @@ function inMode(mode: PolicyMode, result: CheckResult): CheckResult {
 		summary: `Observe mode: this Check never blocks and Open Ship never approves. In Enforce mode the result would be: ${result.title}.\n\n${result.summary}`,
 		approve: false,
 		classifiers: result.classifiers,
+		advisory: result.advisory,
 	};
 }
 
@@ -351,6 +366,7 @@ function summaryText(
 	seats: readonly SeatState[][],
 	uncovered: readonly string[],
 	classifiers: ReadonlyMap<ClassifierName, ClassifierValue>,
+	advisory: ReadonlyMap<ClassifierName, ClassifierValue>,
 ): string {
 	const lines = [`Policy mode: ${mode}.`, ""];
 	requirements.forEach((req, i) => {
@@ -363,7 +379,14 @@ function summaryText(
 		);
 	});
 	if (classifiers.size > 0) {
-		lines.push("", "Classifiers:", ...[...classifiers].map(([name, value]) => `- \`${name}\`: ${CLASSIFIER_TEXT[value]}`));
+		lines.push("", "Classifiers:", ...[...classifiers].map(([name, value]) => `- \`${name}\`: ${classifierText(value)}`));
+	}
+	if (advisory.size > 0) {
+		lines.push(
+			"",
+			"Advisory Classifiers (shown only; they change no Verdict):",
+			...[...advisory].map(([name, value]) => `- \`${name}\`: ${classifierText(value)}`),
+		);
 	}
 	if (uncovered.length > 0) {
 		lines.push("", `No Rule covers these files, so they ask nobody and Open Ship does not approve them: ${uncovered.map((f) => `\`${f}\``).join(", ")}`);
@@ -371,12 +394,22 @@ function summaryText(
 	return lines.join("\n");
 }
 
-const CLASSIFIER_TEXT: Readonly<Record<ClassifierValue, string>> = {
+const CLASSIFIER_TEXT: Readonly<Record<Extract<ClassifierValue, string>, string>> = {
 	pass: "pass",
 	fail: "fail",
 	pending: "running",
-	error: "no result",
+	error: "no result (error)",
+	incomplete: "no result (incomplete)",
+	unvouched: "not counted: a fork pull request's answers count only after a maintainer vouches for the commit",
 };
+
+/** A Classifier result in a few words, for the Check summary and the results comment. */
+export function classifierText(value: ClassifierValue): string {
+	if (typeof value === "string") return CLASSIFIER_TEXT[value];
+	return Object.entries(value.outputs)
+		.map(([name, answer]) => `${name} = ${answer.value}`)
+		.join(", ");
+}
 
 function sum(values: readonly number[]): number {
 	return values.reduce((a, b) => a + b, 0);
