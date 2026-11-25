@@ -1,5 +1,7 @@
 // Reading a unified diff: which new-side lines GitHub accepts inline comments on, and the part of the diff for one file.
 
+import { diffGitHeaderPaths, diffSidePath } from "../forge/diff.ts";
+
 interface FileSection {
 	/** Path in the new version; `null` for a deleted file. */
 	readonly path: string | null;
@@ -9,13 +11,6 @@ interface FileSection {
 	readonly commentable: Set<number>;
 }
 
-function stripPrefix(raw: string, prefix: "a/" | "b/"): string | null {
-	let path = raw.trim();
-	if (path === "/dev/null") return null;
-	if (path.startsWith('"') && path.endsWith('"')) path = JSON.parse(path) as string;
-	return path.startsWith(prefix) ? path.slice(prefix.length) : path;
-}
-
 function parse(diff: string): FileSection[] {
 	const sections: FileSection[] = [];
 	let current: { path: string | null; oldPath: string | null; lines: string[]; commentable: Set<number> } | undefined;
@@ -23,18 +18,21 @@ function parse(diff: string): FileSection[] {
 	let inHunk = false;
 	for (const line of diff.split("\n")) {
 		if (line.startsWith("diff --git ")) {
-			current = { path: null, oldPath: null, lines: [], commentable: new Set() };
+			const header = diffGitHeaderPaths(line);
+			current = { path: header?.path ?? null, oldPath: header?.oldPath ?? null, lines: [], commentable: new Set() };
 			sections.push(current);
 			inHunk = false;
 		}
 		if (!current) continue;
 		current.lines.push(line);
+		if (!inHunk && line.startsWith("new file mode ")) current.oldPath = null;
+		if (!inHunk && line.startsWith("deleted file mode ")) current.path = null;
 		if (!inHunk && line.startsWith("--- ")) {
-			current.oldPath = stripPrefix(line.slice(4), "a/");
+			current.oldPath = diffSidePath(line.slice(4), "a/");
 			continue;
 		}
 		if (!inHunk && line.startsWith("+++ ")) {
-			current.path = stripPrefix(line.slice(4), "b/");
+			current.path = diffSidePath(line.slice(4), "b/");
 			continue;
 		}
 		const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
