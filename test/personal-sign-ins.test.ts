@@ -111,7 +111,7 @@ describe("My sign-in", () => {
 		expect(page.flow?.prompt).toBeDefined();
 		expect(page.signIn).toBeNull();
 
-		for (const path of ["/", "/me/sign-in", "/spend", "/me/sign-in/disconnect"]) {
+		for (const path of ["/", "/me/sign-in", "/spend", "/me/sign-in/other"]) {
 			expect((await alice.post(path, { csrf: aliceToken })).status).toBe(405);
 		}
 		for (const method of ["PUT", "PATCH", "DELETE"]) {

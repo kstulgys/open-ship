@@ -205,7 +205,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 				log,
 				...(models.personalSignIns &&
 					config.personalSignIns && { personal: { signIns: models.personalSignIns, fallback: config.personalSignIns.fallback } }),
-				now: () => options.clock?.now() ?? Date.now(),
+				...(options.clock && { clock: options.clock }),
 			}));
 	} catch (error) {
 		await runtime.close();

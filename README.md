@@ -133,7 +133,15 @@ With Personal sign-ins, each Member connects their own model subscription on the
 
 The `personal` map accepts only providers whose sign-in works from a server: `anthropic` (the Member pastes a code), `openai-codex` and `github-copilot` (device codes). The Instance does not start when `personal_sign_ins` is set and the `dashboard` block or the key variable is missing, or when a `personal` map names an unknown provider or model, or a provider with no such sign-in. A Model role with no model for the provider of the Payer's sign-in uses its Instance Credential.
 
-A Member opens "My sign-in" on the dashboard (`/me/sign-in`) and selects a provider. The page shows the sign-in page of the provider and a field for the code that the provider gives. When the sign-in is complete, the page shows the provider, the time of connection and the state. The page offers only the providers that the `personal` maps name. A new connection replaces the earlier one. A restart of the Instance stops a sign-in that is not complete, and the Member must start it again. These requests are the only writes of the dashboard: each one needs the session cookie and a CSRF token of that session.
+A Member opens "My sign-in" on the dashboard (`/me/sign-in`) and selects a provider. The page offers only the providers that the `personal` maps name. Each provider has its own sign-in flow:
+
+| Provider | Subscription | Flow on "My sign-in" |
+| --- | --- | --- |
+| `anthropic` | Claude Pro/Max | Paste a code. The page links to the sign-in page of Anthropic. Sign in there, copy the code that Anthropic shows, and paste it into the field on the page. |
+| `openai-codex` | ChatGPT Plus/Pro | Device code. The page shows a code and a URL. Open the URL, sign in, and enter the code. The page reloads until the provider accepts the code. |
+| `github-copilot` | GitHub Copilot | Device code, as for `openai-codex`. The sign-in is for github.com. |
+
+When the sign-in is complete, the page shows the provider, the time of connection and the state. A Member has one sign-in flow at a time: the page refuses a second flow until the first one ends. "Cancel the sign-in" stops a flow. Open Ship cancels a flow that waits more than 15 minutes. A restart of the Instance stops a sign-in that is not complete, and the Member must start it again. A new connection replaces the earlier one, also when it is for a different provider. "Disconnect" deletes the Member's sign-in file, and the Runs that start after this use the Instance Credential. These requests are the only writes of the dashboard: each one needs the session cookie and a CSRF token of that session.
 
 Each Member's sign-in is in its own file, `<data_dir>/personal-sign-ins/<login>.enc`, named by the lower-case GitHub login. The format and the lock are the same as for `sign-ins.enc`, so a refresh for one Member never blocks the sign-in of another. The Operator holds the key and can decrypt every Personal sign-in. A Member whose GitHub login changes must connect again. Model calls stay in the Instance process, so the Sandbox never gets a Personal sign-in.
 

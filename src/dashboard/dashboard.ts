@@ -1,12 +1,12 @@
 // The dashboard: an HTTP and WebSocket server in the Instance process. People sign in with GitHub OAuth through the
 // GitHub App; a member of the organization that the Instance config names sees the Runs of the Repos they can read, a
 // live view of each Run, Findings, Steward pushes and Spend. No route changes Instance state (ADR 0002), with one
-// exception (ADR 0004): with Personal sign-ins on, a Member connects their own Personal sign-in on "My sign-in". Those
+// exception (ADR 0004): with Personal sign-ins on, a Member connects and disconnects their own Personal sign-in on "My sign-in". Those
 // writes need the session cookie and a CSRF token of that session.
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import type { Json, RunSummary, RunView, RunWatch } from "../durable/durable.ts";
+import { type Clock, type Json, type RunSummary, type RunView, type RunWatch, SYSTEM_CLOCK } from "../durable/durable.ts";
 import type { Forge, ForgeSignIn } from "../forge/forge.ts";
 import type { DashboardSettings } from "../instance-config/instance-config.ts";
 import type { PersonalSignIns } from "../models/models.ts";
@@ -37,8 +37,8 @@ export interface DashboardOptions {
 	readonly log: (message: string, error?: unknown) => void;
 	/** Personal sign-ins, with the fallback of the Instance config; without it, there is no "My sign-in" page. */
 	readonly personal?: { readonly signIns: PersonalSignIns; readonly fallback: "instance" | "none" };
-	/** The Instance clock, in epoch milliseconds. Default: the system clock. */
-	readonly now?: () => number;
+	/** The Instance clock: the time of connection and the time limit of a connect flow. Default: the system clock. */
+	readonly clock?: Clock;
 }
 
 export interface Dashboard {
@@ -50,8 +50,8 @@ export interface Dashboard {
 	close(): Promise<void>;
 }
 
-/** The only routes that change state: a Member's own connect flow (ADR 0004). */
-const SIGN_IN_WRITES = new Set(["/me/sign-in/connect", "/me/sign-in/answer"]);
+/** The only routes that change state: a Member's own connect flow and Personal sign-in (ADR 0004). */
+const SIGN_IN_WRITES = new Set(["/me/sign-in/connect", "/me/sign-in/answer", "/me/sign-in/cancel", "/me/sign-in/disconnect"]);
 /** The largest form body that a write route reads. */
 const FORM_LIMIT = 16_384;
 
@@ -76,7 +76,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	const permissions = new Map<string, { readable: boolean; at: number }>();
 	const live = new Set<{ connection: WebSocketConnection; watch?: RunWatch }>();
 	const personal = options.personal;
-	const flows = personal && new ConnectFlows(personal.signIns, options.now ?? (() => Date.now()));
+	const flows = personal && new ConnectFlows(personal.signIns, options.clock ?? SYSTEM_CLOCK);
 	let closing = false;
 
 	async function canRead(user: SessionUser, repo: string | undefined): Promise<boolean> {
@@ -264,7 +264,10 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		notFound();
 	}
 
-	/** A write of "My sign-in": the signed-in Member starts their connect flow, or answers its prompt. */
+	/**
+	 * A write of "My sign-in": the signed-in Member starts their connect flow, answers its prompt or cancels it, or
+	 * disconnects their Personal sign-in.
+	 */
 	async function write(req: IncomingMessage, res: ServerResponse, path: string, connectFlows: ConnectFlows): Promise<void> {
 		const text = (status: number, message: string): void => {
 			res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" }).end(message);
@@ -279,7 +282,14 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		if (path === "/me/sign-in/connect") {
 			const provider = body.get("provider") ?? "";
 			if (!personal!.signIns.providers.some((p) => p.id === provider)) return text(400, "No Model role maps a model to this provider.");
-			if ((await connectFlows.start(user.login, provider)) === "busy") return text(409, "A sign-in is in progress. Finish it first.");
+			if ((await connectFlows.start(user.login, provider)) === "busy") {
+				const open = connectFlows.view(user.login)?.provider ?? provider;
+				return text(409, `A sign-in to ${open} is in progress. Finish it or cancel it first.`);
+			}
+		} else if (path === "/me/sign-in/cancel") {
+			if (!connectFlows.cancel(user.login)) return text(409, "No sign-in is in progress.");
+		} else if (path === "/me/sign-in/disconnect") {
+			if (!(await personal!.signIns.disconnect(user.login))) return text(409, "You have no Personal sign-in.");
 		} else if (!(await connectFlows.answer(user.login, body.get("code") ?? ""))) {
 			return text(409, "No sign-in waits for a code.");
 		}

@@ -75,6 +75,8 @@ export interface PersonalSignIns {
 	 * what the Member must see or type. `now` gives the time of connection.
 	 */
 	connect(login: string, provider: string, interaction: AuthInteraction, now: () => number): Promise<void>;
+	/** Delete the Member's Personal sign-in, so the next Run uses the fallback. False: the Member has none. */
+	disconnect(login: string): Promise<boolean>;
 }
 
 export interface InstanceModels {
@@ -254,6 +256,7 @@ export async function createInstanceModels(
 					agentName: "open-ship",
 				});
 			},
+			disconnect: (login) => personalFiles.remove(login),
 		},
 		estimateCost(provider, modelId, usage) {
 			const viaSignIn = roles.some(
