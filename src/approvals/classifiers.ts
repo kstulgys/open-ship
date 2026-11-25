@@ -10,6 +10,7 @@ import { parse } from "yaml";
 import { defineAgentOutput, defineWorkflow, type DurableRuntime, type Json, type StartRunResult } from "../durable/durable.ts";
 import { type Forge, prOf, type PullRequestRef, type RepoRef } from "../forge/forge.ts";
 import { MODEL_ROLE_NAMES, type ModelRoleName } from "../instance-config/instance-config.ts";
+import { payerLine } from "../models/models.ts";
 import { exists } from "../shared/files.ts";
 import {
 	type AnswerValue,
@@ -279,7 +280,12 @@ function comparisonError(definition: ClassifierDefinition, output: string | unde
 
 /** What a Classifier run stores for a head commit. */
 export type ClassifierResult =
-	| { readonly status: "answered"; readonly outputs: Readonly<Record<string, string | number>> }
+	| {
+			readonly status: "answered";
+			readonly outputs: Readonly<Record<string, string | number>>;
+			/** The payer line of the run: who paid for its model calls. */
+			readonly paidBy?: string;
+	  }
 	| { readonly status: "error" | "incomplete"; readonly reason: string };
 
 type Classification = { answers: { output: string; value: string }[] };
@@ -399,7 +405,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					if (answer.stopped === "time") result = { status: "error", reason: `the run took longer than its budget of ${definition.budget.timeSeconds} s` };
 					else if (answer.stopped === "cost") result = { status: "incomplete", reason: `the run passed its budget of $${definition.budget.costUsd}` };
 					else if (!answer.value) result = { status: "incomplete", reason: "the run ended with no answer" };
-					else result = checkAnswer(definition, answer.value);
+					else result = checkAnswer(definition, answer.value, payerLine(run.paidBy));
 				} catch (error) {
 					result = { status: "error", reason: `the run failed: ${(error as Error).message}` };
 				}
@@ -451,11 +457,11 @@ export function answerOf(definition: ClassifierDefinition, result: ClassifierRes
 		if (value === undefined) return "incomplete";
 		outputs[name] = out.type === "numeric" ? { type: "numeric", value: Number(value) } : { type: out.type, value: String(value), values: out.values };
 	}
-	return { outputs };
+	return { outputs, ...(result.paidBy !== undefined && { paidBy: result.paidBy }) };
 }
 
-/** Check that an answer gives a valid value for every output. */
-function checkAnswer(definition: ClassifierDefinition, classification: Classification): ClassifierResult {
+/** Check that an answer gives a valid value for every output. `paidBy` is the payer line of the run. */
+function checkAnswer(definition: ClassifierDefinition, classification: Classification, paidBy: string): ClassifierResult {
 	const given = new Map<string, string>();
 	for (const a of classification.answers ?? []) given.set(String(a.output).trim(), String(a.value).trim());
 	const outputs: Record<string, string | number> = {};
@@ -473,7 +479,7 @@ function checkAnswer(definition: ClassifierDefinition, classification: Classific
 			outputs[name] = value;
 		}
 	}
-	return { status: "answered", outputs };
+	return { status: "answered", outputs, paidBy };
 }
 
 function classifierInstructions(definition: ClassifierDefinition, code: boolean): string {

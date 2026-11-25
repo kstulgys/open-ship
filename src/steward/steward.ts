@@ -35,6 +35,7 @@ import {
 } from "../forge/forge.ts";
 import { earlierFinding } from "../review/continuity.ts";
 import { isImportantFindingComment } from "../review/findings.ts";
+import { payerLine } from "../models/models.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 
@@ -178,6 +179,8 @@ type StewardScope = {
 	conflictFiles?: string[];
 	/** The review comments of the round, by comment ID: the comment that a reply goes to. */
 	replyTo?: Record<string, number>;
+	/** The payer line of the session, for the push comment. A round from before the Payer existed has none. */
+	payerLine?: string;
 };
 
 const StewardDone = defineAgentOutput<{ summary: string }>({
@@ -449,7 +452,7 @@ export function createStewardEngine(options: {
 						run,
 						input,
 						"waiting",
-						`**Open Ship Steward** is on this pull request. No check failed on ${shortSha(pull.headSha)}, so there is nothing to fix now. It waits for a failing check, a merge conflict, a review comment, an Important Finding or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.`,
+						`**Open Ship Steward** is on this pull request. No check failed on ${shortSha(pull.headSha)}, so there is nothing to fix now. It waits for a failing check, a merge conflict, a review comment, an Important Finding or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.\n\n${payerLine(run.paidBy)}`,
 					);
 				}
 				const recheckAt = recheck ? run.now() + MERGE_CHECK_MS : null;
@@ -501,6 +504,7 @@ export function createStewardEngine(options: {
 					stopsAtStart: state.stopsAtStart,
 					conflictFiles,
 					replyTo: Object.fromEntries((state.reviewComments ?? []).map((c) => [String(c.id), c.replyTo])),
+					payerLine: payerLine(run.paidBy),
 				};
 				const key = `steward/round-${state.round}`;
 				const result = await run.agent(key, {
@@ -525,7 +529,7 @@ export function createStewardEngine(options: {
 					(await forge.listReviewThreads(pr)).some((t) => t.comments.some((c) => c.body.includes(`<!-- ${MARKER}: ${roundName} reply `)));
 				if (!pushed && !replied) {
 					const why = result?.summary ?? "The Steward ended without a summary.";
-					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}`);
+					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}\n\n${payerLine(run.paidBy)}`);
 				}
 				await disposeWorkspace(run, sandboxId);
 
@@ -830,5 +834,6 @@ function pushComment(
 			? [`git revert -m 1 ${newSha}`]
 			: commits.map((c) => `git revert --no-edit ${c.merge ? "-m 1 " : ""}${c.sha}`);
 	lines.push("", "To undo this push, run:", "", "```sh", ...revert, "```");
+	if (scope.payerLine !== undefined) lines.push("", scope.payerLine);
 	return lines.join("\n");
 }

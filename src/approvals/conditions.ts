@@ -43,6 +43,8 @@ export type AnswerValue =
 /** The answer of a custom Classifier: a value for each of its outputs. */
 export interface ClassifierAnswer {
 	readonly outputs: Readonly<Record<string, AnswerValue>>;
+	/** The payer line of the run that answered: who paid for its model calls. */
+	readonly paidBy?: string;
 }
 
 /**

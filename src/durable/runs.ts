@@ -11,6 +11,7 @@ import {
 	type TaskId,
 	type TaskRecord,
 } from "@earendil-works/pi-durable";
+import type { PaidBy } from "../models/models.ts";
 import type { SpendAgent } from "../spend/spend.ts";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -42,6 +43,8 @@ export interface RunSummary {
 	/** Milliseconds since the epoch. */
 	readonly startedAt: number | undefined;
 	readonly endedAt: number | undefined;
+	/** What pays for the model calls; `undefined` for a Run that makes no model calls. */
+	readonly paidBy: PaidBy | undefined;
 }
 
 export interface RunMessage {
@@ -231,6 +234,8 @@ function summarize(workflow: WorkflowInfo, task: Task): RunSummary {
 		status: storedStatus(task),
 		startedAt: task.startedAt,
 		endedAt: task.endedAt,
+		// A Run that started before the Payer existed has no `paidBy`: the Instance paid.
+		paidBy: account === undefined ? undefined : ((task.input as { paidBy?: PaidBy } | null)?.paidBy ?? { type: "instance" }),
 	};
 }
 
