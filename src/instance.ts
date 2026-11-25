@@ -103,7 +103,9 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			const loaded = await loadRepoConfig(forge, request.pr.repo, request.baseRef);
 			const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 			const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
-			if (await spendGuard.check(account, limits)) return false;
+			// A run on a Personal sign-in is outside the Spend limits.
+			const instancePays = (await models.paidBy(request.payer)).type === "instance";
+			if (instancePays && (await spendGuard.check(account, limits))) return false;
 			await classifiers.start(await opened, request);
 			return true;
 		},
@@ -119,7 +121,8 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			const fork = pr.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase();
 			if (repoConfig.review.trigger === "manual" || pr.draft || fork) return false;
 			const account = { agent: "review" as const, repo: repoFullName(ref.repo), pullRequest: ref.number, baseRef: pr.baseRef };
-			if (await spendGuard.check(account, repoConfig.spendLimits)) return false;
+			const instancePays = (await models.paidBy(openerOf(pr))).type === "instance";
+			if (instancePays && (await spendGuard.check(account, repoConfig.spendLimits))) return false;
 			await review.start(await opened, {
 				repo: ref.repo,
 				pullRequest: {
@@ -182,6 +185,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		triggerPhrase: config.triggerPhrase,
 		forge,
 		spend: spendGuard,
+		paidBy: (payer) => models.paidBy(payer),
 		targets: {
 			startReview: (request) => review.start(runtime, request),
 			checkRepoConfig: (request) => configCheck.start(runtime, request),

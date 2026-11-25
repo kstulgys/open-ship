@@ -115,6 +115,28 @@ describe("fallback: none", () => {
 	});
 });
 
+describe("fallback: none and the Spend limits", () => {
+	it("a Run that nothing pays for gets the no-sign-in comment, not a Spend stop, also when the Instance Spend limit is reached", async () => {
+		instance = await TestInstance.start({
+			config: (c) => {
+				personalSignIns("none")(c);
+				c.spend_limit = 0;
+			},
+			env: ENV,
+		});
+		const open = instance;
+		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
+
+		const pr = await commandReview(open, 17, "bob");
+
+		const comments = open.forge.comments("acme/app", 17).map((c) => c.body);
+		expect(comments.filter((c) => c.includes("Spend limit"))).toEqual([]);
+		expect(signInComments(open, 17)).toHaveLength(1);
+		expect(reviewCheck(open, pr).output).toMatchObject({ title: "Not started: no Personal sign-in pays" });
+		expect(reviewCheck(open, pr).output.summary).toContain("Not paid: no working Personal sign-in");
+	});
+});
+
 describe("fallback: instance (the default)", () => {
 	it("uses the Instance Credential for a Member with no sign-in and for a Run with no Payer", async () => {
 		const open = await start(undefined, { review: { trigger: "once" } });

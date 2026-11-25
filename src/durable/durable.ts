@@ -24,7 +24,7 @@ import {
 import { num, obj } from "@earendil-works/pi-schema";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
-import { INSTANCE_PAYS, type InstanceModels, type PaidBy } from "../models/models.ts";
+import { INSTANCE_PAYS, type InstanceModels, type PaidBy, type RoleModel } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
 import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
 import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
@@ -116,6 +116,8 @@ export interface AgentRequest<T> {
 
 export interface RunContext {
 	readonly runName: string;
+	/** What pays for the model calls of this Run, as decided when it started. */
+	readonly paidBy: PaidBy;
 	/**
 	 * Run a model as a subagent of this Run until it calls `output`, and return the value; `undefined` when it ended
 	 * without one. After a restart the same key finds the same subagent and its earlier result.
@@ -490,8 +492,9 @@ function workflowTask(
 			};
 			// A Run that nothing pays for does only its first step (the Review creates its Check there), then ends.
 			if (workflow.spend && name !== workflow.start && paidBy.type === "none") return stopRun(notPaidStop(paidBy.payer, mySignInUrl));
-			const free = !workflow.spend || workflow.spend.free?.includes(name);
-			const limit = !free && spend && account ? await spend.check(account) : undefined;
+			// The Spend limits count only what the Instance pays, so a Run on a Personal sign-in is outside them.
+			const limited = paidBy.type === "instance" && workflow.spend && !workflow.spend.free?.includes(name);
+			const limit = spend && account && limited ? await spend.check(account) : undefined;
 			if (limit) return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: limit.message });
 			let result: StepResult<Json>;
 			try {
@@ -626,7 +629,7 @@ function runContext(
 
 	async function finish<T>(key: string, request: AgentRequest<T>, childId: ConversationId): Promise<T | undefined> {
 		const model = models.role(request.role, paidBy);
-		if (spend) await recordSpend(spend, `${runName}/${key}`, runName, model.subscription, await rt.snapshot(UsageDoc, childId, c));
+		if (spend) await recordSpend(spend, `${runName}/${key}`, runName, model, await rt.snapshot(UsageDoc, childId, c));
 		const output = await rt.snapshot(AgentOutputDoc, childId, c);
 		const value = (output?.value ?? undefined) as T | undefined;
 		// A model call that a rejected refresh failed sets the Member's state to needs-reconnect: the Run ends.
@@ -639,6 +642,7 @@ function runContext(
 
 	return {
 		runName,
+		paidBy,
 		now: () => rt.now(),
 		async events() {
 			const doc = (await rt.snapshot(Inbox, runName, c)) as { events: { seq: number; event: Json }[] } | undefined;
@@ -745,7 +749,7 @@ async function recordSpend(
 	spend: DurableSpend & { readonly account: SpendAccount },
 	key: string,
 	runName: string,
-	subscription: boolean,
+	model: RoleModel,
 	usage: { models: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: { total: number } }> } | undefined,
 ): Promise<void> {
 	for (const [name, u] of Object.entries(usage?.models ?? {})) {
@@ -757,7 +761,8 @@ async function recordSpend(
 			provider: name.slice(0, slash),
 			model: name.slice(slash + 1),
 			tokens: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens },
-			cost: subscription ? null : u.cost.total,
+			cost: model.subscription ? null : u.cost.total,
+			payer: model.paidBy.type === "personal" ? model.paidBy.login : null,
 		});
 	}
 }

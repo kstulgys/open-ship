@@ -57,6 +57,12 @@ export type PaidBy =
 
 export const INSTANCE_PAYS: PaidBy = { type: "instance" };
 
+/** The payer line of the Check details and the Run page: who paid for the model calls of a Run. */
+export function payerLine(paidBy: PaidBy): string {
+	if (paidBy.type === "none") return "Not paid: no working Personal sign-in";
+	return paidBy.type === "personal" ? `Paid by @${paidBy.login} (${paidBy.provider} subscription)` : "Instance credential";
+}
+
 /** The model a Model role resolves to. */
 export interface RoleModel {
 	readonly provider: string;

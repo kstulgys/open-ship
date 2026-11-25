@@ -257,7 +257,18 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 				total: spend.total({ month, repo }),
 				agents: Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repo, agent })])),
 			}));
-			const data = { month, total: spend.total({ month, repos: readable }), agents, repos };
+			// "My Spend": the tokens that the Member's own Personal sign-in paid for, in the same Repos.
+			const payer = user.login;
+			const mine = personal && {
+				total: spend.total({ month, repos: readable, payer }),
+				agents: Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repos: readable, agent, payer })])),
+				repos: readable.map((repo) => ({
+					repo,
+					total: spend.total({ month, repo, payer }),
+					agents: Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repo, agent, payer })])),
+				})),
+			};
+			const data = { month, total: spend.total({ month, repos: readable }), agents, repos, ...(mine && { mine }) };
 			send(200, data, () => renderSpend(page, data));
 			return;
 		}
