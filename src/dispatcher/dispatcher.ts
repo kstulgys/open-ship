@@ -6,7 +6,15 @@
 import { changedPaths } from "../forge/diff.ts";
 import { canWrite, type Forge, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
 import type { ApprovalsRequest } from "../approvals/approvals.ts";
-import type { CheckRunEvent, ForgeEvent, LabelEvent, PullRequestEvent, PullRequestInfo, ReviewEvent } from "../forge/webhooks.ts";
+import type {
+	CheckRunEvent,
+	ForgeEvent,
+	LabelEvent,
+	PullRequestEvent,
+	PullRequestInfo,
+	ReviewCommentEvent,
+	ReviewEvent,
+} from "../forge/webhooks.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
 import type { ReviewRequest } from "../review/review.ts";
@@ -26,6 +34,8 @@ export interface DispatchTargets {
 	startSteward(request: StewardRequest): Promise<unknown>;
 	/** Send an event to the Steward session of a pull request, when one runs. */
 	signalSteward(pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<unknown>;
+	/** A branch moved: the Steward sessions of pull requests with this base branch look for a merge conflict. */
+	stewardBaseMoved?(repo: RepoRef, branch: string, deliveryId: string): Promise<unknown>;
 	/** Evaluate the Policy for a pull request's head commit. */
 	evaluateApprovals(request: ApprovalsRequest): Promise<unknown>;
 }
@@ -88,6 +98,8 @@ export function createDispatcher(options: {
 			if (!connected.has(repoFullName(event.repo).toLowerCase())) return;
 			if (event.kind === "issue_comment.created") await dispatchComment(event);
 			else if (event.kind === "check_run.completed") await dispatchCheckRun(event);
+			else if (event.kind === "push") await targets.stewardBaseMoved?.(event.repo, event.branch, event.deliveryId);
+			else if (event.kind === "pull_request_review_comment.created") await dispatchReviewComment(event);
 			else if ("review" in event) await dispatchReview(event);
 			else if ("label" in event) await dispatchLabel(event);
 			else if (event.kind === "pull_request.closed") {
@@ -209,6 +221,26 @@ export function createDispatcher(options: {
 			},
 			config.kind === "ok" ? config.config.spendLimits : {},
 		);
+	}
+
+	/**
+	 * A person's review comment goes to the Steward session of the pull request, when one runs. Comments from bots
+	 * (Open Ship's own Review wakes the session in the Instance) and from users without write access are ignored, so
+	 * outside text cannot steer a session that pushes code.
+	 */
+	async function dispatchReviewComment(event: ReviewCommentEvent): Promise<void> {
+		const { comment } = event;
+		if (comment.authorIsBot || comment.body.trim() === "") return;
+		if (!canWrite(await forge.getPermission(event.repo, comment.author))) return;
+		await targets.signalSteward({ repo: event.repo, number: event.number }, event.deliveryId, {
+			type: "review-comment",
+			id: comment.id,
+			replyTo: comment.inReplyTo ?? comment.id,
+			author: comment.author,
+			body: comment.body,
+			path: comment.path,
+			line: comment.line,
+		});
 	}
 
 	/** Start a Review unless a Spend limit is reached. */

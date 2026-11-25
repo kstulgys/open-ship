@@ -6,10 +6,10 @@ import { loadInstanceConfig } from "../../src/instance-config/instance-config.ts
 import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
 import type { SubmittedReviewState } from "../../src/forge/forge.ts";
-import { type FakeCheck, FakeForge, type FakePullRequest } from "./fake-forge.ts";
+import { type FakeCheck, FakeForge, type FakePullRequest, type FakeReviewComment } from "./fake-forge.ts";
 import { TestClock } from "./test-clock.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
-import { checkRunPayload, issueCommentPayload, labelPayload, pullRequestPayload, pullRequestReviewPayload, signPayload } from "./webhooks.ts";
+import { checkRunPayload, issueCommentPayload, labelPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
@@ -265,6 +265,17 @@ export class TestInstance {
 	): Promise<{ status: number }> {
 		const sender = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
 		return this.sendWebhook("pull_request", labelPayload(action, pr, label, sender), options);
+	}
+
+	/** Send a `pull_request_review_comment` webhook for a review comment that `forge.addReviewComment` made. */
+	async sendReviewComment(pr: FakePullRequest, comment: FakeReviewComment, options: SendOptions = {}): Promise<{ status: number }> {
+		return this.sendWebhook("pull_request_review_comment", reviewCommentPayload(pr, comment), options);
+	}
+
+	/** Send a `push` webhook for a branch of a fake git repository, at the commit the branch points at now. */
+	async sendPush(repo: string, branch: string, options: SendOptions = {}): Promise<{ status: number }> {
+		const after = await this.forge.branchHead(repo, branch);
+		return this.sendWebhook("push", pushPayload(repo, branch, "0".repeat(40), after), options);
 	}
 
 	/** A person (or bot) submits a review on the head commit: the fake Forge records it and the Instance gets the webhook. */

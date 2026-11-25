@@ -111,6 +111,11 @@ export interface PullRequest {
 	readonly headRepo: string;
 	readonly baseRef: string;
 	readonly baseSha: string;
+	/**
+	 * Whether the head merges into the base branch with no conflict: `false` for a conflict, `null` while the Forge
+	 * still computes it, `undefined` when the Forge did not say.
+	 */
+	readonly mergeable?: boolean | null;
 }
 
 /** A check on a head commit that ended in failure, with the end of its log. */
@@ -122,6 +127,8 @@ export interface CheckFailure {
 
 /** One comment of a review thread. */
 export interface ReviewThreadComment {
+	/** The Forge's ID of the comment (a REST ID on GitHub), when the Forge gives it. */
+	readonly id?: number;
 	readonly author: string;
 	readonly body: string;
 }
@@ -205,6 +212,8 @@ export interface Forge {
 	listCheckFailures(repo: RepoRef, headSha: string): Promise<readonly CheckFailure[]>;
 	listComments(pr: PullRequestRef): Promise<readonly IssueComment[]>;
 	postComment(pr: PullRequestRef, body: string): Promise<IssueComment>;
+	/** The commit that a branch of the Repo points at now. */
+	getBranchSha(repo: RepoRef, branch: string): Promise<string>;
 	/** A git bundle with the history of `sha`, a commit on `branch`. Its refs are under `refs/open-ship/`. */
 	exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array>;
 	/**
@@ -229,6 +238,8 @@ export interface Forge {
 	listTeamMembers(org: string, team: string): Promise<readonly string[]>;
 	/** The review threads of a pull request: each inline review comment and its replies. */
 	listReviewThreads(pr: PullRequestRef): Promise<readonly ReviewThread[]>;
+	/** Reply in the thread of a review comment. `commentId` is the first comment of the thread. */
+	replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void>;
 	/** Mark a review thread as resolved. Resolving a resolved thread does nothing. */
 	resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void>;
 }

@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { createApprovalsEngine } from "./approvals/approvals.ts";
 import { createDashboard, type Dashboard } from "./dashboard/dashboard.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
-import { type Clock, openDurableRuntime } from "./durable/durable.ts";
+import { type Clock, type DurableRuntime, openDurableRuntime } from "./durable/durable.ts";
 import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readWebhook } from "./forge/webhooks.ts";
@@ -75,10 +75,16 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		extraProviders: options.extraProviders,
 		source: options.configSource,
 	});
+	// A Review that resumes at boot can post before the durable runtime is open; it waits for it.
+	let runtimeReady!: (runtime: DurableRuntime) => void;
+	const opened = new Promise<DurableRuntime>((resolve) => {
+		runtimeReady = resolve;
+	});
 	const review = createReviewEngine(forge, {
 		checkoutDir: join(config.dataDir, "checkouts"),
 		level: config.review.level,
 		roles: new Set(config.modelRoles.keys()),
+		onImportantFindings: async (pr, requestId) => steward.signal(await opened, pr, requestId, { type: "look" }),
 	});
 	const configCheck = createRepoConfigCheck(forge);
 	const approvals = createApprovalsEngine(forge);
@@ -105,6 +111,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		spend: { record: (entry) => ledger.record(entry), check: (account) => spendGuard.check(account) },
 		clock: options.clock,
 	});
+	runtimeReady(runtime);
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
 		repos: config.repos,
@@ -119,6 +126,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			setReviewSubscription: (pr, subscribed) => runtime.writeRecord(subscriptionKey(pr), subscribed),
 			startSteward: (request) => steward.request(runtime, request),
 			signalSteward: (pr, deliveryId, event) => steward.signal(runtime, pr, deliveryId, event),
+			stewardBaseMoved: (repo, branch, deliveryId) => steward.baseMoved(runtime, repo, branch, deliveryId),
 		},
 	});
 
