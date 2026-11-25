@@ -124,10 +124,18 @@ function build(target: ExecTarget): { env: ExecutionEnv; close(): void } {
 	return { env: fixedEnvironment(env, target.env), close: () => connection.close() };
 }
 
-/** Every command gets exactly `env`: nothing of the Instance process environment is inherited. */
+/**
+ * Every command gets exactly `env`: nothing of the Instance process environment is inherited. Every other method runs
+ * on `base` itself, because `RemoteExecutionEnv` keeps private fields that a method called on another object cannot read.
+ */
 function fixedEnvironment(base: ExecutionEnv, env: Readonly<Record<string, string>>): ExecutionEnv {
-	const wrapped = Object.create(base) as ExecutionEnv;
-	wrapped.exec = (command, options, c) =>
+	const exec: ExecutionEnv["exec"] = (command, options, c) =>
 		base.exec(command, { ...options, inheritEnv: false, env: { ...env, ...options?.env } }, c);
-	return wrapped;
+	return new Proxy(base, {
+		get(target, key) {
+			if (key === "exec") return exec;
+			const value: unknown = Reflect.get(target, key, target);
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
 }

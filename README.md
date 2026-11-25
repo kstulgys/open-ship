@@ -486,7 +486,7 @@ The data volume holds all state of the Instance: the Runs, the GitHub App keys t
 
 Stop the Instance before you copy the volume. A copy of a running SQLite file can be inconsistent. On the new host, mount the copy at the same path, `/data`, and keep `data_dir` the same: a Review in progress keeps the absolute path of its checkout.
 
-With a Docker volume (CI runs these steps on every push, in `test/image/smoke.sh`):
+With a Docker volume (the local CI script `scripts/ci.sh` runs these steps in `test/image/smoke.sh`):
 
 ```sh
 # Back up
@@ -527,6 +527,15 @@ npm run typecheck
 node src/cli.ts serve --config open-ship.yml
 bash test/image/smoke.sh open-ship    # needs Docker and an image built as open-ship
 ```
+
+CI runs on your machine, not on GitHub Actions. Run it before you push:
+
+```sh
+npm run ci                  # npm ci, typecheck, tests, then the image build and the image smoke test (needs Docker)
+SKIP_IMAGE=1 npm run ci     # with no Docker: install, typecheck and tests only
+```
+
+With Docker, the tests also run the Steward in the Docker Sandbox. Without Docker, that test is skipped.
 
 ## License
 

@@ -258,14 +258,14 @@ describe("Steward in the Docker Sandbox", () => {
 		async () => {
 			instance = await TestInstance.start({ config: (c) => (c.sandbox = { backend: "docker", image: DOCKER_IMAGE }) });
 			const pr = await failingPullRequest(instance, 61);
-			const seen: ToolResultSeen[] = [];
-			instance.steward.replyWithToolCall("bash", { command: "test -f /.dockerenv && pwd" });
-			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "edit", {
+			// The bash call leaves its proof of the container in the commit, so the test reads it from the Forge.
+			instance.steward.replyWithToolCall("bash", { command: "test -f /.dockerenv && pwd > where.txt" });
+			instance.steward.replyWithToolCall("edit", {
 				path: "src/sum.ts",
 				edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }],
 			});
-			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "push", { message: "Start the sum at 0" });
-			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Fixed in Docker." });
+			instance.steward.replyWithToolCall("push", { message: "Start the sum at 0" });
+			instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed in Docker." });
 
 			await instance.sendComment(pr, "@open-ship steward");
 			await instance.forge.waitFor(
@@ -273,10 +273,11 @@ describe("Steward in the Docker Sandbox", () => {
 				120_000,
 			);
 
-			expect(seen[0]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("/workspace") });
 			const commits = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
 			expect(commits).toHaveLength(1);
 			expect(commits[0]).toMatchObject({ subject: "Start the sum at 0", parents: [pr.headSha] });
+			expect(await instance.forge.fileAt("acme/app", commits[0]!.sha, "where.txt")).toBe("/workspace");
+			expect(await instance.forge.fileAt("acme/app", commits[0]!.sha, "src/sum.ts")).toContain("let total = 0;");
 			expect(instance.forge.comments("acme/app", 61)[0]!.body).toContain(`git revert ${commits[0]!.sha}`);
 		},
 		180_000,
