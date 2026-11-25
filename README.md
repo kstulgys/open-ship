@@ -287,6 +287,25 @@ People with write access can steer it:
 
 A session also ends when the pull request closes, after 7 days with no activity, and at a Spend limit (see Spend limits). It posts a comment that says why, except on a closed pull request. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
 
+## Sandbox backend
+
+A Steward session runs model-written commands in a Sandbox. `sandbox.backend` in the Instance config selects where the Sandbox runs:
+
+- `docker` (default): one container for each Steward session, from `sandbox.image` (it needs git). `sandbox.memory` and `sandbox.cpus` set its limits. The container gets the code as a git bundle and has no Forge token and no Instance secret. The network is on, so the Steward can install dependencies.
+- `local`: a folder in `<data_dir>/sandboxes` on the Instance host. It does not isolate anything. Model commands run as the Instance user, so they can read the data folder, the GitHub App private key and the Instance environment. Use it only for development and tests.
+
+`serve` and `check-config` refuse the `local` backend unless the Instance config opts in:
+
+```yaml
+sandbox:
+  backend: local
+  allow_unsafe_local: true
+```
+
+With the opt-in, `serve` logs a warning at each start.
+
+The image has the docker CLI. To use the `docker` backend from the image, give the container the Docker socket of the host. `compose.yaml` mounts `/var/run/docker.sock` and adds the group that owns it (`DOCKER_GID`, default 999; find it with `stat -c %g /var/run/docker.sock`). The Docker socket gives root on the host to any process that can write to it. Only the Instance process uses it: model commands run inside the Sandbox containers and do not see it. Hosts with no Docker daemon (Fly, Railway, most Kubernetes clusters) cannot run the `docker` backend, so run the Steward on a host with Docker.
+
 ## Dashboard
 
 The dashboard is a read-only web page set on the same port as the webhooks. It shows:
