@@ -63,10 +63,47 @@ export class Browser {
 		return JSON.parse(text) as T;
 	}
 
+	/** POST a form, as a browser does; return the status and the redirect location. */
+	async post(path: string, form: Record<string, string>): Promise<{ status: number; body: string; location: string | null }> {
+		const response = await this.request(path, {
+			method: "POST",
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams(form).toString(),
+		});
+		return { status: response.status, body: await response.text(), location: response.headers.get("location") };
+	}
+
 	/** Open the live view of a Run. */
 	live(runName: string): Promise<LiveClient> {
 		return LiveClient.open(new URL(`/live?name=${encodeURIComponent(runName)}`, this.#instance.url.replace(/^http/, "ws")), this.cookieHeader);
 	}
+}
+
+/** The "My sign-in" page as JSON. */
+export type MySignIn = {
+	csrf: string;
+	providers: { id: string; name: string }[];
+	signIn: { provider: string; connectedAt: string; state: string } | null;
+	flow: { provider: string; status: string; authUrl?: string; prompt?: { message: string }; error?: string } | null;
+};
+
+/**
+ * Connect a Personal sign-in on "My sign-in" with the paste-code flow: start the flow for `provider`, then paste
+ * `code` at its prompt. Returns the page as JSON while the flow waits for the code, and after the code.
+ */
+export async function connectPersonalSignIn(
+	browser: Browser,
+	provider: string,
+	code: string,
+): Promise<{ waiting: MySignIn; done: MySignIn }> {
+	const { csrf } = await browser.json<MySignIn>("/me/sign-in");
+	const started = await browser.post("/me/sign-in/connect", { csrf, provider });
+	if (started.status !== 303) throw new Error(`connect answered ${started.status}: ${started.body}`);
+	const waiting = await browser.json<MySignIn>("/me/sign-in");
+	if (!waiting.flow?.prompt) throw new Error(`The flow asks for no code: ${JSON.stringify(waiting.flow)}`);
+	const answered = await browser.post("/me/sign-in/answer", { csrf, code });
+	if (answered.status !== 303) throw new Error(`answer answered ${answered.status}: ${answered.body}`);
+	return { waiting, done: await browser.json<MySignIn>("/me/sign-in") };
 }
 
 /** Sign in to the dashboard as `login`, through GitHub OAuth on the fake Forge. */

@@ -227,6 +227,8 @@ export function createDispatcher(options: {
 				deliveryId: event.deliveryId,
 				level,
 				trigger: "command",
+				// The commenter pays for the Review they asked for.
+				payer: event.comment.author,
 			},
 			config.kind === "ok" ? config.config.spendLimits : {},
 		);

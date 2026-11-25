@@ -130,6 +130,8 @@ export interface ReviewRequest {
 	 * Review of the head commit is running.
 	 */
 	readonly trigger: "automatic" | "command";
+	/** The GitHub login of the Payer; none when no Member causes the Review. */
+	readonly payer?: string;
 }
 
 export interface ReviewEngineOptions {
@@ -412,6 +414,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				name: reviewRunName(repo, pr.number, pr.headSha),
 				requestId: `${request.deliveryId}/review`,
 				again: request.trigger === "command" ? "when-idle" : "never",
+				...(request.payer !== undefined && { payer: request.payer }),
 				input: {
 					owner: repo.owner,
 					repo: repo.name,

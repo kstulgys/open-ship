@@ -63,6 +63,8 @@ export class TestInstance {
 	readonly classifier = new ScriptedRole("scripted-classifier");
 	/** A scripted model behind a Subscription sign-in, as provider `scripted-sub`. No role uses it by default. */
 	readonly subscription = new ScriptedSubscription("scripted-sub");
+	/** A second scripted Subscription sign-in, as provider `scripted-sub-b`. No role uses it by default. */
+	readonly subscriptionB = new ScriptedSubscription("scripted-sub-b");
 	/** Not mapped by the default config; a test maps the deep_verifier role to it. */
 	readonly deepVerifier = new ScriptedRole("scripted-deep_verifier");
 	/** The Instance clock. `clock.advance(ms)` moves it forward; it stays the same across restarts. */
@@ -184,7 +186,7 @@ export class TestInstance {
 	}
 
 	#extraProviders() {
-		return [this.lens, this.verifier, this.steward, this.classifier, this.deepVerifier, this.subscription].map(
+		return [this.lens, this.verifier, this.steward, this.classifier, this.deepVerifier, this.subscription, this.subscriptionB].map(
 			(r) => r.piProvider,
 		);
 	}

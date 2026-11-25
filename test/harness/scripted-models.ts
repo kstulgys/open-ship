@@ -187,10 +187,11 @@ export class ScriptedRole {
 	/** Set by a `holdStream` reply when its request arrives; the stream of that reply stops after its first text. */
 	#streamHold: { reached: () => void; released: Promise<void> } | undefined;
 
-	/** `cost`: the model's prices in US dollars per million tokens; default free. */
-	constructor(provider: string, options: { readonly cost?: FauxModelDefinition["cost"] } = {}) {
+	/** `cost`: the model's prices in US dollars per million tokens; default free. `models`: model IDs besides `scripted`. */
+	constructor(provider: string, options: { readonly cost?: FauxModelDefinition["cost"]; readonly models?: readonly string[] } = {}) {
 		this.provider = provider;
-		this.faux = fauxProvider({ provider, models: [{ id: "scripted", ...(options.cost && { cost: options.cost }) }] });
+		const ids = ["scripted", ...(options.models ?? [])];
+		this.faux = fauxProvider({ provider, models: ids.map((id) => ({ id, ...(options.cost && { cost: options.cost }) })) });
 		this.piProvider = this.faux.provider;
 		// One step always stays queued on the faux provider and hands each request to this role's own queue.
 		const dispatch: FauxResponseFactory = (context, options, state, model) => {
@@ -419,7 +420,7 @@ export class ScriptedRole {
 /**
  * A scripted model behind a Subscription sign-in: a pi-ai provider with an OAuth flow. Login asks for a pasted code;
  * the access token is `access-<code>`. Refresh returns `access-refreshed-<n>`. Each request records the token it was
- * sent with.
+ * sent with, and the model it went to. It has two models: `scripted` and `scripted-pro`.
  */
 export class ScriptedSubscription extends ScriptedRole {
 	/** How long a fresh token from login lives, in ms. Negative: login returns a token that has already expired. */
@@ -431,11 +432,16 @@ export class ScriptedSubscription extends ScriptedRole {
 	refreshes = 0;
 	/** The access token of each model request, in order. */
 	readonly accessTokens: (string | undefined)[] = [];
+	/** The model ID of each model request, in order. */
+	readonly modelIds: string[] = [];
 
 	constructor(provider: string) {
-		super(provider);
+		super(provider, { models: ["scripted-pro"] });
 		const base = this.piProvider;
-		const record = (options: { apiKey?: string } | undefined) => this.accessTokens.push(options?.apiKey);
+		const record = (model: { id: string }, options: { apiKey?: string } | undefined) => {
+			this.accessTokens.push(options?.apiKey);
+			this.modelIds.push(model.id);
+		};
 		const subscription = this;
 		(this as { piProvider: Provider }).piProvider = {
 			...base,
@@ -465,11 +471,11 @@ export class ScriptedSubscription extends ScriptedRole {
 				},
 			},
 			stream: (model, context, options) => {
-				record(options);
+				record(model, options);
 				return base.stream(model, context, options);
 			},
 			streamSimple: (model, context, options) => {
-				record(options);
+				record(model, options);
 				return base.streamSimple(model, context, options);
 			},
 		};

@@ -107,6 +107,36 @@ A Credential pays for model calls. There are two types:
 
 The sign-ins are in `<data_dir>/sign-ins.enc`, encrypted with AES-256-GCM. When an access token expires, Open Ship refreshes it before the next model call and writes the new token under a lock, so Runs at the same time refresh it once. The Instance does not start when the config names a Subscription sign-in and the key variable is not set, when the key cannot decrypt the file, or when no sign-in is stored for the provider. If you lose the key, delete the file and sign in again.
 
+### Personal sign-ins
+
+With Personal sign-ins, each Member connects their own model subscription on the dashboard. A Review that a Member asks for with `@open-ship review` then uses that Member's subscription. The Member who causes a Run is its Payer. Other Runs, and Runs whose Payer has no Personal sign-in, use the Instance Credential of each Model role.
+
+> **Terms risk.** When an automated service uses a consumer subscription, this can break the terms of the provider, also when each person pays only for their own work. The "My sign-in" page tells each Member this before they connect.
+
+1. Turn on the dashboard (see "Dashboard"). Members connect their sign-ins there.
+2. Set the sign-in key, as for a Subscription sign-in: `OPEN_SHIP_SIGN_IN_KEY`, or the variable that `sign_in_key_env` names. The same key encrypts the Personal sign-ins.
+3. Add `personal_sign_ins` to the Instance config. Give each Model role that Personal sign-ins pay for a `personal` map: for each provider, the model that the role calls on a sign-in of that provider.
+
+   ```yaml
+   personal_sign_ins: {}
+   model_roles:
+     lens:
+       provider: anthropic
+       model: claude-haiku-4-5
+       credential: anthropic
+       personal:
+         anthropic: claude-haiku-4-5
+         openai-codex: gpt-5.6-luna
+   ```
+
+4. Run `open-ship check-config`.
+
+The `personal` map accepts only providers whose sign-in works from a server: `anthropic` (the Member pastes a code), `openai-codex` and `github-copilot` (device codes). The Instance does not start when `personal_sign_ins` is set and the `dashboard` block or the key variable is missing, or when a `personal` map names an unknown provider or model, or a provider with no such sign-in. A Model role with no model for the provider of the Payer's sign-in uses its Instance Credential.
+
+A Member opens "My sign-in" on the dashboard (`/me/sign-in`) and selects a provider. The page shows the sign-in page of the provider and a field for the code that the provider gives. When the sign-in is complete, the page shows the provider, the time of connection and the state. The page offers only the providers that the `personal` maps name. A new connection replaces the earlier one. A restart of the Instance stops a sign-in that is not complete, and the Member must start it again. These requests are the only writes of the dashboard: each one needs the session cookie and a CSRF token of that session.
+
+Each Member's sign-in is in its own file, `<data_dir>/personal-sign-ins/<login>.enc`, named by the lower-case GitHub login. The format and the lock are the same as for `sign-ins.enc`, so a refresh for one Member never blocks the sign-in of another. The Operator holds the key and can decrypt every Personal sign-in. A Member whose GitHub login changes must connect again. Model calls stay in the Instance process, so the Sandbox never gets a Personal sign-in.
+
 ## Turn on Review in a Repo
 
 An Instance starts Runs only on the Repos that `repos` in the Instance config lists. Each of those Repos also needs a Repo config: the file `.open-ship/config.yml` on the base branch of its pull requests. A Repo without this file gets no automatic Runs, so it is safe to connect a Repo before you write the file. Start from `repo-config.example.yml`.

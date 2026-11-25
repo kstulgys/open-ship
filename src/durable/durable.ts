@@ -24,7 +24,7 @@ import {
 import { num, obj } from "@earendil-works/pi-schema";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
-import type { InstanceModels } from "../models/models.ts";
+import { INSTANCE_PAYS, type InstanceModels, type PaidBy } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
 import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
 import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
@@ -283,6 +283,11 @@ export interface DurableRuntime {
 			 * the name has ended, start another one, named `<name>/2` and so on; while one runs, start nothing.
 			 */
 			readonly again?: "never" | "when-idle";
+			/**
+			 * The Payer: the GitHub login of the Member who causes the Run. When the Payer's Personal sign-in works,
+			 * it pays for the Run. The Run keeps this choice, so a restart does not change it.
+			 */
+			readonly payer?: string;
 		},
 	): Promise<StartRunResult>;
 	/**
@@ -318,7 +323,8 @@ export interface OpenDurableOptions {
 	readonly clock?: Clock;
 }
 
-type TaskInput = { runName: string; input: Json };
+/** `paidBy`: decided when the Run starts. Runs that started before it existed have none: the Instance pays. */
+type TaskInput = { runName: string; input: Json; paidBy?: PaidBy };
 /** `cursor`: the sequence number of the last event the Run took. */
 type TaskState = { phase: string; state: Json; cursor?: number };
 
@@ -368,6 +374,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 		async startRun(workflow, run) {
 			const task = tasks.get(workflow.name);
 			if (!task) throw new Error(`Workflow ${workflow.name} is not registered`);
+			const paidBy = await models.paidBy(run.payer);
 			return harness.commit(async (tx): Promise<StartRunResult> => {
 				const request = await tx.doc(Requests, run.requestId, null);
 				if (request.handled) return "duplicate-request";
@@ -390,7 +397,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 				const conversation = await tx.createConversation({ ownership: { kind: "ownerless" } });
 				index.conversationId = conversation.id;
 				if (series) series.latest = conversation.id;
-				await tx.createTask(task, { runName: name, input: run.input }, {
+				await tx.createTask(task, { runName: name, input: run.input, paidBy } satisfies TaskInput, {
 					ownership: { kind: "conversation" },
 					conversationId: conversation.id,
 				});
@@ -470,7 +477,8 @@ function workflowTask(
 			const checkpoint = task.state.checkpoint as TaskState;
 			const account = workflow.spend?.account(input.input);
 			const inbox = { cursor: checkpoint.cursor ?? 0, taken: checkpoint.cursor ?? 0 };
-			const run = runContext(input.runName, rt, c, models, workspaces, spend && account && { ...spend, account }, inbox, clock);
+			const paidBy = input.paidBy ?? INSTANCE_PAYS;
+			const run = runContext(input.runName, paidBy, rt, c, models, workspaces, spend && account && { ...spend, account }, inbox, clock);
 			const stop =
 				spend && account && workflow.spend && !workflow.spend.free?.includes(name) ? await spend.check(account) : undefined;
 			if (stop && workflow.spend) {
@@ -507,6 +515,7 @@ function workflowTask(
 
 function runContext(
 	runName: string,
+	paidBy: PaidBy,
 	rt: any,
 	c: Context,
 	models: InstanceModels,
@@ -528,7 +537,7 @@ function runContext(
 
 	/** Create the subagent conversation of `key` the first time; return its id. */
 	async function subagent<T>(key: string, request: AgentRequest<T>): Promise<ConversationId> {
-		const model = models.role(request.role);
+		const model = models.role(request.role, paidBy);
 		let childId: ConversationId | undefined;
 		await rt.commit(async (tx: any) => {
 			const index = await tx.doc(SubagentIndex, `${rt.taskId}/${key}`, null);
@@ -562,7 +571,7 @@ function runContext(
 	}
 
 	async function finish<T>(key: string, request: AgentRequest<T>, childId: ConversationId): Promise<T | undefined> {
-		const model = models.role(request.role);
+		const model = models.role(request.role, paidBy);
 		if (spend) await recordSpend(spend, `${runName}/${key}`, runName, model.subscription, await rt.snapshot(UsageDoc, childId, c));
 		const output = await rt.snapshot(AgentOutputDoc, childId, c);
 		return (output?.value ?? undefined) as T | undefined;
