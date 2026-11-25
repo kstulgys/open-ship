@@ -427,6 +427,52 @@ export async function signIn(
 	return { file: signIns.file };
 }
 
+/** A Member's Personal sign-in, with no secret, as the Operator commands show it. */
+export interface PersonalSignInEntry extends PersonalSignInInfo {
+	/** The lower-case GitHub login of the Member. */
+	readonly login: string;
+}
+
+/** An Operator command on the Personal sign-ins cannot run: the key is not set, or a file cannot be read. */
+export class PersonalSignInsError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "PersonalSignInsError";
+	}
+}
+
+/** The Personal sign-ins on the data volume, by login. Reads each file with the sign-in key; makes no model call. */
+export async function listPersonalSignIns(config: InstanceConfig): Promise<readonly PersonalSignInEntry[]> {
+	const files = personalSignInFiles(config);
+	const entries: PersonalSignInEntry[] = [];
+	for (const login of (await files.logins()).sort()) {
+		const signIn = await files.read(login).catch((error: unknown) => {
+			throw new PersonalSignInsError(`Cannot read the Personal sign-in of ${login}: ${errorText(error)}`);
+		});
+		if (signIn) entries.push({ login, ...signIn });
+	}
+	return entries;
+}
+
+/** Delete the Personal sign-in of a Member. `false`: the Member has none. */
+export async function removePersonalSignIn(config: InstanceConfig, login: string): Promise<boolean> {
+	return personalSignInFiles(config)
+		.remove(login)
+		.catch((error: unknown) => {
+			throw new PersonalSignInsError(`Cannot remove the Personal sign-in of ${login}: ${errorText(error)}`);
+		});
+}
+
+/** The Personal sign-in files of the data volume. They are there also when the config turns Personal sign-ins off. */
+function personalSignInFiles(config: InstanceConfig): PersonalSignInFiles {
+	if (config.signIns.key === undefined) {
+		throw new PersonalSignInsError(
+			`The environment variable ${config.signIns.keyEnv} is not set. It holds the key of the Personal sign-ins.`,
+		);
+	}
+	return new PersonalSignInFiles(config.personalSignIns?.folder ?? join(config.dataDir, "personal-sign-ins"), config.signIns.key);
+}
+
 /** A stable ID for this Instance, kept on the data volume. Some sign-in flows (OpenAI) send it. */
 async function instanceDeviceId(dataDir: string): Promise<string> {
 	const file = join(dataDir, "device-id");
