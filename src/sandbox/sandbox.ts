@@ -3,7 +3,6 @@
 // No secret of the Instance enters it: every command runs with a fixed, small environment.
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { packagedDaemon } from "@earendil-works/pi-env";
 import type { SandboxSettings } from "../instance-config/instance-config.ts";
@@ -68,7 +67,7 @@ const GIT_EMAIL = "open-ship-steward@users.noreply.github.com";
 
 export function createSandboxBackend(settings: SandboxSettings, dataDir: string): SandboxBackend {
 	return settings.backend === "docker"
-		? dockerBackend(settings)
+		? dockerBackend(settings, join(dataDir, "tmp"))
 		: localBackend(join(dataDir, "sandboxes"));
 }
 
@@ -253,7 +252,13 @@ function dockerArch(): "x64" | "arm64" {
 	return process.arch === "arm64" ? "arm64" : "x64";
 }
 
-function dockerBackend(settings: SandboxSettings): SandboxBackend {
+/** `hostTmp`: where bundles wait on the Instance host before `docker cp`. It is on the data volume, because the image
+ * runs with a read-only root file system. */
+function dockerBackend(settings: SandboxSettings, hostTmp: string): SandboxBackend {
+	const hostFolder = async (prefix: string) => {
+		await mkdir(hostTmp, { recursive: true });
+		return mkdtemp(join(hostTmp, prefix));
+	};
 	const name = (id: string) => `open-ship-${id}`;
 	const envArgs = Object.entries(DOCKER_ENV).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
 
@@ -279,7 +284,7 @@ function dockerBackend(settings: SandboxSettings): SandboxBackend {
 				return r.stdout;
 			},
 			async writeBytes(path, bytes) {
-				const host = await mkdtemp(join(tmpdir(), "open-ship-bundle-"));
+				const host = await hostFolder("open-ship-bundle-");
 				try {
 					await writeFile(join(host, "data"), bytes);
 					await dockerMust(["cp", join(host, "data"), `${container}:${path}`]);
@@ -334,7 +339,7 @@ function dockerBackend(settings: SandboxSettings): SandboxBackend {
 			]);
 			await dockerMust(["exec", container, "mkdir", "-p", WORKSPACE]);
 			await dockerMust(["cp", packagedDaemon({ platform: "linux", arch: dockerArch() }), `${container}:${DAEMON_PATH}`]);
-			const host = await mkdtemp(join(tmpdir(), "open-ship-bundle-"));
+			const host = await hostFolder("open-ship-bundle-");
 			try {
 				await writeFile(join(host, "in.bundle"), spec.bundle);
 				await dockerMust(["cp", join(host, "in.bundle"), `${container}:/tmp/open-ship-import.bundle`]);

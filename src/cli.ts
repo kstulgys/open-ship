@@ -162,7 +162,7 @@ async function serve(args: string[]): Promise<number> {
 	const configPath = values.config ?? process.env.OPEN_SHIP_CONFIG ?? "open-ship.yml";
 	let instance: Awaited<ReturnType<typeof bootInstance>>;
 	try {
-		instance = await bootInstance({ configPath, env: process.env, forge: (config) => createGitHubForge(config.github, { gitDir: join(config.dataDir, "forge-git") }),
+		instance = await bootInstance({ configPath, env: process.env, forge: (config) => createGitHubForge(config.github, { gitDir: join(config.dataDir, "forge-git"), tempDir: join(config.dataDir, "tmp") }),
 		});
 	} catch (error) {
 		if (error instanceof InstanceConfigError) {
