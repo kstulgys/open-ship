@@ -148,7 +148,7 @@ Two kinds of limit apply, both in US dollars:
 A limit is reached when the Spend is at the limit or above it, so a limit of 0 turns the Agent off. Open Ship checks the limits before a Run starts and between the steps of a Run. A Run at a limit stops and posts a short comment on the pull request that names the limit. A Review that stops completes its Check as neutral, with the title "Stopped: Spend limit reached". The monthly totals start again at 0 on the first day of each month (UTC). A model call that is in progress when a limit is reached ends before the Run stops, so the Spend can go a little above the limit.
 ## Turn on the Steward in a Repo
 
-The Steward keeps a pull request green. It fixes failing checks in a Sandbox and pushes new commits to the head branch. One Steward session runs for each pull request. Between events it sleeps and makes no model calls.
+The Steward keeps a pull request green and mergeable. It fixes failing checks, resolves merge conflicts, fixes Important Findings and answers review comments in a Sandbox, and pushes new commits to the head branch. One Steward session runs for each pull request. Between events it sleeps and makes no model calls.
 
 `steward.mode` in the Repo config sets when a session starts:
 
@@ -159,7 +159,16 @@ The Steward keeps a pull request green. It fixes failing checks in a Sandbox and
 
 `steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. In a Repo without a Repo config, the label and the Command still start a session.
 
-A session wakes on a failing check, a push and a Command. It works on each failing check of the head commit once. People with write access can steer it:
+A session wakes on a failing check, a push, a Command, a push to the base branch, a review comment and a Review with an Important Finding. It works on each item once:
+
+- A failing check of the head commit: it fixes the cause when it is in code that the pull request touches.
+- A merge conflict with the base branch: it merges the base branch into the head branch, resolves the conflicts and pushes the merge commit. It refuses to push a file that still has a conflict marker.
+- An open Important Finding of Open Ship's Review: it pushes a fix, and the next Review resolves the thread. Nit and Pre-existing Findings do not wake it.
+- A review comment from a person with write access: for a small, specific change, it pushes the change and replies in the thread. For a large or design change, it replies and pushes nothing. Review comments from bots and from users without write access do not wake it.
+
+A GitHub App made before the Steward handled merge conflicts must also subscribe to the `push` event (app settings, Permissions & events), so that a push to a base branch reaches the session.
+
+People with write access can steer it:
 
 - `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`.
 - `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused.
