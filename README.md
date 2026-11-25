@@ -109,7 +109,13 @@ The sign-ins are in `<data_dir>/sign-ins.enc`, encrypted with AES-256-GCM. When 
 
 ### Personal sign-ins
 
-With Personal sign-ins, each Member connects their own model subscription on the dashboard. A Review that a Member asks for with `@open-ship review` then uses that Member's subscription. The Member who causes a Run is its Payer. Other Runs, and Runs whose Payer has no Personal sign-in, use the Instance Credential of each Model role.
+With Personal sign-ins, each Member connects their own model subscription on the dashboard. The Member who causes a Run is its Payer, and the Payer's subscription pays for the Run:
+
+- A Review that a Member asks for with `@open-ship review`: the commenter.
+- A Steward session: the person who added the `open-ship-steward` label or commented `@open-ship steward`, for every round of the session. An instruction from another person does not change the Payer.
+- An automatic Review, a Review that a Policy starts for `open-ship/code_review`, a custom Classifier run, and a Steward session that the Repo config starts: the person who opened the pull request.
+
+A pull request that a bot opened gives no Payer to these automatic Runs. Runs with no Payer, and Runs whose Payer has no Personal sign-in, use the Instance Credential of each Model role. A Run keeps its Payer until it ends, also after a restart.
 
 > **Terms risk.** When an automated service uses a consumer subscription, this can break the terms of the provider, also when each person pays only for their own work. The "My sign-in" page tells each Member this before they connect.
 
