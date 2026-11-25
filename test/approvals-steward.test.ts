@@ -30,6 +30,8 @@ describe("The Steward and the Approvals Check", () => {
 	/** A running Steward session that waits, on a pull request with no failing check. */
 	async function waitingSession(number: number): Promise<{ t: TestInstance; pr: FakePullRequest }> {
 		const t = (instance = await TestInstance.start());
+		// Automatic Reviews are on, so a Policy that reads `open-ship/code_review` can start the Review it needs.
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" }, steward: { mode: "manual" } });
 		const pr = await gitPullRequest(t, number);
 		await t.sendComment(pr, "@open-ship steward");
 		await t.forge.waitFor((f) => f.comments(REPO, number).some((c) => /waits for/.test(c.body)));
