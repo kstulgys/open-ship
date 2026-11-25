@@ -210,6 +210,69 @@ describe("Custom Classifiers", () => {
 		expect(t.classifier.calls).toBe(2);
 	});
 
+	it("fills a Seat from `@open-ship approve` on the latest or the named commit, and an edit or delete takes it back", async () => {
+		const t = await start(
+			{ version: 1, mode: "enforce", rules: [{ purpose: "Code changes", paths: ["**"], verdict: { open_ship: "comments", seats: [{ count: 1, from: ["humans", "!pr/authors"] }] } }] },
+			{},
+		);
+		const pr = await open(t, 10, { headSha: "c0ffee".padEnd(40, "1") });
+		const waiting = "Waiting on human review from any person who is not an author (0/1)";
+		await t.approvalsCheck(pr, waiting);
+
+		const first = await t.sendComment(pr, "@open-ship approve");
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		await t.sendCommentEdit(pr, first.commentId, "@open-ship approve", "@open-ship approve (I read it twice)");
+		await t.approvalsCheck(pr, waiting);
+
+		const named = await t.sendComment(pr, `@open-ship approve ${pr.headSha.slice(0, 7)}`);
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		await t.sendCommentDelete(pr, named.commentId, `@open-ship approve ${pr.headSha.slice(0, 7)}`);
+		await t.approvalsCheck(pr, waiting);
+
+		// An approval of another commit fills no Seat on this one, and neither does one from a person who cannot push.
+		await t.sendComment(pr, "@open-ship approve 1234567");
+		t.forge.setPermission(REPO, "visitor", "read");
+		await t.sendComment(pr, "@open-ship approve", { author: "visitor" });
+		await t.settle();
+		await t.approvalsCheck(pr, waiting);
+	});
+
+	it("counts no Classifier answer on a fork pull request until a maintainer vouches for the commit", async () => {
+		const t = await start(relaxOn("repo/change_risk <= medium"));
+		const pr = await open(t, 11, { headRepo: "outsider/app", headSha: "f00d".padEnd(40, "2") });
+
+		const check = await t.approvalsCheck(pr, "Waiting on a maintainer to vouch for this commit");
+		expect(check.output?.summary).toContain("vouches for the commit");
+		t.forge.setPermission(REPO, "outsider", "read");
+		await t.sendComment(pr, `@open-ship approvals rerun ${pr.headSha}`, { author: "outsider" });
+		await t.sendComment(pr, "@open-ship approvals rerun");
+		await t.settle();
+		await t.approvalsCheck(pr, "Waiting on a maintainer to vouch for this commit");
+		expect(t.classifier.calls).toBe(0);
+
+		t.classifier.replyWithClassification({ risk: "low" });
+		await t.sendComment(pr, `@open-ship approvals rerun ${pr.headSha}`);
+
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		expect(t.classifier.calls).toBe(1);
+	});
+
+	it("finishes a Classifier run that a restart cut off, and writes one Check and one results comment", async () => {
+		const t = await start(relaxOn("repo/change_risk <= medium"));
+		const hung = t.classifier.hang();
+		const pr = await open(t, 12);
+		await hung.reached;
+		await t.approvalsCheck(pr, "Waiting on repo/change_risk");
+
+		await t.stop();
+		t.classifier.replyWithClassification({ risk: "medium" });
+		await t.boot();
+
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		expect(t.forge.checks(REPO).filter((c) => c.headSha === pr.headSha && c.name === "Open Ship Approvals")).toHaveLength(1);
+		expect(t.forge.comments(REPO, 12).filter((c) => c.body.startsWith("**Open Ship Approvals**"))).toHaveLength(1);
+	});
+
 	it("stops a run that passes its cost budget, and an override on = incomplete handles it", async () => {
 		const t = await start(
 			{
