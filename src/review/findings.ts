@@ -1,4 +1,5 @@
 // Candidate findings and Findings: merging duplicates, ranking by Severity, and the text Open Ship posts.
+import { shortSha } from "../forge/forge.ts";
 
 export const SEVERITIES = ["important", "nit", "pre_existing"] as const;
 export type Severity = (typeof SEVERITIES)[number];
@@ -90,7 +91,7 @@ export function inlineComment(finding: LensFinding): string {
 
 /** The review body: a summary line, then every Finding that no diff line can carry. */
 export function reviewBody(findings: readonly Finding[], headSha: string, notes: readonly string[] = []): string {
-	const commit = headSha.slice(0, 7);
+	const commit = shortSha(headSha);
 	if (findings.length === 0) return withNotes(`**Open Ship Review**: no findings in ${commit}.`, notes);
 	const counts = countBySeverity(findings);
 	const outside = findings.filter((f) => !f.inline);
@@ -133,7 +134,7 @@ export function checkOutput(
 		};
 	}
 	const counts = countBySeverity(findings);
-	const commit = headSha.slice(0, 7);
+	const commit = shortSha(headSha);
 	if (findings.length === 0) {
 		return {
 			title: "No findings",

@@ -161,7 +161,7 @@ rules:
 - `mode`: start with `observe`. In Observe mode the Check ends neutral, its title starts with "(observe mode)", and Open Ship never approves. In `enforce` mode the Check passes, fails or waits.
 - `paths`: glob patterns from the Repo root. `*` matches inside one folder, `**` matches any number of folders, and a pattern that ends in `/` matches the whole folder. A pattern that starts with `!` excludes. The last pattern that matches a path decides.
 - `verdict.open_ship`: `approves` (Open Ship may approve), `comments` (Open Ship never approves) or `blocks` (the Check fails). The strictest Verdict of the Rules that apply wins.
-- `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, a login, `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`.
+- `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, a login, `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`. A bot's approval fills only a Seat whose People list names bots with `bots` or `bot:<name>`; `everyone` does not let a bot fill a Seat.
 
 Only approvals of the head commit count, and only from people with write access. A person with write access who opens a pull request fills one Seat, unless the People list excludes the authors. One approval fills at most one Seat of a Rule.
 
@@ -188,7 +188,7 @@ A condition is `true`, `false` or a text. It compares a fact with `=`, `!=`, `<`
 - `ANY pr/authors`, `ALL pr/authors`: every commit author and the opener. `ANY pr/approved_by`, `ALL pr/approved_by`: the people with write access who approved the head commit; an author or a bot never counts. Compare with `=` or `!=` and a People list entry, or a list in brackets: `ALL pr/authors = [acme/payments, 'renovate[bot]']`. Put a login with special characters, and an entry that starts with `!`, in single quotes. On an empty list, `ANY` and `ALL` are false with `=` and true with `!=`. `pr/approved_by = empty` is true when nobody approved.
 - `pr/opened_by`: the person who opened the pull request, compared with a People list entry.
 - `pr/base`: the base branch, compared with a pattern in single quotes or a list of them: `pr/base = 'release/**'`.
-- `open-ship/code_review`: the built-in Classifier. It is `pass` when the Review of the head commit left no Important Finding open, and `fail` otherwise. A condition that reads it starts that Review when none exists, also in a Repo whose Repo config does not ask for Reviews, and the Policy is evaluated again when the Review ends. A Review counts against the Review Spend limit.
+- `open-ship/code_review`: the built-in Classifier. It is `pass` when the Review of the head commit left no Important Finding open, and `fail` otherwise. A condition that reads it starts that Review when none exists, but only where the Repo config allows an automatic Review: the Repo has a Repo config, its `review.trigger` is not `manual`, and the pull request is not a draft and not from a fork. Elsewhere the Classifier has no result until a person comments `@open-ship review`. The Policy is evaluated again when the Review ends. A Review counts against the Review Spend limit.
 
 Parts that read only facts are evaluated first, so a fact that settles a condition starts no Review. While the Review runs, the Check waits with the title "Waiting on open-ship/code_review", and Open Ship does not approve. An override that reads a Review that is still running, or that ended with no result, stops the reading of the overrides: the Rule's own Verdict holds. A Rule whose own `if` needs a Review that ended with no result fails the Check with the title "A classifier had no result".
 
@@ -287,6 +287,25 @@ People with write access can steer it:
 
 A session also ends when the pull request closes, after 7 days with no activity, and at a Spend limit (see Spend limits). It posts a comment that says why, except on a closed pull request. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
 
+## Sandbox backend
+
+A Steward session runs model-written commands in a Sandbox. `sandbox.backend` in the Instance config selects where the Sandbox runs:
+
+- `docker` (default): one container for each Steward session, from `sandbox.image` (it needs git). `sandbox.memory` and `sandbox.cpus` set its limits. The container gets the code as a git bundle and has no Forge token and no Instance secret. The network is on, so the Steward can install dependencies.
+- `local`: a folder in `<data_dir>/sandboxes` on the Instance host. It does not isolate anything. Model commands run as the Instance user, so they can read the data folder, the GitHub App private key and the Instance environment. Use it only for development and tests.
+
+`serve` and `check-config` refuse the `local` backend unless the Instance config opts in:
+
+```yaml
+sandbox:
+  backend: local
+  allow_unsafe_local: true
+```
+
+With the opt-in, `serve` logs a warning at each start.
+
+The image has the docker CLI. To use the `docker` backend from the image, give the container the Docker socket of the host. `compose.yaml` mounts `/var/run/docker.sock` and adds the group that owns it (`DOCKER_GID`, default 999; find it with `stat -c %g /var/run/docker.sock`). The Docker socket gives root on the host to any process that can write to it. Only the Instance process uses it: model commands run inside the Sandbox containers and do not see it. Hosts with no Docker daemon (Fly, Railway, most Kubernetes clusters) cannot run the `docker` backend, so run the Steward on a host with Docker.
+
 ## Dashboard
 
 The dashboard is a read-only web page set on the same port as the webhooks. It shows:
@@ -294,7 +313,7 @@ The dashboard is a read-only web page set on the same port as the webhooks. It s
 - the Runs of each Repo and pull request, with their status and Spend;
 - the Findings that each Review posted, and the Steward pushes with their commits;
 - a live view of each Run: the model output and the tool calls as they stream, for each Lens, verifier or Steward round;
-- the Spend for each Agent and each Repo in a calendar month (UTC). Calls on a Subscription sign-in show tokens only.
+- the Spend for each Agent and each Repo in a calendar month (UTC). The totals count only the Repos you can read. Calls on a Subscription sign-in show tokens only.
 
 To turn the dashboard on, add `dashboard` to the Instance config (see `open-ship.example.yml`):
 

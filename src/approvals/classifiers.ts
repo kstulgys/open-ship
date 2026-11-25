@@ -3,13 +3,14 @@
 // pull request, inside a time and cost budget, and stores the answer (or `error` or `incomplete`) as a record for
 // that head commit. Rules read the answer as `repo/<name>` or `repo/<name>.<output>`.
 import { createHash } from "node:crypto";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { arr, obj, str } from "@earendil-works/pi-schema";
 import { parse } from "yaml";
 import { defineAgentOutput, defineWorkflow, type DurableRuntime, type Json, type StartRunResult } from "../durable/durable.ts";
-import type { Forge, PullRequestRef, RepoRef } from "../forge/forge.ts";
+import { type Forge, prOf, type PullRequestRef, type RepoRef } from "../forge/forge.ts";
 import { MODEL_ROLE_NAMES, type ModelRoleName } from "../instance-config/instance-config.ts";
+import { exists } from "../shared/files.ts";
 import {
 	type AnswerValue,
 	CLASSIFIER_NAME,
@@ -502,20 +503,9 @@ function classifierPrompt(input: ClassifierInput, definition: ClassifierDefiniti
 	].join("\n");
 }
 
-function prOf(input: ClassifierInput): PullRequestRef {
-	return { repo: { owner: input.owner, name: input.repo }, number: input.number };
-}
 
 async function removeCheckout(folder: string): Promise<void> {
 	await rm(folder, { recursive: true, force: true });
 	await rm(`${folder}.ready`, { force: true });
 }
 
-async function exists(path: string): Promise<boolean> {
-	try {
-		await stat(path);
-		return true;
-	} catch {
-		return false;
-	}
-}

@@ -141,8 +141,6 @@ export interface RunContext {
 	 * time the run started.
 	 */
 	agentWithin<T>(key: string, request: AgentRequest<T>, budget: AgentBudget): Promise<BudgetedResult<T>>;
-	/** The tokens and the estimated cost in US dollars of the subagent `agent(key, ...)` ran; zero when it never ran. */
-	agentUsage(key: string): Promise<{ tokens: number; costUsd: number }>;
 }
 
 /** The time and the cost that one subagent may spend. */
@@ -578,23 +576,6 @@ function runContext(
 			const fresh = (doc?.events ?? []).filter((e) => e.seq > inbox.cursor);
 			if (fresh.length > 0) inbox.taken = Math.max(inbox.taken, fresh[fresh.length - 1]!.seq);
 			return fresh.map((e) => copyJson(e.event));
-		},
-		async agentUsage(key) {
-			let childId: ConversationId | null = null;
-			await rt.commit(async (tx: any) => {
-				childId = (await tx.doc(SubagentIndex, `${rt.taskId}/${key}`, null)).conversationId as ConversationId | null;
-				return undefined;
-			}, c);
-			if (childId === null) return { tokens: 0, costUsd: 0 };
-			const usage = (await rt.snapshot(UsageDoc, childId, c)) as { models?: Record<string, any> } | undefined;
-			let tokens = 0;
-			let costUsd = 0;
-			for (const [id, u] of Object.entries(usage?.models ?? {})) {
-				const slash = id.indexOf("/");
-				tokens += Number(u.totalTokens ?? 0);
-				costUsd += models.estimateCost(id.slice(0, slash), id.slice(slash + 1), u);
-			}
-			return { tokens, costUsd };
 		},
 		releaseWorkspace: (sandboxId) => workspaces.release(sandboxId),
 		async readRecord(key) {

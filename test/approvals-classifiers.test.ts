@@ -56,10 +56,11 @@ describe("Custom Classifiers", () => {
 
 	it("runs the Classifier on the head commit and lets its answer relax a Rule", async () => {
 		const t = await start(relaxOn("repo/change_risk <= medium"));
-		const prompts: string[] = [];
+		// The scripted Classifier answers low only when its task carries the Classifier's prompt and the changed file.
 		t.classifier.reply((context) => {
-			prompts.push(userText(context));
-			return classificationMessage({ risk: "low" });
+			const task = userText(context);
+			const sawAll = task.includes("Rate how risky this change is to ship.") && task.includes("src/sum.ts");
+			return classificationMessage({ risk: sawAll ? "low" : "high" });
 		});
 		const pr = await open(t, 1);
 
@@ -67,9 +68,7 @@ describe("Custom Classifiers", () => {
 
 		expect(check.conclusion).toBe("success");
 		expect(check.output?.summary).toContain("`repo/change_risk`: risk = low");
-		expect(prompts).toHaveLength(1);
-		expect(prompts[0]).toContain("Rate how risky this change is to ship.");
-		expect(prompts[0]).toContain("src/sum.ts");
+		expect(t.classifier.calls).toBe(1);
 	});
 
 	it("keeps the Rule's own Verdict when the answer does not meet the override", async () => {

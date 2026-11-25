@@ -274,7 +274,12 @@ async function fillSeats(groups: readonly SeatGroup[], facts: PullRequestFacts):
 	const eligible = await Promise.all(
 		groups.map(async (g) => {
 			const ok: number[] = [];
-			for (const [i, a] of facts.approvers.entries()) if (await inPeopleList(a, g.from, facts)) ok.push(i);
+			// A bot fills only a Seat whose People list names bots (`bots` or `bot:<name>`); `everyone` means people here.
+			const takesBots = g.from.some((e) => !e.exclude && (e.kind === "bots" || e.kind === "bot"));
+			for (const [i, a] of facts.approvers.entries()) {
+				if (a.isBot && !takesBots) continue;
+				if (await inPeopleList(a, g.from, facts)) ok.push(i);
+			}
 			return ok;
 		}),
 	);

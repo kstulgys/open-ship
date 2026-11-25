@@ -24,17 +24,18 @@ import {
 	canWrite,
 	type CheckFailure,
 	type Forge,
+	prOf,
 	type PullRequest,
 	type PullRequestRef,
 	PushRejected,
 	type RepoRef,
 	repoFullName,
 	type ReviewThread,
+	shortSha,
 } from "../forge/forge.ts";
 import { earlierFinding } from "../review/continuity.ts";
 import { isImportantFindingComment } from "../review/findings.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
-import { loadRepoConfig } from "../repo-config/repo-config.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 
 /** The label that starts a Steward session when added and ends it when removed. */
@@ -127,7 +128,7 @@ type Conflict = { baseRef: string; baseSha: string; headSha: string };
 const MERGE_CHECKS = 5;
 const MERGE_CHECK_MS = 30_000;
 
-type EndReason = StewardStop | "idle" | "spend";
+type EndReason = StewardStop | "idle";
 
 type StewardState = {
 	/** The number of the next round. */
@@ -222,11 +223,6 @@ function isOpenImportantFinding(thread: ReviewThread): boolean {
 
 function mergeKey(conflict: Conflict): string {
 	return `merge:${conflict.headSha}:${conflict.baseSha}`;
-}
-
-/** The Steward Spend of a pull request in a calendar month (UTC), by round. */
-function spendKey(repo: RepoRef, number: number, now: number): string {
-	return `${repoFullName(repo)}#${number}/steward-spend/${new Date(now).toISOString().slice(0, 7)}`;
 }
 
 export function createStewardEngine(options: {
@@ -448,7 +444,7 @@ export function createStewardEngine(options: {
 						run,
 						input,
 						"waiting",
-						`**Open Ship Steward** is on this pull request. No check failed on ${pull.headSha.slice(0, 7)}, so there is nothing to fix now. It waits for a failing check, a merge conflict, a review comment, an Important Finding or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.`,
+						`**Open Ship Steward** is on this pull request. No check failed on ${shortSha(pull.headSha)}, so there is nothing to fix now. It waits for a failing check, a merge conflict, a review comment, an Important Finding or an instruction (\`${triggerPhrase} <instruction>\`). \`${triggerPhrase} stop\` or removing the \`${STEWARD_LABEL}\` label ends the session; it also ends after 7 days with no activity.`,
 					);
 				}
 				const recheckAt = recheck ? run.now() + MERGE_CHECK_MS : null;
@@ -483,12 +479,6 @@ export function createStewardEngine(options: {
 			async fix(input, state, run) {
 				const repo = repoOf(input);
 				const pull = await forge.getPullRequest(prOf(input));
-				const config = await loadRepoConfig(forge, repo, pull.baseRef);
-				const limit = config.kind === "ok" ? config.config.spendLimits.stewardPerPullRequest : undefined;
-				const spent = await spentThisMonth(run, input);
-				if (limit !== undefined && spent >= limit) {
-					return { next: "end", state: { ...state, end: { reason: "spend", detail: spendDetail(limit, spent) } } };
-				}
 				const head = state.head ?? { ref: pull.headRef, sha: pull.headSha };
 				const roundName = `${run.runName} round ${state.round}`;
 				const sandboxId = sandboxIdOf(roundName);
@@ -534,12 +524,6 @@ export function createStewardEngine(options: {
 				}
 				await disposeWorkspace(run, sandboxId);
 
-				// Spend is kept per round, so a step that a restart repeats does not count a round twice.
-				const usage = await run.agentUsage(key);
-				const month = spendKey(repo, input.number, run.now());
-				const byRound = ((await run.readRecord(month)) ?? {}) as Record<string, number>;
-				byRound[roundName] = usage.costUsd;
-				await run.writeRecord(month, byRound);
 				const next: StewardState = {
 					...state,
 					round: state.round + 1,
@@ -556,10 +540,6 @@ export function createStewardEngine(options: {
 					reviewComments: [],
 					findings: [],
 				};
-				const total = sum(byRound);
-				if (limit !== undefined && total >= limit) {
-					return { next: "end", state: { ...next, end: { reason: "spend", detail: spendDetail(limit, total) } } };
-				}
 				return { next: "look", state: next };
 			},
 
@@ -571,7 +551,6 @@ export function createStewardEngine(options: {
 					label: `**Open Ship Steward** stopped: the \`${STEWARD_LABEL}\` label was removed. It pushes nothing more.`,
 					closed: undefined,
 					idle: `**Open Ship Steward** ended the session after 7 days with no activity. Comment \`${triggerPhrase} steward\` to start a new one.`,
-					spend: `**Open Ship Steward** stopped: this pull request reached its Steward Spend limit for the month (${state.end?.detail ?? ""}). It makes no more model calls on this pull request this month. A maintainer can raise \`spend_limits.steward_per_pull_request\` in the Repo config.`,
 				};
 				const body = text[reason];
 				if (body) await postOnce(run, input, `end ${reason}`, body);
@@ -611,10 +590,6 @@ export function createStewardEngine(options: {
 		const marker = `<!-- ${MARKER}: ${run.runName} ${key} -->`;
 		if ((await forge.listComments(pr)).some((c) => c.body.includes(marker))) return;
 		await forge.postComment(pr, `${body}\n\n${marker}`);
-	}
-
-	async function spentThisMonth(run: RunContext, input: StewardInput): Promise<number> {
-		return sum(((await run.readRecord(spendKey(repoOf(input), input.number, run.now()))) ?? {}) as Record<string, number>);
 	}
 
 	/** The project instruction files of the base branch. A pull request cannot change how the Steward works on it. */
@@ -677,17 +652,6 @@ function repoOf(input: StewardInput): RepoRef {
 	return { owner: input.owner, name: input.repo };
 }
 
-function prOf(input: StewardInput): PullRequestRef {
-	return { repo: repoOf(input), number: input.number };
-}
-
-function sum(values: Record<string, number>): number {
-	return Object.values(values).reduce((a, b) => a + Number(b || 0), 0);
-}
-
-function spendDetail(limit: number, spent: number): string {
-	return `spent about $${spent.toFixed(4)} of $${limit.toFixed(2)}`;
-}
 
 /**
  * Why the Steward must not work on a pull request, as a tip comment; `undefined` when it may. The Steward pushes code,
@@ -845,7 +809,7 @@ function pushComment(
 ): string {
 	const count = commits.length === 1 ? "1 commit" : `${commits.length} commits`;
 	const lines = [`**Open Ship Steward** pushed ${count} to \`${scope.headRef}\`:`, ""];
-	for (const c of [...commits].reverse()) lines.push(`- ${c.sha.slice(0, 7)} ${c.subject}`);
+	for (const c of [...commits].reverse()) lines.push(`- ${shortSha(c.sha)} ${c.subject}`);
 	if (numstat.length > 0) {
 		lines.push("", "Files changed:");
 		for (const row of numstat) {

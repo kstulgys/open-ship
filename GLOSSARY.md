@@ -65,7 +65,7 @@ The tokens, and the estimated cost, that a Run used.
 _Avoid_: usage, cost, billing
 
 **Spend limit**:
-The most Spend allowed for one Agent in one Repo, or for the Instance, in one calendar month.
+The most Spend allowed for one Agent in one Repo, or for the Instance, in one calendar month; or for the Steward on one pull request, over the whole life of that pull request.
 _Avoid_: budget, cap, quota
 
 ## Review

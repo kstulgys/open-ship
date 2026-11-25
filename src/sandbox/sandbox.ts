@@ -2,11 +2,12 @@
 // A Sandbox gets code as a git bundle and gives new commits back as a git bundle, so it never needs the Forge token.
 // No secret of the Instance enters it: every command runs with a fixed, small environment.
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { packagedDaemon } from "@earendil-works/pi-env";
 import type { SandboxSettings } from "../instance-config/instance-config.ts";
+import { exists } from "../shared/files.ts";
 
 /**
  * How the coding tools reach a Sandbox. `host`: processes and files on the Instance host, in `cwd`. `daemon`: a pi-env
@@ -212,14 +213,6 @@ function localBackend(root: string): SandboxBackend {
 	};
 }
 
-async function exists(path: string): Promise<boolean> {
-	try {
-		await stat(path);
-		return true;
-	} catch {
-		return false;
-	}
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Docker backend: one container per Steward session, with resource limits. Network egress stays on, so the Steward

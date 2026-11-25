@@ -16,6 +16,10 @@ function gitPullRequest(t: TestInstance, number: number): Promise<FakePullReques
 	);
 }
 
+function toolCall(name: string, args: Record<string, unknown>) {
+	return fauxAssistantMessage([fauxToolCall(name, args as never)], { stopReason: "toolUse" });
+}
+
 function pause(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -30,6 +34,8 @@ describe("The Steward and the Approvals Check", () => {
 	/** A running Steward session that waits, on a pull request with no failing check. */
 	async function waitingSession(number: number): Promise<{ t: TestInstance; pr: FakePullRequest }> {
 		const t = (instance = await TestInstance.start());
+		// Automatic Reviews are on, so a Policy that reads `open-ship/code_review` can start the Review it needs.
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" }, steward: { mode: "manual" } });
 		const pr = await gitPullRequest(t, number);
 		await t.sendComment(pr, "@open-ship steward");
 		await t.forge.waitFor((f) => f.comments(REPO, number).some((c) => /waits for/.test(c.body)));
@@ -52,22 +58,28 @@ describe("The Steward and the Approvals Check", () => {
 			],
 		});
 		t.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1, so an empty list sums to 1." }]);
-		const prompts: string[] = [];
+		// The scripted model fixes the Finding only when its task names the Finding and where it is.
 		t.steward.reply((context) => {
-			prompts.push(userText(context));
-			return fauxAssistantMessage([fauxToolCall("finish_steward", { summary: "Looked at the Finding." })], { stopReason: "toolUse" });
+			const task = userText(context);
+			return task.includes("The total starts at 1, so an empty list sums to 1.") && task.includes("src/sum.ts line 2")
+				? toolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] })
+				: toolCall("finish_steward", { summary: "The task names no Finding." });
 		});
+		t.steward.replyWithToolCall("push", { message: "Start the sum at 0" });
+		t.steward.replyWithToolCall("finish_steward", { summary: "Fixed the Finding." });
 		await t.sendPullRequest("opened", pr);
 		await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
 
-		await t.forge.waitFor(() => prompts.length === 1);
-		expect(prompts[0]).toContain("The total starts at 1, so an empty list sums to 1.");
-		expect(prompts[0]).toContain("src/sum.ts line 2");
+		await t.forge.waitFor(() => t.forge.pushes.length === 1 && t.steward.pending === 0);
+		const [commit] = await t.forge.commitsSince(REPO, pr.headRef, pr.headSha);
+		expect(commit!.subject).toBe("Start the sum at 0");
 		// The Steward works on the Finding once, however often the Policy is evaluated and the session is woken.
+		const calls = t.steward.calls;
 		await t.sendReview(pr, { author: "reviewer", state: "commented" });
 		await t.settle();
 		await pause(300);
-		expect(t.steward.calls).toBe(1);
+		expect(t.steward.calls).toBe(calls);
+		expect(t.forge.pushes).toHaveLength(1);
 	});
 
 	it("does not wake the Steward session when the Check waits only on people", async () => {

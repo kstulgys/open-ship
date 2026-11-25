@@ -71,7 +71,7 @@ export async function bootInstance(options: {
 
 export async function startInstance(options: StartInstanceOptions): Promise<Instance> {
 	const { config, forge } = options;
-	const log = options.log ?? ((message, error) => console.error(message, error ?? ""));
+	const log = options.log ?? ((message, error) => (error === undefined ? console.error(message) : console.error(message, error)));
 	const models = await createInstanceModels(config, {
 		extraProviders: options.extraProviders,
 		source: options.configSource,
@@ -107,14 +107,19 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			await classifiers.start(await opened, request);
 			return true;
 		},
-		// A Policy that reads `open-ship/code_review` starts the Review it needs, unless a Spend limit is reached.
+		// A Policy that reads `open-ship/code_review` starts the Review it needs, but only where the Repo config allows an
+		// automatic Review (a Repo config, a trigger other than manual, no draft, no fork) and no Spend limit is reached.
+		// Otherwise the Classifier has no result until a person asks for a Review.
 		async requestReview(ref, headSha) {
 			const pr = await forge.getPullRequest(ref);
 			if (!pr.open || pr.headSha !== headSha) return false;
 			const loaded = await loadRepoConfig(forge, ref.repo, pr.baseRef);
-			const repoConfig = loaded.kind === "ok" ? loaded.config : undefined;
+			if (loaded.kind !== "ok") return false;
+			const repoConfig = loaded.config;
+			const fork = pr.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase();
+			if (repoConfig.review.trigger === "manual" || pr.draft || fork) return false;
 			const account = { agent: "review" as const, repo: repoFullName(ref.repo), pullRequest: ref.number, baseRef: pr.baseRef };
-			if (await spendGuard.check(account, repoConfig?.spendLimits)) return false;
+			if (await spendGuard.check(account, repoConfig.spendLimits)) return false;
 			await review.start(await opened, {
 				repo: ref.repo,
 				pullRequest: {
@@ -122,7 +127,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 					title: pr.title,
 					body: pr.body,
 					draft: pr.draft,
-					fork: pr.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase(),
+					fork,
 					author: pr.author,
 					headRef: pr.headRef,
 					headSha: pr.headSha,
@@ -130,12 +135,19 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 					baseSha: pr.baseSha,
 				},
 				deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}`,
-				level: repoConfig?.review.level,
+				level: repoConfig.review.level,
 				trigger: "automatic",
 			});
 			return true;
 		},
 	});
+	if (config.sandbox.backend === "local") {
+		log(
+			`WARNING: sandbox.backend is local. Steward sessions run model commands on this host as the Instance user, with no isolation. ` +
+				`That code can read the data folder (${config.dataDir}) and the Instance environment, including the GitHub App private key. ` +
+				"Use the docker backend outside development and tests.",
+		);
+	}
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
 	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir, triggerPhrase: config.triggerPhrase });
 	const ledger = SpendLedger.open(config.dataDir, options.now);

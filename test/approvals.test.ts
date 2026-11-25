@@ -95,6 +95,23 @@ describe("Approvals", () => {
 		await t.approvalsCheck(pr, "Held by a policy rule");
 	});
 
+	it("holds a pull request when a file with a non-ASCII path falls under a blocking Rule", async () => {
+		const t = await start({
+			version: 1,
+			mode: "enforce",
+			rules: [rule("Docs", ["docs/**"], "approves"), rule("Frozen", ["src/**"], "blocks")],
+		});
+		const pr = await t.forge.addGitPullRequest(
+			{ repo: REPO, number: 8 },
+			{ base: { "docs/a.md": "old\n", "src/über.ts": "old\n" }, head: { "docs/a.md": "new\n", "src/über.ts": "new\n" } },
+		);
+		expect(pr.diff).toContain('"a/src/\\303\\274ber.ts"');
+		await t.sendPullRequest("opened", pr);
+
+		await t.approvalsCheck(pr, "Held by a policy rule");
+		expect(t.forge.approvals(REPO, 8)).toEqual([]);
+	});
+
 	it("matches paths with globs and ! exclusions", async () => {
 		const t = await start({
 			version: 1,

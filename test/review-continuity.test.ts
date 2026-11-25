@@ -62,11 +62,11 @@ describe("Review continuity", () => {
 
 	it("resolves the thread of a Finding that a later push fixed", async () => {
 		const { t, pr, thread } = await reviewedOnce(1);
-		const asked = t.verifier.followUps((earlier) => (earlier.path === FINDING.path ? "fixed" : "open"));
+		// The verifier finds the Finding fixed only when the follow-up names the Finding's file.
+		t.verifier.followUps((earlier) => (earlier.path === FINDING.path ? "fixed" : "open"));
 
 		await pushAndReview(t, pr, "fixed1", FIXED_DIFF);
 
-		expect(asked).toMatchObject([{ path: "src/sum.ts", line: 2, body: expect.stringContaining("starts at 1") }]);
 		expect(t.forge.threads("acme/app", 1)).toMatchObject([{ id: thread.id, resolved: true }]);
 		expect(t.forge.reviews("acme/app", 1)[1]!.body).toMatch(/resolved 1 thread/i);
 	});
@@ -88,22 +88,19 @@ describe("Review continuity", () => {
 	it("reads a developer reply that disproves a Finding, and does not report that Finding again", async () => {
 		const { t, pr, thread } = await reviewedOnce(3);
 		t.forge.replyToThread(thread.id, "octocat", REPLY);
-		const followUpTexts: string[] = [];
-		t.verifier.followUps((_earlier, text) => {
-			followUpTexts.push(text);
-			return text.includes("intended") ? "disproved" : "open";
-		});
-		const lensTexts: string[] = [];
-		t.lens.fallback((context) => {
-			lensTexts.push(userText(context));
-			return findingsMessageFor([FINDING]);
-		});
+		// The verifier finds the Finding disproved only when its task carries the reply. The Lens finds the same problem
+		// again, and one more Finding when its task does not carry the reply.
+		t.verifier.followUps((_earlier, text) => (text.includes("intended") ? "disproved" : "open"));
+		t.lens.fallback((context) =>
+			findingsMessageFor(
+				userText(context).includes(REPLY)
+					? [FINDING]
+					: [FINDING, { path: "src/sum.ts", line: 3, body: "The Lens did not get the developer reply." }],
+			),
+		);
 
 		const pushed = await pushAndReview(t, pr, "reply3", COMMENTED_DIFF);
 
-		expect(followUpTexts).toHaveLength(1);
-		expect(followUpTexts[0]).toContain(REPLY);
-		expect(lensTexts[0]).toContain(REPLY);
 		const second = t.forge.reviews("acme/app", 3)[1]!;
 		expect(second.comments).toEqual([]);
 		expect(second.body).toMatch(/no findings/i);

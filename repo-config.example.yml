@@ -27,8 +27,10 @@ steward:
     include: []
     exclude: []
 
-# Spend limits in US dollars per calendar month (UTC). Leave a key out for
-# no limit from the Repo. The Instance Spend limit applies as well.
+# Spend limits in US dollars. review, steward and approvals count one calendar
+# month (UTC). steward_per_pull_request counts the whole life of one pull
+# request, over all of its Steward sessions. Leave a key out for no limit from
+# the Repo. The Instance Spend limit applies as well.
 spend_limits:
   review: 20
   steward: 50

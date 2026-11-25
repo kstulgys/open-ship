@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Usage } from "@earendil-works/pi-ai";
-import { reviewRunName } from "../src/review/review.ts";
-import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
@@ -25,11 +23,6 @@ function reported(usages: readonly Usage[]) {
 		totalTokens: sum((u) => u.totalTokens),
 		cost: sum((u) => u.cost.total),
 	};
-}
-
-function runOf(pr: FakePullRequest): string {
-	const [owner, name] = pr.repo.split("/") as [string, string];
-	return reviewRunName({ owner, name }, pr.number, pr.headSha);
 }
 
 describe("Spend ledger", () => {
@@ -57,7 +50,7 @@ describe("Spend ledger", () => {
 		expect(expected.totalTokens).toBeGreaterThan(0);
 		expect(expected.cost).toBeGreaterThan(0);
 
-		const run = instance.spend.run(runOf(pr));
+		const run = instance.spend.run(instance.reviewRunName(pr));
 		expect(run).toEqual({ ...expected, cost: expect.closeTo(expected.cost, 12) });
 		const month = instance.spend.total({ month: "2026-11", repo: "acme/app", agent: "review" });
 		expect(month).toEqual(run);
@@ -79,7 +72,7 @@ describe("Spend ledger", () => {
 
 		const expected = reported(instance.subscription.usages);
 		expect(expected.cost).toBeGreaterThan(0);
-		expect(instance.spend.run(runOf(pr))).toEqual({ ...expected, cost: null });
+		expect(instance.spend.run(instance.reviewRunName(pr))).toEqual({ ...expected, cost: null });
 	});
 });
 
@@ -101,7 +94,7 @@ describe("Spend limits", () => {
 		const first = instance.forge.addPullRequest({ repo: "acme/app", number: 3 });
 		await instance.sendPullRequest("opened", first);
 		await instance.reviewCompleted(first);
-		expect(instance.spend.run(runOf(first)).cost).toBeGreaterThan(0.1);
+		expect(instance.spend.run(instance.reviewRunName(first)).cost).toBeGreaterThan(0.1);
 
 		const second = instance.forge.addPullRequest({ repo: "acme/app", number: 4 });
 		const lensCalls = instance.lens.calls;
@@ -170,7 +163,7 @@ describe("Spend limits", () => {
 
 		expect(instance.forge.comments("acme/app", 8)).toEqual([]);
 		expect(instance.forge.reviews("acme/app", 8)).toHaveLength(1);
-		expect(instance.spend.total({ month: "2026-12" })).toEqual(instance.spend.run(runOf(december)));
+		expect(instance.spend.total({ month: "2026-12" })).toEqual(instance.spend.run(instance.reviewRunName(december)));
 	});
 
 	it("starts no Steward session when the Steward Spend limit of the pull request is reached", async () => {

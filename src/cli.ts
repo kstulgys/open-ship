@@ -3,12 +3,11 @@
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { parseArgs } from "node:util";
-import type { AuthInteraction, AuthPrompt } from "@earendil-works/pi-ai";
 import { createGitHubForge } from "./forge/github.ts";
 import { startSetup } from "./forge/setup.ts";
 import { InstanceConfigError, loadInstanceConfig } from "./instance-config/instance-config.ts";
 import { bootInstance } from "./instance.ts";
-import { checkCredentials, LoginError, signIn } from "./models/models.ts";
+import { type AuthInteraction, type AuthPrompt, checkCredentials, LoginError, signIn } from "./models/models.ts";
 
 const USAGE = `Usage: open-ship <command> [options]
 

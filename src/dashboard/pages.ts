@@ -1,22 +1,14 @@
 // Server-rendered HTML of the dashboard. Every value from a Run, the Forge or a model is escaped. The live Run view is a
 // small inline script that opens the WebSocket and draws each view with textContent.
 import type { Json, RunSummary } from "../durable/durable.ts";
-import type { SpendTotal } from "../spend/spend.ts";
+import { escapeHtml } from "../shared/html.ts";
+import { monthOf, type SpendTotal } from "../spend/spend.ts";
 
 export interface PageUser {
 	readonly login: string;
 }
 
 type RunRow = RunSummary & { spend: SpendTotal };
-
-export function escapeHtml(text: string): string {
-	return text
-		.replaceAll("&", "&amp;")
-		.replaceAll("<", "&lt;")
-		.replaceAll(">", "&gt;")
-		.replaceAll('"', "&quot;")
-		.replaceAll("'", "&#39;");
-}
 
 const STYLE = `body{font:14px/1.5 system-ui,sans-serif;margin:0;color:#1f2328;background:#fff}
 header{display:flex;gap:16px;align-items:center;padding:10px 24px;border-bottom:1px solid #d0d7de}
@@ -188,7 +180,7 @@ export function renderSpend(
 	const shift = (months: number) => {
 		const d = new Date(start);
 		d.setUTCMonth(d.getUTCMonth() + months);
-		return d.toISOString().slice(0, 7);
+		return monthOf(d);
 	};
 	const agents = Object.keys(data.agents);
 	const cell = (t: SpendTotal) => `<td class="n">${usd(t)}</td><td class="n">${t.totalTokens}</td>`;
@@ -196,12 +188,12 @@ export function renderSpend(
 	const rows = data.repos
 		.map((r) => `<tr><td>${escapeHtml(r.repo)}</td>${agents.map((a) => cell(r.agents[a]!)).join("")}${cell(r.total)}</tr>`)
 		.join("");
-	const all = `<tr><th>Instance</th>${agents.map((a) => cell(data.agents[a]!)).join("")}${cell(data.total)}</tr>`;
+	const all = `<tr><th>Repos you can read</th>${agents.map((a) => cell(data.agents[a]!)).join("")}${cell(data.total)}</tr>`;
 	return layout(
 		user,
 		`Spend ${data.month}`,
 		`<p><a href="/spend?month=${shift(-1)}">Earlier month</a> · <a href="/spend?month=${shift(1)}">Later month</a></p>
-<p>Instance total for ${escapeHtml(data.month)} (UTC): <b id="total">${usd(data.total)}</b>, ${data.total.totalTokens} tokens. Calls on a Subscription sign-in count tokens only.</p>
+<p>Total of the Repos you can read for ${escapeHtml(data.month)} (UTC): <b id="total">${usd(data.total)}</b>, ${data.total.totalTokens} tokens. Calls on a Subscription sign-in count tokens only.</p>
 <table><thead>${head}</thead><tbody>${rows}${all}</tbody></table>`,
 	);
 }

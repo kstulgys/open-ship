@@ -76,9 +76,12 @@ repos:
 
 # Where Steward sessions run commands. docker (the default) runs one container per
 # Steward session; the image needs git. local runs commands in a folder on the host
-# with no isolation: use it only for development and tests.
+# with no isolation: model commands can read the data folder, including the
+# GitHub App private key. Use it only for development and tests; it needs
+# allow_unsafe_local: true. See "Sandbox backend" in README.md.
 sandbox:
   backend: docker
+  # allow_unsafe_local: true
   image: node:22-bookworm
   # memory: 4g
   # cpus: 2
