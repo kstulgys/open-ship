@@ -167,6 +167,35 @@ Only approvals of the head commit count, and only from people with write access.
 
 A file that no Rule covers asks nobody, and Open Ship does not approve a pull request that has one. When every Rule that applies says `approves` and every Seat is filled, Open Ship posts an approving review. Open Ship dismisses that review when a new commit is pushed.
 
+### Conditions and overrides
+
+A Rule can have an `if` condition, and a list of `override` entries. The Rule applies only where its paths match and its `if` is true. A file that a Rule covers, where no Rule applies, fails the Check with the title "No rule applies to <path>". Overrides are read from the top, and the first one whose `if` is true is chosen: each Verdict field that it writes (`open_ship`, `seats`) replaces the Rule's.
+
+```yaml
+  - purpose: Code needs two people, or one after a clean Review
+    paths: ["src/**"]
+    verdict: { open_ship: comments, seats: 2 }
+    override:
+      - if: "pr/files_changed > 50"
+        verdict: { open_ship: blocks }
+      - if: "open-ship/code_review = pass AND pr/diff_lines <= 200"
+        verdict: { seats: 1 }
+```
+
+A condition is `true`, `false` or a text. It compares a fact with `=`, `!=`, `<`, `<=`, `>` or `>=`, and joins comparisons with `AND` or `OR`. One level holds only one of the two; use parentheses to mix them. A condition is at most 4,096 characters long, with at most 8 levels of parentheses. A Rule has at most 16 overrides, and a Policy at most 128.
+
+- `pr/files_changed`, `pr/files_added`, `pr/files_removed`, `pr/diff_lines`: counts over the whole pull request. `rule/files_changed`, `rule/files_added`, `rule/files_removed`: counts over the files that the Rule's paths match. A renamed file counts as added at its new path and as removed at its old path. Compare a count with a whole number or with another count.
+- `ANY pr/authors`, `ALL pr/authors`: every commit author and the opener. `ANY pr/approved_by`, `ALL pr/approved_by`: the people with write access who approved the head commit; an author or a bot never counts. Compare with `=` or `!=` and a People list entry, or a list in brackets: `ALL pr/authors = [acme/payments, 'renovate[bot]']`. Put a login with special characters, and an entry that starts with `!`, in single quotes. On an empty list, `ANY` and `ALL` are false with `=` and true with `!=`. `pr/approved_by = empty` is true when nobody approved.
+- `pr/opened_by`: the person who opened the pull request, compared with a People list entry.
+- `pr/base`: the base branch, compared with a pattern in single quotes or a list of them: `pr/base = 'release/**'`.
+- `open-ship/code_review`: the built-in Classifier. It is `pass` when the Review of the head commit left no Important Finding open, and `fail` otherwise. A condition that reads it starts that Review when none exists, also in a Repo whose Repo config does not ask for Reviews, and the Policy is evaluated again when the Review ends. A Review counts against the Review Spend limit.
+
+Parts that read only facts are evaluated first, so a fact that settles a condition starts no Review. While the Review runs, the Check waits with the title "Waiting on open-ship/code_review", and Open Ship does not approve. An override that reads a Review that is still running, or that ended with no result, stops the reading of the overrides: the Rule's own Verdict holds. A Rule whose own `if` needs a Review that ended with no result fails the Check with the title "A classifier had no result".
+
+When a Rule reads a Classifier, Open Ship posts one comment on the pull request that lists each Classifier result and the Policy state, and it edits that comment at each evaluation. When the Check waits on an open Important Finding, and a Steward session runs on the pull request, Open Ship wakes the session to look at the open Important Findings, once per head commit. A Check that waits only on people does not wake the Steward.
+
+### Protected files
+
 A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy, the Classifier definitions in `.open-ship/classifiers/`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
 
 GitHub counts Open Ship's approving review as one approval. In branch protection, require the "Open Ship Approvals" Check, require at most one approval, and turn on "Dismiss stale pull request approvals when new commits are pushed". Put larger Seat counts in the Policy.

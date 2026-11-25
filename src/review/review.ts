@@ -138,6 +138,8 @@ export interface ReviewEngineOptions {
 	readonly level: ReviewLevel;
 	/** The Model roles the Instance config maps. The verifier roles fall back to the next one that is mapped. */
 	readonly roles: ReadonlySet<ModelRoleName>;
+	/** Called when a Review has completed its Check, so that a Policy that reads the Review is evaluated again. */
+	readonly onDone?: (pr: PullRequestRef, headSha: string, runName: string) => Promise<unknown>;
 	/**
 	 * Called after a Review posted at least one Important Finding, so the Steward session of the pull request can act
 	 * on it. `requestId` is the same when a restart repeats the call.
@@ -201,6 +203,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						output: { title: "Stopped: Spend limit reached", summary: `Open Ship stopped this Review: ${message}` },
 					});
 				}
+				await options.onDone?.(pr, input.headSha, run.runName);
 			},
 		},
 		steps: {
@@ -358,6 +361,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 							},
 						});
 					}
+					await options.onDone?.(pr, input.headSha, run.runName);
 					return { done: true };
 				}
 				const findings = state.findings;
@@ -392,6 +396,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				if (state.checkId !== null) {
 					await forge.updateCheck(repo, state.checkId, { status: "completed", conclusion: "neutral", output });
 				}
+				await options.onDone?.(pr, input.headSha, run.runName);
 				return { done: true };
 			},
 		},
