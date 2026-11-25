@@ -24,6 +24,9 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
+
+// Only this module imports pi-ai. The login prompts of the CLI use these types.
+export type { AuthInteraction, AuthPrompt } from "@earendil-works/pi-ai";
 import {
 	type CustomProvider,
 	type InstanceConfig,
