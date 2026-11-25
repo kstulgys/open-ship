@@ -12,13 +12,17 @@ const ENV = { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase
 const PUBLIC_URL = "https://ship.example";
 const MY_SIGN_IN = `${PUBLIC_URL}/me/sign-in`;
 
-/** Personal sign-ins on: the lens role takes `scripted-pro` on a `scripted-sub` sign-in. */
+/**
+ * Personal sign-ins on: the lens role takes `scripted-pro` on a `scripted-sub` sign-in, and the verifier role
+ * `scripted`. A Review has a model for that provider in each of its roles.
+ */
 function personalSignIns(fallback: "instance" | "none" | undefined): (c: ConfigObject) => void {
 	return (c) => {
 		withDashboard(c);
 		c.dashboard.public_url = PUBLIC_URL;
 		c.personal_sign_ins = fallback === undefined ? {} : { fallback };
 		c.model_roles.lens.personal = { "scripted-sub": "scripted-pro" };
+		c.model_roles.verifier.personal = { "scripted-sub": "scripted" };
 	};
 }
 
@@ -112,6 +116,34 @@ describe("fallback: none", () => {
 
 		expect(open.subscription.accessTokens).toEqual(["access-alice"]);
 		expect(signInComments(open, 3)).toEqual([]);
+	});
+});
+
+describe("fallback: none and a role with no model for the Payer's provider", () => {
+	it("does not start a Run of a Member whose sign-in has no model for one of its roles, and names the role", async () => {
+		instance = await TestInstance.start({
+			config: (c) => {
+				personalSignIns("none")(c);
+				delete c.model_roles.verifier.personal;
+			},
+			env: ENV,
+		});
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+
+		const pr = await commandReview(open, 18, "alice");
+
+		expect(open.lens.calls + open.verifier.calls + open.subscription.calls).toBe(0);
+		const comments = signInComments(open, 18);
+		expect(comments).toHaveLength(1);
+		expect(comments[0]).toContain("has no model for the verifier role");
+		expect(comments[0]).toContain(MY_SIGN_IN);
+		const check = reviewCheck(open, pr);
+		expect(check).toMatchObject({ status: "completed", conclusion: "neutral" });
+		expect(check.output.title).toBe("Not started: no Personal sign-in pays");
+		expect(check.output.summary).toContain("has no model for the verifier role");
 	});
 });
 
@@ -214,6 +246,22 @@ describe("A Personal sign-in that the provider rejects", () => {
 		expect(open.lens.calls + open.subscription.calls).toBe(0);
 		expect(signInComments(open, 11)[0]).toContain("@alice has no working Personal sign-in");
 		expect(reviewCheck(open, pr).output.title).toBe("Not started: no Personal sign-in pays");
+	});
+});
+
+describe("A refresh that fails for a passing reason", () => {
+	it("leaves the state working: an HTTP 400 with no OAuth error code is no rejection", async () => {
+		const open = await start(undefined);
+		const alice = await member(open, "alice");
+		open.subscription.signInLifetimeMs = -1_000;
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		open.subscription.refreshError = "Token refresh failed (400): temporarily_unavailable";
+
+		await commandReview(open, 19, "alice");
+
+		expect(open.subscription.accessTokens).toEqual([]);
+		expect(signInComments(open, 19)).toEqual([]);
+		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ state: "working" });
 	});
 });
 

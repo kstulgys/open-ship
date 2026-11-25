@@ -44,7 +44,7 @@ export type AnswerValue =
 export interface ClassifierAnswer {
 	readonly outputs: Readonly<Record<string, AnswerValue>>;
 	/** The payer line of the run that answered: who paid for its model calls. */
-	readonly paidBy?: string;
+	readonly payerLine?: string;
 }
 
 /**

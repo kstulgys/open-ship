@@ -8,7 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { type Clock, type Json, type RunSummary, type RunView, type RunWatch, SYSTEM_CLOCK } from "../durable/durable.ts";
 import type { Forge, ForgeSignIn } from "../forge/forge.ts";
-import type { DashboardSettings } from "../instance-config/instance-config.ts";
+import type { DashboardSettings, PersonalSignInSettings } from "../instance-config/instance-config.ts";
 import type { PersonalSignIns } from "../models/models.ts";
 import { reviewFindingsKey } from "../review/review.ts";
 import { SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
@@ -36,7 +36,7 @@ export interface DashboardOptions {
 	readonly spend: Pick<SpendLedger, "run" | "total" | "month">;
 	readonly log: (message: string, error?: unknown) => void;
 	/** Personal sign-ins, with the fallback of the Instance config; without it, there is no "My sign-in" page. */
-	readonly personal?: { readonly signIns: PersonalSignIns; readonly fallback: "instance" | "none" };
+	readonly personal?: { readonly signIns: PersonalSignIns; readonly fallback: PersonalSignInSettings["fallback"] };
 	/** The Instance clock: the time of connection and the time limit of a connect flow. Default: the system clock. */
 	readonly clock?: Clock;
 }
@@ -300,7 +300,9 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		} else if (path === "/me/sign-in/cancel") {
 			if (!connectFlows.cancel(user.login)) return text(409, "No sign-in is in progress.");
 		} else if (path === "/me/sign-in/disconnect") {
-			if (!(await personal!.signIns.disconnect(user.login))) return text(409, "You have no Personal sign-in.");
+			// Disconnect also cancels the open flow, so that the flow cannot bring a sign-in back.
+			const cancelled = connectFlows.cancel(user.login);
+			if (!(await personal!.signIns.disconnect(user.login)) && !cancelled) return text(409, "You have no Personal sign-in.");
 		} else if (!(await connectFlows.answer(user.login, body.get("code") ?? ""))) {
 			return text(409, "No sign-in waits for a code.");
 		}

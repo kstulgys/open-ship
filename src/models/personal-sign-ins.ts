@@ -9,7 +9,7 @@ import { SealedFile } from "./sign-in-store.ts";
 
 export type PersonalSignInState = "working" | "needs-reconnect";
 
-/** A Personal sign-in, with no secret. */
+/** A Personal sign-in, without its Credential. */
 export interface PersonalSignInInfo {
 	/** The pi-ai provider ID, such as `openai-codex`. */
 	readonly provider: string;
@@ -101,9 +101,10 @@ export class PersonalSignInFiles {
 
 	/**
 	 * The credential store that a connect flow writes to: the sign-in that the flow gives replaces the Member's earlier
-	 * Personal sign-in, of any provider, with the state `working` and the time `now()`.
+	 * Personal sign-in, of any provider, with the state `working` and the time `now()`. After `signal` aborts (the
+	 * Member cancelled the flow or disconnected), the flow writes nothing.
 	 */
-	connectStore(login: string, now: () => number): CredentialStore {
+	connectStore(login: string, now: () => number, signal?: AbortSignal): CredentialStore {
 		const file = () => this.#file(login);
 		return {
 			read: async () => undefined,
@@ -112,6 +113,7 @@ export class PersonalSignInFiles {
 				let credential: Credential | undefined;
 				await (await file()).update(async () => {
 					credential = await fn(undefined);
+					if (signal?.aborted) credential = undefined;
 					return credential && { provider: providerId, connectedAt: now(), state: "working", credential };
 				});
 				return credential;
@@ -135,10 +137,11 @@ export class PersonalSignInFiles {
 }
 
 /**
- * The provider's answer when it rejects a refresh token: an invalid, revoked or reused token, or HTTP 400, 401 or 403
- * from its token endpoint. A timeout or a network error is no rejection: the next model call tries again.
+ * The provider's answer when it rejects a refresh token: the OAuth error code of an invalid, revoked or reused token,
+ * or HTTP 401 from its token endpoint. A bare HTTP 400 or 403, a timeout or a network error is no rejection: the next
+ * model call tries again.
  */
-const REJECTION = /invalid_grant|refresh_token_reused|invalid_token|unauthorized_client|\b(400|401|403)\b/i;
+const REJECTION = /invalid_grant|refresh_token_reused|invalid_token|unauthorized_client|\b401\b/i;
 
 function isRejection(error: unknown): boolean {
 	for (let e = error, depth = 0; e instanceof Error && depth < 4; e = e.cause, depth++) {

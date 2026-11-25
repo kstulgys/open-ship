@@ -73,6 +73,11 @@ export interface ModelRole {
 
 export const PERSONAL_FALLBACKS = ["instance", "none"] as const;
 
+/** The folder on the data volume with one encrypted Personal sign-in file for each Member. */
+export function personalSignInsFolder(dataDir: string): string {
+	return joinPath(dataDir, "personal-sign-ins");
+}
+
 /** Members connect their own subscriptions on the dashboard (ADR 0004). */
 export interface PersonalSignInSettings {
 	/**
@@ -334,7 +339,7 @@ function readPersonalSignIns(v: Validator, raw: unknown, dataDir: string): Perso
 	if (raw === undefined) return undefined;
 	const settings = v.object("personal_sign_ins", raw ?? {}, ["fallback"]) ?? {};
 	const fallback = v.oneOf("personal_sign_ins.fallback", settings.fallback ?? "instance", PERSONAL_FALLBACKS) ?? "instance";
-	return { fallback, folder: joinPath(dataDir, "personal-sign-ins") };
+	return { fallback, folder: personalSignInsFolder(dataDir) };
 }
 
 function readDashboard(v: Validator, raw: unknown, baseDir: string): DashboardSettings | undefined {

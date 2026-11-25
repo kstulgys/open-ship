@@ -37,6 +37,7 @@ import {
 	type Credential,
 	InstanceConfigError,
 	type ModelRoleName,
+	personalSignInsFolder,
 	type ProviderApi,
 	type ThinkingLevel,
 } from "../instance-config/instance-config.ts";
@@ -47,20 +48,25 @@ export type { PersonalSignInInfo, PersonalSignInState } from "./personal-sign-in
 
 /**
  * Who pays for the model calls of a Run: the Instance Credential of each Model role, one Member's Personal sign-in, or
- * nothing. `none` comes from `personal_sign_ins.fallback: none` when the Payer (`payer`, a GitHub login; none when no
- * Member causes the Run) has no working Personal sign-in: such a Run makes no model call.
+ * nothing. `none` comes from `personal_sign_ins.fallback: none`, and such a Run makes no model call. It has `payer` (a
+ * GitHub login; none when no Member causes the Run) when the Payer has no working Personal sign-in, and also `role`
+ * and `provider` when the Payer's Personal sign-in works but the Model role `role` has no model for its provider.
  */
 export type PaidBy =
 	| { readonly type: "instance" }
 	| { readonly type: "personal"; readonly login: string; readonly provider: string }
-	| { readonly type: "none"; readonly payer?: string };
+	| { readonly type: "none"; readonly payer?: string; readonly role?: ModelRoleName; readonly provider?: string };
 
 export const INSTANCE_PAYS: PaidBy = { type: "instance" };
 
 /** The payer line of the Check details and the Run page: who paid for the model calls of a Run. */
 export function payerLine(paidBy: PaidBy): string {
-	if (paidBy.type === "none") return "Not paid: no working Personal sign-in";
-	return paidBy.type === "personal" ? `Paid by @${paidBy.login} (${paidBy.provider} subscription)` : "Instance credential";
+	if (paidBy.type === "none") {
+		return paidBy.role === undefined
+			? "Not paid: no working Personal sign-in"
+			: `Not paid: the Personal sign-in of @${paidBy.payer} has no model for the ${paidBy.role} role`;
+	}
+	return paidBy.type === "personal" ? `Paid by @${paidBy.login} (${paidBy.provider} subscription)` : "Instance Credential";
 }
 
 /** The model a Model role resolves to. */
@@ -78,7 +84,7 @@ export interface RoleModel {
 export interface PersonalSignIns {
 	/** The providers that a Member can connect: those that the `personal` maps of the Model roles name. */
 	readonly providers: readonly { readonly id: string; readonly name: string }[];
-	/** The Personal sign-in of a Member, with no secret; `undefined` when the Member has none. */
+	/** The Personal sign-in of a Member, without its Credential; `undefined` when the Member has none. */
 	read(login: string): Promise<PersonalSignInInfo | undefined>;
 	/**
 	 * Run the sign-in flow of `provider` for a Member, and store the result in place of the Member's earlier Personal
@@ -96,15 +102,23 @@ export interface InstanceModels {
 	/**
 	 * The model of a Model role for a Run that `paidBy` pays for (default: the Instance Credential). A Personal
 	 * sign-in gets the model that the role's `personal` map names for its provider; a role with no model for that
-	 * provider uses its Instance Credential. Throws for a role the Instance config does not map.
+	 * provider uses its Instance Credential with `fallback: instance`. Throws for a role the Instance config does not
+	 * map, and for a role with no model for the provider with `fallback: none`: the Instance never pays then.
 	 */
 	role(name: ModelRoleName, paidBy?: PaidBy): RoleModel;
 	/**
-	 * What pays for a Run that `payer` (a GitHub login) causes: the Payer's Personal sign-in when it works, else the
-	 * fallback: the Instance Credential, or nothing with `fallback: none`. `undefined`: no Member causes the Run. A Run
-	 * asks this once, when it starts.
+	 * What pays for a Run that `payer` (a GitHub login) causes and that calls the Model roles `roles`: the Payer's
+	 * Personal sign-in when it works, else the fallback: the Instance Credential, or nothing with `fallback: none`.
+	 * With `fallback: none`, a Personal sign-in pays only when each of `roles` has a model for its provider.
+	 * `undefined`: no Member causes the Run. A Run asks this once, when it starts, and keeps the answer.
 	 */
-	paidBy(payer: string | undefined): Promise<PaidBy>;
+	paidBy(payer: string | undefined, roles: readonly ModelRoleName[]): Promise<PaidBy>;
+	/**
+	 * Whether a model call of a Run that `paidBy` pays for, in one of the Model roles `roles`, can go to the Instance
+	 * Credential, so that the Spend limits apply to the Run: an Instance-paid Run, or a Run on a Personal sign-in with a
+	 * role that has no model for its provider (`fallback: instance` only).
+	 */
+	instanceMayPay(paidBy: PaidBy, roles: readonly ModelRoleName[]): boolean;
 	/** `undefined` when the Instance config does not turn Personal sign-ins on. */
 	readonly personalSignIns: PersonalSignIns | undefined;
 	/**
@@ -214,6 +228,14 @@ export async function createInstanceModels(
 	}
 
 	const personalProviders = [...new Set(roles.flatMap((r) => [...r.personal.keys()]))];
+	const fallback = config.personalSignIns?.fallback ?? "instance";
+	/** The first of `names` that the Instance config maps and that has no model for `provider`. */
+	function unmappedRole(names: readonly ModelRoleName[], provider: string): ModelRoleName | undefined {
+		return names.find((name) => {
+			const role = config.modelRoles.get(name);
+			return role !== undefined && !role.personal.has(provider);
+		});
+	}
 	/** Register the copy of `provider` that calls on the Personal sign-in of `login`; return its ID. */
 	function personalProviderOf(provider: string, login: string): string {
 		const id = personalProviderId(provider, login);
@@ -240,6 +262,9 @@ export async function createInstanceModels(
 					paidBy,
 				};
 			}
+			if (paidBy.type === "personal" && fallback === "none") {
+				throw new Error(`The ${name} role has no model for ${paidBy.provider}, and with fallback: none the Instance Credential pays for nothing`);
+			}
 			const credential = role.credential ? config.credentials.get(role.credential) : undefined;
 			return {
 				provider: role.provider,
@@ -249,22 +274,28 @@ export async function createInstanceModels(
 				paidBy: INSTANCE_PAYS,
 			};
 		},
-		async paidBy(payer) {
+		async paidBy(payer, runRoles) {
 			if (!personalFiles) return INSTANCE_PAYS;
-			const fallback: PaidBy =
-				config.personalSignIns?.fallback === "none" ? { type: "none", ...(payer !== undefined && { payer }) } : INSTANCE_PAYS;
-			if (payer === undefined) return fallback;
+			const noSignIn: PaidBy = fallback === "none" ? { type: "none", ...(payer !== undefined && { payer }) } : INSTANCE_PAYS;
+			if (payer === undefined) return noSignIn;
 			// A file that the key cannot read is no working sign-in.
 			const signIn = await personalFiles.read(payer).catch(() => undefined);
-			if (signIn?.state !== "working") return fallback;
-			return { type: "personal", login: payer.toLowerCase(), provider: signIn.provider };
+			if (signIn?.state !== "working") return noSignIn;
+			const login = payer.toLowerCase();
+			const unmapped = fallback === "none" ? unmappedRole(runRoles, signIn.provider) : undefined;
+			if (unmapped !== undefined) return { type: "none", payer: login, role: unmapped, provider: signIn.provider };
+			return { type: "personal", login, provider: signIn.provider };
+		},
+		instanceMayPay(paidBy, runRoles) {
+			if (paidBy.type !== "personal") return paidBy.type === "instance";
+			return fallback === "instance" && unmappedRole(runRoles, paidBy.provider) !== undefined;
 		},
 		personalSignIns: personalFiles && {
 			providers: personalProviders.map((id) => ({ id, name: collection.getProvider(id)!.auth.oauth!.name })),
 			read: (login) => personalFiles.read(login),
 			async connect(login, provider, interaction, now) {
 				if (!personalProviders.includes(provider)) throw new LoginError(`No Model role maps a model to provider ${provider}`);
-				const signInCollection = buildCollection(config, personalFiles.connectStore(login, now), options);
+				const signInCollection = buildCollection(config, personalFiles.connectStore(login, now, interaction.signal), options);
 				const deviceId = await instanceDeviceId(config.dataDir);
 				await signInCollection.login(provider, "oauth", serverInteraction(interaction), {
 					getDeviceId: () => deviceId,
@@ -445,7 +476,7 @@ export async function signIn(
 	return { file: signIns.file };
 }
 
-/** A Member's Personal sign-in, with no secret, as the Operator commands show it. */
+/** A Member's Personal sign-in, without its Credential, as the Operator commands show it. */
 export interface PersonalSignInEntry extends PersonalSignInInfo {
 	/** The lower-case GitHub login of the Member. */
 	readonly login: string;
@@ -488,7 +519,7 @@ function personalSignInFiles(config: InstanceConfig): PersonalSignInFiles {
 			`The environment variable ${config.signIns.keyEnv} is not set. It holds the key of the Personal sign-ins.`,
 		);
 	}
-	return new PersonalSignInFiles(config.personalSignIns?.folder ?? join(config.dataDir, "personal-sign-ins"), config.signIns.key);
+	return new PersonalSignInFiles(config.personalSignIns?.folder ?? personalSignInsFolder(config.dataDir), config.signIns.key);
 }
 
 /** A stable ID for this Instance, kept on the data volume. Some sign-in flows (OpenAI) send it. */

@@ -123,15 +123,15 @@ export function severityLine(counts: SeverityCounts): string {
 
 /**
  * The Check title and details. `null` Findings means the Review has no result, so the Severity line is left out.
- * `payer` is the payer line; it goes before the Severity line.
+ * `payerLine` says who paid for the Review; it goes before the Severity line.
  */
 export function checkOutput(
 	findings: readonly Finding[] | null,
 	headSha: string,
 	notes: readonly string[] = [],
-	payer?: string,
+	payerLine?: string,
 ): { title: string; summary: string } {
-	const paid = payer === undefined ? "" : `\n\n${payer}`;
+	const paid = payerLine === undefined ? "" : `\n\n${payerLine}`;
 	if (findings === null) {
 		return {
 			title: "Review did not finish",

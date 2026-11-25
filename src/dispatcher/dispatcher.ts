@@ -18,22 +18,33 @@ import type {
 } from "../forge/webhooks.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
-import type { PaidBy } from "../models/models.ts";
 import type { ReviewRequest } from "../review/review.ts";
 import type { RepoSpendLimits, SpendAccount, SpendGuard } from "../spend/spend.ts";
 import { STEWARD_LABEL, type StewardEvent, type StewardRequest } from "../steward/steward.ts";
 
 export type CommentEvent = Extract<ForgeEvent, { kind: "issue_comment.created" }>;
 
+/** The Spend check before a Run starts: true when a Spend limit stops it, after it said so on the pull request. */
+export type SpendStopped = () => Promise<boolean>;
+
 export interface DispatchTargets {
-	startReview(request: ReviewRequest): Promise<unknown>;
+	/** Start a Review. The Durable runtime calls `spendStopped` only when the Instance Credential may pay for it. */
+	startReview(request: ReviewRequest, spendStopped: SpendStopped): Promise<unknown>;
 	/** Validate the Repo config that a pull request changes, and comment on the errors. */
 	checkRepoConfig(request: RepoConfigCheckRequest): Promise<unknown>;
-	/** Whether `@open-ship review always` subscribed the pull request to Reviews on push. */
-	reviewSubscribed(pr: PullRequestRef): Promise<boolean>;
-	setReviewSubscription(pr: PullRequestRef, subscribed: boolean): Promise<void>;
-	/** Start a Steward session on a pull request: a person with write access asked, or the Repo config's Steward mode. */
-	startSteward(request: StewardRequest): Promise<unknown>;
+	/**
+	 * The `@open-ship review always` subscription of the pull request to Reviews on push; `undefined` when there is
+	 * none. `payer` is the commenter, who pays for those Reviews; a subscription from before the Payer existed has no
+	 * `payer`, and the opener pays.
+	 */
+	reviewSubscription(pr: PullRequestRef): Promise<{ readonly payer?: string } | undefined>;
+	/** Subscribe the pull request to Reviews on push, paid by `payer`; `null` ends the subscription. */
+	setReviewSubscription(pr: PullRequestRef, payer: string | null): Promise<void>;
+	/**
+	 * Start a Steward session on a pull request: a person with write access asked, or the Repo config's Steward mode.
+	 * The Durable runtime calls `spendStopped` only when the Instance Credential may pay for it.
+	 */
+	startSteward(request: StewardRequest, spendStopped: SpendStopped): Promise<unknown>;
 	/** Send an event to the Steward session of a pull request, when one runs. */
 	signalSteward(pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<unknown>;
 	/** A branch moved: the Steward sessions of pull requests with this base branch look for a merge conflict. */
@@ -94,11 +105,6 @@ export function createDispatcher(options: {
 	readonly targets: DispatchTargets;
 	/** Checks the Spend limits before a Run starts. Without it, nothing is checked. */
 	readonly spend?: SpendGuard;
-	/**
-	 * What pays for a Run that `payer` (a GitHub login) causes. A Run on a Personal sign-in is outside the Spend limits.
-	 * Without it, the Instance pays for every Run.
-	 */
-	readonly paidBy?: (payer: string | undefined) => Promise<PaidBy>;
 }): Dispatcher {
 	const { forge, targets } = options;
 	const connected = new Set(options.repos.map((r) => r.toLowerCase()));
@@ -143,9 +149,12 @@ export function createDispatcher(options: {
 
 		// The opener of the pull request pays for an automatic Review.
 		const payer = openerOf(pr);
-		// A subscription is a person's request, so it also covers drafts, forks and Repos without a Repo config.
-		if (push && (await targets.reviewSubscribed(ref))) {
-			await startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic", payer }, limits);
+		// A subscription is a person's request, so it also covers drafts, forks and Repos without a Repo config. The
+		// person who subscribed pays for its Reviews.
+		const subscription = push ? await targets.reviewSubscription(ref) : undefined;
+		if (subscription) {
+			const request = { repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic", payer: subscription.payer ?? payer } as const;
+			await startReview(request, limits);
 			return;
 		}
 		if (config.kind !== "ok") return;
@@ -225,10 +234,10 @@ export function createDispatcher(options: {
 		const pr = await forge.getPullRequest(ref);
 		if (!pr.open) return;
 		if (mode === "stop") {
-			await targets.setReviewSubscription(ref, false);
+			await targets.setReviewSubscription(ref, null);
 			return;
 		}
-		if (mode === "always") await targets.setReviewSubscription(ref, true);
+		if (mode === "always") await targets.setReviewSubscription(ref, event.comment.author);
 		const config = await loadRepoConfig(forge, event.repo, pr.baseRef);
 		const level = config.kind === "ok" ? config.config.review.level : undefined;
 		await startReview(
@@ -304,8 +313,7 @@ export function createDispatcher(options: {
 	async function startReview(request: ReviewRequest, limits: RepoSpendLimits): Promise<void> {
 		const { repo, pullRequest: pr } = request;
 		const account: SpendAccount = { agent: "review", repo: repoFullName(repo), pullRequest: pr.number, baseRef: pr.baseRef };
-		if ((await instancePays(request.payer)) && (await spendStopped(account, limits, pr.headSha, "a Review"))) return;
-		await targets.startReview(request);
+		await targets.startReview(request, () => spendStopped(account, limits, pr.headSha, "a Review"));
 	}
 
 	/** Start a Steward session unless a Spend limit is reached. A session that runs looks at the pull request again. */
@@ -317,13 +325,7 @@ export function createDispatcher(options: {
 	): Promise<void> {
 		const { pr } = request;
 		const account: SpendAccount = { agent: "steward", repo: repoFullName(pr.repo), pullRequest: pr.number, baseRef };
-		if ((await instancePays(request.payer)) && (await spendStopped(account, limits, headSha, "the Steward"))) return;
-		await targets.startSteward(request);
-	}
-
-	/** Whether the Instance Credential pays for a Run that `payer` causes, so the Spend limits apply to it. */
-	async function instancePays(payer: string | undefined): Promise<boolean> {
-		return ((await options.paidBy?.(payer)) ?? { type: "instance" }).type === "instance";
+		await targets.startSteward(request, () => spendStopped(account, limits, headSha, "the Steward"));
 	}
 
 	/**

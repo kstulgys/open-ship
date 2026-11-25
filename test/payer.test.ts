@@ -185,6 +185,26 @@ describe("The Payer of an automatic Run is the opener of the pull request", () =
 	});
 });
 
+describe("The Payer of a review always subscription is the person who commented it", () => {
+	it("the Reviews on later pushes use the commenter's sign-in, not the opener's", async () => {
+		const open = await start();
+		await connect(open, "alice");
+		await connect(open, "bob");
+		open.forge.setRepoConfig(REPO, { review: { trigger: "manual" } });
+		open.subscription.fallback(() => findingsMessage([]));
+		const pr = open.forge.addPullRequest({ repo: REPO, number: 21, author: "bob" });
+		await open.sendComment(pr, "@open-ship review always", { author: "alice" });
+		await open.reviewCompleted(pr);
+
+		const pushed = open.forge.push(pr, { headSha: "second21".padEnd(40, "0"), diff: PUSHED_DIFF });
+		await open.sendPullRequest("synchronize", pushed);
+		await open.reviewCompleted(pushed);
+
+		expect(open.subscription.accessTokens).toEqual(["access-alice", "access-alice"]);
+		expect(open.lens.calls).toBe(0);
+	});
+});
+
 describe("The Payer of a Steward session is the person who started it", () => {
 	it("a session started with the label uses that Member's sign-in in every round, after another Member's instruction and after a restart", async () => {
 		const open = await start();

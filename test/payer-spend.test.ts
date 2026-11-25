@@ -98,6 +98,22 @@ describe("Spend of a Run on a Personal sign-in", () => {
 	});
 });
 
+describe("Spend of a Run on a Personal sign-in with a role that the Instance Credential pays for", () => {
+	it("stops at a Repo Spend limit: the verifier role has no model for the Payer's provider", async () => {
+		const open = await start();
+		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, spend_limits: { review: 0.1 } });
+		open.lens.prices = HIGH_PRICES;
+		await commandReview(open, 5, "bob");
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 6 });
+		await open.sendComment(pr, "@open-ship review", { author: "alice" });
+		await open.forge.waitFor((f) => f.comments("acme/app", 6).some((c) => c.body.includes("did not start a Review")));
+
+		expect(open.subscription.calls).toBe(0);
+	});
+});
+
 describe("My Spend", () => {
 	type SpendTotal = { totalTokens: number; cost: number | null };
 	type MySpend = { total: SpendTotal; agents: Record<string, SpendTotal>; repos: { repo: string; total: SpendTotal; agents: Record<string, SpendTotal> }[] };
@@ -149,19 +165,19 @@ describe("The payer line", () => {
 		expect((await alice.page(`/run?name=${encodeURIComponent(name)}`)).body).toContain("Paid by @alice (scripted-sub subscription)");
 	});
 
-	it("says Instance credential in the Review Check details and on the Run page when the Instance pays", async () => {
+	it("says Instance Credential in the Review Check details and on the Run page when the Instance pays", async () => {
 		const open = await start();
 		const bob = await member(open, "bob");
 
 		const pr = await commandReview(open, 9, "bob");
 
 		const [check] = open.forge.checks("acme/app");
-		expect(check!.output?.summary).toContain("Instance credential");
+		expect(check!.output?.summary).toContain("Instance Credential");
 		expect(check!.output?.summary).not.toContain("Paid by");
 		const name = open.reviewRunName(pr);
 		expect((await bob.json<{ run: { paidBy: unknown } }>(`/run?name=${encodeURIComponent(name)}`)).run.paidBy).toEqual({ type: "instance" });
 		const page = (await bob.page(`/run?name=${encodeURIComponent(name)}`)).body;
-		expect(page).toContain("Instance credential");
+		expect(page).toContain("Instance Credential");
 		expect(page).not.toContain("Paid by");
 	});
 });
@@ -186,8 +202,8 @@ describe("The payer line of the Steward and the Classifiers", () => {
 		await open.forge.waitFor((f) => f.comments("acme/app", 10).some((c) => c.body.includes("pushed 1 commit")));
 
 		const comments = open.forge.comments("acme/app", 10).map((c) => c.body);
-		expect(comments.find((c) => c.includes("waits for"))).toContain("Instance credential");
-		expect(comments.find((c) => c.includes("pushed 1 commit"))).toContain("Instance credential");
+		expect(comments.find((c) => c.includes("waits for"))).toContain("Instance Credential");
+		expect(comments.find((c) => c.includes("pushed 1 commit"))).toContain("Instance Credential");
 	});
 
 	it("is beside each Classifier answer in the Approvals Check details", async () => {
@@ -210,7 +226,7 @@ describe("The payer line of the Steward and the Classifiers", () => {
 
 		const check = await open.approvalsCheck(pr, "Passed with no approval from Open Ship");
 
-		expect(check.output?.summary).toContain("`repo/change_risk`: risk = low · Instance credential");
+		expect(check.output?.summary).toContain("`repo/change_risk`: risk = low · Instance Credential");
 	});
 });
 

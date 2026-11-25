@@ -109,12 +109,16 @@ sandbox:
 #   public_url: https://open-ship.example.com
 
 # Personal sign-ins: each Member connects their own model subscription on the
-# "My sign-in" page of the dashboard. A Review that a Member asks for with a
-# Command then calls the model that the "personal" map of each Model role names
-# for the provider of that sign-in. Needs the dashboard block and the sign-in
-# key. Read the terms risk in the README first.
+# "My sign-in" page of the dashboard. Each Run that a Member causes (the
+# Payer: the commenter of a Command, the person who starts a Steward session,
+# or the opener of the pull request for an automatic Run) then calls the model
+# that the "personal" map of each Model role names for the provider of the
+# Payer's sign-in. Needs the dashboard block and the sign-in key. Read the
+# terms risk in the README first.
 # personal_sign_ins:
-#   # What pays when the Payer has no working Personal sign-in: instance (the
-#   # Instance Credential of each Model role) or none (the Run does not start,
-#   # and Open Ship links the Payer to "My sign-in"). Default: instance.
+#   # What pays when the Payer has no working Personal sign-in, or when a Model
+#   # role has no model for the provider of the Payer's sign-in: instance (the
+#   # Instance Credential of each Model role) or none (the Instance Credential
+#   # never pays: the Run does not start, and Open Ship links the Payer to
+#   # "My sign-in"). Default: instance.
 #   fallback: instance

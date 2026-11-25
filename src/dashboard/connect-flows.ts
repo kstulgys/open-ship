@@ -131,7 +131,10 @@ export class ConnectFlows {
 		return true;
 	}
 
-	/** Cancel the Member's open flow, or clear the failed one. False: the Member has no flow. */
+	/**
+	 * Cancel the Member's open flow, or clear the failed one. A cancelled flow stores no sign-in, also when the provider
+	 * answers later. False: the Member has no flow.
+	 */
 	cancel(login: string): boolean {
 		const key = login.toLowerCase();
 		const flow = this.#flows.get(key);
@@ -151,16 +154,17 @@ export class ConnectFlows {
 		this.#flows.clear();
 	}
 
-	/** Resolves at the next change of `flow`, or after `SETTLE_MS`. */
+	/** Resolves at the next change of `flow`, or after `SETTLE_MS` on the Instance clock. */
 	#nextChange(flow: Flow): Promise<void> {
 		return new Promise((resolve) => {
+			let disarm: (() => void) | undefined;
 			const done = () => {
-				clearTimeout(timer);
+				disarm?.();
 				flow.listeners.delete(done);
 				resolve();
 			};
-			const timer = setTimeout(done, SETTLE_MS);
 			flow.listeners.add(done);
+			disarm = this.#clock.setTimer(done, SETTLE_MS, true);
 		});
 	}
 }

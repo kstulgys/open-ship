@@ -173,12 +173,15 @@ export interface Workflow<I extends Json, S extends Json> {
 
 /**
  * Before each step that is not `free`, the Durable runtime asks whether the Run may continue. At a Spend limit it runs
- * `stop` instead of the step, and the Run ends. A Run that nothing pays for (`PaidBy` `none`) runs `stop` after its
- * `start` step. The runtime also runs `stop` when the provider rejects the Personal sign-in that pays for the Run. `stop` may run again after a restart, so its
- * writes must be idempotent.
+ * `stop` instead of the step, and the Run ends; only a Run whose model calls can go to the Instance Credential has a
+ * Spend limit. A Run that nothing pays for (`PaidBy` `none`) runs `stop` after its `start` step. The runtime also
+ * runs `stop` when the provider rejects the Personal sign-in that pays for the Run. `stop` may run again after a
+ * restart, so its writes must be idempotent.
  */
 export interface WorkflowSpend<I, S> {
 	account(input: I): SpendAccount;
+	/** The Model roles that the Run may call. They decide what pays, so they must not change during the Run. */
+	roles(input: I): readonly ModelRoleName[];
 	/** Steps that make no model call, so a Spend limit does not stop them. */
 	readonly free?: readonly string[];
 	/** Clean up and tell the pull request why the Run stopped. */
@@ -255,8 +258,11 @@ const Wake = defineSignal({ name: "openship.wake", version: 1, schema: obj({ seq
 // ---------------------------------------------------------------------------------------------------------------
 // Runtime
 
-/** `run-active`: a Run of this name is still running (only with `again: "when-idle"`). */
-export type StartRunResult = "started" | "duplicate-request" | "run-exists" | "run-active";
+/**
+ * `run-active`: a Run of this name is still running (only with `again: "when-idle"`). `spend-stopped`: the
+ * `spendStopped` check of the start stopped it.
+ */
+export type StartRunResult = "started" | "duplicate-request" | "run-exists" | "run-active" | "spend-stopped";
 
 /** `no-run`: no Run of this name is running, so nothing took the event. */
 export type SignalRunResult = "delivered" | "duplicate-request" | "no-run";
@@ -292,6 +298,12 @@ export interface DurableRuntime {
 			 * it pays for the Run. The Run keeps this choice, so a restart does not change it.
 			 */
 			readonly payer?: string;
+			/**
+			 * The Spend check before the Run starts: true when a Spend limit stops it (and the caller said so on the pull
+			 * request). The runtime calls it only when a model call of the Run can go to the Instance Credential, as the
+			 * Payer decision of this start says.
+			 */
+			readonly spendStopped?: () => Promise<boolean>;
 		},
 	): Promise<StartRunResult>;
 	/**
@@ -380,7 +392,10 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 		async startRun(workflow, run) {
 			const task = tasks.get(workflow.name);
 			if (!task) throw new Error(`Workflow ${workflow.name} is not registered`);
-			const paidBy = await models.paidBy(run.payer);
+			// The one Payer decision of the Run: the Spend checks and every step use it.
+			const roles = workflow.spend?.roles(run.input) ?? [];
+			const paidBy = await models.paidBy(run.payer, roles);
+			if (run.spendStopped && models.instanceMayPay(paidBy, roles) && (await run.spendStopped())) return "spend-stopped";
 			return harness.commit(async (tx): Promise<StartRunResult> => {
 				const request = await tx.doc(Requests, run.requestId, null);
 				if (request.handled) return "duplicate-request";
@@ -491,9 +506,10 @@ function workflowTask(
 				await rt.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), c);
 			};
 			// A Run that nothing pays for does only its first step (the Review creates its Check there), then ends.
-			if (workflow.spend && name !== workflow.start && paidBy.type === "none") return stopRun(notPaidStop(paidBy.payer, mySignInUrl));
-			// The Spend limits count only what the Instance pays, so a Run on a Personal sign-in is outside them.
-			const limited = paidBy.type === "instance" && workflow.spend && !workflow.spend.free?.includes(name);
+			if (workflow.spend && name !== workflow.start && paidBy.type === "none") return stopRun(notPaidStop(paidBy, mySignInUrl));
+			// The Spend limits count only what the Instance pays: they apply when a model call can go to the Instance Credential.
+			const limited =
+				workflow.spend && !workflow.spend.free?.includes(name) && models.instanceMayPay(paidBy, workflow.spend.roles(input.input));
 			const limit = spend && account && limited ? await spend.check(account) : undefined;
 			if (limit) return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: limit.message });
 			let result: StepResult<Json>;
@@ -554,11 +570,21 @@ export class PersonalSignInRejected extends Error {
 	}
 }
 
-function notPaidStop(payer: string | undefined, mySignInUrl: string): RunStop {
-	const message =
-		payer === undefined
-			? `No Member pays for this Run: no Member caused it, or a bot did. On this Instance only Personal sign-ins pay for Runs, and a Member's Personal sign-in pays only for the Runs that the Member causes. See My sign-in: ${mySignInUrl}`
-			: `@${payer} has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @${payer}, connect your subscription on My sign-in, then start the Run again: ${mySignInUrl}`;
+/** How a Run that `stop` ended says so: a Run that nothing pays for did not start; the others stopped. */
+export function stopVerb(stop: RunStop): string {
+	return stop.reason === "not-paid" ? "did not start" : "stopped";
+}
+
+function notPaidStop(paidBy: Extract<PaidBy, { type: "none" }>, mySignInUrl: string): RunStop {
+	const { payer, role, provider } = paidBy;
+	let message: string;
+	if (payer === undefined) {
+		message = `No Member pays for this Run: no Member caused it, or a bot did. On this Instance only Personal sign-ins pay for Runs, and a Member's Personal sign-in pays only for the Runs that the Member causes. See My sign-in: ${mySignInUrl}`;
+	} else if (role !== undefined) {
+		message = `The Personal sign-in of @${payer} (${provider}) has no model for the ${role} role, and on this Instance only Personal sign-ins pay for Runs. The Operator can map a model of ${provider} to the ${role} role, or @${payer} can connect a subscription of a provider that each role has a model for, on My sign-in: ${mySignInUrl}`;
+	} else {
+		message = `@${payer} has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @${payer}, connect your subscription on My sign-in, then start the Run again: ${mySignInUrl}`;
+	}
 	return { reason: "not-paid", title: "Not started: no Personal sign-in pays", message };
 }
 

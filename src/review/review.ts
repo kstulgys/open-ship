@@ -11,8 +11,8 @@ import {
 	defineWorkflow,
 	type DurableRuntime,
 	type Json,
-	type RunStop,
 	type StartRunResult,
+	stopVerb,
 } from "../durable/durable.ts";
 import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
@@ -161,7 +161,8 @@ export interface ReviewEngineOptions {
 export interface ReviewEngine {
 	readonly workflows: readonly ReturnType<typeof defineWorkflow<any, any>>[];
 	readonly outputs: readonly (typeof LensFindings | typeof VerifierVerdict | typeof FollowUpOutput)[];
-	start(runtime: DurableRuntime, request: ReviewRequest): Promise<StartRunResult>;
+	/** Start a Review. `spendStopped`: the Spend check before the start, as `DurableRuntime.startRun` takes it. */
+	start(runtime: DurableRuntime, request: ReviewRequest, spendStopped?: () => Promise<boolean>): Promise<StartRunResult>;
 }
 
 export function reviewRunName(repo: RepoRef, number: number, headSha: string): string {
@@ -195,6 +196,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				pullRequest: input.number,
 				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
 			}),
+			roles: (input) => ["lens", verifierRole(input.level)],
 			free: ["start", "checkout", "instructions", "post"],
 			async stop(input, state, run, stop) {
 				const repo = { owner: input.owner, name: input.repo };
@@ -416,9 +418,10 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 	return {
 		workflows: [review],
 		outputs: [LensFindings, VerifierVerdict, FollowUpOutput],
-		start(runtime, request) {
+		start(runtime, request, spendStopped) {
 			const { repo, pullRequest: pr } = request;
 			return runtime.startRun(review, {
+				...(spendStopped && { spendStopped }),
 				name: reviewRunName(repo, pr.number, pr.headSha),
 				requestId: `${request.deliveryId}/review`,
 				again: request.trigger === "command" ? "when-idle" : "never",
@@ -515,7 +518,3 @@ function verifierPrompt(
 	].join("\n");
 }
 
-/** A Run that nothing pays for did not start; the others stopped. */
-function stopVerb(stop: RunStop): string {
-	return stop.reason === "not-paid" ? "did not start" : "stopped";
-}

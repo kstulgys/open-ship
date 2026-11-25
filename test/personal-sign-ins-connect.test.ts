@@ -168,6 +168,23 @@ describe("Replace and disconnect a Personal sign-in", () => {
 		expect(open.lens.calls).toBe(0);
 	});
 
+	it("cancels the Member's open flow at disconnect, so the flow cannot bring a sign-in back", async () => {
+		const open = await start();
+		const browser = await member(open, "alice");
+		await startConnect(browser, "scripted-sub");
+		open.subscription.approveDevice("alice");
+		await waitForMySignIn(browser, connected);
+		await startConnect(browser, "scripted-sub-b");
+		expect(open.subscriptionB.devicesWaiting).toBe(1);
+
+		expect((await mySignInWrite(browser, "disconnect")).status).toBe(303);
+
+		const page = await browser.json<MySignIn>("/me/sign-in");
+		expect(page.flow).toBeNull();
+		expect(page.signIn).toBeNull();
+		expect(open.subscriptionB.devicesWaiting).toBe(0);
+	});
+
 	it("deletes the Member's file at disconnect: the next Command Review uses the Instance Credential", async () => {
 		const open = await start();
 		const browser = await member(open, "alice");

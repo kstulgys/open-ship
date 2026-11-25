@@ -48,8 +48,13 @@ function personalSignInLines(config: InstanceConfig): string[] {
 	const settings = config.personalSignIns;
 	if (!settings) return ["Personal sign-ins: off"];
 	const lines = [`Personal sign-ins: on, fallback: ${settings.fallback}`];
+	// A role with no model for the provider of a Personal sign-in uses the fallback: the Instance Credential, or nothing.
+	const unmapped =
+		settings.fallback === "none"
+			? "a Run on a Personal sign-in that needs it does not start"
+			: "on a Personal sign-in, its calls use the Instance Credential";
 	for (const role of config.modelRoles.values()) {
-		if (role.personal.size === 0) lines.push(`Model role ${role.name} has no personal map: its Runs use the fallback`);
+		if (role.personal.size === 0) lines.push(`Model role ${role.name} has no personal map: ${unmapped}`);
 		for (const [provider, model] of role.personal) {
 			lines.push(`Model role ${role.name} on a Personal sign-in of ${provider}: ${provider}/${model}`);
 		}
@@ -57,7 +62,7 @@ function personalSignInLines(config: InstanceConfig): string[] {
 	return lines;
 }
 
-/** `personal-sign-ins list`: the login, provider, time of connection and state of each Personal sign-in. No token. */
+/** `personal-sign-ins list`: the login, provider, time of connection and state of each Personal sign-in, never its Credential. */
 export async function listPersonalSignInsCommand(config: InstanceConfig): Promise<CommandOutput> {
 	return operatorCommand(async () => {
 		const entries = await listPersonalSignIns(config);

@@ -19,6 +19,7 @@ import {
 	type RunContext,
 	type SignalRunResult,
 	type StartRunResult,
+	stopVerb,
 } from "../durable/durable.ts";
 import {
 	canWrite,
@@ -77,7 +78,8 @@ export interface StewardEngine {
 	 * Start a Steward session on a pull request, or post a tip comment that says why the Steward will not work on it.
 	 * When a session runs already, it looks at the pull request again.
 	 */
-	request(runtime: DurableRuntime, request: StewardRequest): Promise<StewardRequestResult>;
+	/** Start a session, or wake the running one. `spendStopped`: the Spend check before the start, as `DurableRuntime.startRun` takes it. */
+	request(runtime: DurableRuntime, request: StewardRequest, spendStopped?: () => Promise<boolean>): Promise<StewardRequestResult>;
 	/** Send an event to the session of a pull request; `no-run` when no session runs. */
 	signal(runtime: DurableRuntime, pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<SignalRunResult>;
 	/** A branch moved: each session whose pull request has this base branch looks for a merge conflict. */
@@ -395,12 +397,12 @@ export function createStewardEngine(options: {
 				pullRequest: input.number,
 				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
 			}),
+			roles: () => ["steward"],
 			// Only a round makes model calls.
 			free: ["start", "look", "wait", "wake", "end"],
 			async stop(input, state, run, stop) {
 				await unregister(run, input);
-				const verb = stop.reason === "not-paid" ? "did not start" : "stopped";
-				await postOnce(run, input, "end spend", `**Open Ship Steward** ${verb}: ${stop.message}`);
+				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			},
 		},
@@ -617,7 +619,7 @@ export function createStewardEngine(options: {
 		workflows: [session],
 		outputs: [StewardDone],
 		tools: [push, reply],
-		async request(runtime, request) {
+		async request(runtime, request, spendStopped) {
 			const pull = await forge.getPullRequest(request.pr);
 			if (!pull.open) return "refused";
 			const refusal = await refusalOf(forge, request.pr, pull);
@@ -634,6 +636,7 @@ export function createStewardEngine(options: {
 				input: { owner: repo.owner, repo: repo.name, number, baseRef: pull.baseRef },
 				again: "when-idle",
 				payer: request.payer,
+				...(spendStopped && { spendStopped }),
 			});
 			if (started === "run-active") await runtime.signalRun(name, request.deliveryId, { type: "look" });
 			return started;

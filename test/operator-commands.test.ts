@@ -99,8 +99,22 @@ describe("open-ship check-config", () => {
 		expect(run.stdout).toContain("Personal sign-ins: on, fallback: instance\n");
 		expect(run.stdout).toContain("Model role lens on a Personal sign-in of scripted-sub: scripted-sub/scripted-pro\n");
 		expect(run.stdout).toContain("Model role verifier on a Personal sign-in of scripted-sub-b: scripted-sub-b/scripted\n");
-		expect(run.stdout).toContain("Model role steward has no personal map: its Runs use the fallback\n");
+		expect(run.stdout).toContain("Model role steward has no personal map: on a Personal sign-in, its calls use the Instance Credential\n");
 		expect(open.subscription.calls + open.subscriptionB.calls).toBe(0);
+	});
+
+	it("says that a role with no personal map stops the Runs on a Personal sign-in under fallback: none", async () => {
+		const open = await start((c) => {
+			withDashboard(c);
+			c.personal_sign_ins = { fallback: "none" };
+			c.model_roles.lens.personal = { "scripted-sub": "scripted-pro" };
+		});
+
+		const run = await open.checkConfigOutput();
+
+		expect(run.stdout).toContain("Personal sign-ins: on, fallback: none\n");
+		expect(run.stdout).toContain("Model role steward has no personal map: a Run on a Personal sign-in that needs it does not start\n");
+		expect(run.stdout).not.toContain("Instance Credential");
 	});
 
 	it("says that Personal sign-ins are off, and prints no personal map then", async () => {

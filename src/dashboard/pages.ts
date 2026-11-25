@@ -1,6 +1,7 @@
 // Server-rendered HTML of the dashboard. Every value from a Run, the Forge or a model is escaped. The live Run view is a
 // small inline script that opens the WebSocket and draws each view with textContent.
 import type { Json, RunSummary } from "../durable/durable.ts";
+import type { PersonalSignInSettings } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
 import type { FlowView } from "./connect-flows.ts";
 import { escapeHtml } from "../shared/html.ts";
@@ -226,7 +227,7 @@ function mySpend(month: string, mine: SpendBreakdown): string {
 export interface MySignInData {
 	readonly csrf: string;
 	/** What pays when the Member has no working Personal sign-in. */
-	readonly fallback: "instance" | "none";
+	readonly fallback: PersonalSignInSettings["fallback"];
 	readonly providers: readonly { readonly id: string; readonly name: string }[];
 	/** `connectedAt` as an ISO time. */
 	readonly signIn: { readonly provider: string; readonly connectedAt: string; readonly state: string } | null;
@@ -241,10 +242,10 @@ export function renderMySignIn(user: PageUser, data: MySignInData): string {
 	const noSignIn =
 		data.fallback === "none"
 			? "You have no Personal sign-in. Runs that you cause do not start until you connect one."
-			: "You have no Personal sign-in. Runs that you cause use the Instance credential.";
+			: "You have no Personal sign-in. Runs that you cause use the Instance Credential.";
 	const reconnect =
 		data.signIn?.state === "needs-reconnect"
-			? `<p>The provider rejected this sign-in. Connect your subscription again below. Until then, ${data.fallback === "none" ? "Runs that you cause do not start" : "Runs that you cause use the Instance credential"}.</p>`
+			? `<p>The provider rejected this sign-in. Connect your subscription again below. Until then, ${data.fallback === "none" ? "Runs that you cause do not start" : "Runs that you cause use the Instance Credential"}.</p>`
 			: "";
 	const current = data.signIn
 		? `<table><tr><th>Provider</th><th>Connected</th><th>State</th></tr><tr><td>${escapeHtml(data.signIn.provider)}</td><td>${escapeHtml(data.signIn.connectedAt.replace("T", " ").slice(0, 19))} UTC</td><td>${escapeHtml(data.signIn.state.replace("-", " "))}</td></tr></table>${reconnect}`

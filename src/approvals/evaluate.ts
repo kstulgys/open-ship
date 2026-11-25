@@ -414,7 +414,7 @@ export function classifierText(value: ClassifierValue): string {
 	const answers = Object.entries(value.outputs)
 		.map(([name, answer]) => `${name} = ${answer.value}`)
 		.join(", ");
-	return value.paidBy === undefined ? answers : `${answers} · ${value.paidBy}`;
+	return value.payerLine === undefined ? answers : `${answers} · ${value.payerLine}`;
 }
 
 function sum(values: readonly number[]): number {
