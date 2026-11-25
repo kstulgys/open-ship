@@ -29,7 +29,10 @@ import {
 	PushRejected,
 	type RepoRef,
 	repoFullName,
+	type ReviewThread,
 } from "../forge/forge.ts";
+import { earlierFinding } from "../review/continuity.ts";
+import { isImportantFindingComment } from "../review/findings.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import { loadRepoConfig } from "../repo-config/repo-config.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
@@ -105,6 +108,15 @@ type ReviewCommentWork = {
 	readonly line: number | null;
 };
 
+/** An open thread of an Important Finding that a Review posted, which the next round fixes. */
+type FindingWork = {
+	readonly threadId: string;
+	readonly path: string;
+	readonly line: number;
+	readonly body: string;
+	readonly replies: { author: string; body: string }[];
+};
+
 /** The longest review comment text that a round reads. */
 const REVIEW_COMMENT_CHARS = 8_000;
 
@@ -141,6 +153,8 @@ type StewardState = {
 	mergeChecks?: number;
 	/** People's review comments that the next round answers. */
 	reviewComments?: ReviewCommentWork[];
+	/** The Important Findings that the round that runs fixes. */
+	findings?: FindingWork[];
 };
 
 /** What the push tool reads and updates: the pull request and the head commit that the next push builds on. */
@@ -168,7 +182,7 @@ const StewardDone = defineAgentOutput<{ summary: string }>({
 	}),
 });
 
-const STEWARD_INSTRUCTIONS = `You are the Open Ship Steward. You keep one pull request green and mergeable: you fix the checks that fail on it, you resolve merge conflicts with its base branch, and you follow the instructions that maintainers give you in pull request comments.
+const STEWARD_INSTRUCTIONS = `You are the Open Ship Steward. You keep one pull request green and mergeable: you fix the checks that fail on it, you resolve merge conflicts with its base branch, you fix the Important Findings of Open Ship's Review, you answer review comments, and you follow the instructions that maintainers give you in pull request comments.
 
 Your working folder is a git checkout of the pull request head branch. Use read, edit, write and bash to find and fix the cause of each failure. Fix a failure only when its cause is in code that this pull request touches. Make small, specific changes. Do not change unrelated code, tests that are correct, or the CI configuration to hide a failure.
 
@@ -191,6 +205,19 @@ function stopsKey(repo: RepoRef, number: number): string {
 /** The running sessions of a Repo: pull request number to base branch, so a push to a base branch reaches them. */
 function sessionsKey(repo: RepoRef): string {
 	return `${repoFullName(repo)}/steward-sessions`;
+}
+
+function findingKey(threadId: string): string {
+	return `finding:${threadId}`;
+}
+
+/**
+ * An open thread that Open Ship's Review started for an Important Finding. A person cannot start one: the first
+ * comment must come from an app.
+ */
+function isOpenImportantFinding(thread: ReviewThread): boolean {
+	const first = thread.comments[0];
+	return !thread.resolved && first !== undefined && first.author.endsWith("[bot]") && isImportantFindingComment(first.body);
 }
 
 function mergeKey(conflict: Conflict): string {
@@ -401,9 +428,20 @@ export function createStewardEngine(options: {
 				const recheck = pull.mergeable === null && checks < MERGE_CHECKS;
 				const mergeChecks = recheck ? checks + 1 : 0;
 				const comments = state.reviewComments ?? [];
-				if (failures.length > 0 || conflict !== null || state.instructions.length > 0 || comments.length > 0) {
+				const findings = (await forge.listReviewThreads(prOf(input)))
+					.filter(isOpenImportantFinding)
+					.filter((t) => !state.attempted.includes(findingKey(t.id)))
+					.map((t): FindingWork => {
+						const { path, line, body, replies } = earlierFinding(t);
+						return { threadId: t.id, path, line, body, replies };
+					});
+				const work = failures.length + findings.length + comments.length + state.instructions.length;
+				if (work > 0 || conflict !== null) {
 					// A session that starts with work says what it did after the round, not that it waits.
-					return { next: "fix", state: { ...state, head, failures, conflict, announced: true, recheckAt: null, mergeChecks } };
+					return {
+						next: "fix",
+						state: { ...state, head, failures, conflict, findings, announced: true, recheckAt: null, mergeChecks },
+					};
 				}
 				if (!state.announced) {
 					await postOnce(
@@ -473,7 +511,11 @@ export function createStewardEngine(options: {
 				const result = await run.agent(key, {
 					role: "steward",
 					instructions: STEWARD_INSTRUCTIONS + (await projectInstructions(repo, pull.baseRef)),
-					prompt: roundPrompt(pull, head, state.failures, state.instructions, triggerPhrase, conflict && { ...conflict, files: conflictFiles }, state.reviewComments ?? []),
+					prompt: roundPrompt(pull, head, state.failures, state.instructions, triggerPhrase, {
+						conflict: conflict && { ...conflict, files: conflictFiles },
+						reviewComments: state.reviewComments ?? [],
+						findings: state.findings ?? [],
+					}),
 					output: StewardDone,
 					workspace: { sandboxId, scope: scope as unknown as Json },
 					tools: [push, reply],
@@ -505,12 +547,14 @@ export function createStewardEngine(options: {
 						...state.attempted,
 						...state.failures.map((f) => `${head.sha}:${f.name}`),
 						...(conflict ? [mergeKey(conflict)] : []),
+						...(state.findings ?? []).map((f) => findingKey(f.threadId)),
 					],
 					instructions: [],
 					head: null,
 					failures: [],
 					conflict: null,
 					reviewComments: [],
+					findings: [],
 				};
 				const total = sum(byRound);
 				if (limit !== undefined && total >= limit) {
@@ -679,9 +723,13 @@ function roundPrompt(
 	failures: readonly Failure[],
 	instructions: readonly { text: string; author: string }[],
 	triggerPhrase: string,
-	conflict: (Conflict & { files: readonly string[] }) | null,
-	reviewComments: readonly ReviewCommentWork[],
+	work: {
+		readonly conflict: (Conflict & { files: readonly string[] }) | null;
+		readonly reviewComments: readonly ReviewCommentWork[];
+		readonly findings: readonly FindingWork[];
+	},
 ): string {
+	const { conflict, reviewComments, findings } = work;
 	const parts = [`Pull request #${pull.number}: ${pull.title}`, `Head branch: ${head.ref} at ${head.sha}`];
 	if (failures.length > 0) {
 		parts.push(`\n${failures.length === 1 ? "This check fails" : "These checks fail"}:`);
@@ -702,6 +750,15 @@ function roundPrompt(
 			parts.push("The merge had no conflicts in your working folder and is committed. Call push to push it.");
 		}
 	}
+	if (findings.length > 0) {
+		parts.push(
+			`\n## Important Findings\nOpen Ship's Review found ${findings.length === 1 ? "this Important problem" : "these Important problems"} in the pull request. Fix each one that is right with a small, specific change, then call push. The next Review checks your fix and resolves the thread. Do not reply in these threads. When the replies show that a Finding is wrong, change nothing for it.`,
+		);
+		for (const f of findings) {
+			parts.push(`\n### ${f.path} line ${f.line}\n${quote(f.body)}`);
+			for (const r of f.replies) parts.push(`\nReply from @${r.author}:\n${quote(r.body)}`);
+		}
+	}
 	if (reviewComments.length > 0) {
 		parts.push(
 			`\n## Review comments\nPeople with write access left ${reviewComments.length === 1 ? "this review comment" : "these review comments"}. Answer each one with reply_to_review_comment and its comment ID:\n- When it asks for a small, specific change, make the change and call push, then reply with what you changed.\n- When it asks for a large change, a design change, or a decision that the author should make, change nothing for it. Reply with your view and what the author could decide.\n- When it asks a question, answer it in the reply.`,
@@ -717,6 +774,14 @@ function roundPrompt(
 		for (const i of instructions) parts.push(`\nFrom @${i.author}:\n${i.text.split("\n").map((l) => `> ${l}`).join("\n")}`);
 	}
 	return parts.join("\n");
+}
+
+function quote(text: string): string {
+	const cut = text.length > REVIEW_COMMENT_CHARS ? `${text.slice(0, REVIEW_COMMENT_CHARS)} [cut]` : text;
+	return cut
+		.split("\n")
+		.map((l) => `> ${l}`)
+		.join("\n");
 }
 
 /** A line that starts or ends a conflict, as `git grep -E` reads it. */

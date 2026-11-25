@@ -201,3 +201,50 @@ describe("The Steward answers review comments", () => {
 		expect(prompts[0]).not.toContain("Delete this file.");
 	});
 });
+
+describe("The Steward acts on Important Findings", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("does not wake for Nit and Pre-existing Findings, and an Important Finding wakes it to push a fix", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 401);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		instance.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 2, severity: "nit", body: "Call the variable `result`." },
+			{ path: "src/sum.ts", line: 1, severity: "pre_existing", body: "The function has no doc comment." },
+		]);
+		await instance.sendComment(pr, "@open-ship review");
+		await instance.reviewCompleted(pr);
+		await pause(500);
+		expect(instance.forge.threads(pr.repo, pr.number)).toHaveLength(2);
+		expect(instance.steward.calls).toBe(0);
+
+		instance.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 3, severity: "important", body: "The loop skips negative values: use `total += v` for every value." },
+		]);
+		const prompts: string[] = [];
+		instance.steward.reply((context) => {
+			prompts.push(userText(context));
+			return toolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "total += v;", newText: "total = total + v;" }] });
+		});
+		instance.steward.replyWithToolCall("push", { message: "Add every value to the total" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed the Important Finding." });
+		await instance.sendComment(pr, "@open-ship review");
+		await instance.forge.waitFor((f) => f.pushes.length === 1 && instance!.steward.pending === 0);
+
+		expect(prompts[0]).toContain("The loop skips negative values");
+		expect(prompts[0]).not.toContain("Call the variable `result`.");
+		expect(prompts[0]).not.toContain("no doc comment");
+		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(commit!.subject).toBe("Add every value to the total");
+		const calls = instance.steward.calls;
+		await pause(500);
+		expect(instance.steward.calls).toBe(calls);
+	});
+});
