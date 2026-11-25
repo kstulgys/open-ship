@@ -9,6 +9,8 @@ import { defineWorkflow, type DurableRuntime, type StartRunResult } from "../dur
 import { diffFiles } from "../forge/diff.ts";
 import { canWrite, type Forge, type Permission, type PullRequestRef, type RepoRef, type SubmittedReview } from "../forge/forge.ts";
 import { breaksPolicyResult, type CheckResult, evaluatePolicy, type Person, type PullRequestFacts, unusablePolicyResult } from "./evaluate.ts";
+import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
+import { CODE_REVIEW } from "./conditions.ts";
 import { parsePolicy, POLICY_PATH, rawPolicyMode } from "./policy.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
@@ -25,7 +27,13 @@ export interface ApprovalsRequest {
 	readonly deliveryId: string;
 }
 
-export function createApprovalsEngine(forge: Forge) {
+export interface ApprovalsEngineOptions {
+	/** Start a Review of a head commit, for a Policy that reads `open-ship/code_review`. */
+	readonly requestReview?: RequestReview;
+}
+
+export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOptions = {}) {
+	const requestReview: RequestReview = options.requestReview ?? (async () => false);
 	const queues = new Map<string, Promise<void>>();
 
 	/** Run `work` after every earlier evaluation of the same pull request. */
@@ -120,6 +128,7 @@ export function createApprovalsEngine(forge: Forge) {
 			return found;
 		};
 
+		let codeReview: Promise<CodeReviewResult> | undefined;
 		const opener: Person = { login: pr.author, isBot: pr.authorIsBot };
 		const authors = new Set([pr.author, ...(await forge.listCommitAuthors(ref))].map((l) => l.toLowerCase()));
 
@@ -157,7 +166,11 @@ export function createApprovalsEngine(forge: Forge) {
 			members,
 			baseRef: pr.baseRef,
 			approvedBy,
-			classifier: async () => "error",
+			classifier: async (name) => {
+				if (name !== CODE_REVIEW) return "error";
+				codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
+				return (await codeReview).value;
+			},
 		};
 	}
 

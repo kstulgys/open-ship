@@ -73,9 +73,41 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		checkoutDir: join(config.dataDir, "checkouts"),
 		level: config.review.level,
 		roles: new Set(config.modelRoles.keys()),
+		// A finished Review can change the result of `open-ship/code_review`, so the Policy is evaluated again.
+		onDone: (pr, headSha, runName) =>
+			approvals.start(runtime, { repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` }),
 	});
 	const configCheck = createRepoConfigCheck(forge);
-	const approvals = createApprovalsEngine(forge);
+	const approvals = createApprovalsEngine(forge, {
+		// A Policy that reads `open-ship/code_review` starts the Review it needs, unless a Spend limit is reached.
+		async requestReview(ref, headSha) {
+			const pr = await forge.getPullRequest(ref);
+			if (!pr.open || pr.headSha !== headSha) return false;
+			const loaded = await loadRepoConfig(forge, ref.repo, pr.baseRef);
+			const repoConfig = loaded.kind === "ok" ? loaded.config : undefined;
+			const account = { agent: "review" as const, repo: repoFullName(ref.repo), pullRequest: ref.number, baseRef: pr.baseRef };
+			if (await spendGuard.check(account, repoConfig?.spendLimits)) return false;
+			await review.start(runtime, {
+				repo: ref.repo,
+				pullRequest: {
+					number: pr.number,
+					title: pr.title,
+					body: pr.body,
+					draft: pr.draft,
+					fork: pr.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase(),
+					author: pr.author,
+					headRef: pr.headRef,
+					headSha: pr.headSha,
+					baseRef: pr.baseRef,
+					baseSha: pr.baseSha,
+				},
+				deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}`,
+				level: repoConfig?.review.level,
+				trigger: "automatic",
+			});
+			return true;
+		},
+	});
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
 	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir, triggerPhrase: config.triggerPhrase });
 	const ledger = SpendLedger.open(config.dataDir, options.now);
