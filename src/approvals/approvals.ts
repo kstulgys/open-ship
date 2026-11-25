@@ -7,10 +7,11 @@
 // first looks for what an earlier attempt wrote, so a Run that resumes after a restart writes nothing twice.
 import { defineWorkflow, type DurableRuntime, type StartRunResult } from "../durable/durable.ts";
 import { diffFiles } from "../forge/diff.ts";
+import type { StewardEvent } from "../steward/steward.ts";
 import { canWrite, type Forge, type Permission, type PullRequestRef, type RepoRef, type SubmittedReview } from "../forge/forge.ts";
 import { breaksPolicyResult, type CheckResult, evaluatePolicy, type Person, type PullRequestFacts, unusablePolicyResult } from "./evaluate.ts";
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
-import { CODE_REVIEW } from "./conditions.ts";
+import { type ClassifierName, type ClassifierValue, CODE_REVIEW } from "./conditions.ts";
 import { parsePolicy, POLICY_PATH, rawPolicyMode } from "./policy.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
@@ -31,6 +32,8 @@ export interface ApprovalsRequest {
 export interface ApprovalsEngineOptions {
 	/** Start a Review of a head commit, for a Policy that reads `open-ship/code_review`. */
 	readonly requestReview?: RequestReview;
+	/** Send an event to the running Steward session of a pull request, if one runs. */
+	readonly wakeSteward?: (pr: PullRequestRef, requestId: string, event: StewardEvent) => Promise<unknown>;
 }
 
 export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOptions = {}) {
@@ -89,21 +92,38 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const reviews = await forge.listSubmittedReviews(ref);
 
 		let result: CheckResult;
+		let wake: CodeReviewResult | undefined;
 		if (!policy.ok) result = unusablePolicyResult(rawPolicyMode(text), policy.errors);
 		else if (headErrors.length > 0) result = breaksPolicyResult(policy.policy.mode, headErrors);
 		else {
+			let codeReview: Promise<CodeReviewResult> | undefined;
+			const classifier = async (name: ClassifierName): Promise<ClassifierValue> => {
+				if (name !== CODE_REVIEW) return "error";
+				codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
+				return (await codeReview).value;
+			};
 			const facts = await gatherFacts(
 				ref,
 				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef },
 				files,
 				reviews,
+				classifier,
 			);
 			result = await evaluatePolicy(policy.policy, facts);
+			if (policy.policy.mode === "enforce" && codeReview && result.classifiers.get(CODE_REVIEW) === "fail" && result.conclusion !== "success") {
+				// The Check waits on an open Important Finding when a passing Review would change its result.
+				const passing = await evaluatePolicy(policy.policy, {
+					...facts,
+					classifier: async (name) => (name === CODE_REVIEW ? "pass" : classifier(name)),
+				});
+				if (passing.title !== result.title || passing.conclusion !== result.conclusion) wake = await codeReview;
+			}
 		}
 
 		await writeApproval(ref, pr.headSha, result.approve, reviews);
 		await writeResults(ref, pr.headSha, result);
 		await writeCheck(repo, ref, pr.headSha, result);
+		if (wake) await wakeSteward(ref, pr.headSha, result.title, wake);
 	}
 
 	async function gatherFacts(
@@ -111,6 +131,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		pr: { author: string; authorIsBot: boolean; headSha: string; baseRef: string },
 		files: PullRequestFacts["files"],
 		reviews: readonly SubmittedReview[],
+		classifier: PullRequestFacts["classifier"],
 	): Promise<PullRequestFacts> {
 		const permissions = new Map<string, Promise<Permission>>();
 		const permission = (login: string) => {
@@ -130,7 +151,6 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			return found;
 		};
 
-		let codeReview: Promise<CodeReviewResult> | undefined;
 		const opener: Person = { login: pr.author, isBot: pr.authorIsBot };
 		const authors = new Set([pr.author, ...(await forge.listCommitAuthors(ref))].map((l) => l.toLowerCase()));
 
@@ -168,11 +188,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			members,
 			baseRef: pr.baseRef,
 			approvedBy,
-			classifier: async (name) => {
-				if (name !== CODE_REVIEW) return "error";
-				codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
-				return (await codeReview).value;
-			},
+			classifier,
 		};
 	}
 
@@ -215,6 +231,26 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			...(result.conclusion && { conclusion: result.conclusion }),
 			output,
 		});
+	}
+
+	/**
+	 * Wake the Steward session of the pull request, if one runs, to fix the open Important Findings that hold the
+	 * Check. It wakes once per head commit, however often the Policy is evaluated.
+	 */
+	async function wakeSteward(ref: PullRequestRef, headSha: string, title: string, review: CodeReviewResult): Promise<void> {
+		if (!options.wakeSteward) return;
+		const short = headSha.slice(0, 7);
+		const items =
+			review.openFindings.length > 0
+				? review.openFindings.map((f) => `- \`${f.path}:${f.line}\`: ${f.body}`)
+				: [`- The Review of ${short} reports Important Findings: see the "Open Ship Review" Check.`];
+		const text = [
+			`The "${APPROVALS_CHECK_NAME}" Check on ${short} reads "${title}". It waits on the Review: \`${CODE_REVIEW}\` is fail while an Important Finding is open. Fix these Important Findings, so that the next Review passes:`,
+			"",
+			...items,
+		].join("\n");
+		const requestId = `${ref.repo.owner}/${ref.repo.name}#${ref.number}/approvals-wake/${headSha}`;
+		await options.wakeSteward(ref, requestId, { type: "approvals", text });
 	}
 
 	/**

@@ -79,6 +79,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	});
 	const configCheck = createRepoConfigCheck(forge);
 	const approvals = createApprovalsEngine(forge, {
+		wakeSteward: (pr, requestId, event) => steward.signal(runtime, pr, requestId, event),
 		// A Policy that reads `open-ship/code_review` starts the Review it needs, unless a Spend limit is reached.
 		async requestReview(ref, headSha) {
 			const pr = await forge.getPullRequest(ref);
