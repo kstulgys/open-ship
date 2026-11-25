@@ -35,12 +35,15 @@ export function issueCommentPayload(
 	body: string,
 	commenter: { readonly login: string; readonly type: "User" | "Bot" },
 	commentId: number,
+	action: "created" | "edited" | "deleted" = "created",
+	previousBody?: string,
 ): Record<string, unknown> {
 	const [owner, name] = pr.repo.split("/") as [string, string];
 	const repository = { id: 1000, name, full_name: pr.repo, owner: { login: owner, type: "Organization" }, private: true };
 	const user = { login: commenter.login, type: commenter.type };
 	return {
-		action: "created",
+		action,
+		...(action === "edited" && { changes: { body: { from: previousBody ?? "" } } }),
 		issue: {
 			number: pr.number,
 			title: pr.title,

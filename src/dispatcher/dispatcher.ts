@@ -8,6 +8,7 @@ import { canWrite, type Forge, type PullRequest, type PullRequestRef, type RepoR
 import type { ApprovalsRequest } from "../approvals/approvals.ts";
 import type {
 	CheckRunEvent,
+	CommentChangeEvent,
 	ForgeEvent,
 	LabelEvent,
 	PullRequestEvent,
@@ -74,6 +75,9 @@ const REVIEW_MODES: Readonly<Record<string, ReviewCommandMode>> = {
 /** Command words that are never a Steward instruction. */
 const RESERVED_COMMANDS = new Set(["review", "steward", "stop", "approve", "approvals"]);
 
+/** A full or short commit SHA. */
+const SHA = /^[0-9a-f]{7,40}$/i;
+
 /** Check conclusions that the Steward tries to fix. */
 const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "startup_failure"]);
 
@@ -97,6 +101,7 @@ export function createDispatcher(options: {
 			if (event.kind === "unhandled") return;
 			if (!connected.has(repoFullName(event.repo).toLowerCase())) return;
 			if (event.kind === "issue_comment.created") await dispatchComment(event);
+			else if ("previousBody" in event) await dispatchCommentChange(event);
 			else if (event.kind === "check_run.completed") await dispatchCheckRun(event);
 			else if (event.kind === "push") await targets.stewardBaseMoved?.(event.repo, event.branch, event.deliveryId);
 			else if (event.kind === "pull_request_review_comment.created") await dispatchReviewComment(event);
@@ -179,10 +184,14 @@ export function createDispatcher(options: {
 		if (command === undefined || command.name === "") return;
 		const mode = command.name === "review" ? reviewCommandMode(command.args) : undefined;
 		if (command.name === "review" && mode === undefined) return;
-		if (!["review", "steward", "stop"].includes(command.name) && RESERVED_COMMANDS.has(command.name)) return;
+		if (!["review", "steward", "stop", "approve", "approvals"].includes(command.name) && RESERVED_COMMANDS.has(command.name)) return;
 		// Commands from users who cannot push are ignored, so outside text cannot start work that pushes code.
 		if (!canWrite(await forge.getPermission(event.repo, event.comment.author))) return;
 		const ref: PullRequestRef = { repo: event.repo, number: event.number };
+		if (command.name === "approve" || command.name === "approvals") {
+			await dispatchApprovalsCommand(event, command, ref);
+			return;
+		}
 		if (command.name === "steward") {
 			const pr = await forge.getPullRequest(ref);
 			const config = await loadRepoConfig(forge, event.repo, pr.baseRef);
@@ -221,6 +230,41 @@ export function createDispatcher(options: {
 			},
 			config.kind === "ok" ? config.config.spendLimits : {},
 		);
+	}
+
+	/**
+	 * `@open-ship approve [sha]` fills a Seat for the commenter on the head commit, or on the named commit.
+	 * `@open-ship approvals rerun [sha]` runs the Classifiers again; a full SHA also vouches for that commit of a fork
+	 * pull request. Both evaluate the Policy again.
+	 */
+	async function dispatchApprovalsCommand(event: CommentEvent, command: Command, ref: PullRequestRef): Promise<void> {
+		const pr = await forge.getPullRequest(ref);
+		if (!pr.open) return;
+		const [first, second, ...rest] = command.args.trim().split(/\s+/).filter((w) => w !== "");
+		const request = { repo: event.repo, number: event.number, headSha: pr.headSha, deliveryId: event.deliveryId };
+		if (command.name === "approve") {
+			if (second !== undefined || (first !== undefined && !SHA.test(first))) return;
+			const sha = (first ?? pr.headSha).toLowerCase();
+			await targets.evaluateApprovals({ ...request, action: { type: "approve", commentId: event.comment.id, author: event.comment.author, sha } });
+			return;
+		}
+		if (first?.toLowerCase() !== "rerun" || rest.length > 0 || (second !== undefined && !SHA.test(second))) return;
+		await targets.evaluateApprovals({ ...request, action: { type: "rerun", ...(second !== undefined && { sha: second.toLowerCase() }) } });
+	}
+
+	/** Editing or deleting an `@open-ship approve` comment takes the approval back. */
+	async function dispatchCommentChange(event: CommentChangeEvent): Promise<void> {
+		if (!event.isPullRequest || event.comment.authorIsBot) return;
+		if (parseCommand(event.previousBody, options.triggerPhrase)?.name !== "approve") return;
+		const pr = await forge.getPullRequest({ repo: event.repo, number: event.number });
+		if (!pr.open) return;
+		await targets.evaluateApprovals({
+			repo: event.repo,
+			number: event.number,
+			headSha: pr.headSha,
+			deliveryId: event.deliveryId,
+			action: { type: "revoke", commentId: event.comment.id },
+		});
 	}
 
 	/**

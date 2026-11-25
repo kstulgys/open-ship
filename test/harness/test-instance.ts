@@ -242,9 +242,23 @@ export class TestInstance {
 	}
 
 	/** Send an `issue_comment` webhook for a new top-level comment on a pull request. */
-	async sendComment(pr: FakePullRequest, body: string, options: CommentOptions = {}): Promise<{ status: number }> {
+	async sendComment(pr: FakePullRequest, body: string, options: CommentOptions = {}): Promise<{ status: number; commentId: number }> {
 		const commenter = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
-		return this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, ++commentIds), options);
+		const commentId = ++commentIds;
+		const sent = await this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, commentId), options);
+		return { ...sent, commentId };
+	}
+
+	/** Send an `issue_comment` webhook: a person edited their top-level comment from `previousBody` to `body`. */
+	async sendCommentEdit(pr: FakePullRequest, commentId: number, previousBody: string, body: string, options: CommentOptions = {}): Promise<{ status: number }> {
+		const commenter = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		return this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, commentId, "edited", previousBody), options);
+	}
+
+	/** Send an `issue_comment` webhook: a person deleted their top-level comment. */
+	async sendCommentDelete(pr: FakePullRequest, commentId: number, body: string, options: CommentOptions = {}): Promise<{ status: number }> {
+		const commenter = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		return this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, commentId, "deleted"), options);
 	}
 
 	/** Send a `check_run` webhook for a check on the head commit of a pull request (default action `completed`). */

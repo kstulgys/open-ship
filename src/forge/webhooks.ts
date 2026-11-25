@@ -96,8 +96,20 @@ export type ForgeEvent =
 			readonly isPullRequest: boolean;
 			readonly comment: CommentInfo;
 	  }
+	| CommentChangeEvent
 	| ReviewEvent
 	| { readonly kind: "unhandled"; readonly deliveryId: string; readonly name: string };
+
+/** A top-level comment was edited or deleted. `previousBody` is the body before the edit (the deleted body). */
+export type CommentChangeEvent = {
+	readonly kind: "issue_comment.edited" | "issue_comment.deleted";
+	readonly deliveryId: string;
+	readonly repo: RepoRef;
+	readonly number: number;
+	readonly isPullRequest: boolean;
+	readonly comment: CommentInfo;
+	readonly previousBody: string;
+};
 
 /** A person or bot submitted a review on a pull request, or a review was dismissed. */
 export type ReviewEvent = {
@@ -250,6 +262,19 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 				author: comment.user?.login ?? "",
 				authorIsBot: comment.user?.type === "Bot",
 			},
+		};
+	}
+	if (name === "issue_comment" && (payload.action === "edited" || payload.action === "deleted")) {
+		const comment = payload.comment;
+		const body = comment.body ?? "";
+		return {
+			kind: `issue_comment.${payload.action as "edited" | "deleted"}`,
+			deliveryId,
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
+			number: payload.issue.number,
+			isPullRequest: payload.issue.pull_request != null,
+			comment: { id: comment.id, body, author: comment.user?.login ?? "", authorIsBot: comment.user?.type === "Bot" },
+			previousBody: payload.action === "edited" ? String(payload.changes?.body?.from ?? "") : body,
 		};
 	}
 	if (name === "pull_request_review" && (payload.action === "submitted" || payload.action === "dismissed")) {

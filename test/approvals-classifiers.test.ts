@@ -174,6 +174,42 @@ describe("Custom Classifiers", () => {
 		expect(check.output?.summary).toContain("`repo/change_risk`: no result (incomplete)");
 	});
 
+	it("runs an advisory Classifier and shows its answer, but changes no Verdict", async () => {
+		const t = await start({
+			version: 1,
+			mode: "enforce",
+			rules: [
+				{ purpose: "Code changes", paths: ["**"], verdict: { open_ship: "comments", seats: 1 } },
+				{ purpose: "Try the risk rating", paths: ["src/**"], advisory: ["repo/change_risk"] },
+			],
+		});
+		t.classifier.replyWithClassification({ risk: "high" });
+		const pr = await open(t, 8);
+
+		await t.forge.waitFor((f) => f.comments(REPO, 8).some((c) => c.body.includes("`repo/change_risk`: risk = high")));
+		const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		expect(check.output?.summary).toContain("Advisory Classifiers");
+		expect(check.output?.summary).toContain("`repo/change_risk`: risk = high");
+		expect(t.classifier.calls).toBe(1);
+	});
+
+	it("caches the answer for the head commit, and `@open-ship approvals rerun` runs the Classifier again", async () => {
+		const t = await start(relaxOn("repo/change_risk <= medium"));
+		t.classifier.replyWithClassification({ risk: "low" });
+		const pr = await open(t, 9);
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+
+		await t.sendReview(pr, { author: "reviewer", state: "commented" });
+		await t.settle();
+		expect(t.classifier.calls).toBe(1);
+
+		t.classifier.replyWithClassification({ risk: "high" });
+		await t.sendComment(pr, "@open-ship approvals rerun");
+
+		await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+		expect(t.classifier.calls).toBe(2);
+	});
+
 	it("stops a run that passes its cost budget, and an override on = incomplete handles it", async () => {
 		const t = await start(
 			{
