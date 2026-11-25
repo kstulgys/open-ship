@@ -50,6 +50,8 @@ export interface SpendFilter {
 	/** `YYYY-MM`, UTC. */
 	readonly month?: string;
 	readonly repo?: string;
+	/** Only these Repos (`owner/name`); an empty list matches nothing. */
+	readonly repos?: readonly string[];
 	readonly agent?: SpendAgent;
 	readonly pullRequest?: number;
 }
@@ -231,6 +233,10 @@ export class SpendLedger {
 		const values: (string | number)[] = [];
 		if (filter.month !== undefined) where.push("month = ?") && values.push(filter.month);
 		if (filter.repo !== undefined) where.push("repo = ?") && values.push(filter.repo.toLowerCase());
+		if (filter.repos !== undefined) {
+			where.push(filter.repos.length === 0 ? "1 = 0" : `repo IN (${filter.repos.map(() => "?").join(", ")})`);
+			values.push(...filter.repos.map((repo) => repo.toLowerCase()));
+		}
 		if (filter.agent !== undefined) where.push("agent = ?") && values.push(filter.agent);
 		if (filter.pullRequest !== undefined) where.push("pull_request = ?") && values.push(filter.pullRequest);
 		return this.#sum(where.length > 0 ? where.join(" AND ") : "1 = 1", values);

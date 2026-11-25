@@ -196,12 +196,12 @@ export function renderSpend(
 	const rows = data.repos
 		.map((r) => `<tr><td>${escapeHtml(r.repo)}</td>${agents.map((a) => cell(r.agents[a]!)).join("")}${cell(r.total)}</tr>`)
 		.join("");
-	const all = `<tr><th>Instance</th>${agents.map((a) => cell(data.agents[a]!)).join("")}${cell(data.total)}</tr>`;
+	const all = `<tr><th>Repos you can read</th>${agents.map((a) => cell(data.agents[a]!)).join("")}${cell(data.total)}</tr>`;
 	return layout(
 		user,
 		`Spend ${data.month}`,
 		`<p><a href="/spend?month=${shift(-1)}">Earlier month</a> · <a href="/spend?month=${shift(1)}">Later month</a></p>
-<p>Instance total for ${escapeHtml(data.month)} (UTC): <b id="total">${usd(data.total)}</b>, ${data.total.totalTokens} tokens. Calls on a Subscription sign-in count tokens only.</p>
+<p>Total of the Repos you can read for ${escapeHtml(data.month)} (UTC): <b id="total">${usd(data.total)}</b>, ${data.total.totalTokens} tokens. Calls on a Subscription sign-in count tokens only.</p>
 <table><thead>${head}</thead><tbody>${rows}${all}</tbody></table>`,
 	);
 }

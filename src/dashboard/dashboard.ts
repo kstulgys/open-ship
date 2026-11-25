@@ -220,13 +220,15 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		}
 		if (path === "/spend") {
 			const month = /^\d{4}-\d{2}$/.test(url.searchParams.get("month") ?? "") ? url.searchParams.get("month")! : spend.month();
-			const agents = Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, agent })]));
-			const repos = (await readableRepos(user)).map((repo) => ({
+			// Totals sum only the Repos this person can read, so the page tells nothing about the others.
+			const readable = await readableRepos(user);
+			const agents = Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repos: readable, agent })]));
+			const repos = readable.map((repo) => ({
 				repo,
 				total: spend.total({ month, repo }),
 				agents: Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repo, agent })])),
 			}));
-			const data = { month, total: spend.total({ month }), agents, repos };
+			const data = { month, total: spend.total({ month, repos: readable }), agents, repos };
 			send(200, data, () => renderSpend(page, data));
 			return;
 		}

@@ -313,7 +313,7 @@ The dashboard is a read-only web page set on the same port as the webhooks. It s
 - the Runs of each Repo and pull request, with their status and Spend;
 - the Findings that each Review posted, and the Steward pushes with their commits;
 - a live view of each Run: the model output and the tool calls as they stream, for each Lens, verifier or Steward round;
-- the Spend for each Agent and each Repo in a calendar month (UTC). Calls on a Subscription sign-in show tokens only.
+- the Spend for each Agent and each Repo in a calendar month (UTC). The totals count only the Repos you can read. Calls on a Subscription sign-in show tokens only.
 
 To turn the dashboard on, add `dashboard` to the Instance config (see `open-ship.example.yml`):
 
