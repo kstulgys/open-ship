@@ -113,4 +113,8 @@ sandbox:
 # Command then calls the model that the "personal" map of each Model role names
 # for the provider of that sign-in. Needs the dashboard block and the sign-in
 # key. Read the terms risk in the README first.
-# personal_sign_ins: {}
+# personal_sign_ins:
+#   # What pays when the Payer has no working Personal sign-in: instance (the
+#   # Instance Credential of each Model role) or none (the Run does not start,
+#   # and Open Ship links the Payer to "My sign-in"). Default: instance.
+#   fallback: instance

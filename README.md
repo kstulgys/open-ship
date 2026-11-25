@@ -109,7 +109,7 @@ The sign-ins are in `<data_dir>/sign-ins.enc`, encrypted with AES-256-GCM. When 
 
 ### Personal sign-ins
 
-With Personal sign-ins, each Member connects their own model subscription on the dashboard. A Review that a Member asks for with `@open-ship review` then uses that Member's subscription. The Member who causes a Run is its Payer. Other Runs, and Runs whose Payer has no Personal sign-in, use the Instance Credential of each Model role.
+With Personal sign-ins, each Member connects their own model subscription on the dashboard. A Review that a Member asks for with `@open-ship review` then uses that Member's subscription. The Member who causes a Run is its Payer. Other Runs, and Runs whose Payer has no working Personal sign-in, use the fallback (see "Fallback" below): by default the Instance Credential of each Model role.
 
 > **Terms risk.** When an automated service uses a consumer subscription, this can break the terms of the provider, also when each person pays only for their own work. The "My sign-in" page tells each Member this before they connect.
 
@@ -136,6 +136,28 @@ The `personal` map accepts only providers whose sign-in works from a server: `an
 A Member opens "My sign-in" on the dashboard (`/me/sign-in`) and selects a provider. The page shows the sign-in page of the provider and a field for the code that the provider gives. When the sign-in is complete, the page shows the provider, the time of connection and the state. The page offers only the providers that the `personal` maps name. A new connection replaces the earlier one. A restart of the Instance stops a sign-in that is not complete, and the Member must start it again. These requests are the only writes of the dashboard: each one needs the session cookie and a CSRF token of that session.
 
 Each Member's sign-in is in its own file, `<data_dir>/personal-sign-ins/<login>.enc`, named by the lower-case GitHub login. The format and the lock are the same as for `sign-ins.enc`, so a refresh for one Member never blocks the sign-in of another. The Operator holds the key and can decrypt every Personal sign-in. A Member whose GitHub login changes must connect again. Model calls stay in the Instance process, so the Sandbox never gets a Personal sign-in.
+
+#### Fallback
+
+`personal_sign_ins.fallback` sets what happens when the Payer of a Run has no working Personal sign-in, and when a Run has no Payer (for example, a pull request that a bot opened):
+
+- `instance` (the default): the Instance Credential of each Model role pays.
+- `none`: the Run does not start and makes no model call. Open Ship posts one comment on the pull request that names the Payer and links to "My sign-in", and the Check ends neutral with the same text. With no Payer, the comment says that no Member pays for the Run.
+
+```yaml
+personal_sign_ins:
+  fallback: none
+```
+
+The link in the comment is `<public_url>/me/sign-in`. Set `dashboard.public_url`, or the comment has only the path `/me/sign-in`.
+
+#### When the provider rejects a sign-in
+
+The provider can reject a Personal sign-in, for example when the Member signed out of all sessions, or when another program used the same refresh token. Then the Run ends: Open Ship posts one comment that names the Member and links to "My sign-in", and the Check ends neutral. "My sign-in" shows the state `needs reconnect`. Until the Member connects again, the Runs of that Member use the fallback.
+
+To fix this, the Member opens "My sign-in" and connects the subscription again. Do not use the same sign-in in a second program, such as a local agent: Codex refresh tokens change at each refresh, so one of the two programs loses its sign-in.
+
+A usage limit of the plan does not change the state. The Run reports the provider error as it reports other model errors, and the Review Check says that the Review did not finish.
 
 ## Turn on Review in a Repo
 

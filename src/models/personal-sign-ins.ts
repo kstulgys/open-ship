@@ -66,14 +66,23 @@ export class PersonalSignInFiles {
 				return contents ? [{ providerId: contents.provider, type: contents.credential.type }] : [];
 			},
 			async modify(providerId, fn) {
+				let rejection: unknown;
 				const contents = await (await file()).update(async (current) => {
 					if (current?.provider !== providerId) {
 						await fn(undefined);
 						return undefined;
 					}
-					const credential = await fn(current.credential);
-					return credential && { ...current, credential };
+					try {
+						const credential = await fn(current.credential);
+						return credential && { ...current, credential };
+					} catch (error) {
+						// The provider refused the refresh token: only a new connection helps.
+						if (!isRejection(error)) throw error;
+						rejection = error;
+						return { ...current, state: "needs-reconnect" };
+					}
 				});
+				if (rejection !== undefined) throw rejection;
 				return contents?.provider === providerId ? contents.credential : undefined;
 			},
 			async delete(providerId) {
@@ -116,4 +125,17 @@ export class PersonalSignInFiles {
 		}
 		return file;
 	}
+}
+
+/**
+ * The provider's answer when it rejects a refresh token: an invalid, revoked or reused token, or HTTP 400, 401 or 403
+ * from its token endpoint. A timeout or a network error is no rejection: the next model call tries again.
+ */
+const REJECTION = /invalid_grant|refresh_token_reused|invalid_token|unauthorized_client|\b(400|401|403)\b/i;
+
+function isRejection(error: unknown): boolean {
+	for (let e = error, depth = 0; e instanceof Error && depth < 4; e = e.cause, depth++) {
+		if (REJECTION.test(e.message)) return true;
+	}
+	return false;
 }

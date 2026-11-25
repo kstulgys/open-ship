@@ -188,7 +188,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
 			}),
 			free: ["start", "checkout", "instructions", "post"],
-			async stop(input, state, run, message) {
+			async stop(input, state, run, message, title) {
 				const repo = { owner: input.owner, name: input.repo };
 				const pr: PullRequestRef = { repo, number: input.number };
 				const marker = `<!-- open-ship-run: ${run.runName} spend -->`;
@@ -203,7 +203,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await forge.updateCheck(repo, state.checkId, {
 						status: "completed",
 						conclusion: "neutral",
-						output: { title: "Stopped: Spend limit reached", summary: `Open Ship stopped this Review: ${message}` },
+						output: { title, summary: `Open Ship stopped this Review: ${message}` },
 					});
 				}
 				await options.onDone?.(pr, input.headSha, run.runName);

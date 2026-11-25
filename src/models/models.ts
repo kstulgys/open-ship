@@ -45,10 +45,15 @@ import { SignInStore, SignInStoreError } from "./sign-in-store.ts";
 
 export type { PersonalSignInInfo, PersonalSignInState } from "./personal-sign-ins.ts";
 
-/** Who pays for the model calls of a Run: the Instance Credential of each Model role, or one Member's Personal sign-in. */
+/**
+ * Who pays for the model calls of a Run: the Instance Credential of each Model role, one Member's Personal sign-in, or
+ * nothing. `none` comes from `personal_sign_ins.fallback: none` when the Payer (`payer`, a GitHub login; none when no
+ * Member causes the Run) has no working Personal sign-in: such a Run makes no model call.
+ */
 export type PaidBy =
 	| { readonly type: "instance" }
-	| { readonly type: "personal"; readonly login: string; readonly provider: string };
+	| { readonly type: "personal"; readonly login: string; readonly provider: string }
+	| { readonly type: "none"; readonly payer?: string };
 
 export const INSTANCE_PAYS: PaidBy = { type: "instance" };
 
@@ -88,7 +93,8 @@ export interface InstanceModels {
 	role(name: ModelRoleName, paidBy?: PaidBy): RoleModel;
 	/**
 	 * What pays for a Run that `payer` (a GitHub login) causes: the Payer's Personal sign-in when it works, else the
-	 * Instance Credential. `undefined`: no Member causes the Run. A Run asks this once, when it starts.
+	 * fallback: the Instance Credential, or nothing with `fallback: none`. `undefined`: no Member causes the Run. A Run
+	 * asks this once, when it starts.
 	 */
 	paidBy(payer: string | undefined): Promise<PaidBy>;
 	/** `undefined` when the Instance config does not turn Personal sign-ins on. */
@@ -236,10 +242,13 @@ export async function createInstanceModels(
 			};
 		},
 		async paidBy(payer) {
-			if (!personalFiles || payer === undefined) return INSTANCE_PAYS;
+			if (!personalFiles) return INSTANCE_PAYS;
+			const fallback: PaidBy =
+				config.personalSignIns?.fallback === "none" ? { type: "none", ...(payer !== undefined && { payer }) } : INSTANCE_PAYS;
+			if (payer === undefined) return fallback;
 			// A file that the key cannot read is no working sign-in.
 			const signIn = await personalFiles.read(payer).catch(() => undefined);
-			if (signIn?.state !== "working") return INSTANCE_PAYS;
+			if (signIn?.state !== "working") return fallback;
 			return { type: "personal", login: payer.toLowerCase(), provider: signIn.provider };
 		},
 		personalSignIns: personalFiles && {

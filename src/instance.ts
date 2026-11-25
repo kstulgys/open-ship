@@ -170,6 +170,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		onError: (report) => log("Durable runtime report", report),
 		spend: { record: (entry) => ledger.record(entry), check: (account) => spendGuard.check(account) },
 		clock: options.clock,
+		mySignInUrl: `${config.dashboard?.publicUrl ?? ""}/me/sign-in`,
 	});
 	runtimeReady(runtime);
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;

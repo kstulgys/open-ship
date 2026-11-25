@@ -221,8 +221,12 @@ export function renderMySignIn(user: PageUser, data: MySignInData): string {
 		data.fallback === "none"
 			? "You have no Personal sign-in. Runs that you cause do not start until you connect one."
 			: "You have no Personal sign-in. Runs that you cause use the Instance credential.";
+	const reconnect =
+		data.signIn?.state === "needs-reconnect"
+			? `<p>The provider rejected this sign-in. Connect your subscription again below. Until then, ${data.fallback === "none" ? "Runs that you cause do not start" : "Runs that you cause use the Instance credential"}.</p>`
+			: "";
 	const current = data.signIn
-		? `<table><tr><th>Provider</th><th>Connected</th><th>State</th></tr><tr><td>${escapeHtml(data.signIn.provider)}</td><td>${escapeHtml(data.signIn.connectedAt.replace("T", " ").slice(0, 19))} UTC</td><td>${escapeHtml(data.signIn.state)}</td></tr></table>`
+		? `<table><tr><th>Provider</th><th>Connected</th><th>State</th></tr><tr><td>${escapeHtml(data.signIn.provider)}</td><td>${escapeHtml(data.signIn.connectedAt.replace("T", " ").slice(0, 19))} UTC</td><td>${escapeHtml(data.signIn.state.replace("-", " "))}</td></tr></table>${reconnect}`
 		: `<p>${noSignIn}</p>`;
 	const flow = data.flow;
 	let flowHtml = "";
