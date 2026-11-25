@@ -226,6 +226,16 @@ export class FakeForge implements Forge, ForgeSignIn {
 		this.setFile(repo, ref, POLICY_PATH, typeof policy === "string" ? policy : stringify(policy));
 	}
 
+	/**
+	 * Write the definition of a Classifier, `.open-ship/classifiers/<name>/def.yml`, at a ref (default `main`). An
+	 * object is written as YAML. `prompt` writes `prompt.md` beside it.
+	 */
+	setClassifier(repo: string, name: string, definition: string | Record<string, unknown>, ref = "main", prompt?: string): void {
+		const folder = `.open-ship/classifiers/${name}`;
+		this.setFile(repo, ref, `${folder}/def.yml`, typeof definition === "string" ? definition : stringify(definition));
+		if (prompt !== undefined) this.setFile(repo, ref, `${folder}/prompt.md`, prompt);
+	}
+
 	/** Set the default branch of a Repo. Without one it is `main`. */
 	setDefaultBranch(repo: string, branch: string): void {
 		this.#defaultBranches.set(repo, branch);

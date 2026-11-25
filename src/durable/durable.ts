@@ -135,8 +135,28 @@ export interface RunContext {
 	 * events count as taken when the step ends, so a step that a restart cuts off gets them again.
 	 */
 	events(): Promise<Json[]>;
+	/**
+	 * Run a subagent like `agent`, inside a budget. Past `timeMs` (on the Instance clock, from the first call with this
+	 * key) or past `costUsd`, the subagent is aborted and `stopped` says which limit ended it. A restart keeps the
+	 * time the run started.
+	 */
+	agentWithin<T>(key: string, request: AgentRequest<T>, budget: AgentBudget): Promise<BudgetedResult<T>>;
 	/** The tokens and the estimated cost in US dollars of the subagent `agent(key, ...)` ran; zero when it never ran. */
 	agentUsage(key: string): Promise<{ tokens: number; costUsd: number }>;
+}
+
+/** The time and the cost that one subagent may spend. */
+export interface AgentBudget {
+	readonly timeMs: number;
+	readonly costUsd: number;
+}
+
+export interface BudgetedResult<T> {
+	/** `undefined` when the subagent ended without an output, or a limit stopped it. */
+	readonly value: T | undefined;
+	readonly stopped?: "time" | "cost";
+	/** The estimated cost of the subagent in US dollars. */
+	readonly costUsd: number;
 }
 
 export type Step<I, S> = (input: I, state: S, run: RunContext) => Promise<StepResult<S>>;
@@ -307,8 +327,9 @@ type TaskState = { phase: string; state: Json; cursor?: number };
 export async function openDurableRuntime(options: OpenDurableOptions): Promise<DurableRuntime> {
 	const { models } = options;
 	const workspaces = workspaceEnvs(options.workspaces ?? (async () => undefined));
+	const clock = options.clock ?? SYSTEM_CLOCK;
 	const tasks = new Map(
-		options.workflows.map((w) => [w.name, workflowTask(w, models, workspaces, options.spend)] as const),
+		options.workflows.map((w) => [w.name, workflowTask(w, models, workspaces, options.spend, clock)] as const),
 	);
 	const registry = createRegistry();
 	registry.install(
@@ -425,11 +446,24 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 
 type Workspaces = ReturnType<typeof workspaceEnvs>;
 
+const SYSTEM_CLOCK: Clock = {
+	now: () => Date.now(),
+	setTimer(callback, delayMs, background) {
+		const timer = setTimeout(callback, Math.min(Math.max(delayMs, 0), 2 ** 31 - 1));
+		if (background) timer.unref();
+		return () => clearTimeout(timer);
+	},
+};
+
+/** How often a budgeted subagent's cost is read while it runs, in real milliseconds. */
+const COST_POLL_MS = 50;
+
 function workflowTask(
 	workflow: Workflow<Json, Json>,
 	models: InstanceModels,
 	workspaces: Workspaces,
 	spend: DurableSpend | undefined,
+	clock: Clock,
 ) {
 	const phases: Record<string, (task: any, runtime: any, context: Context) => Promise<void>> = {};
 	for (const [name, step] of Object.entries(workflow.steps)) {
@@ -438,7 +472,7 @@ function workflowTask(
 			const checkpoint = task.state.checkpoint as TaskState;
 			const account = workflow.spend?.account(input.input);
 			const inbox = { cursor: checkpoint.cursor ?? 0, taken: checkpoint.cursor ?? 0 };
-			const run = runContext(input.runName, rt, c, models, workspaces, spend && account && { ...spend, account }, inbox);
+			const run = runContext(input.runName, rt, c, models, workspaces, spend && account && { ...spend, account }, inbox, clock);
 			const stop =
 				spend && account && workflow.spend && !workflow.spend.free?.includes(name) ? await spend.check(account) : undefined;
 			if (stop && workflow.spend) {
@@ -481,7 +515,61 @@ function runContext(
 	workspaces: Workspaces,
 	spend: (DurableSpend & { readonly account: SpendAccount }) | undefined,
 	inbox: { readonly cursor: number; taken: number },
+	clock: Clock,
 ): RunContext {
+	/** The estimated cost in US dollars of a subagent conversation. */
+	async function costOf(childId: ConversationId): Promise<number> {
+		const usage = (await rt.snapshot(UsageDoc, childId, c)) as { models?: Record<string, any> } | undefined;
+		let costUsd = 0;
+		for (const [id, u] of Object.entries(usage?.models ?? {})) {
+			const slash = id.indexOf("/");
+			costUsd += models.estimateCost(id.slice(0, slash), id.slice(slash + 1), u);
+		}
+		return costUsd;
+	}
+
+	/** Create the subagent conversation of `key` the first time; return its id. */
+	async function subagent<T>(key: string, request: AgentRequest<T>): Promise<ConversationId> {
+		const model = models.role(request.role);
+		let childId: ConversationId | undefined;
+		await rt.commit(async (tx: any) => {
+			const index = await tx.doc(SubagentIndex, `${rt.taskId}/${key}`, null);
+			if (index.conversationId === null) {
+				const child = await tx.createConversation({ ownership: { kind: "task", taskId: rt.taskId } });
+				await configure(tx, child.id, {
+					model: { provider: model.provider, modelId: model.modelId },
+					...(model.thinking !== undefined && { thinkingLevel: model.thinking }),
+					instructions: request.instructions,
+					tools: [
+						...(request.checkout ? CHECKOUT_TOOLS : []),
+						request.output.tool,
+						...(request.workspace ? CODING_TOOLS : []),
+						...(request.tools ?? []).map((t) => t.tool),
+					],
+					...(request.checkout !== undefined && { cwd: request.checkout }),
+					maxTurns: request.maxTurns ?? 20,
+				});
+				if (request.workspace) {
+					const workspace = await tx.doc(WorkspaceDoc, child.id);
+					workspace.sandboxId = request.workspace.sandboxId;
+					workspace.scope = request.workspace.scope;
+				}
+				index.conversationId = child.id;
+				(await tx.doc(SubagentKeyDoc, child.id)).key = key;
+			}
+			childId = index.conversationId as ConversationId;
+			return undefined;
+		}, c);
+		return childId!;
+	}
+
+	async function finish<T>(key: string, request: AgentRequest<T>, childId: ConversationId): Promise<T | undefined> {
+		const model = models.role(request.role);
+		if (spend) await recordSpend(spend, `${runName}/${key}`, runName, model.subscription, await rt.snapshot(UsageDoc, childId, c));
+		const output = await rt.snapshot(AgentOutputDoc, childId, c);
+		return (output?.value ?? undefined) as T | undefined;
+	}
+
 	return {
 		runName,
 		now: () => rt.now(),
@@ -534,42 +622,67 @@ function runContext(
 			return copyJson(value);
 		},
 		async agent<T>(key: string, request: AgentRequest<T>): Promise<T | undefined> {
-			const model = models.role(request.role);
-			let childId: ConversationId | undefined;
-			await rt.commit(async (tx: any) => {
-				const index = await tx.doc(SubagentIndex, `${rt.taskId}/${key}`, null);
-				if (index.conversationId === null) {
-					const child = await tx.createConversation({ ownership: { kind: "task", taskId: rt.taskId } });
-					await configure(tx, child.id, {
-						model: { provider: model.provider, modelId: model.modelId },
-						...(model.thinking !== undefined && { thinkingLevel: model.thinking }),
-						instructions: request.instructions,
-						tools: [
-							...(request.checkout ? CHECKOUT_TOOLS : []),
-							request.output.tool,
-							...(request.workspace ? CODING_TOOLS : []),
-							...(request.tools ?? []).map((t) => t.tool),
-						],
-						...(request.checkout !== undefined && { cwd: request.checkout }),
-						maxTurns: request.maxTurns ?? 20,
-					});
-					if (request.workspace) {
-						const workspace = await tx.doc(WorkspaceDoc, child.id);
-						workspace.sandboxId = request.workspace.sandboxId;
-						workspace.scope = request.workspace.scope;
-					}
-					index.conversationId = child.id;
-					(await tx.doc(SubagentKeyDoc, child.id)).key = key;
-				}
-				childId = index.conversationId as ConversationId;
-				return undefined;
-			}, c);
+			const childId = await subagent(key, request);
 			const child = await rt.conversation(childId, c);
 			const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
 			await submission.wait(c);
-			if (spend) await recordSpend(spend, `${runName}/${key}`, runName, model.subscription, await rt.snapshot(UsageDoc, childId, c));
-			const output = await rt.snapshot(AgentOutputDoc, childId, c);
-			return (output?.value ?? undefined) as T | undefined;
+			return finish(key, request, childId);
+		},
+		async agentWithin<T>(key: string, request: AgentRequest<T>, budget: AgentBudget): Promise<BudgetedResult<T>> {
+			const childId = await subagent(key, request);
+			// The deadline is kept, so a restart does not give the subagent its whole time again.
+			let deadline = 0;
+			await rt.commit(async (tx: any) => {
+				const doc = await tx.doc(Records, `${runName}/${key}/deadline`, null);
+				if (typeof doc.value !== "number") doc.value = rt.now() + budget.timeMs;
+				deadline = doc.value;
+				return undefined;
+			}, c);
+			const child = await rt.conversation(childId, c);
+			let stopped: "time" | "cost" | undefined;
+			let stop!: (reason: "time" | "cost") => void;
+			const limit = new Promise<"limit">((resolve) => {
+				stop = (reason) => {
+					stopped ??= reason;
+					resolve("limit");
+				};
+			});
+			const remaining = deadline - clock.now();
+			const disarm = remaining <= 0 ? undefined : clock.setTimer(() => stop("time"), remaining, false);
+			if (remaining <= 0) stop("time");
+			let polling = false;
+			const poll = setInterval(() => {
+				if (polling) return;
+				polling = true;
+				costOf(childId)
+					.then((cost) => {
+						if (cost > budget.costUsd) stop("cost");
+					})
+					.catch(() => undefined)
+					.finally(() => {
+						polling = false;
+					});
+			}, COST_POLL_MS);
+			try {
+				if (stopped === undefined) {
+					const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
+					const ended = submission.wait(c).then(
+						() => "ended" as const,
+						() => "ended" as const,
+					);
+					if ((await Promise.race([ended, limit])) === "limit") {
+						await child.abort(c);
+						await ended;
+					}
+				}
+			} finally {
+				disarm?.();
+				clearInterval(poll);
+			}
+			const value = await finish(key, request, childId);
+			const costUsd = await costOf(childId);
+			if (stopped === undefined && costUsd > budget.costUsd) stopped = "cost";
+			return { value: stopped ? undefined : value, ...(stopped && { stopped }), costUsd };
 		},
 	};
 }

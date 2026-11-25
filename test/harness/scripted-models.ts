@@ -81,6 +81,12 @@ export function earlierFindingOf(context: ScriptedContext): ScriptedEarlierFindi
 	return JSON.parse(match[1]!) as ScriptedEarlierFinding;
 }
 
+/** The model reply that answers a Classifier through its output tool: one value for each output. */
+export function classificationMessage(answers: Readonly<Record<string, string | number>>): AssistantMessage {
+	const list = Object.entries(answers).map(([output, value]) => ({ output, value: String(value) }));
+	return fauxAssistantMessage([fauxToolCall("submit_classification", { answers: list })], { stopReason: "toolUse" });
+}
+
 /** The model reply that reports these Findings through the Lens output tool. */
 export function findingsMessage(findings: readonly ScriptedFinding[]): AssistantMessage {
 	const withSeverity = findings.map((f) => ({ ...f, severity: f.severity ?? "important" }));
@@ -304,6 +310,11 @@ export class ScriptedRole {
 			}
 			return fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
 		});
+	}
+
+	/** The next request answers a Classifier with these output values. */
+	replyWithClassification(answers: Readonly<Record<string, string | number>>): void {
+		this.reply(classificationMessage(answers));
 	}
 
 	/** The next request ends by reporting these Findings. */

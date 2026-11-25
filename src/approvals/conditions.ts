@@ -2,7 +2,9 @@
 // `"pr/files_changed <= 3 AND ALL pr/authors = acme/payments"`. It compares facts of the pull request and of the Rule,
 // and Classifier results, with =, !=, <, <=, > and >=, joined with AND or OR (one kind on each level, parentheses to
 // mix). ANY or ALL stands before the facts that hold several people. A condition is true, false, or has no answer yet
-// because a Classifier it reads is still running (`pending`) or ended with no result (`error`).
+// because a Classifier it reads is still running (`pending`) or ended with no result (`error` or `incomplete`).
+// Custom Classifiers are read as `repo/<name>` or `repo/<name>.<output>`, and `repo/<name> = error` or
+// `= incomplete` asks how a run ended with no result.
 import { compilePaths, type PathMatcher } from "./paths.ts";
 import { type PeopleEntry, type PeopleList, parsePeopleEntry } from "./policy.ts";
 
@@ -23,10 +25,32 @@ export type CountFact = (typeof COUNT_FACTS)[number];
 
 /** The built-in Classifier: `pass` when no Important Finding of the Review is open, otherwise `fail`. */
 export const CODE_REVIEW = "open-ship/code_review";
-export const CLASSIFIERS = [CODE_REVIEW] as const;
-export type ClassifierName = (typeof CLASSIFIERS)[number];
-/** A Classifier result as a condition reads it. `pending`: the run has not ended. `error`: it ended with no result. */
-export type ClassifierValue = "pass" | "fail" | "pending" | "error";
+/** A Classifier: `open-ship/code_review` or a custom one, `repo/<name>`. */
+export type ClassifierName = string;
+/** The prefix of a custom Classifier's name in a condition. */
+export const REPO_CLASSIFIER_PREFIX = "repo/";
+/** The name of a custom Classifier: its folder under `.open-ship/classifiers/`. */
+export const CLASSIFIER_NAME = /^[a-z0-9_]{1,64}$/;
+/** The name of a Classifier output, and a word that an output answers. */
+export const OUTPUT_WORD = /^[a-z0-9][a-z0-9_]{0,63}$/;
+
+/** One output of a custom Classifier's answer, with the scale it was given on. */
+export type AnswerValue =
+	| { readonly type: "criteria"; readonly value: string; readonly values: readonly string[] }
+	| { readonly type: "ordinal"; readonly value: string; readonly values: readonly string[] }
+	| { readonly type: "numeric"; readonly value: number };
+
+/** The answer of a custom Classifier: a value for each of its outputs. */
+export interface ClassifierAnswer {
+	readonly outputs: Readonly<Record<string, AnswerValue>>;
+}
+
+/**
+ * A Classifier result as a condition reads it. `pending`: the run has not ended. `error`: it ended with no result, or
+ * could not run. `incomplete`: it ran and ended with no answer. `unvouched`: a fork pull request's answer, which does
+ * not count until a maintainer vouches for the commit. Custom Classifiers answer with a `ClassifierAnswer`.
+ */
+export type ClassifierValue = "pass" | "fail" | "pending" | "error" | "incomplete" | "unvouched" | ClassifierAnswer;
 
 export type CompareOp = "=" | "!=" | "<" | "<=" | ">" | ">=";
 export type Quantifier = "ANY" | "ALL";
@@ -45,7 +69,12 @@ export type Condition =
 	| { readonly kind: "no-approver"; readonly op: "=" | "!=" }
 	| { readonly kind: "opener"; readonly op: "=" | "!="; readonly list: PeopleList }
 	| { readonly kind: "base"; readonly op: "=" | "!="; readonly patterns: readonly string[]; readonly matcher: PathMatcher }
-	| { readonly kind: "classifier"; readonly name: ClassifierName; readonly op: "=" | "!="; readonly value: "pass" | "fail" };
+	| { readonly kind: "classifier"; readonly name: ClassifierName; readonly op: "=" | "!="; readonly value: "pass" | "fail" }
+	| { readonly kind: "repo"; readonly name: ClassifierName; readonly output?: string; readonly op: CompareOp; readonly value: string }
+	| { readonly kind: "no-result"; readonly name: ClassifierName; readonly value: "error" | "incomplete" };
+
+/** A part of a condition that reads a Classifier. */
+export type ClassifierRead = Extract<Condition, { kind: "classifier" | "repo" | "no-result" }>;
 
 export type ConditionResult = { readonly ok: true; readonly condition: Condition } | { readonly ok: false; readonly error: string };
 
@@ -88,9 +117,14 @@ export function parseCondition(value: unknown): ConditionResult {
 
 /** Whether a condition reads a Classifier result. */
 export function readsClassifier(condition: Condition): boolean {
-	if (condition.kind === "classifier") return true;
-	if (condition.kind === "and" || condition.kind === "or") return condition.parts.some(readsClassifier);
-	return false;
+	return classifierReads(condition).length > 0;
+}
+
+/** Every part of a condition that reads a Classifier, in order. */
+export function classifierReads(condition: Condition): ClassifierRead[] {
+	if (condition.kind === "classifier" || condition.kind === "repo" || condition.kind === "no-result") return [condition];
+	if (condition.kind === "and" || condition.kind === "or") return condition.parts.flatMap(classifierReads);
+	return [];
 }
 
 /**
@@ -138,10 +172,52 @@ export async function evaluateCondition(condition: Condition, facts: ConditionFa
 			return truth(condition.matcher.matches(facts.baseRef) === (condition.op === "="));
 		case "classifier": {
 			const value = await facts.classifier(condition.name);
-			if (value === "pending" || value === "error") return value;
+			const missing = noAnswer(value);
+			if (missing) return missing;
 			return truth((value === condition.value) === (condition.op === "="));
 		}
+		case "repo": {
+			const value = await facts.classifier(condition.name);
+			const missing = noAnswer(value);
+			if (missing) return missing;
+			if (typeof value !== "object") return "error";
+			return compareAnswer(value, condition.output, condition.op, condition.value);
+		}
+		case "no-result": {
+			const value = await facts.classifier(condition.name);
+			if (value === "pending" || value === "unvouched") return "pending";
+			return truth(value === condition.value);
+		}
 	}
+}
+
+/** What a comparison gives when the Classifier has no answer that counts: wait for it, or no result. */
+function noAnswer(value: ClassifierValue): Truth | undefined {
+	if (value === "pending" || value === "unvouched") return "pending";
+	if (value === "error" || value === "incomplete") return "error";
+	return undefined;
+}
+
+/**
+ * Compare one output of an answer. With no output named, the answer's only output is read. Ordinal outputs compare
+ * by their place on the scale, least first; criteria outputs take only = and !=.
+ */
+function compareAnswer(answer: ClassifierAnswer, output: string | undefined, op: CompareOp, value: string): Truth {
+	const names = Object.keys(answer.outputs);
+	const name = output ?? (names.length === 1 ? names[0] : undefined);
+	const answered = name === undefined ? undefined : answer.outputs[name];
+	if (!answered) return "error";
+	if (answered.type === "numeric") {
+		if (!/^-?\d+$/.test(value)) return "error";
+		return truth(compare(answered.value, op, Number(value)));
+	}
+	if (answered.type === "ordinal") {
+		const right = answered.values.indexOf(value);
+		if (right < 0) return "error";
+		return truth(compare(answered.values.indexOf(answered.value), op, right));
+	}
+	if (op !== "=" && op !== "!=") return "error";
+	return truth((answered.value === value) === (op === "="));
 }
 
 function truth(value: boolean): Truth {
@@ -342,11 +418,29 @@ class Parser {
 			}
 			return { kind: "classifier", name: CODE_REVIEW, op: eq, value: text };
 		}
-		if (fact.startsWith("repo/")) {
-			throw new ConditionError(`reads ${fact}, but custom Classifiers are not supported in this version of Open Ship`);
+		if (fact.startsWith(REPO_CLASSIFIER_PREFIX)) {
+			noQuantifier();
+			const ref = fact.slice(REPO_CLASSIFIER_PREFIX.length);
+			const dot = ref.indexOf(".");
+			const name = dot < 0 ? ref : ref.slice(0, dot);
+			const output = dot < 0 ? undefined : ref.slice(dot + 1);
+			if (!CLASSIFIER_NAME.test(name)) {
+				throw new ConditionError(`${fact} names no Classifier: a name has lower-case letters, digits and _, at most 64`);
+			}
+			if (output !== undefined && !OUTPUT_WORD.test(output)) throw new ConditionError(`${fact} names no output after the dot`);
+			const valueToken = this.#next();
+			const text = valueToken?.type === "word" || valueToken?.type === "quoted" ? valueToken.text.trim() : undefined;
+			if (!text) throw new ConditionError(`${fact} compares with a word or a whole number, not ${describe(valueToken)}`);
+			const full = `${REPO_CLASSIFIER_PREFIX}${name}`;
+			if (text === "error" || text === "incomplete") {
+				if (op !== "=") throw new ConditionError(`${full} ${text} takes only =`);
+				if (output !== undefined) throw new ConditionError(`${text} is how the whole run of ${full} ended: write ${full} = ${text}`);
+				return { kind: "no-result", name: full, value: text };
+			}
+			return { kind: "repo", name: full, ...(output !== undefined && { output }), op, value: text };
 		}
 		throw new ConditionError(
-			`${fact} is an unknown fact (known: ${[...COUNT_FACTS, "pr/authors", "pr/approved_by", "pr/opened_by", "pr/base", CODE_REVIEW].join(", ")})`,
+			`${fact} is an unknown fact (known: ${[...COUNT_FACTS, "pr/authors", "pr/approved_by", "pr/opened_by", "pr/base", CODE_REVIEW, "repo/<name>"].join(", ")})`,
 		);
 	}
 

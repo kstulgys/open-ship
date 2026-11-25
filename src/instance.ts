@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createApprovalsEngine } from "./approvals/approvals.ts";
+import { createClassifierEngine } from "./approvals/classifiers.ts";
 import { createDashboard, type Dashboard } from "./dashboard/dashboard.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
 import { type Clock, type DurableRuntime, openDurableRuntime } from "./durable/durable.ts";
@@ -89,8 +90,23 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		onImportantFindings: async (pr, requestId) => steward.signal(await opened, pr, requestId, { type: "look" }),
 	});
 	const configCheck = createRepoConfigCheck(forge);
+	const classifiers = createClassifierEngine(forge, {
+		checkoutDir: join(config.dataDir, "checkouts"),
+		roles: new Set(config.modelRoles.keys()),
+		// A stored Classifier result can change the Approvals Check, so the Policy is evaluated again.
+		onDone: async (pr, headSha, runName) => approvals.afterClassifier(await opened, pr, headSha, runName),
+	});
 	const approvals = createApprovalsEngine(forge, {
 		wakeSteward: async (pr, requestId, event) => steward.signal(await opened, pr, requestId, event),
+		// A custom Classifier runs on the Approvals Spend limit; at the limit it has no result.
+		async startClassifier(request) {
+			const loaded = await loadRepoConfig(forge, request.pr.repo, request.baseRef);
+			const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
+			const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
+			if (await spendGuard.check(account, limits)) return false;
+			await classifiers.start(await opened, request);
+			return true;
+		},
 		// A Policy that reads `open-ship/code_review` starts the Review it needs, unless a Spend limit is reached.
 		async requestReview(ref, headSha) {
 			const pr = await forge.getPullRequest(ref);
@@ -135,8 +151,8 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
-		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows, ...approvals.workflows],
-		outputs: [...review.outputs, ...steward.outputs],
+		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows, ...approvals.workflows, ...classifiers.workflows],
+		outputs: [...review.outputs, ...steward.outputs, ...classifiers.outputs],
 		tools: steward.tools,
 		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
 		onError: (report) => log("Durable runtime report", report),

@@ -1,7 +1,7 @@
 // The Policy parser and validator. A Policy is `.open-ship/approvals.yml`, version 1. Open Ship reads the Policy only
 // from the default branch, so a pull request cannot change the rules it is judged by. Unknown keys are refused.
 import { parse } from "yaml";
-import { type Condition, parseCondition } from "./conditions.ts";
+import { CLASSIFIER_NAME, type Condition, classifierReads, parseCondition, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
 import { patternError } from "./paths.ts";
 
 export const POLICY_PATH = ".open-ship/approvals.yml";
@@ -47,14 +47,19 @@ export interface Rule {
 	readonly paths: readonly string[];
 	/** The Rule applies only where this condition is true. No condition: it applies wherever its paths match. */
 	readonly if?: Condition;
-	readonly verdict: Verdict;
+	/** No Verdict: a Rule that only runs advisory Classifiers. It asks nobody and covers no file. */
+	readonly verdict: Verdict | undefined;
 	/** Read from the top; the first true one is chosen. */
 	readonly overrides: readonly Override[];
+	/** Custom Classifiers (`repo/<name>`) that run where the Rule's paths match, and decide nothing. */
+	readonly advisory: readonly string[];
 }
 
 /** The most overrides in one Rule and in one Policy. */
 export const MAX_RULE_OVERRIDES = 16;
 export const MAX_POLICY_OVERRIDES = 128;
+/** The most custom Classifiers that one Policy may read. */
+export const MAX_POLICY_CLASSIFIERS = 16;
 
 export interface Policy {
 	readonly version: 1;
@@ -65,10 +70,6 @@ export interface Policy {
 export type PolicyResult = { readonly ok: true; readonly policy: Policy } | { readonly ok: false; readonly errors: readonly string[] };
 
 const KEYWORDS = ["humans", "bots", "everyone", "pr/authors", "pr/opened_by"] as const;
-/** Rule keys from the spec that a later version of Open Ship reads. They are refused until then. */
-const LATER_RULE_KEYS: Readonly<Record<string, string>> = {
-	advisory: "Advisory Classifiers",
-};
 const LOGIN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
 const TEAM = /^([a-z\d][a-z\d-]*)\/([a-z\d][a-z\d_.-]*)$/i;
 
@@ -95,7 +96,23 @@ export function parsePolicy(text: string): PolicyResult {
 	});
 	const overrides = rules.reduce((n, rule) => n + rule.overrides.length, 0);
 	if (overrides > MAX_POLICY_OVERRIDES) errors.push(`\`rules\`: ${overrides} overrides in all; a Policy may have at most ${MAX_POLICY_OVERRIDES}`);
-	return errors.length === 0 ? { ok: true, policy: { version: 1, mode, rules } } : { ok: false, errors };
+	const policy: Policy = { version: 1, mode, rules };
+	const classifiers = policyClassifiers(policy);
+	if (classifiers.length > MAX_POLICY_CLASSIFIERS) {
+		errors.push(`\`rules\`: reads ${classifiers.length} custom Classifiers; a Policy may read at most ${MAX_POLICY_CLASSIFIERS}`);
+	}
+	return errors.length === 0 ? { ok: true, policy } : { ok: false, errors };
+}
+
+/** Every custom Classifier (`repo/<name>`) that a Policy reads in a condition or lists as advisory, once each. */
+export function policyClassifiers(policy: Policy): string[] {
+	const names = new Set<string>();
+	for (const rule of policy.rules) {
+		const conditions = [rule.if, ...rule.overrides.map((o) => o.if)].filter((c) => c !== undefined);
+		for (const read of conditions.flatMap(classifierReads)) if (read.name.startsWith(REPO_CLASSIFIER_PREFIX)) names.add(read.name);
+		for (const name of rule.advisory) names.add(name);
+	}
+	return [...names];
 }
 
 /** The `mode` a Policy text asks for, read as well as the text allows, for a Policy that is not valid. */
@@ -109,12 +126,9 @@ export function rawPolicyMode(text: string): PolicyMode {
 }
 
 function parseRule(errors: string[], path: string, value: unknown): Rule | undefined {
-	const raw = mapping(errors, path, value, ["purpose", "paths", "if", "verdict", "override", ...Object.keys(LATER_RULE_KEYS)]);
+	const raw = mapping(errors, path, value, ["purpose", "paths", "if", "verdict", "override", "advisory"]);
 	if (!raw) return undefined;
 	const before = errors.length;
-	for (const [key, feature] of Object.entries(LATER_RULE_KEYS)) {
-		if (raw[key] !== undefined) errors.push(`\`${path}.${key}\`: ${feature} are not supported in this version of Open Ship`);
-	}
 	if (typeof raw.purpose !== "string" || raw.purpose.trim() === "") errors.push(`\`${path}.purpose\`: must be a short text`);
 	const paths: string[] = [];
 	if (!Array.isArray(raw.paths) || raw.paths.length === 0) {
@@ -128,10 +142,33 @@ function parseRule(errors: string[], path: string, value: unknown): Rule | undef
 	}
 	let condition: Condition | undefined;
 	if (raw.if !== undefined) condition = parseIf(errors, `${path}.if`, raw.if);
-	const verdict = parseVerdict(errors, `${path}.verdict`, raw.verdict);
+	const advisory = parseAdvisory(errors, `${path}.advisory`, raw.advisory);
+	// A Rule with advisory Classifiers may leave out the Verdict: it then only runs them.
+	const advisoryOnly = raw.verdict === undefined && advisory.length > 0;
+	if (advisoryOnly && (raw.if !== undefined || raw.override !== undefined)) {
+		errors.push(`\`${path}\`: a Rule with no verdict only runs its advisory Classifiers; it takes no if and no override`);
+	}
+	const verdict = advisoryOnly ? undefined : parseVerdict(errors, `${path}.verdict`, raw.verdict);
 	const overrides = parseOverrides(errors, `${path}.override`, raw.override);
-	if (errors.length > before || !verdict) return undefined;
-	return { purpose: (raw.purpose as string).trim(), paths, ...(condition && { if: condition }), verdict, overrides };
+	if (errors.length > before || (!verdict && !advisoryOnly)) return undefined;
+	return { purpose: (raw.purpose as string).trim(), paths, ...(condition && { if: condition }), verdict, overrides, advisory };
+}
+
+/** The advisory Classifiers of a Rule: a list of `repo/<name>`. */
+function parseAdvisory(errors: string[], path: string, value: unknown): string[] {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) {
+		errors.push(`\`${path}\`: must be a list of custom Classifiers, such as [repo/change_risk]`);
+		return [];
+	}
+	const names: string[] = [];
+	value.forEach((item: unknown, i: number) => {
+		const name = typeof item === "string" ? item.trim() : "";
+		if (!name.startsWith(REPO_CLASSIFIER_PREFIX) || !CLASSIFIER_NAME.test(name.slice(REPO_CLASSIFIER_PREFIX.length))) {
+			errors.push(`\`${path}[${i}]\`: ${JSON.stringify(item)} is not a custom Classifier (write repo/<name>, with no output)`);
+		} else if (!names.includes(name)) names.push(name);
+	});
+	return names;
 }
 
 function parseIf(errors: string[], path: string, value: unknown): Condition | undefined {
