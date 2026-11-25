@@ -71,7 +71,7 @@ export async function bootInstance(options: {
 
 export async function startInstance(options: StartInstanceOptions): Promise<Instance> {
 	const { config, forge } = options;
-	const log = options.log ?? ((message, error) => console.error(message, error ?? ""));
+	const log = options.log ?? ((message, error) => (error === undefined ? console.error(message) : console.error(message, error)));
 	const models = await createInstanceModels(config, {
 		extraProviders: options.extraProviders,
 		source: options.configSource,
@@ -136,6 +136,13 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			return true;
 		},
 	});
+	if (config.sandbox.backend === "local") {
+		log(
+			`WARNING: sandbox.backend is local. Steward sessions run model commands on this host as the Instance user, with no isolation. ` +
+				`That code can read the data folder (${config.dataDir}) and the Instance environment, including the GitHub App private key. ` +
+				"Use the docker backend outside development and tests.",
+		);
+	}
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
 	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir, triggerPhrase: config.triggerPhrase });
 	const ledger = SpendLedger.open(config.dataDir, options.now);

@@ -74,6 +74,8 @@ export class TestInstance {
 	readonly env: Record<string, string | undefined>;
 	/** The time the Instance sees, for the month of the Spend ledger. `undefined`: the real time. */
 	now: Date | undefined;
+	/** Messages the Instance logged, oldest first. A message with an error is also printed. */
+	readonly logs: string[] = [];
 	#instance: Instance | undefined;
 
 	private constructor(
@@ -114,7 +116,7 @@ export class TestInstance {
 				]),
 			),
 			repos: ["acme/app"],
-			sandbox: { backend: "local" },
+			sandbox: { backend: "local", allow_unsafe_local: true },
 			// One Lens keeps model replies easy to script. Tests of the Review levels set their own.
 			review: { level: "quick" },
 		};
@@ -166,6 +168,10 @@ export class TestInstance {
 			forge: this.forge,
 			extraProviders: this.#extraProviders(),
 			now: () => this.now ?? new Date(),
+			log: (message, error) => {
+				this.logs.push(message);
+				if (error !== undefined) console.error(message, error);
+			},
 			signIn: this.forge,
 			clock: this.clock,
 		});

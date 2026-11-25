@@ -77,9 +77,14 @@ export interface GitHubSettings {
 export const SANDBOX_BACKENDS = ["docker", "local"] as const;
 export type SandboxBackendName = (typeof SANDBOX_BACKENDS)[number];
 
-/** Where Steward sessions run commands. `local` is for development and tests only: it does not isolate anything. */
+/**
+ * Where Steward sessions run commands. `local` is for development and tests only: it does not isolate anything, so the
+ * Instance config must set `allow_unsafe_local: true` to use it.
+ */
 export interface SandboxSettings {
 	readonly backend: SandboxBackendName;
+	/** The Operator accepts that the `local` backend runs model commands on the Instance host with no isolation. */
+	readonly allowUnsafeLocal: boolean;
 	/** Docker image for each Steward session; it needs git. */
 	readonly image: string;
 	/** Docker memory limit, as `docker run --memory` takes it (for example `4g`). */
@@ -327,11 +332,21 @@ function readSpendLimit(v: Validator, raw: unknown): number | undefined {
 }
 
 function readSandbox(v: Validator, raw: unknown): SandboxSettings {
-	const sandbox = v.object("sandbox", raw, ["backend", "image", "memory", "cpus"]) ?? {};
+	const sandbox = v.object("sandbox", raw, ["backend", "allow_unsafe_local", "image", "memory", "cpus"]) ?? {};
 	const cpus = sandbox.cpus;
 	if (cpus !== undefined && (typeof cpus !== "number" || !(cpus > 0))) v.fail("sandbox.cpus", "must be a number above 0");
+	const backend = v.oneOf("sandbox.backend", sandbox.backend ?? "docker", SANDBOX_BACKENDS) ?? "docker";
+	const allowUnsafeLocal = sandbox.allow_unsafe_local ?? false;
+	if (typeof allowUnsafeLocal !== "boolean") v.fail("sandbox.allow_unsafe_local", "must be true or false");
+	else if (backend === "local" && !allowUnsafeLocal) {
+		v.fail(
+			"sandbox.backend",
+			"local runs model commands on this host with no isolation; set sandbox.allow_unsafe_local: true to use it (development and tests only)",
+		);
+	}
 	return {
-		backend: v.oneOf("sandbox.backend", sandbox.backend ?? "docker", SANDBOX_BACKENDS) ?? "docker",
+		backend,
+		allowUnsafeLocal: allowUnsafeLocal === true,
 		image: v.string("sandbox.image", sandbox.image ?? DEFAULT_SANDBOX_IMAGE) ?? DEFAULT_SANDBOX_IMAGE,
 		memory: v.optionalString("sandbox.memory", sandbox.memory),
 		cpus: typeof cpus === "number" && cpus > 0 ? cpus : undefined,

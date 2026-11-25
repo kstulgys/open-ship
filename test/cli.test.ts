@@ -39,10 +39,10 @@ describe("open-ship serve", () => {
 	});
 
 	/** Write an Instance config with a data folder inside a temporary folder; return its path. */
-	async function writeConfig(): Promise<string> {
+	async function writeConfig(sandbox?: Record<string, unknown>): Promise<string> {
 		folder = await mkdtemp(join(tmpdir(), "open-ship-cli-"));
 		const path = join(folder, "open-ship.yml");
-		await writeFile(path, stringify(serveConfig(join(folder, "data"))));
+		await writeFile(path, stringify({ ...serveConfig(join(folder, "data")), ...(sandbox && { sandbox }) }));
 		return path;
 	}
 
@@ -66,6 +66,30 @@ describe("open-ship serve", () => {
 		expect(code).toBe(1);
 		expect(run.output().stderr).toContain(`Invalid Instance config ${configPath}:`);
 		expect(run.output().stderr).toContain("credentials.anthropic.env: the environment variable ANTHROPIC_API_KEY is not set");
+	});
+
+	it("warns at start that the local Sandbox can read the data folder and the GitHub App key", async () => {
+		const configPath = await writeConfig({ backend: "local", allow_unsafe_local: true });
+
+		const run = serve(configPath, SERVE_ENV);
+		await new Promise<void>((resolve, reject) => {
+			const timer = setInterval(() => {
+				if (/listening on/.test(run.output().stdout)) {
+					clearInterval(timer);
+					resolve();
+				}
+			}, 20);
+			run.exited.then((code) => {
+				clearInterval(timer);
+				reject(new Error(`serve exited with ${code}: ${run.output().stderr}`));
+			});
+		});
+		child!.kill("SIGTERM");
+		await run.exited;
+
+		expect(run.output().stderr).toContain("WARNING: sandbox.backend is local");
+		expect(run.output().stderr).toContain("can read the data folder");
+		expect(run.output().stderr).toContain("GitHub App private key");
 	});
 
 	it("serves webhooks with a valid Instance config and stops on SIGTERM", async () => {

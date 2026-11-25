@@ -30,6 +30,21 @@ describe("Instance config at boot", () => {
 		);
 	});
 
+	it("stops boot on the local Sandbox backend unless the Instance config opts in to it", async () => {
+		await expect(TestInstance.start({ config: (c) => (c.sandbox = { backend: "local" }) })).rejects.toThrow(
+			"sandbox.backend: local runs model commands on this host with no isolation; set sandbox.allow_unsafe_local: true to use it",
+		);
+		await expect(
+			TestInstance.start({ config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: "yes" }) }),
+		).rejects.toThrow("sandbox.allow_unsafe_local: must be true or false");
+	});
+
+	it("check-config refuses the local Sandbox backend without the opt-in", async () => {
+		instance = await TestInstance.start({ boot: false, config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: false }) });
+
+		await expect(instance.checkConfig()).rejects.toThrow("set sandbox.allow_unsafe_local: true to use it");
+	});
+
 	it("stops boot when a Model role names a provider that pi-ai does not know", async () => {
 		await expect(
 			TestInstance.start({ config: (c) => (c.model_roles.lens.provider = "no-such-provider") }),
