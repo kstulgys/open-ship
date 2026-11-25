@@ -43,6 +43,8 @@ const LOG_TAIL_CHARS = 30_000;
 export interface GitHubForgeOptions {
 	/** Folder for the bare git mirrors that exports and pushes go through. Put it on the data volume. */
 	readonly gitDir?: string;
+	/** Folder for temporary files (archives, bundles). Put it on the data volume: the image's root is read-only. */
+	readonly tempDir?: string;
 }
 
 const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -97,6 +99,11 @@ type CheckRunData = {
 
 export function createGitHubForge(settings: GitHubSettings, options: GitHubForgeOptions = {}): Forge {
 	const gitDir = options.gitDir ?? join(tmpdir(), "open-ship-forge-git");
+	const tempDir = options.tempDir ?? tmpdir();
+	const tempFolder = async (prefix: string) => {
+		await mkdir(tempDir, { recursive: true });
+		return mkdtemp(join(tempDir, prefix));
+	};
 	let app: App | undefined;
 	const clients = new Map<string, Promise<Octokit>>();
 
@@ -237,7 +244,7 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		async downloadCommit(repo: RepoRef, sha: string, destination: string): Promise<void> {
 			const octokit = await client(repo);
 			const response = await octokit.rest.repos.downloadTarballArchive({ owner: repo.owner, repo: repo.name, ref: sha });
-			const folder = await mkdtemp(join(tmpdir(), "open-ship-archive-"));
+			const folder = await tempFolder("open-ship-archive-");
 			try {
 				const archive = join(folder, "commit.tar.gz");
 				await writeFile(archive, Buffer.from(response.data as ArrayBuffer));
@@ -439,7 +446,7 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 
 		async pushCommits(repo: RepoRef, push: PushCommits): Promise<void> {
 			const cwd = await mirror(repo);
-			const folder = await mkdtemp(join(tmpdir(), "open-ship-push-"));
+			const folder = await tempFolder("open-ship-push-");
 			try {
 				const file = join(folder, "push.bundle");
 				await writeFile(file, push.bundle);

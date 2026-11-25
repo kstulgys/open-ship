@@ -246,9 +246,12 @@ const DOCKER_IMAGE = process.env.OPEN_SHIP_TEST_DOCKER_IMAGE ?? "node:22-bookwor
 
 describe("Steward in the Docker Sandbox", () => {
 	let instance: TestInstance | undefined;
+	const savedTmpdir = process.env.TMPDIR;
 	afterEach(async () => {
 		await instance?.close();
 		instance = undefined;
+		if (savedTmpdir === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = savedTmpdir;
 	});
 
 	if (!dockerAvailable) console.warn("Docker is not available, so the Docker Sandbox test is skipped.");
@@ -258,6 +261,9 @@ describe("Steward in the Docker Sandbox", () => {
 		async () => {
 			instance = await TestInstance.start({ config: (c) => (c.sandbox = { backend: "docker", image: DOCKER_IMAGE }) });
 			const pr = await failingPullRequest(instance, 61);
+			// The image runs with a read-only root file system: the Instance writes only to its data folder, never to
+			// the OS temp folder.
+			process.env.TMPDIR = "/nonexistent/open-ship-read-only-tmp";
 			// The bash call leaves its proof of the container in the commit, so the test reads it from the Forge.
 			instance.steward.replyWithToolCall("bash", { command: "test -f /.dockerenv && pwd > where.txt" });
 			instance.steward.replyWithToolCall("edit", {
