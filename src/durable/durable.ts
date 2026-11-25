@@ -455,7 +455,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 
 type Workspaces = ReturnType<typeof workspaceEnvs>;
 
-const SYSTEM_CLOCK: Clock = {
+export const SYSTEM_CLOCK: Clock = {
 	now: () => Date.now(),
 	setTimer(callback, delayMs, background) {
 		const timer = setTimeout(callback, Math.min(Math.max(delayMs, 0), 2 ** 31 - 1));

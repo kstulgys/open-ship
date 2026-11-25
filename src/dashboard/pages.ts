@@ -228,6 +228,9 @@ export function renderMySignIn(user: PageUser, data: MySignInData): string {
 	const current = data.signIn
 		? `<table><tr><th>Provider</th><th>Connected</th><th>State</th></tr><tr><td>${escapeHtml(data.signIn.provider)}</td><td>${escapeHtml(data.signIn.connectedAt.replace("T", " ").slice(0, 19))} UTC</td><td>${escapeHtml(data.signIn.state.replace("-", " "))}</td></tr></table>${reconnect}`
 		: `<p>${noSignIn}</p>`;
+	const disconnect = data.signIn
+		? `<form method="post" action="/me/sign-in/disconnect">${csrf}<button>Disconnect</button> <span class="muted">Open Ship deletes your sign-in. The Runs that start after this use the fallback.</span></form>`
+		: "";
 	const flow = data.flow;
 	let flowHtml = "";
 	if (flow) {
@@ -238,6 +241,12 @@ export function renderMySignIn(user: PageUser, data: MySignInData): string {
 				parts.push(`<p><a href="${escapeHtml(flow.authUrl)}" target="_blank" rel="noopener noreferrer">Open the sign-in page of the provider</a></p>`);
 			}
 			if (flow.instructions) parts.push(`<p>${escapeHtml(flow.instructions)}</p>`);
+			if (flow.deviceCode) {
+				const { userCode, verificationUri } = flow.deviceCode;
+				parts.push(
+					`<p>Open <a href="${escapeHtml(verificationUri)}" target="_blank" rel="noopener noreferrer">${escapeHtml(verificationUri)}</a> and enter this code:</p><p><code>${escapeHtml(userCode)}</code></p>`,
+				);
+			}
 			if (flow.progress) parts.push(`<p class="muted">${escapeHtml(flow.progress)}</p>`);
 			if (flow.status === "prompt" && flow.prompt) {
 				parts.push(`<form method="post" action="/me/sign-in/answer">${csrf}<label>${escapeHtml(flow.prompt.message)} <input name="code" autocomplete="off" required${flow.prompt.placeholder ? ` placeholder="${escapeHtml(flow.prompt.placeholder)}"` : ""}></label> <button>Send</button></form>`);
@@ -246,6 +255,8 @@ export function renderMySignIn(user: PageUser, data: MySignInData): string {
 				parts.push(`<p class="muted">Waiting for the provider. This page reloads.</p><meta http-equiv="refresh" content="3">`);
 			}
 		}
+		const end = flow.status === "failed" ? "Close" : "Cancel the sign-in";
+		parts.push(`<form method="post" action="/me/sign-in/cancel">${csrf}<button>${end}</button></form>`);
 		flowHtml = parts.join("");
 	}
 	const connect = data.providers
@@ -254,6 +265,6 @@ export function renderMySignIn(user: PageUser, data: MySignInData): string {
 				`<form method="post" action="/me/sign-in/connect">${csrf}<input type="hidden" name="provider" value="${escapeHtml(p.id)}"><button>Connect ${escapeHtml(p.name)}</button> <span class="muted">${escapeHtml(p.id)}</span></form>`,
 		)
 		.join("");
-	const body = `${intro}<h2>Your sign-in</h2>${current}${flowHtml}<h2>Connect a subscription</h2><p>A new connection replaces your earlier one.</p>${connect}`;
+	const body = `${intro}<h2>Your sign-in</h2>${current}${disconnect}${flowHtml}<h2>Connect a subscription</h2><p>A new connection replaces your earlier one.</p>${connect}`;
 	return layout(user, "My sign-in", body);
 }
