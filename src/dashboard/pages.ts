@@ -1,6 +1,7 @@
 // Server-rendered HTML of the dashboard. Every value from a Run, the Forge or a model is escaped. The live Run view is a
 // small inline script that opens the WebSocket and draws each view with textContent.
 import type { Json, RunSummary } from "../durable/durable.ts";
+import { payerLine } from "../models/models.ts";
 import type { FlowView } from "./connect-flows.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { monthOf, type SpendTotal } from "../spend/spend.ts";
@@ -130,7 +131,7 @@ export function renderPull(
 export function renderRun(user: PageUser, data: { run: RunRow; findings: Json; pushes: readonly { run: string; sha: string; comment: string }[] }): string {
 	const { run } = data;
 	const pull = run.repo && run.pullRequest !== undefined ? ` · <a href="${pullHref(run.repo, run.pullRequest)}">${escapeHtml(run.repo)}#${run.pullRequest}</a>` : "";
-	const body = `<p>${escapeHtml(agentName(run))}${pull} · Status <span class="status" id="status">${escapeHtml(run.status)}</span> · Spend ${usd(run.spend)} (${run.spend.totalTokens} tokens)</p>
+	const body = `<p>${escapeHtml(agentName(run))}${pull} · Status <span class="status" id="status">${escapeHtml(run.status)}</span> · Spend ${usd(run.spend)} (${run.spend.totalTokens} tokens)${run.paidBy ? ` · <span id="payer">${escapeHtml(payerLine(run.paidBy))}</span>` : ""}</p>
 ${run.workflow === "openship.review" ? `<h2>Findings</h2>${findingsHtml(data.findings)}` : ""}
 ${run.workflow === "openship.steward" ? `<h2>Steward pushes</h2>${pushesHtml(data.pushes)}` : ""}
 <h2>Live view</h2><p class="muted" id="connection">Connecting…</p><div id="agents"></div>`;
@@ -170,13 +171,19 @@ ${run.workflow === "openship.steward" ? `<h2>Steward pushes</h2>${pushesHtml(dat
 	return layout(user, run.name, body, script);
 }
 
+/** Spend by Agent, in all the Repos and in each one. */
+interface SpendBreakdown {
+	total: SpendTotal;
+	agents: Record<string, SpendTotal>;
+	repos: readonly { repo: string; total: SpendTotal; agents: Record<string, SpendTotal> }[];
+}
+
 export function renderSpend(
 	user: PageUser,
-	data: {
+	data: SpendBreakdown & {
 		month: string;
-		total: SpendTotal;
-		agents: Record<string, SpendTotal>;
-		repos: readonly { repo: string; total: SpendTotal; agents: Record<string, SpendTotal> }[];
+		/** The tokens that the Member's own Personal sign-in paid for; only when Personal sign-ins are on. */
+		mine?: SpendBreakdown;
 	},
 ): string {
 	const start = new Date(`${data.month}-01T00:00:00Z`);
@@ -197,8 +204,22 @@ export function renderSpend(
 		`Spend ${data.month}`,
 		`<p><a href="/spend?month=${shift(-1)}">Earlier month</a> · <a href="/spend?month=${shift(1)}">Later month</a></p>
 <p>Total of the Repos you can read for ${escapeHtml(data.month)} (UTC): <b id="total">${usd(data.total)}</b>, ${data.total.totalTokens} tokens. Calls on a Subscription sign-in count tokens only.</p>
-<table><thead>${head}</thead><tbody>${rows}${all}</tbody></table>`,
+<table><thead>${head}</thead><tbody>${rows}${all}</tbody></table>${data.mine ? mySpend(data.month, data.mine) : ""}`,
 	);
+}
+
+/** The "My Spend" part of the Spend page: tokens only, because the Member's plan pays for them, not the Instance. */
+function mySpend(month: string, mine: SpendBreakdown): string {
+	const agents = Object.keys(mine.agents);
+	const cell = (t: SpendTotal) => `<td class="n">${t.totalTokens}</td>`;
+	const head = `<tr><th></th>${agents.map((a) => `<th class="n">${escapeHtml(a)} tokens</th>`).join("")}<th class="n">Total tokens</th></tr>`;
+	const rows = mine.repos
+		.map((r) => `<tr><td>${escapeHtml(r.repo)}</td>${agents.map((a) => cell(r.agents[a]!)).join("")}${cell(r.total)}</tr>`)
+		.join("");
+	const all = `<tr><th>Repos you can read</th>${agents.map((a) => cell(mine.agents[a]!)).join("")}${cell(mine.total)}</tr>`;
+	return `<h2>My Spend</h2>
+<p>Tokens that your Personal sign-in paid for in ${escapeHtml(month)} (UTC): <b id="my-total">${mine.total.totalTokens}</b>. Your plan pays for them, so they do not count toward the Spend limits.</p>
+<table><thead>${head}</thead><tbody>${rows}${all}</tbody></table>`;
 }
 
 /** The "My sign-in" page of the signed-in Member. */

@@ -44,6 +44,8 @@ export interface SpendEntry {
 	readonly tokens: SpendTokens;
 	/** `null` for a Subscription sign-in. */
 	readonly cost: number | null;
+	/** The lower-case login of the Member whose Personal sign-in paid; `null` when the Instance Credential paid. */
+	readonly payer: string | null;
 }
 
 export interface SpendFilter {
@@ -54,6 +56,8 @@ export interface SpendFilter {
 	readonly repos?: readonly string[];
 	readonly agent?: SpendAgent;
 	readonly pullRequest?: number;
+	/** Only the calls that this Member's Personal sign-in paid for (a GitHub login). */
+	readonly payer?: string;
 }
 
 /** Spend limits from a Repo config, in US dollars. `undefined` means no limit from the Repo. */
@@ -185,6 +189,9 @@ export class SpendLedger {
 			CREATE INDEX IF NOT EXISTS spend_run ON spend (run);
 			CREATE INDEX IF NOT EXISTS spend_month ON spend (month, repo, agent);
 		`);
+		// A ledger from before Personal sign-ins has no payer column: its entries are the Instance's.
+		const columns = db.prepare("PRAGMA table_info(spend)").all() as { name: string }[];
+		if (!columns.some((c) => c.name === "payer")) db.exec("ALTER TABLE spend ADD COLUMN payer TEXT");
 		return new SpendLedger(db, now);
 	}
 
@@ -198,11 +205,11 @@ export class SpendLedger {
 		const { tokens, account } = entry;
 		this.#db
 			.prepare(
-				`INSERT INTO spend (key, provider, model, run, agent, repo, pull_request, month, input, output, cache_read, cache_write, total_tokens, cost)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				`INSERT INTO spend (key, provider, model, run, agent, repo, pull_request, month, input, output, cache_read, cache_write, total_tokens, cost, payer)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (key, provider, model) DO UPDATE SET input = excluded.input, output = excluded.output,
 					cache_read = excluded.cache_read, cache_write = excluded.cache_write,
-					total_tokens = excluded.total_tokens, cost = excluded.cost`,
+					total_tokens = excluded.total_tokens, cost = excluded.cost, payer = excluded.payer`,
 			)
 			.run(
 				entry.key,
@@ -219,6 +226,7 @@ export class SpendLedger {
 				tokens.cacheWrite,
 				tokens.totalTokens,
 				entry.cost,
+				entry.payer?.toLowerCase() ?? null,
 			);
 	}
 
@@ -239,6 +247,7 @@ export class SpendLedger {
 		}
 		if (filter.agent !== undefined) where.push("agent = ?") && values.push(filter.agent);
 		if (filter.pullRequest !== undefined) where.push("pull_request = ?") && values.push(filter.pullRequest);
+		if (filter.payer !== undefined) where.push("payer = ?") && values.push(filter.payer.toLowerCase());
 		return this.#sum(where.length > 0 ? where.join(" AND ") : "1 = 1", values);
 	}
 

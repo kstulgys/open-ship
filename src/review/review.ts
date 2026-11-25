@@ -10,6 +10,7 @@ import { defineAgentOutput, defineWorkflow, type DurableRuntime, type Json, type
 import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
 import type { ModelRoleName, ReviewLevel } from "../instance-config/instance-config.ts";
+import { payerLine } from "../models/models.ts";
 import { exists } from "../shared/files.ts";
 import { commentableLines, fileDiff } from "./diff.ts";
 import {
@@ -203,7 +204,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await forge.updateCheck(repo, state.checkId, {
 						status: "completed",
 						conclusion: "neutral",
-						output: { title: "Stopped: Spend limit reached", summary: `Open Ship stopped this Review: ${message}` },
+						output: { title: "Stopped: Spend limit reached", summary: `Open Ship stopped this Review: ${message}\n\n${payerLine(run.paidBy)}` },
 					});
 				}
 				await options.onDone?.(pr, input.headSha, run.runName);
@@ -221,7 +222,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						status: "in_progress",
 						output: {
 							title: `Reviewing (${levelName(input.level)})`,
-							summary: `Open Ship is reviewing this commit at the ${levelName(input.level)} Review level.`,
+							summary: `Open Ship is reviewing this commit at the ${levelName(input.level)} Review level.\n\n${payerLine(run.paidBy)}`,
 						},
 					}));
 				return { next: "checkout", state: { ...state, checkId: check.id } };
@@ -387,7 +388,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				}
 				if (findings !== null) await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
-				const output = checkOutput(findings, input.headSha, notes);
+				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy));
 				if (findings !== null && state.diffHash !== null) {
 					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
 					await run.writeRecord(lastReviewKey(pr), last);

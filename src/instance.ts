@@ -178,6 +178,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		triggerPhrase: config.triggerPhrase,
 		forge,
 		spend: spendGuard,
+		paidBy: (payer) => models.paidBy(payer),
 		targets: {
 			startReview: (request) => review.start(runtime, request),
 			checkRepoConfig: (request) => configCheck.start(runtime, request),

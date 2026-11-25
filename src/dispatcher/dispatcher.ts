@@ -18,6 +18,7 @@ import type {
 } from "../forge/webhooks.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
+import type { PaidBy } from "../models/models.ts";
 import type { ReviewRequest } from "../review/review.ts";
 import type { RepoSpendLimits, SpendAccount, SpendGuard } from "../spend/spend.ts";
 import { STEWARD_LABEL, type StewardEvent, type StewardRequest } from "../steward/steward.ts";
@@ -93,6 +94,11 @@ export function createDispatcher(options: {
 	readonly targets: DispatchTargets;
 	/** Checks the Spend limits before a Run starts. Without it, nothing is checked. */
 	readonly spend?: SpendGuard;
+	/**
+	 * What pays for a Run that `payer` (a GitHub login) causes. A Run on a Personal sign-in is outside the Spend limits.
+	 * Without it, the Instance pays for every Run.
+	 */
+	readonly paidBy?: (payer: string | undefined) => Promise<PaidBy>;
 }): Dispatcher {
 	const { forge, targets } = options;
 	const connected = new Set(options.repos.map((r) => r.toLowerCase()));
@@ -293,7 +299,7 @@ export function createDispatcher(options: {
 	async function startReview(request: ReviewRequest, limits: RepoSpendLimits): Promise<void> {
 		const { repo, pullRequest: pr } = request;
 		const account: SpendAccount = { agent: "review", repo: repoFullName(repo), pullRequest: pr.number, baseRef: pr.baseRef };
-		if (await spendStopped(account, limits, pr.headSha, "a Review")) return;
+		if ((await instancePays(request.payer)) && (await spendStopped(account, limits, pr.headSha, "a Review"))) return;
 		await targets.startReview(request);
 	}
 
@@ -308,6 +314,11 @@ export function createDispatcher(options: {
 		const account: SpendAccount = { agent: "steward", repo: repoFullName(pr.repo), pullRequest: pr.number, baseRef };
 		if (await spendStopped(account, limits, headSha, "the Steward")) return;
 		await targets.startSteward(request);
+	}
+
+	/** Whether the Instance Credential pays for a Run that `payer` causes, so the Spend limits apply to it. */
+	async function instancePays(payer: string | undefined): Promise<boolean> {
+		return ((await options.paidBy?.(payer)) ?? { type: "instance" }).type === "instance";
 	}
 
 	/**
