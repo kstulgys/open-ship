@@ -25,7 +25,10 @@ export interface RepoConfig {
 		/** Author filters, as GitHub logins in lower case. An empty `include` list lets every author in. */
 		readonly authors: { readonly include: readonly string[]; readonly exclude: readonly string[] };
 	};
-	/** Spend limits in US dollars per calendar month (UTC). `undefined` means no limit from the Repo. */
+	/**
+	 * Spend limits in US dollars: per calendar month (UTC), except `stewardPerPullRequest`. `undefined` means no limit
+	 * from the Repo.
+	 */
 	readonly spendLimits: {
 		readonly review: number | undefined;
 		readonly steward: number | undefined;

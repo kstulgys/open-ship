@@ -152,21 +152,26 @@ describe("A Steward session ends", () => {
 	it("at its Spend limit for the pull request, with a comment that says why", async () => {
 		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0.000001 } });
+		instance.steward.prices = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
 		const pr = await gitPullRequest(instance, 114);
 		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
 		scriptFix(instance);
 
 		await instance.sendComment(pr, "@open-ship steward");
-		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /Spend limit/) === 1);
-		expect(instance.forge.pushes).toHaveLength(1);
+		await instance.forge.waitFor(() => instance!.forge.pushes.length === 1 && instance!.steward.pending === 0);
 		const calls = instance.steward.calls;
 
 		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
 		instance.forge.addCheckFailure("acme/app", commit!.sha, { name: "lint", log: "1 problem" });
 		await instance.sendCheckRun({ ...pr, headSha: commit!.sha }, { name: "lint", conclusion: "failure" });
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /Spend limit/) === 1);
+		// The limit counts the whole life of the pull request, not one calendar month.
+		expect(commentsMatching(instance, pr, /Steward Spend limit of this pull request is reached/)).toBe(1);
+		expect(commentsMatching(instance, pr, /month/)).toBe(0);
 		await instance.sendComment(pr, "@open-ship steward");
 		await pause(500);
 		expect(instance.steward.calls).toBe(calls);
+		expect(instance.forge.pushes).toHaveLength(1);
 	});
 
 	it("before any model call when the pull request has no Spend left", async () => {
