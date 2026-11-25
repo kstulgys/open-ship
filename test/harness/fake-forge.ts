@@ -1,0 +1,862 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { stringify } from "yaml";
+import type {
+	CheckFailure,
+	CheckRun,
+	CreateCheck,
+	Forge,
+	IssueComment,
+	Permission,
+	PostApproval,
+	PostedReview,
+	PostReview,
+	PullRequest,
+	PullRequestRef,
+	PushCommits,
+	RepoRef,
+	ReviewComment,
+	ReviewThread,
+	SubmittedReview,
+	SubmittedReviewState,
+	UpdateCheck,
+} from "../../src/forge/forge.ts";
+import type { ForgeSignIn, SignedInUser } from "../../src/forge/forge.ts";
+import { PushRejected, repoFullName } from "../../src/forge/forge.ts";
+import { git, GitError, gitBytes, isAncestor } from "../../src/git/git.ts";
+
+/** A file of a commit: its text, or a symlink to `symlink`. */
+export type FakeFile = string | { readonly symlink: string };
+
+export interface FakePullRequest {
+	readonly repo: string;
+	readonly number: number;
+	readonly title: string;
+	readonly body: string;
+	readonly author: string;
+	readonly authorType: "User" | "Bot";
+	readonly draft: boolean;
+	/** `owner/name` of the repository with the head branch; another name makes a fork pull request. */
+	readonly headRepo: string;
+	readonly headRef: string;
+	readonly headSha: string;
+	readonly baseRef: string;
+	readonly baseSha: string;
+	readonly diff: string;
+	/** False once `close` closed the pull request. */
+	readonly open: boolean;
+	/** Every file of the head commit, by path. */
+	readonly files: Readonly<Record<string, FakeFile>>;
+}
+
+export type HeldOperation =
+	| "createCheck"
+	| "updateCheck"
+	| "postReview"
+	| "postComment"
+	| "editComment"
+	| "postApproval"
+	| "dismissReview";
+
+/** The login the fake Forge gives everything the Instance writes. */
+export const OPEN_SHIP_LOGIN = "open-ship[bot]";
+
+/** A review that a person or bot submitted, or an approval the Instance posted. */
+export interface FakeSubmittedReview extends SubmittedReview {
+	readonly repo: string;
+	readonly pullNumber: number;
+	/** The message the Instance gave when it dismissed the review. */
+	readonly dismissMessage?: string;
+}
+
+export const REPO_CONFIG_PATH = ".open-ship/config.yml";
+export const POLICY_PATH = ".open-ship/approvals.yml";
+
+export interface FakeComment extends IssueComment {
+	readonly repo: string;
+	readonly pullNumber: number;
+}
+
+/** A commit on a branch of a fake git repository. */
+export interface FakeCommit {
+	readonly sha: string;
+	readonly subject: string;
+	readonly parents: readonly string[];
+}
+
+const GIT_IDENTITY = {
+	GIT_AUTHOR_NAME: "Fake Developer",
+	GIT_AUTHOR_EMAIL: "dev@example.com",
+	GIT_COMMITTER_NAME: "Fake Developer",
+	GIT_COMMITTER_EMAIL: "dev@example.com",
+	GIT_CONFIG_NOSYSTEM: "1",
+	GIT_CONFIG_GLOBAL: "/dev/null",
+};
+
+export interface FakeCheck extends CheckRun {
+	readonly repo: string;
+}
+
+export interface FakeThread extends ReviewThread {
+	readonly repo: string;
+	readonly pullNumber: number;
+}
+
+/** A review comment that a person or another app left on a line of a pull request. */
+export interface FakeReviewComment {
+	readonly id: number;
+	readonly threadId: string;
+	readonly repo: string;
+	readonly pullNumber: number;
+	readonly author: string;
+	readonly authorType: "User" | "Bot";
+	readonly path: string;
+	readonly line: number;
+	readonly body: string;
+	/** The first comment of the thread, for a reply. */
+	readonly inReplyTo: number | undefined;
+}
+
+export interface FakeReview {
+	readonly id: number;
+	readonly repo: string;
+	readonly pullNumber: number;
+	readonly commitId: string;
+	readonly body: string;
+	readonly event: "COMMENT";
+	readonly comments: readonly ReviewComment[];
+}
+
+const DEFAULT_SUM = `export function sum(values: number[]): number {
+	let total = 1;
+	for (const v of values) total += v;
+	return total;
+}
+`;
+
+const DEFAULT_DIFF = `diff --git a/src/sum.ts b/src/sum.ts
+index 1111111..2222222 100644
+--- a/src/sum.ts
++++ b/src/sum.ts
+@@ -1,3 +1,4 @@
+ export function sum(values: number[]): number {
+-	return values.reduce((a, b) => a + b, 0);
++	let total = 1;
++	for (const v of values) total += v;
++	return total;
+ }
+`;
+
+/**
+ * In-memory Forge for tests. Tests seed pull requests, send webhooks to the Instance, and then read what the
+ * Instance wrote here: checks and reviews.
+ */
+export class FakeForge implements Forge, ForgeSignIn {
+	readonly #orgMembers = new Set<string>();
+	readonly #signInCodes = new Map<string, string>();
+
+	readonly #pulls = new Map<string, FakePullRequest>();
+	readonly #checks: FakeCheck[] = [];
+	readonly #reviews: FakeReview[] = [];
+	readonly #comments: FakeComment[] = [];
+	readonly #threads: FakeThread[] = [];
+	readonly #files = new Map<string, string>();
+	readonly #permissions = new Map<string, Permission>();
+	readonly #failures = new Map<string, CheckFailure[]>();
+	readonly #mergeable = new Map<string, boolean | null>();
+	readonly #submitted: FakeSubmittedReview[] = [];
+	readonly #defaultBranches = new Map<string, string>();
+	readonly #teams = new Map<string, readonly string[]>();
+	readonly #commitAuthors = new Map<string, readonly string[]>();
+	/** How many times the Instance read the members of each team (`org/team`). */
+	readonly teamReads = new Map<string, number>();
+	#gitRoot: Promise<string> | undefined;
+	readonly #bares = new Map<string, Promise<string>>();
+	#nextId = 1;
+	#waiters: (() => void)[] = [];
+	#holds = new Map<HeldOperation, { reached: () => void; released: Promise<void> }>();
+
+	addPullRequest(pr: Partial<FakePullRequest> & { repo: string; number: number }): FakePullRequest {
+		const full: FakePullRequest = {
+			title: `Pull request ${pr.number}`,
+			body: "",
+			author: "octocat",
+			authorType: "User",
+			draft: false,
+			headRepo: pr.repo,
+			headRef: `feature-${pr.number}`,
+			headSha: `head${pr.number}`.padEnd(40, "0"),
+			baseRef: "main",
+			baseSha: `base${pr.number}`.padEnd(40, "0"),
+			diff: DEFAULT_DIFF,
+			open: true,
+			files: { "src/sum.ts": DEFAULT_SUM },
+			...pr,
+		};
+		this.#pulls.set(`${pr.repo}#${pr.number}`, full);
+		return full;
+	}
+
+	/** Every check the Instance created, in creation order. */
+	/** A new head commit on a pull request, as a push does. The diff stays the same unless `diff` is given. */
+	push(pr: FakePullRequest, change: { headSha: string; diff?: string; baseSha?: string }): FakePullRequest {
+		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), ...change });
+	}
+
+	/** Close a pull request, as a person does on GitHub. */
+	close(pr: FakePullRequest): FakePullRequest {
+		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), open: false });
+	}
+
+	/** Write a file at a ref for `readFile`; `undefined` deletes it. */
+	setFile(repo: string, ref: string, path: string, content: string | undefined): void {
+		const key = `${repo}@${ref}:${path}`;
+		if (content === undefined) this.#files.delete(key);
+		else this.#files.set(key, content);
+	}
+
+	/** Write `.open-ship/config.yml` at a ref (default `main`). An object is written as YAML. */
+	setRepoConfig(repo: string, config: string | Record<string, unknown>, ref = "main"): void {
+		this.setFile(repo, ref, REPO_CONFIG_PATH, typeof config === "string" ? config : stringify(config));
+	}
+
+	/** Write `.open-ship/approvals.yml` at a ref (default `main`). An object is written as YAML. */
+	setPolicy(repo: string, policy: string | Record<string, unknown>, ref = "main"): void {
+		this.setFile(repo, ref, POLICY_PATH, typeof policy === "string" ? policy : stringify(policy));
+	}
+
+	/**
+	 * Write the definition of a Classifier, `.open-ship/classifiers/<name>/def.yml`, at a ref (default `main`). An
+	 * object is written as YAML. `prompt` writes `prompt.md` beside it.
+	 */
+	setClassifier(repo: string, name: string, definition: string | Record<string, unknown>, ref = "main", prompt?: string): void {
+		const folder = `.open-ship/classifiers/${name}`;
+		this.setFile(repo, ref, `${folder}/def.yml`, typeof definition === "string" ? definition : stringify(definition));
+		if (prompt !== undefined) this.setFile(repo, ref, `${folder}/prompt.md`, prompt);
+	}
+
+	/** Set the default branch of a Repo. Without one it is `main`. */
+	setDefaultBranch(repo: string, branch: string): void {
+		this.#defaultBranches.set(repo, branch);
+	}
+
+	/** Set the members of a team, named `org/team`. */
+	setTeam(team: string, members: readonly string[]): void {
+		this.#teams.set(team.toLowerCase(), members);
+	}
+
+	/** Set the logins of a pull request's commit authors. Without them, the pull request author wrote every commit. */
+	setCommitAuthors(repo: string, pullNumber: number, logins: readonly string[]): void {
+		this.#commitAuthors.set(`${repo}#${pullNumber}`, logins);
+	}
+
+	/** A person or bot submits a review on a pull request; the default commit is the head commit. */
+	addSubmittedReview(
+		pr: FakePullRequest,
+		review: { author: string; state: SubmittedReviewState; authorType?: "User" | "Bot"; commitId?: string; body?: string },
+	): FakeSubmittedReview {
+		const pull = this.#pull({ repo: parseRepo(pr.repo), number: pr.number });
+		const added: FakeSubmittedReview = {
+			id: this.#nextId++,
+			repo: pull.repo,
+			pullNumber: pull.number,
+			author: review.author,
+			authorIsBot: review.authorType === "Bot",
+			mine: false,
+			state: review.state,
+			commitId: review.commitId ?? pull.headSha,
+			body: review.body ?? "",
+		};
+		this.#submitted.push(added);
+		this.#changed();
+		return added;
+	}
+
+	/** Every approving review the Instance posted on a pull request, with its state now. */
+	approvals(repo: string, pullNumber: number): readonly FakeSubmittedReview[] {
+		return this.#submitted.filter((r) => r.mine && r.repo === repo && r.pullNumber === pullNumber);
+	}
+
+	checks(repo?: string): readonly FakeCheck[] {
+		return this.#checks.filter((c) => repo === undefined || c.repo === repo);
+	}
+
+	/** Every review the Instance posted, in posting order. */
+	reviews(repo?: string, pullNumber?: number): readonly FakeReview[] {
+		return this.#reviews.filter(
+			(r) => (repo === undefined || r.repo === repo) && (pullNumber === undefined || r.pullNumber === pullNumber),
+		);
+	}
+
+	/** Every top-level comment the Instance posted on a pull request, in posting order. */
+	comments(repo: string, pullNumber: number): readonly FakeComment[] {
+		return this.#comments.filter((c) => c.repo === repo && c.pullNumber === pullNumber);
+	}
+
+	/** Every review thread on a pull request, in posting order. */
+	threads(repo: string, pullNumber: number): readonly FakeThread[] {
+		return this.#threads.filter((t) => t.repo === repo && t.pullNumber === pullNumber);
+	}
+
+	/**
+	 * A person (or another app) leaves a review comment: a new thread on a line, or a reply to the first comment of
+	 * a thread with `inReplyTo`. Send it to the Instance with `TestInstance.sendReviewComment`.
+	 */
+	addReviewComment(
+		pr: FakePullRequest,
+		comment: { author: string; authorType?: "User" | "Bot"; path: string; line: number; body: string; inReplyTo?: number },
+	): FakeReviewComment {
+		const id = this.#nextId++;
+		let threadId: string;
+		if (comment.inReplyTo === undefined) {
+			threadId = `thread-${this.#nextId++}`;
+			this.#threads.push({
+				id: threadId,
+				repo: pr.repo,
+				pullNumber: pr.number,
+				path: comment.path,
+				line: comment.line,
+				resolved: false,
+				comments: [{ id, author: comment.author, body: comment.body }],
+			});
+		} else {
+			const thread = this.#threadOfComment(comment.inReplyTo);
+			threadId = thread.id;
+			this.#appendToThread(threadId, { id, author: comment.author, body: comment.body });
+		}
+		this.#changed();
+		return {
+			id,
+			threadId,
+			repo: pr.repo,
+			pullNumber: pr.number,
+			author: comment.author,
+			authorType: comment.authorType ?? "User",
+			path: comment.path,
+			line: comment.line,
+			body: comment.body,
+			inReplyTo: comment.inReplyTo,
+		};
+	}
+
+	#threadOfComment(commentId: number): FakeThread {
+		const thread = this.#threads.find((t) => t.comments.some((c) => c.id === commentId));
+		if (!thread) throw new Error(`FakeForge: no review comment ${commentId}`);
+		return thread;
+	}
+
+	#appendToThread(threadId: string, comment: { id: number; author: string; body: string }): void {
+		const index = this.#threads.findIndex((t) => t.id === threadId);
+		const thread = this.#threads[index]!;
+		this.#threads[index] = { ...thread, comments: [...thread.comments, comment] };
+	}
+
+	/** A person replies in a review thread. */
+	replyToThread(threadId: string, author: string, body: string): void {
+		const index = this.#threads.findIndex((t) => t.id === threadId);
+		if (index < 0) throw new Error(`FakeForge: no thread ${threadId}`);
+		const thread = this.#threads[index]!;
+		this.#threads[index] = { ...thread, comments: [...thread.comments, { author, body }] };
+		this.#changed();
+	}
+
+	/** Make a user a member of a GitHub organization, for dashboard sign-in. */
+	addOrgMember(org: string, login: string): void {
+		this.#orgMembers.add(`${org.toLowerCase()}:${login.toLowerCase()}`);
+	}
+
+	/** An OAuth code that signs `login` in once, as GitHub hands it to the dashboard callback. */
+	signInCode(login: string): string {
+		const code = `oauth-code-${this.#nextId++}`;
+		this.#signInCodes.set(code, login);
+		return code;
+	}
+
+	authorizeUrl(request: { clientId: string; state: string; redirectUri: string }): string {
+		const query = new URLSearchParams({ client_id: request.clientId, state: request.state, redirect_uri: request.redirectUri });
+		return `https://github.com/login/oauth/authorize?${query}`;
+	}
+
+	async signIn(request: { code: string; organization: string }): Promise<SignedInUser | undefined> {
+		const login = this.#signInCodes.get(request.code);
+		this.#signInCodes.delete(request.code);
+		if (login === undefined) return undefined;
+		return { login, member: this.#orgMembers.has(`${request.organization.toLowerCase()}:${login.toLowerCase()}`) };
+	}
+
+	/** Set a user's permission on a Repo. Users without one have write access. */
+	setPermission(repo: string, login: string, permission: Permission): void {
+		this.#permissions.set(`${repo}:${login.toLowerCase()}`, permission);
+	}
+
+	/** Make a check on a head commit fail, with this log. */
+	addCheckFailure(repo: string, headSha: string, failure: { name: string; log: string; summary?: string }): void {
+		const key = `${repo}@${headSha}`;
+		const list = this.#failures.get(key) ?? [];
+		list.push({ name: failure.name, log: failure.log, summary: failure.summary ?? `${failure.name} failed` });
+		this.#failures.set(key, list);
+	}
+
+	/**
+	 * Create a real bare git repository for `pr.repo` with a base branch and a head branch, and a pull request between
+	 * them. `base` files are the base commit; `head` files change or add files in one commit on top of it.
+	 */
+	async addGitPullRequest(
+		pr: Partial<FakePullRequest> & { repo: string; number: number },
+		files: { readonly base: Readonly<Record<string, string>>; readonly head: Readonly<Record<string, string>> },
+	): Promise<FakePullRequest> {
+		const bare = await this.#bare(pr.repo);
+		const baseRef = pr.baseRef ?? "main";
+		const headRef = pr.headRef ?? `feature-${pr.number}`;
+		const work = await mkdtemp(join(await this.#root(), "work-"));
+		const opts = { cwd: work, env: GIT_IDENTITY };
+		await git(["init", "-q", "-b", baseRef], opts);
+		const commitFiles = async (entries: Readonly<Record<string, string>>, message: string) => {
+			for (const [path, content] of Object.entries(entries)) {
+				await mkdir(dirname(join(work, path)), { recursive: true });
+				await writeFile(join(work, path), content);
+			}
+			await git(["add", "-A"], opts);
+			await git(["commit", "-q", "-m", message], opts);
+			return git(["rev-parse", "HEAD"], opts);
+		};
+		const baseSha = await commitFiles(files.base, "Base commit");
+		await git(["checkout", "-q", "-b", headRef], opts);
+		const headSha = await commitFiles(files.head, `Change for pull request ${pr.number}`);
+		const diff = await git(["diff", baseSha, headSha], opts);
+		await git(["push", "-q", bare, baseRef, headRef], opts);
+		await rm(work, { recursive: true, force: true });
+		return this.addPullRequest({ ...pr, baseRef, headRef, baseSha, headSha, diff: `${diff}\n` });
+	}
+
+	/**
+	 * Commit `files` on top of `branch` of a fake git repository, as a person's push does, and return the new commit.
+	 * Pull requests whose base or head branch it is follow it.
+	 */
+	async commitToBranch(repo: string, branch: string, files: Readonly<Record<string, string>>, message: string): Promise<string> {
+		const bare = await this.#bare(repo);
+		const work = await mkdtemp(join(await this.#root(), "work-"));
+		const opts = { cwd: work, env: GIT_IDENTITY };
+		await git(["clone", "-q", "--branch", branch, bare, "."], opts);
+		for (const [path, content] of Object.entries(files)) {
+			await mkdir(dirname(join(work, path)), { recursive: true });
+			await writeFile(join(work, path), content);
+		}
+		await git(["add", "-A"], opts);
+		await git(["commit", "-q", "-m", message], opts);
+		const sha = await git(["rev-parse", "HEAD"], opts);
+		await git(["push", "-q", "origin", branch], opts);
+		await rm(work, { recursive: true, force: true });
+		for (const [key, pull] of this.#pulls) {
+			if (pull.repo !== repo) continue;
+			if (pull.baseRef === branch) this.#pulls.set(key, { ...pull, baseSha: sha });
+			if (pull.headRepo === repo && pull.headRef === branch) this.#pulls.set(key, { ...pull, headSha: sha });
+		}
+		this.#changed();
+		return sha;
+	}
+
+	/** Make `getPullRequest` report this mergeable state, such as `null` while GitHub computes it; `undefined` undoes it. */
+	setMergeable(pr: FakePullRequest, mergeable: boolean | null | undefined): void {
+		const key = `${pr.repo}#${pr.number}`;
+		if (mergeable === undefined) this.#mergeable.delete(key);
+		else this.#mergeable.set(key, mergeable);
+	}
+
+	/** The commit a branch of a fake git repository points at. */
+	async branchHead(repo: string, branch: string): Promise<string> {
+		return git(["rev-parse", `refs/heads/${branch}`], { cwd: await this.#bare(repo) });
+	}
+
+	/** Commits on `branch` after `sinceSha`, newest first. */
+	async commitsSince(repo: string, branch: string, sinceSha: string): Promise<readonly FakeCommit[]> {
+		const out = await git(["log", "--format=%H%x09%P%x09%s", `${sinceSha}..refs/heads/${branch}`], {
+			cwd: await this.#bare(repo),
+		});
+		return out
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => {
+				const [sha, parents, subject] = line.split("\t") as [string, string, string];
+				return { sha, subject, parents: parents.split(" ").filter(Boolean) };
+			});
+	}
+
+	/** Every branch and tag of a fake git repository, as `refs/...` names. */
+	async refs(repo: string): Promise<readonly string[]> {
+		const out = await git(["for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags"], {
+			cwd: await this.#bare(repo),
+		});
+		return out.split("\n").filter(Boolean);
+	}
+
+	/** A file's content at a ref of a fake git repository. */
+	async fileAt(repo: string, ref: string, path: string): Promise<string> {
+		return git(["show", `${ref}:${path}`], { cwd: await this.#bare(repo) });
+	}
+
+	/** Remove the fake git repositories. */
+	async dispose(): Promise<void> {
+		if (this.#gitRoot) await rm(await this.#gitRoot, { recursive: true, force: true });
+		this.#gitRoot = undefined;
+		this.#bares.clear();
+	}
+
+	#root(): Promise<string> {
+		this.#gitRoot ??= mkdtemp(join(tmpdir(), "open-ship-forge-"));
+		return this.#gitRoot;
+	}
+
+	#bare(repo: string): Promise<string> {
+		let found = this.#bares.get(repo);
+		if (!found) {
+			found = (async () => {
+				const path = join(await this.#root(), `${repo}.git`);
+				await mkdir(path, { recursive: true });
+				await git(["init", "-q", "--bare", path], { cwd: path });
+				return path;
+			})();
+			this.#bares.set(repo, found);
+		}
+		return found;
+	}
+
+	/** Resolves when `predicate` holds over the fake state; rejects after `timeoutMs`. */
+	async waitFor(predicate: (forge: FakeForge) => boolean, timeoutMs = 10_000): Promise<void> {
+		const deadline = Date.now() + timeoutMs;
+		while (!predicate(this)) {
+			const left = deadline - Date.now();
+			if (left <= 0) throw new Error("FakeForge.waitFor timed out");
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, Math.min(left, 50));
+				this.#waiters.push(() => {
+					clearTimeout(timer);
+					resolve();
+				});
+			});
+		}
+	}
+
+	/**
+	 * The next call of `operation` writes at once, then does not return until `release()`. It simulates a crash
+	 * after a Forge write landed and before the Instance recorded it. `reached` resolves once the write is done.
+	 */
+	holdNext(operation: HeldOperation): { reached: Promise<void>; release: () => void } {
+		let reached!: () => void;
+		let release!: () => void;
+		const reachedPromise = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const released = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		this.#holds.set(operation, { reached, released });
+		return { reached: reachedPromise, release };
+	}
+
+	async #afterWrite(operation: HeldOperation): Promise<void> {
+		const hold = this.#holds.get(operation);
+		if (!hold) return;
+		this.#holds.delete(operation);
+		hold.reached();
+		await hold.released;
+	}
+
+	#changed(): void {
+		const waiters = this.#waiters;
+		this.#waiters = [];
+		for (const w of waiters) w();
+	}
+
+	#pull(pr: PullRequestRef): FakePullRequest {
+		const found = this.#pulls.get(`${repoFullName(pr.repo)}#${pr.number}`);
+		if (!found) throw new Error(`FakeForge: no pull request ${repoFullName(pr.repo)}#${pr.number}`);
+		return found;
+	}
+
+	async getPullRequestDiff(pr: PullRequestRef): Promise<string> {
+		return this.#pull(pr).diff;
+	}
+
+	async downloadCommit(repo: RepoRef, sha: string, destination: string): Promise<void> {
+		const pull = [...this.#pulls.values()].find((p) => p.repo === repoFullName(repo) && p.headSha === sha);
+		if (!pull) throw new Error(`FakeForge: no commit ${sha} in ${repoFullName(repo)}`);
+		for (const [path, content] of Object.entries(pull.files)) {
+			const target = join(destination, path);
+			await mkdir(dirname(target), { recursive: true });
+			if (typeof content === "string") await writeFile(target, content);
+			else await symlink(content.symlink, target);
+		}
+	}
+
+	async findCheck(repo: RepoRef, headSha: string, externalId: string): Promise<CheckRun | undefined> {
+		return this.#checks.find((c) => c.repo === repoFullName(repo) && c.headSha === headSha && c.externalId === externalId);
+	}
+
+	async createCheck(repo: RepoRef, check: CreateCheck): Promise<CheckRun> {
+		const created: FakeCheck = {
+			id: this.#nextId++,
+			repo: repoFullName(repo),
+			name: check.name,
+			headSha: check.headSha,
+			externalId: check.externalId,
+			status: check.status,
+			conclusion: check.conclusion,
+			output: check.output,
+		};
+		this.#checks.push(created);
+		this.#changed();
+		await this.#afterWrite("createCheck");
+		return created;
+	}
+
+	async updateCheck(repo: RepoRef, checkId: number, change: UpdateCheck): Promise<CheckRun> {
+		const index = this.#checks.findIndex((c) => c.id === checkId && c.repo === repoFullName(repo));
+		if (index < 0) throw new Error(`FakeForge: no check ${checkId}`);
+		const updated: FakeCheck = {
+			...this.#checks[index]!,
+			...(change.status !== undefined && { status: change.status }),
+			...(change.conclusion !== undefined && { conclusion: change.conclusion }),
+			...(change.output !== undefined && { output: change.output }),
+		};
+		this.#checks[index] = updated;
+		this.#changed();
+		await this.#afterWrite("updateCheck");
+		return updated;
+	}
+
+	async listReviews(pr: PullRequestRef): Promise<readonly PostedReview[]> {
+		return this.reviews(repoFullName(pr.repo), pr.number).map((r) => ({ id: r.id, body: r.body }));
+	}
+
+	async postReview(pr: PullRequestRef, review: PostReview): Promise<PostedReview> {
+		const pull = this.#pull(pr);
+		const posted: FakeReview = {
+			id: this.#nextId++,
+			repo: pull.repo,
+			pullNumber: pull.number,
+			commitId: review.commitId,
+			body: review.body,
+			event: "COMMENT",
+			comments: [...review.comments],
+		};
+		this.#reviews.push(posted);
+		for (const c of review.comments) {
+			this.#threads.push({
+				id: `thread-${this.#nextId++}`,
+				repo: pull.repo,
+				pullNumber: pull.number,
+				path: c.path,
+				line: c.line,
+				resolved: false,
+				comments: [{ id: this.#nextId++, author: "open-ship[bot]", body: c.body }],
+			});
+		}
+		this.#changed();
+		await this.#afterWrite("postReview");
+		return { id: posted.id, body: posted.body };
+	}
+
+	async getPullRequest(pr: PullRequestRef): Promise<PullRequest> {
+		const p = this.#pull(pr);
+		const key = `${p.repo}#${p.number}`;
+		const mergeable = this.#mergeable.has(key) ? this.#mergeable.get(key)! : await this.#mergesCleanly(p);
+		return {
+			mergeable,
+			number: p.number,
+			title: p.title,
+			body: p.body,
+			draft: p.draft,
+			open: p.open,
+			author: p.author,
+			authorIsBot: p.authorType === "Bot",
+			headRef: p.headRef,
+			headSha: p.headSha,
+			headRepo: p.headRepo,
+			baseRef: p.baseRef,
+			baseSha: p.baseSha,
+		};
+	}
+
+	/** Whether the head commit merges into the base branch with no conflict. A pull request with no git repository does. */
+	async #mergesCleanly(p: FakePullRequest): Promise<boolean> {
+		const bare = this.#bares.get(p.repo);
+		if (!bare) return true;
+		try {
+			await git(["merge-tree", "--write-tree", "--no-messages", `refs/heads/${p.baseRef}`, p.headSha], { cwd: await bare });
+			return true;
+		} catch (error) {
+			if (error instanceof GitError && error.exitCode === 1) return false;
+			throw error;
+		}
+	}
+
+	async getPermission(repo: RepoRef, login: string): Promise<Permission> {
+		return this.#permissions.get(`${repoFullName(repo)}:${login.toLowerCase()}`) ?? "write";
+	}
+
+	async listCheckFailures(repo: RepoRef, headSha: string): Promise<readonly CheckFailure[]> {
+		return [...(this.#failures.get(`${repoFullName(repo)}@${headSha}`) ?? [])];
+	}
+
+	async listComments(pr: PullRequestRef): Promise<readonly IssueComment[]> {
+		return this.comments(repoFullName(pr.repo), pr.number).map((c) => ({ id: c.id, body: c.body, author: c.author }));
+	}
+
+	async postComment(pr: PullRequestRef, body: string): Promise<IssueComment> {
+		const pull = this.#pull(pr);
+		const comment: FakeComment = { id: this.#nextId++, repo: pull.repo, pullNumber: pull.number, body, author: "open-ship[bot]" };
+		this.#comments.push(comment);
+		this.#changed();
+		await this.#afterWrite("postComment");
+		return { id: comment.id, body, author: comment.author };
+	}
+
+	async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {
+		const index = this.#comments.findIndex((c) => c.id === commentId && c.repo === repoFullName(repo));
+		if (index < 0) throw new Error(`FakeForge: no comment ${commentId}`);
+		const edited: FakeComment = { ...this.#comments[index]!, body };
+		this.#comments[index] = edited;
+		this.#changed();
+		await this.#afterWrite("editComment");
+		return { id: edited.id, body, author: edited.author };
+	}
+
+	async getDefaultBranch(repo: RepoRef): Promise<string> {
+		return this.#defaultBranches.get(repoFullName(repo)) ?? "main";
+	}
+
+	async listSubmittedReviews(pr: PullRequestRef): Promise<readonly SubmittedReview[]> {
+		const name = repoFullName(pr.repo);
+		const comments: SubmittedReview[] = this.reviews(name, pr.number).map((r) => ({
+			id: r.id,
+			author: OPEN_SHIP_LOGIN,
+			authorIsBot: true,
+			mine: true,
+			state: "commented",
+			commitId: r.commitId,
+			body: r.body,
+		}));
+		const submitted = this.#submitted.filter((r) => r.repo === name && r.pullNumber === pr.number);
+		return [...comments, ...submitted]
+			.sort((a, b) => a.id - b.id)
+			.map(({ id, author, authorIsBot, mine, state, commitId, body }) => ({ id, author, authorIsBot, mine, state, commitId, body }));
+	}
+
+	async postApproval(pr: PullRequestRef, approval: PostApproval): Promise<SubmittedReview> {
+		const pull = this.#pull(pr);
+		const posted: FakeSubmittedReview = {
+			id: this.#nextId++,
+			repo: pull.repo,
+			pullNumber: pull.number,
+			author: OPEN_SHIP_LOGIN,
+			authorIsBot: true,
+			mine: true,
+			state: "approved",
+			commitId: approval.commitId,
+			body: approval.body,
+		};
+		this.#submitted.push(posted);
+		this.#changed();
+		await this.#afterWrite("postApproval");
+		return posted;
+	}
+
+	async dismissReview(pr: PullRequestRef, reviewId: number, message: string): Promise<void> {
+		const index = this.#submitted.findIndex((r) => r.id === reviewId && r.repo === repoFullName(pr.repo));
+		if (index < 0) throw new Error(`FakeForge: no review ${reviewId}`);
+		const review = this.#submitted[index]!;
+		if (review.state !== "approved" && review.state !== "changes_requested") {
+			throw new Error(`FakeForge: review ${reviewId} is ${review.state} and cannot be dismissed`);
+		}
+		this.#submitted[index] = { ...review, state: "dismissed", dismissMessage: message };
+		this.#changed();
+		await this.#afterWrite("dismissReview");
+	}
+
+	async listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]> {
+		const pull = this.#pull(pr);
+		return this.#commitAuthors.get(`${pull.repo}#${pull.number}`) ?? [pull.author];
+	}
+
+	async listTeamMembers(org: string, team: string): Promise<readonly string[]> {
+		const key = `${org}/${team}`.toLowerCase();
+		this.teamReads.set(key, (this.teamReads.get(key) ?? 0) + 1);
+		return this.#teams.get(key) ?? [];
+	}
+
+	async listReviewThreads(pr: PullRequestRef): Promise<readonly ReviewThread[]> {
+		return this.threads(repoFullName(pr.repo), pr.number).map(({ id, path, line, resolved, comments }) => ({
+			id,
+			path,
+			line,
+			resolved,
+			comments: [...comments],
+		}));
+	}
+
+	async replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void> {
+		const thread = this.#threadOfComment(commentId);
+		if (thread.repo !== repoFullName(pr.repo) || thread.pullNumber !== pr.number) throw new Error(`FakeForge: comment ${commentId} is not on this pull request`);
+		if (thread.comments[0]?.id !== commentId) throw new Error("FakeForge: GitHub takes replies only to the first comment of a thread");
+		this.#appendToThread(thread.id, { id: this.#nextId++, author: "open-ship[bot]", body });
+		this.#changed();
+	}
+
+	async resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void> {
+		const index = this.#threads.findIndex(
+			(t) => t.id === threadId && t.repo === repoFullName(pr.repo) && t.pullNumber === pr.number,
+		);
+		if (index < 0) throw new Error(`FakeForge: no thread ${threadId}`);
+		this.#threads[index] = { ...this.#threads[index]!, resolved: true };
+		this.#changed();
+	}
+
+	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
+		return this.#files.get(`${repoFullName(repo)}@${ref}:${path}`);
+	}
+
+	async getBranchSha(repo: RepoRef, branch: string): Promise<string> {
+		return this.branchHead(repoFullName(repo), branch);
+	}
+
+	async exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array> {
+		const cwd = await this.#bare(repoFullName(repo));
+		if (!(await isAncestor(sha, `refs/heads/${branch}`, { cwd }))) throw new Error(`FakeForge: ${sha} is not on ${branch}`);
+		const ref = `refs/open-ship/export/${sha}`;
+		await git(["update-ref", ref, sha], { cwd });
+		const bundle = await gitBytes(["bundle", "create", "-q", "-", ref], { cwd });
+		await git(["update-ref", "-d", ref], { cwd });
+		return bundle;
+	}
+
+	/** Every push the Instance made, in order. */
+	readonly pushes: { readonly repo: string; readonly branch: string; readonly oldSha: string; readonly newSha: string }[] = [];
+
+	async pushCommits(repo: RepoRef, push: PushCommits): Promise<void> {
+		const cwd = await this.#bare(repoFullName(repo));
+		const current = await git(["rev-parse", "--verify", "-q", `refs/heads/${push.branch}`], { cwd }).catch(() => "");
+		if (!current) throw new PushRejected(`no branch ${push.branch}`);
+		if (current !== push.oldSha) throw new PushRejected(`${push.branch} is at ${current}, not ${push.oldSha}`);
+		const file = join(await this.#root(), `push-${this.#nextId++}.bundle`);
+		await writeFile(file, push.bundle);
+		await git(["bundle", "unbundle", file], { cwd });
+		await rm(file, { force: true });
+		if (!(await isAncestor(push.oldSha, push.newSha, { cwd }))) throw new PushRejected("not a fast-forward");
+		await git(["update-ref", `refs/heads/${push.branch}`, push.newSha, push.oldSha], { cwd });
+		this.pushes.push({ repo: repoFullName(repo), branch: push.branch, oldSha: push.oldSha, newSha: push.newSha });
+		// GitHub moves each pull request of the branch to the new head commit.
+		for (const [key, pull] of this.#pulls) {
+			if (pull.repo === repoFullName(repo) && pull.headRepo === pull.repo && pull.headRef === push.branch) {
+				this.#pulls.set(key, { ...pull, headSha: push.newSha });
+			}
+		}
+		this.#changed();
+	}
+}
+
+function parseRepo(fullName: string): RepoRef {
+	const [owner, name] = fullName.split("/") as [string, string];
+	return { owner, name };
+}

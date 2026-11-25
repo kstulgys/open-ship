@@ -1,0 +1,319 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { stringify } from "yaml";
+import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
+import { loadInstanceConfig } from "../src/instance-config/instance-config.ts";
+import { CONVERSION, FakeGitHubApi, readSetupPage } from "./harness/fake-github-api.ts";
+
+const CLI = join(import.meta.dirname, "..", "src", "cli.ts");
+
+function serveConfig(dataDir: string): Record<string, unknown> {
+	return {
+		data_dir: dataDir,
+		server: { host: "127.0.0.1", port: 0 },
+		github: { app_id: 1, private_key_env: "GITHUB_APP_PRIVATE_KEY", webhook_secret_env: "GITHUB_WEBHOOK_SECRET" },
+		credentials: { anthropic: { type: "api_key", env: "ANTHROPIC_API_KEY" } },
+		model_roles: { lens: { provider: "anthropic", model: "claude-haiku-4-5", credential: "anthropic" } },
+		repos: ["acme/app"],
+	};
+}
+
+const SERVE_ENV = {
+	PATH: process.env.PATH ?? "",
+	GITHUB_APP_PRIVATE_KEY: "not-a-real-key",
+	GITHUB_WEBHOOK_SECRET: "cli-secret",
+	ANTHROPIC_API_KEY: "sk-test",
+};
+
+describe("open-ship serve", () => {
+	let folder: string | undefined;
+	let child: ChildProcess | undefined;
+	afterEach(async () => {
+		child?.kill("SIGKILL");
+		child = undefined;
+		if (folder) await rm(folder, { recursive: true, force: true });
+		folder = undefined;
+	});
+
+	/** Write an Instance config with a data folder inside a temporary folder; return its path. */
+	async function writeConfig(sandbox?: Record<string, unknown>): Promise<string> {
+		folder = await mkdtemp(join(tmpdir(), "open-ship-cli-"));
+		const path = join(folder, "open-ship.yml");
+		await writeFile(path, stringify({ ...serveConfig(join(folder, "data")), ...(sandbox && { sandbox }) }));
+		return path;
+	}
+
+	function serve(configPath: string, env: Record<string, string>) {
+		child = spawn(process.execPath, [CLI, "serve", "--config", configPath], { env, stdio: ["ignore", "pipe", "pipe"] });
+		let stdout = "";
+		let stderr = "";
+		child.stdout!.on("data", (d) => (stdout += d));
+		child.stderr!.on("data", (d) => (stderr += d));
+		const exited = new Promise<number | null>((resolve) => child!.on("exit", (code) => resolve(code)));
+		return { exited, output: () => ({ stdout, stderr }) };
+	}
+
+	it("stops with a clear error and exit code 1 when the Instance config is invalid", async () => {
+		const configPath = await writeConfig();
+		const { ANTHROPIC_API_KEY: _, ...env } = SERVE_ENV;
+
+		const run = serve(configPath, env);
+		const code = await run.exited;
+
+		expect(code).toBe(1);
+		expect(run.output().stderr).toContain(`Invalid Instance config ${configPath}:`);
+		expect(run.output().stderr).toContain("credentials.anthropic.env: the environment variable ANTHROPIC_API_KEY is not set");
+	});
+
+	it("warns at start that the local Sandbox can read the data folder and the GitHub App key", async () => {
+		const configPath = await writeConfig({ backend: "local", allow_unsafe_local: true });
+
+		const run = serve(configPath, SERVE_ENV);
+		await new Promise<void>((resolve, reject) => {
+			const timer = setInterval(() => {
+				if (/listening on/.test(run.output().stdout)) {
+					clearInterval(timer);
+					resolve();
+				}
+			}, 20);
+			run.exited.then((code) => {
+				clearInterval(timer);
+				reject(new Error(`serve exited with ${code}: ${run.output().stderr}`));
+			});
+		});
+		child!.kill("SIGTERM");
+		await run.exited;
+
+		expect(run.output().stderr).toContain("WARNING: sandbox.backend is local");
+		expect(run.output().stderr).toContain("can read the data folder");
+		expect(run.output().stderr).toContain("GitHub App private key");
+	});
+
+	it("serves webhooks with a valid Instance config and stops on SIGTERM", async () => {
+		const configPath = await writeConfig();
+
+		const run = serve(configPath, SERVE_ENV);
+		const url = await new Promise<string>((resolve, reject) => {
+			const timer = setInterval(() => {
+				const match = /listening on (http:\/\/\S+)/.exec(run.output().stdout);
+				if (match) {
+					clearInterval(timer);
+					resolve(match[1]!);
+				}
+			}, 20);
+			run.exited.then((code) => {
+				clearInterval(timer);
+				reject(new Error(`serve exited with ${code}: ${run.output().stderr}`));
+			});
+		});
+		const response = await fetch(new URL("/webhooks/github", url), {
+			method: "POST",
+			headers: { "x-github-event": "ping", "x-github-delivery": "d1", "x-hub-signature-256": "sha256=00" },
+			body: "{}",
+		});
+		child!.kill("SIGTERM");
+
+		expect(response.status).toBe(401);
+		expect(await run.exited).toBe(0);
+	});
+});
+
+/** Run the CLI to its end with `input` on stdin. */
+function runCli(args: string[], env: Record<string, string>, input = ""): Promise<{ code: number | null; stdout: string; stderr: string }> {
+	return new Promise((resolve) => {
+		const run = spawn(process.execPath, [CLI, ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
+		let stdout = "";
+		let stderr = "";
+		run.stdout.on("data", (d) => (stdout += d));
+		run.stderr.on("data", (d) => (stderr += d));
+		run.on("exit", (code) => resolve({ code, stdout, stderr }));
+		run.stdin.end(input);
+	});
+}
+
+describe("open-ship check-config", () => {
+	let folder: string | undefined;
+	let modelServer: OpenAICompatibleServer | undefined;
+	afterEach(async () => {
+		await modelServer?.close();
+		modelServer = undefined;
+		if (folder) await rm(folder, { recursive: true, force: true });
+		folder = undefined;
+	});
+
+	async function writeConfig(edit: (config: Record<string, any>) => void): Promise<string> {
+		folder = await mkdtemp(join(tmpdir(), "open-ship-cli-"));
+		const config = serveConfig(join(folder, "data"));
+		edit(config);
+		const path = join(folder, "open-ship.yml");
+		await writeFile(path, stringify(config));
+		return path;
+	}
+
+	it("prints each Credential as working or failing and exits 1 when one fails", async () => {
+		modelServer = new OpenAICompatibleServer();
+		const baseUrl = await modelServer.start();
+		const configPath = await writeConfig((c) => {
+			c.credentials = {
+				local: { type: "api_key", env: "LOCAL_MODEL_KEY" },
+				down: { type: "api_key", env: "DOWN_MODEL_KEY" },
+			};
+			c.providers = {
+				local: { base_url: baseUrl, api: "openai-completions" },
+				down: { base_url: "http://127.0.0.1:9/v1", api: "openai-completions" },
+			};
+			c.model_roles = {
+				lens: { provider: "local", model: "llama3.1:8b", credential: "local" },
+				verifier: { provider: "down", model: "llama3.1:70b", credential: "down" },
+			};
+		});
+
+		const run = await runCli(["check-config", "--config", configPath], {
+			...SERVE_ENV,
+			LOCAL_MODEL_KEY: "local-secret",
+			DOWN_MODEL_KEY: "down-secret",
+		});
+
+		expect(run.stdout).toContain(`Instance config ${configPath} is valid.`);
+		expect(run.stdout).toContain("Credential local (api_key) on local/llama3.1:8b: working");
+		expect(run.stdout).toMatch(/Credential down \(api_key\) on down\/llama3\.1:70b: failing: \S+/);
+		expect(run.code).toBe(1);
+		expect(modelServer.requests).toMatchObject([{ authorization: "Bearer local-secret", body: { model: "llama3.1:8b" } }]);
+	});
+
+	it("exits 0 when every Credential works", async () => {
+		modelServer = new OpenAICompatibleServer();
+		const baseUrl = await modelServer.start();
+		const configPath = await writeConfig((c) => {
+			c.credentials = { local: { type: "api_key", env: "LOCAL_MODEL_KEY" } };
+			c.providers = { local: { base_url: baseUrl, api: "openai-completions" } };
+			c.model_roles = { lens: { provider: "local", model: "llama3.1:8b", credential: "local" } };
+		});
+
+		const run = await runCli(["check-config", "--config", configPath], { ...SERVE_ENV, LOCAL_MODEL_KEY: "k" });
+
+		expect(run.stdout).toContain("Credential local (api_key) on local/llama3.1:8b: working");
+		expect(run.code).toBe(0);
+	});
+
+	it("lists config errors and exits 1 for an invalid Instance config", async () => {
+		const configPath = await writeConfig((c) => (c.model_roles.lens.thinking = "very"));
+
+		const run = await runCli(["check-config", "--config", configPath], SERVE_ENV);
+
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("model_roles.lens.thinking: must be one of");
+	});
+});
+
+describe("open-ship login", () => {
+	let folder: string | undefined;
+	afterEach(async () => {
+		if (folder) await rm(folder, { recursive: true, force: true });
+		folder = undefined;
+	});
+
+	async function writeConfig(): Promise<string> {
+		folder = await mkdtemp(join(tmpdir(), "open-ship-cli-"));
+		const path = join(folder, "open-ship.yml");
+		await writeFile(path, stringify(serveConfig(join(folder, "data"))));
+		return path;
+	}
+
+	it("says which variable is missing when the sign-in key is not set", async () => {
+		const configPath = await writeConfig();
+
+		const run = await runCli(["login", "anthropic", "--config", configPath], SERVE_ENV);
+
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("The environment variable OPEN_SHIP_SIGN_IN_KEY is not set");
+	});
+
+	it("refuses an unknown provider", async () => {
+		const configPath = await writeConfig();
+
+		const run = await runCli(["login", "no-such-provider", "--config", configPath], {
+			...SERVE_ENV,
+			OPEN_SHIP_SIGN_IN_KEY: "k",
+		});
+
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("Unknown provider: no-such-provider");
+	});
+
+	it("runs the Claude Pro/Max flow in the terminal: a choice, then the sign-in URL", async () => {
+		const configPath = await writeConfig();
+
+		const run = await runCli(["login", "anthropic", "--config", configPath], { ...SERVE_ENV, OPEN_SHIP_SIGN_IN_KEY: "k" }, "copy_code\n");
+
+		expect(run.stdout).toMatch(/1\) /);
+		expect(run.stdout).toMatch(/Open this URL in a browser:\s+https:\/\/\S+oauth\/authorize\S+/);
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("Login stopped: the input ended before an answer.");
+	});
+});
+
+describe("open-ship setup", () => {
+	let folder: string | undefined;
+	let child: ChildProcess | undefined;
+	const api = new FakeGitHubApi();
+	afterEach(async () => {
+		child?.kill("SIGKILL");
+		child = undefined;
+		await api.stop();
+		if (folder) await rm(folder, { recursive: true, force: true });
+		folder = undefined;
+	});
+
+	function setup(args: string[]) {
+		child = spawn(process.execPath, [CLI, "setup", ...args], {
+			env: { PATH: process.env.PATH ?? "" },
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let stdout = "";
+		let stderr = "";
+		child.stdout!.on("data", (d) => (stdout += d));
+		child.stderr!.on("data", (d) => (stderr += d));
+		const exited = new Promise<number | null>((resolve) => child!.on("exit", (code) => resolve(code)));
+		return { exited, output: () => ({ stdout, stderr }) };
+	}
+
+	it("stops with exit code 1 when the public URL is missing", async () => {
+		const run = setup([]);
+
+		expect(await run.exited).toBe(1);
+		expect(run.output().stderr).toContain("--url");
+	});
+
+	it("creates the GitHub App, writes the Instance config and prints the install link", async () => {
+		folder = await mkdtemp(join(tmpdir(), "open-ship-cli-"));
+		const configPath = join(folder, "open-ship.yml");
+		await writeFile(configPath, stringify(serveConfig(join(folder, "data"))));
+		await api.start();
+
+		const run = setup(["--url", "https://open-ship.example.com", "--config", configPath, "--api-url", api.url, "--port", "0"]);
+		const pageUrl = await new Promise<string>((resolve, reject) => {
+			const timer = setInterval(() => {
+				const match = /Open (http:\/\/localhost:\d+)/.exec(run.output().stdout);
+				if (match) {
+					clearInterval(timer);
+					resolve(match[1]!);
+				}
+			}, 20);
+			run.exited.then((code) => {
+				clearInterval(timer);
+				reject(new Error(`setup exited with ${code}: ${run.output().stderr}`));
+			});
+		});
+		const { action } = await readSetupPage(pageUrl);
+		await fetch(`${pageUrl}/callback?code=c0de&state=${new URL(action).searchParams.get("state")}`);
+
+		expect(await run.exited).toBe(0);
+		expect(run.output().stdout).toContain(`${CONVERSION.html_url}/installations/new`);
+		const config = await loadInstanceConfig(configPath, { ANTHROPIC_API_KEY: "sk-test" });
+		expect(config.github).toMatchObject({ appId: "4242", webhookSecret: CONVERSION.webhook_secret });
+	});
+});

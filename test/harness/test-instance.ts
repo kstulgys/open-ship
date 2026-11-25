@@ -1,0 +1,368 @@
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { stringify } from "yaml";
+import { loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
+import { bootInstance, type Instance } from "../../src/instance.ts";
+import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
+import type { SubmittedReviewState } from "../../src/forge/forge.ts";
+import { type FakeCheck, FakeForge, type FakePullRequest, type FakeReviewComment } from "./fake-forge.ts";
+import { TestClock } from "./test-clock.ts";
+import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
+import { checkRunPayload, issueCommentPayload, labelPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
+
+export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
+
+export const WEBHOOK_SECRET = "test-webhook-secret";
+
+// biome-ignore lint: the config is free-form YAML that tests edit.
+export type ConfigObject = Record<string, any>;
+
+export interface TestInstanceOptions {
+	/** Edit the Instance config before boot. The default connects `acme/app` and maps the lens role to a scripted model. */
+	readonly config?: (config: ConfigObject) => void;
+	/** Extra or replaced environment variables for boot. `undefined` removes one. */
+	readonly env?: Record<string, string | undefined>;
+	/** Boot the Instance at once (default). Set false to run `login` first, as an Operator does before `serve`. */
+	readonly boot?: boolean;
+	/** The fake Forge to use, such as the one of an earlier Instance. The default is a new one. */
+	readonly forge?: FakeForge;
+	/** A folder that `backupData` made. Its content becomes the data folder before boot, as a restored volume would. */
+	readonly restoreData?: string;
+	/** Runs before the first boot, for example to script a model reply that a resumed Run needs. */
+	readonly prepare?: (instance: TestInstance) => void;
+}
+
+export interface SendOptions {
+	readonly deliveryId?: string;
+	/** Replace the computed `X-Hub-Signature-256` header. */
+	readonly signature?: string;
+}
+
+export interface CommentOptions extends SendOptions {
+	/** Login of the commenter; default `maintainer`. */
+	readonly author?: string;
+	readonly authorType?: "User" | "Bot";
+}
+
+let deliveries = 0;
+let commentIds = 9000;
+let sentinels = 0;
+
+/**
+ * The Instance test harness: a real Instance, booted in-process with the fake Forge, scripted models on the pi-ai faux
+ * provider and SQLite storage in a temporary folder. Tests send webhooks and read the fake Forge.
+ */
+export class TestInstance {
+	readonly forge: FakeForge;
+	/** Scripted models, one per Model role. The default config maps each role to its own. */
+	readonly lens = new ScriptedRole("scripted-lens");
+	readonly verifier = new ScriptedRole("scripted-verifier");
+	/** Priced like a large model, so that Steward rounds have a Spend above zero. */
+	readonly steward = new ScriptedRole("scripted-steward", { cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } });
+	readonly classifier = new ScriptedRole("scripted-classifier");
+	/** A scripted model behind a Subscription sign-in, as provider `scripted-sub`. No role uses it by default. */
+	readonly subscription = new ScriptedSubscription("scripted-sub");
+	/** Not mapped by the default config; a test maps the deep_verifier role to it. */
+	readonly deepVerifier = new ScriptedRole("scripted-deep_verifier");
+	/** The Instance clock. `clock.advance(ms)` moves it forward; it stays the same across restarts. */
+	readonly clock = new TestClock();
+	readonly folder: string;
+	/** The data folder, from `data_dir` in the Instance config. */
+	readonly dataDir: string;
+	readonly configPath: string;
+	readonly env: Record<string, string | undefined>;
+	/** The time the Instance sees, for the month of the Spend ledger. `undefined`: the real time. */
+	now: Date | undefined;
+	/** Messages the Instance logged, oldest first. A message with an error is also printed. */
+	readonly logs: string[] = [];
+	#instance: Instance | undefined;
+
+	private constructor(
+		folder: string,
+		configPath: string,
+		env: Record<string, string | undefined>,
+		forge: FakeForge,
+		dataDir: string,
+	) {
+		this.forge = forge;
+		this.folder = folder;
+		this.dataDir = dataDir;
+		this.configPath = configPath;
+		this.env = env;
+		// Defaults, so a test scripts only the replies it cares about: a Lens with nothing queued finds nothing, and a
+		// verifier with nothing queued confirms the Candidate finding.
+		this.lens.fallback(() => findingsMessage([]));
+		for (const verifier of [this.verifier, this.deepVerifier]) {
+			verifier.fallback((context) => {
+				const candidate = candidateOf(context);
+				return verdictMessage(candidate, "confirmed");
+			});
+			// A follow-up of an earlier Finding with nothing queued finds it still open.
+			verifier.followUpFallback(() => followUpMessage("open"));
+		}
+	}
+
+	static defaultConfig(): ConfigObject {
+		return {
+			data_dir: "./data",
+			server: { host: "127.0.0.1", port: 0 },
+			github: { app_id: 1, private_key_env: "GITHUB_APP_PRIVATE_KEY", webhook_secret_env: "GITHUB_WEBHOOK_SECRET" },
+			credentials: { scripted: { type: "api_key", env: "SCRIPTED_API_KEY" } },
+			model_roles: Object.fromEntries(
+				["lens", "verifier", "steward", "classifier"].map((role) => [
+					role,
+					{ provider: `scripted-${role}`, model: "scripted", credential: "scripted" },
+				]),
+			),
+			repos: ["acme/app"],
+			sandbox: { backend: "local", allow_unsafe_local: true },
+			// One Lens keeps model replies easy to script. Tests of the Review levels set their own.
+			review: { level: "quick" },
+		};
+	}
+
+	static async start(options: TestInstanceOptions = {}): Promise<TestInstance> {
+		const folder = await mkdtemp(join(tmpdir(), "open-ship-test-"));
+		const config = TestInstance.defaultConfig();
+		options.config?.(config);
+		const configPath = join(folder, "open-ship.yml");
+		await writeFile(configPath, stringify(config));
+		const env: Record<string, string | undefined> = {
+			GITHUB_APP_PRIVATE_KEY: "unused-in-tests",
+			GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+			SCRIPTED_API_KEY: "scripted-key",
+			...options.env,
+		};
+		const dataDir = resolve(folder, String(config.data_dir));
+		const harness = new TestInstance(folder, configPath, env, options.forge ?? new FakeForge(), dataDir);
+		try {
+			if (options.restoreData) await cp(options.restoreData, harness.dataDir, { recursive: true });
+			options.prepare?.(harness);
+			if (options.boot !== false) await harness.boot();
+		} catch (error) {
+			await rm(folder, { recursive: true, force: true });
+			throw error;
+		}
+		return harness;
+	}
+
+	/** Copy the data folder of the stopped Instance to a new temporary folder, as an offline backup; return its path. */
+	async backupData(): Promise<string> {
+		if (this.#instance) throw new Error("Stop the Instance before a backup");
+		const backup = await mkdtemp(join(tmpdir(), "open-ship-backup-"));
+		await cp(this.dataDir, backup, { recursive: true });
+		return backup;
+	}
+
+	get url(): string {
+		if (!this.#instance) throw new Error("The Instance is stopped");
+		return this.#instance.url;
+	}
+
+	async boot(): Promise<void> {
+		if (this.#instance) throw new Error("The Instance is already running");
+		this.#instance = await bootInstance({
+			configPath: this.configPath,
+			env: this.env,
+			forge: this.forge,
+			extraProviders: this.#extraProviders(),
+			now: () => this.now ?? new Date(),
+			log: (message, error) => {
+				this.logs.push(message);
+				if (error !== undefined) console.error(message, error);
+			},
+			signIn: this.forge,
+			clock: this.clock,
+		});
+	}
+
+	/** The Spend ledger of the running Instance. */
+	get spend(): Instance["spend"] {
+		if (!this.#instance) throw new Error("The Instance is stopped");
+		return this.#instance.spend;
+	}
+
+	#extraProviders() {
+		return [this.lens, this.verifier, this.steward, this.classifier, this.deepVerifier, this.subscription].map(
+			(r) => r.piProvider,
+		);
+	}
+
+	/** Run `login <provider>` against this Instance's config and data folder, pasting `code` at the prompt. */
+	async login(provider: string, code = "code-1"): Promise<{ urls: string[] }> {
+		const config = await loadInstanceConfig(this.configPath, this.env);
+		const interaction = scriptedInteraction(code);
+		await signIn(config, provider, interaction, { extraProviders: this.#extraProviders() });
+		return { urls: interaction.urls };
+	}
+
+	/** The name of the Review Run of the head commit of `pr`, as its "Open Ship Review" Check on the Forge carries it. */
+	reviewRunName(pr: FakePullRequest): string {
+		const check = this.forge.checks(pr.repo).find((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
+		if (!check?.externalId) throw new Error(`No Open Ship Review Check on ${pr.repo}#${pr.number} at ${pr.headSha}`);
+		return check.externalId;
+	}
+
+	/** Run `check-config`: one small test call per Credential. */
+	async checkConfig(): Promise<readonly CredentialCheck[]> {
+		const config = await loadInstanceConfig(this.configPath, this.env);
+		return checkCredentials(config, { extraProviders: this.#extraProviders(), source: this.configPath });
+	}
+
+	/** Stop the Instance as a crash or a deploy would, keeping its storage. */
+	async stop(): Promise<void> {
+		const instance = this.#instance;
+		this.#instance = undefined;
+		await instance?.close();
+	}
+
+	/** Stop the Instance and boot it again on the same storage. */
+	async restart(): Promise<void> {
+		await this.stop();
+		await this.boot();
+	}
+
+	async close(): Promise<void> {
+		await this.stop();
+		await this.forge.dispose();
+		await rm(this.folder, { recursive: true, force: true });
+		await rm(this.dataDir, { recursive: true, force: true });
+	}
+
+	/** POST a webhook delivery to the Instance, signed with the webhook secret. */
+	async sendWebhook(event: string, payload: unknown, options: SendOptions = {}): Promise<{ status: number }> {
+		const body = JSON.stringify(payload);
+		const deliveryId = options.deliveryId ?? `delivery-${++deliveries}-${Date.now()}`;
+		const signature = options.signature ?? (await signPayload(WEBHOOK_SECRET, body));
+		const response = await fetch(new URL("/webhooks/github", this.url), {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				"x-github-event": event,
+				"x-github-delivery": deliveryId,
+				"x-hub-signature-256": signature,
+			},
+			body,
+		});
+		await response.arrayBuffer();
+		return { status: response.status };
+	}
+
+	/** Send a `pull_request` webhook for a pull request held by the fake Forge. */
+	async sendPullRequest(action: string, pr: FakePullRequest, options: SendOptions = {}): Promise<{ status: number }> {
+		return this.sendWebhook("pull_request", pullRequestPayload(action, pr), options);
+	}
+
+	/** Send an `issue_comment` webhook for a new top-level comment on a pull request. */
+	async sendComment(pr: FakePullRequest, body: string, options: CommentOptions = {}): Promise<{ status: number; commentId: number }> {
+		const commenter = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		const commentId = ++commentIds;
+		const sent = await this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, commentId), options);
+		return { ...sent, commentId };
+	}
+
+	/** Send an `issue_comment` webhook: a person edited their top-level comment from `previousBody` to `body`. */
+	async sendCommentEdit(pr: FakePullRequest, commentId: number, previousBody: string, body: string, options: CommentOptions = {}): Promise<{ status: number }> {
+		const commenter = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		return this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, commentId, "edited", previousBody), options);
+	}
+
+	/** Send an `issue_comment` webhook: a person deleted their top-level comment. */
+	async sendCommentDelete(pr: FakePullRequest, commentId: number, body: string, options: CommentOptions = {}): Promise<{ status: number }> {
+		const commenter = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		return this.sendWebhook("issue_comment", issueCommentPayload(pr, body, commenter, commentId, "deleted"), options);
+	}
+
+	/** Send a `check_run` webhook for a check on the head commit of a pull request (default action `completed`). */
+	async sendCheckRun(
+		pr: FakePullRequest,
+		check: { readonly name: string; readonly conclusion: string; readonly action?: string },
+		options: SendOptions = {},
+	): Promise<{ status: number }> {
+		return this.sendWebhook("check_run", checkRunPayload(pr, check), options);
+	}
+
+	/** Send a `pull_request` webhook that adds or removes a label; the sender defaults to `maintainer`. */
+	async sendLabel(
+		action: "labeled" | "unlabeled",
+		pr: FakePullRequest,
+		label: string,
+		options: CommentOptions = {},
+	): Promise<{ status: number }> {
+		const sender = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		return this.sendWebhook("pull_request", labelPayload(action, pr, label, sender), options);
+	}
+
+	/** Send a `pull_request_review_comment` webhook for a review comment that `forge.addReviewComment` made. */
+	async sendReviewComment(pr: FakePullRequest, comment: FakeReviewComment, options: SendOptions = {}): Promise<{ status: number }> {
+		return this.sendWebhook("pull_request_review_comment", reviewCommentPayload(pr, comment), options);
+	}
+
+	/** Send a `push` webhook for a branch of a fake git repository, at the commit the branch points at now. */
+	async sendPush(repo: string, branch: string, options: SendOptions = {}): Promise<{ status: number }> {
+		const after = await this.forge.branchHead(repo, branch);
+		return this.sendWebhook("push", pushPayload(repo, branch, "0".repeat(40), after), options);
+	}
+
+	/** A person (or bot) submits a review on the head commit: the fake Forge records it and the Instance gets the webhook. */
+	async sendReview(
+		pr: FakePullRequest,
+		review: { author: string; state: SubmittedReviewState; authorType?: "User" | "Bot" },
+		options: SendOptions = {},
+	): Promise<{ status: number }> {
+		const added = this.forge.addSubmittedReview(pr, review);
+		const authorType = review.authorType ?? "User";
+		const state = review.state.toUpperCase();
+		const payload = pullRequestReviewPayload("submitted", pr, {
+			id: added.id,
+			author: review.author,
+			authorType,
+			state,
+			commitId: added.commitId,
+		});
+		return this.sendWebhook("pull_request_review", payload, options);
+	}
+
+	/**
+	 * Wait until the Open Ship Approvals check on the pull request's head commit has a title that matches `title`
+	 * (any title when it is left out), and return the check. An evaluation writes the check last.
+	 */
+	async approvalsCheck(pr: FakePullRequest, title?: string | RegExp): Promise<FakeCheck> {
+		const find = (f: FakeForge) =>
+			f.checks(pr.repo).find((c) => c.headSha === pr.headSha && c.name === APPROVALS_CHECK_NAME);
+		const matches = (c: FakeCheck | undefined) => {
+			const t = c?.output?.title;
+			if (t === undefined) return false;
+			if (title === undefined) return true;
+			return typeof title === "string" ? t === title : title.test(t);
+		};
+		try {
+			await this.forge.waitFor((f) => matches(find(f)));
+		} catch (error) {
+			throw new Error(`No Approvals check titled ${String(title)}; the check is ${JSON.stringify(find(this.forge)?.output?.title)}`, {
+				cause: error,
+			});
+		}
+		return find(this.forge)!;
+	}
+
+	/**
+	 * Wait until every delivery sent before this call has been handled: a maintainer requests a Review on a new
+	 * pull request in `repo`, and the call returns when that Review has completed. The Review uses the Lens and
+	 * verifier fallback replies when nothing is queued.
+	 */
+	async settle(repo = "acme/app"): Promise<void> {
+		const pr = this.forge.addPullRequest({ repo, number: 9000 + ++sentinels });
+		this.forge.setPermission(repo, "sentinel-maintainer", "write");
+		await this.sendComment(pr, "@open-ship review", { author: "sentinel-maintainer" });
+		await this.reviewCompleted(pr);
+	}
+
+	/** Wait until the Open Ship Review check on this pull request's head commit has completed. */
+	async reviewCompleted(pr: FakePullRequest): Promise<void> {
+		await this.forge.waitFor((f) =>
+			f.checks(pr.repo).some((c) => c.headSha === pr.headSha && c.name === "Open Ship Review" && c.status === "completed"),
+		);
+	}
+}

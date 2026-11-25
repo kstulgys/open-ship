@@ -1,0 +1,58 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { TestInstance } from "./harness/test-instance.ts";
+
+describe("Review on a new pull request", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("posts a neutral Open Ship Review check, a review with a summary, and one inline comment per Finding", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 7 });
+		instance.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1, so sum([]) returns 1. Start it at 0." },
+			{ path: "src/sum.ts", line: 3, body: "The loop variable shadows nothing but could be const. Fine as is." },
+		]);
+
+		const response = await instance.sendPullRequest("opened", pr);
+		expect(response.status).toBe(202);
+		await instance.reviewCompleted(pr);
+
+		const checks = instance.forge.checks("acme/app");
+		expect(checks).toHaveLength(1);
+		expect(checks[0]).toMatchObject({
+			name: "Open Ship Review",
+			headSha: pr.headSha,
+			status: "completed",
+			conclusion: "neutral",
+		});
+
+		const reviews = instance.forge.reviews("acme/app", 7);
+		expect(reviews).toHaveLength(1);
+		expect(reviews[0]!.commitId).toBe(pr.headSha);
+		expect(reviews[0]!.body).toMatch(/2 findings/);
+		expect(reviews[0]!.comments).toEqual([
+			{ path: "src/sum.ts", line: 2, body: expect.stringContaining("returns 1") },
+			{ path: "src/sum.ts", line: 3, body: expect.stringContaining("could be const") },
+		]);
+	});
+
+	it("posts a summary review and a neutral check when the Lens finds nothing", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 8 });
+		instance.lens.replyWithFindings([]);
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.reviewCompleted(pr);
+
+		expect(instance.forge.checks("acme/app")).toMatchObject([{ conclusion: "neutral" }]);
+		const reviews = instance.forge.reviews("acme/app", 8);
+		expect(reviews).toHaveLength(1);
+		expect(reviews[0]!.body).toMatch(/no findings/i);
+		expect(reviews[0]!.comments).toEqual([]);
+	});
+});

@@ -1,0 +1,77 @@
+import { createServer, type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
+
+export interface RecordedRequest {
+	readonly path: string;
+	readonly authorization: string | undefined;
+	readonly body: Record<string, unknown>;
+}
+
+/**
+ * A stand-in for an OpenAI-compatible model server (Ollama, vLLM). Each request answers with the next scripted tool
+ * call, streamed as chat completion chunks.
+ */
+export class OpenAICompatibleServer {
+	readonly requests: RecordedRequest[] = [];
+	readonly #toolCalls: { name: string; arguments: unknown }[] = [];
+	readonly #server = createServer((req, res) => {
+		readJson(req).then((body) => {
+			this.requests.push({ path: req.url ?? "", authorization: req.headers.authorization, body });
+			const call = this.#toolCalls.shift();
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			const chunk = (value: unknown) => res.write(`data: ${JSON.stringify(value)}\n\n`);
+			const base = { id: "chatcmpl-1", object: "chat.completion.chunk", created: 0, model: body.model };
+			if (call) {
+				chunk({
+					...base,
+					choices: [
+						{
+							index: 0,
+							delta: {
+								role: "assistant",
+								tool_calls: [
+									{
+										index: 0,
+										id: "call_1",
+										type: "function",
+										function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+									},
+								],
+							},
+							finish_reason: null,
+						},
+					],
+				});
+				chunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+			} else {
+				chunk({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "Nothing to say." }, finish_reason: null }] });
+				chunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+			}
+			chunk({ ...base, choices: [], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } });
+			res.end("data: [DONE]\n\n");
+		});
+	});
+
+	/** The next request answers with a call of this tool. */
+	replyWithToolCall(name: string, args: unknown): void {
+		this.#toolCalls.push({ name, arguments: args });
+	}
+
+	async start(): Promise<string> {
+		await new Promise<void>((resolve) => this.#server.listen(0, "127.0.0.1", resolve));
+		return `http://127.0.0.1:${(this.#server.address() as AddressInfo).port}/v1`;
+	}
+
+	async close(): Promise<void> {
+		await new Promise<void>((resolve) => {
+			this.#server.close(() => resolve());
+			this.#server.closeAllConnections();
+		});
+	}
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+	const chunks: Buffer[] = [];
+	for await (const chunk of req) chunks.push(chunk as Buffer);
+	return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}

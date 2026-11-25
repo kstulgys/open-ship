@@ -1,0 +1,38 @@
+# Repo config for Open Ship. Put this file at .open-ship/config.yml in a Repo.
+# Open Ship reads it from the base branch of each pull request, so a pull
+# request cannot change how it is itself reviewed. A Repo without this file
+# gets no automatic Runs. Unknown keys are errors.
+
+version: 1
+
+review:
+  # once: review when a pull request opens, reopens or is ready for review.
+  # every-push: also review each push.
+  # manual: review only on "@open-ship review".
+  trigger: once
+  # quick, standard or deep. Default: the Review level of the Instance config.
+  level: standard
+
+steward:
+  # off: no Steward sessions.
+  # manual: a session starts on the open-ship-steward label or on
+  #   "@open-ship steward".
+  # on: as manual, and also when a pull request opens, reopens or is
+  #   ready for review.
+  # on-drafts: as on, and also on drafts.
+  mode: off
+  # Author filters for the sessions that on and on-drafts start, as GitHub
+  # logins. An empty include list lets every author in.
+  authors:
+    include: []
+    exclude: []
+
+# Spend limits in US dollars. review, steward and approvals count one calendar
+# month (UTC). steward_per_pull_request counts the whole life of one pull
+# request, over all of its Steward sessions. Leave a key out for no limit from
+# the Repo. The Instance Spend limit applies as well.
+spend_limits:
+  review: 20
+  steward: 50
+  steward_per_pull_request: 5
+  approvals: 10

@@ -1,0 +1,421 @@
+// The Approvals evaluator: from a Policy and the facts of one pull request, the Approvals Check result. The strictest
+// Verdict of the applicable Rules wins (`blocks` over `comments` over `approves`), and every Seat of every applicable
+// Rule must be filled. Check titles come from the fixed list in this file; they are a public contract.
+import type { CheckConclusion, CheckStatus } from "../forge/forge.ts";
+import type { DiffFile } from "../forge/diff.ts";
+import { type ClassifierName, type ClassifierValue, type ConditionFacts, type CountFact, evaluateCondition, type Truth } from "./conditions.ts";
+import { compilePaths } from "./paths.ts";
+import {
+	ANY_PERSON,
+	OPEN_SHIP_ACTIONS,
+	type OpenShipAction,
+	type PeopleEntry,
+	type PeopleList,
+	type Policy,
+	POLICY_PATH,
+	type PolicyMode,
+	type Rule,
+	type SeatGroup,
+	type Verdict,
+} from "./policy.ts";
+
+export interface Person {
+	readonly login: string;
+	readonly isBot: boolean;
+}
+
+/** What Open Ship knows about a pull request when it evaluates the Policy. */
+export interface PullRequestFacts {
+	readonly files: readonly DiffFile[];
+	readonly opener: Person;
+	/** Lower-case logins of every commit author and the opener. */
+	readonly authors: ReadonlySet<string>;
+	/** Everyone whose approval counts on the head commit. The opener is one of them when a person with write access opened it. */
+	readonly approvers: readonly Person[];
+	/** People with write access whose latest review requests changes. */
+	readonly changesRequestedBy: readonly string[];
+	/** The base branch of the pull request. */
+	readonly baseRef: string;
+	/** People with write access who approved the head commit, without the authors and bots: `pr/approved_by`. */
+	readonly approvedBy: readonly Person[];
+	/** A Classifier result for the head commit. The caller asks each Classifier once per evaluation. */
+	classifier(name: ClassifierName): Promise<ClassifierValue>;
+	/** Lower-case logins of a team's members. The caller reads each team once per evaluation. */
+	members(org: string, team: string): Promise<ReadonlySet<string>>;
+}
+
+export interface CheckResult {
+	readonly status: CheckStatus;
+	readonly conclusion: CheckConclusion | undefined;
+	readonly title: string;
+	readonly summary: string;
+	/** Open Ship posts an approving review on the head commit. */
+	readonly approve: boolean;
+	/** Each Classifier that a condition read, with its result. */
+	readonly classifiers: ReadonlyMap<ClassifierName, ClassifierValue>;
+	/** Each advisory Classifier of a Rule whose paths matched, with its result. It decides nothing. */
+	readonly advisory: ReadonlyMap<ClassifierName, ClassifierValue>;
+}
+
+/** Check titles. Keep them stable once released: people and tools read them. */
+export const TITLES = {
+	waiting: (who: string, filled: number, needed: number) => `Waiting on human review from ${who} (${filled}/${needed})`,
+	changesRequested: (login: string) => `Changes requested by @${login}`,
+	held: () => "Held by a policy rule",
+	noRuleApplies: (path: string) => `No rule applies to ${path}`,
+	nothingCovered: () => "Nothing to check: no rule covers a changed file",
+	passedWithoutApproval: () => "Passed with no approval from Open Ship",
+	approved: () => "Passed and approved by Open Ship",
+	breaksPolicy: () => "This change breaks a policy file",
+	unusablePolicy: () => "The policy file on the default branch cannot be used",
+	observe: (title: string) => `(observe mode) ${title}`,
+	waitingOnClassifier: (name: string) => `Waiting on ${name}`,
+	waitingOnVouch: () => "Waiting on a maintainer to vouch for this commit",
+	classifierNoResult: () => "A classifier had no result",
+} as const;
+
+/** Files that a pull request cannot change without a person, whatever the Policy says. */
+export function isProtected(file: DiffFile): boolean {
+	const special = (path: string) => {
+		const name = path.slice(path.lastIndexOf("/") + 1);
+		return (
+			path === POLICY_PATH ||
+			path.startsWith(".open-ship/classifiers/") ||
+			name === "REVIEW.md" ||
+			name === "CODEOWNERS" ||
+			name === ".gitattributes" ||
+			name === ".gitmodules"
+		);
+	};
+	const linkOrSubmodule = (mode: string | undefined) => mode === "120000" || mode === "160000";
+	return special(file.path) || special(file.oldPath) || linkOrSubmodule(file.mode) || linkOrSubmodule(file.oldMode);
+}
+
+/** The Seat that protected files add: one person with write access who did not write the change. */
+const PROTECTED_SEAT: SeatGroup = {
+	count: 1,
+	from: [
+		{ kind: "humans", exclude: false },
+		{ kind: "pr/authors", exclude: true },
+	],
+};
+
+type Requirement = { readonly purpose: string; readonly openShip: OpenShipAction; readonly seats: readonly SeatGroup[]; readonly files: readonly string[] };
+
+export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): Promise<CheckResult> {
+	const paths = (f: DiffFile) => (f.oldPath === f.path ? [f.path] : [f.path, f.oldPath]);
+	// Each Classifier that a condition reads is asked once, and its result is listed in the results comment.
+	const classifiers = new Map<ClassifierName, ClassifierValue>();
+	const classifier = async (name: ClassifierName) => {
+		let value = classifiers.get(name);
+		if (value === undefined) classifiers.set(name, (value = await facts.classifier(name)));
+		return value;
+	};
+	const authors = [...facts.authors].map((login) => ({
+		login,
+		isBot: login === facts.opener.login.toLowerCase() ? facts.opener.isBot : login.endsWith("[bot]"),
+	}));
+
+	const covered = new Set<string>();
+	const applicable: { rule: Rule; files: string[]; verdict: Verdict }[] = [];
+	/** The Classifiers that a Rule waits on: a condition could not be read yet. */
+	const pending = new Set<ClassifierName>();
+	const advisory = new Map<ClassifierName, ClassifierValue>();
+	let noResult = false;
+	for (const rule of policy.rules) {
+		const matcher = compilePaths(rule.paths);
+		const matched = facts.files.filter((f) => paths(f).some((p) => matcher.matches(p)));
+		if (matched.length === 0) continue;
+		// Advisory Classifiers run where the Rule's paths match. Their results are shown and read by no condition.
+		for (const name of rule.advisory) if (!advisory.has(name)) advisory.set(name, await facts.classifier(name));
+		const verdictOfRule = rule.verdict;
+		if (verdictOfRule === undefined) continue;
+		for (const f of matched) covered.add(f.path);
+		const conditionFacts: ConditionFacts = {
+			count: (fact) => countFact(fact, facts.files, matched),
+			authors,
+			approvedBy: facts.approvedBy,
+			opener: facts.opener,
+			baseRef: facts.baseRef,
+			inPeopleList: (person, list) => inPeopleList(person, list, facts),
+			classifier,
+		};
+		const waitOn = (value: Truth) => {
+			if (value !== "pending") return;
+			for (const [name, result] of classifiers) if (result === "pending" || result === "unvouched") pending.add(name);
+		};
+		const own: Truth = rule.if ? await evaluateCondition(rule.if, conditionFacts) : "true";
+		if (own === "false") continue;
+		if (own === "error") noResult = true;
+		waitOn(own);
+		let verdict: Verdict = verdictOfRule;
+		// The first true override is chosen. An override that cannot be read yet stops the reading: the Rule's own
+		// Verdict holds until its Classifier answers.
+		if (own === "true") {
+			for (const override of rule.overrides) {
+				const value = await evaluateCondition(override.if, conditionFacts);
+				if (value === "false") continue;
+				if (value === "true") verdict = { openShip: override.openShip ?? verdict.openShip, seats: override.seats ?? verdict.seats };
+				waitOn(value);
+				break;
+			}
+		}
+		applicable.push({ rule, files: matched.map((f) => f.path), verdict });
+	}
+
+	const applied = new Set(applicable.flatMap((r) => r.files));
+	const protectedFiles = facts.files.filter(isProtected).map((f) => f.path);
+	const requirements: Requirement[] = applicable.map(({ rule, files, verdict }) => ({
+		purpose: rule.purpose,
+		openShip: verdict.openShip,
+		seats: verdict.seats,
+		files,
+	}));
+	if (protectedFiles.length > 0) {
+		requirements.push({ purpose: "Protected files need a person", openShip: "comments", seats: [PROTECTED_SEAT], files: protectedFiles });
+	}
+
+	const seatStates = await Promise.all(requirements.map((req) => fillSeats(req.seats, facts)));
+	const needed = sum(seatStates.flat().map((s) => s.count));
+	const filled = sum(seatStates.flat().map((s) => s.filled));
+	const firstOpen = seatStates.flat().find((s) => s.filled < s.count);
+	const strictest = requirements.reduce<OpenShipAction>(
+		(acc, req) => (OPEN_SHIP_ACTIONS.indexOf(req.openShip) > OPEN_SHIP_ACTIONS.indexOf(acc) ? req.openShip : acc),
+		"approves",
+	);
+	const uncovered = facts.files.map((f) => f.path).filter((p) => !covered.has(p) && !protectedFiles.includes(p));
+	const coveredNotApplied = [...covered].filter((p) => !applied.has(p));
+
+	const summary = summaryText(policy.mode, requirements, seatStates, uncovered, classifiers, advisory);
+	const result = (status: CheckStatus, conclusion: CheckConclusion | undefined, title: string, approve = false): CheckResult => ({
+		status,
+		conclusion,
+		title,
+		summary,
+		approve,
+		classifiers,
+		advisory,
+	});
+	let outcome: CheckResult;
+	const changes = facts.changesRequestedBy[0];
+	const waitingOn = [...pending][0];
+	if (changes !== undefined) outcome = result("completed", "failure", TITLES.changesRequested(changes));
+	else if (strictest === "blocks") outcome = result("completed", "failure", TITLES.held());
+	else if (coveredNotApplied.length > 0) outcome = result("completed", "failure", TITLES.noRuleApplies(coveredNotApplied[0]!));
+	else if (noResult) outcome = result("completed", "failure", TITLES.classifierNoResult());
+	else if (requirements.length === 0) outcome = result("completed", "success", TITLES.nothingCovered());
+	// While a Classifier runs, the Check never passes and Open Ship never approves: a late result can ask for more.
+	else if (waitingOn !== undefined) {
+		const title = classifiers.get(waitingOn) === "unvouched" ? TITLES.waitingOnVouch() : TITLES.waitingOnClassifier(waitingOn);
+		outcome = result("in_progress", undefined, title);
+	}
+	else if (firstOpen) outcome = result("in_progress", undefined, TITLES.waiting(describePeople(firstOpen.from), filled, needed));
+	else if (strictest === "approves" && uncovered.length === 0) outcome = result("completed", "success", TITLES.approved(), true);
+	else outcome = result("completed", "success", TITLES.passedWithoutApproval());
+	return inMode(policy.mode, outcome);
+}
+
+/** A count fact: of the whole pull request (`pr/`) or of the files that the Rule's paths match (`rule/`). */
+function countFact(fact: CountFact, all: readonly DiffFile[], rule: readonly DiffFile[]): number {
+	const files = fact.startsWith("rule/") ? rule : all;
+	// A renamed file counts as added at its new path and as removed at its old one.
+	if (fact.endsWith("files_changed")) return files.length;
+	if (fact.endsWith("files_added")) return files.filter((f) => f.status === "added" || f.status === "renamed").length;
+	if (fact.endsWith("files_removed")) return files.filter((f) => f.status === "removed" || f.status === "renamed").length;
+	return sum(files.map((f) => f.additions + f.deletions));
+}
+
+/** The result for a pull request whose own change to a policy file is not valid. */
+export function breaksPolicyResult(mode: PolicyMode, errors: readonly string[]): CheckResult {
+	return inMode(mode, {
+		status: "completed",
+		conclusion: "failure",
+		title: TITLES.breaksPolicy(),
+		summary: ["This pull request changes policy files, and the new files have errors:", "", ...errors.map((e) => `- ${e}`)].join("\n"),
+		approve: false,
+		classifiers: new Map(),
+		advisory: new Map(),
+	});
+}
+
+/** The result when the Policy on the default branch is not valid. */
+export function unusablePolicyResult(mode: PolicyMode, errors: readonly string[]): CheckResult {
+	return inMode(mode, {
+		status: "completed",
+		conclusion: "failure",
+		title: TITLES.unusablePolicy(),
+		summary: [`\`${POLICY_PATH}\` on the default branch has errors, so Open Ship cannot evaluate it:`, "", ...errors.map((e) => `- ${e}`)].join(
+			"\n",
+		),
+		approve: false,
+		classifiers: new Map(),
+		advisory: new Map(),
+	});
+}
+
+/** In Observe mode the Check ends neutral and Open Ship never approves. */
+function inMode(mode: PolicyMode, result: CheckResult): CheckResult {
+	if (mode === "enforce") return result;
+	return {
+		status: "completed",
+		conclusion: "neutral",
+		title: TITLES.observe(result.title),
+		summary: `Observe mode: this Check never blocks and Open Ship never approves. In Enforce mode the result would be: ${result.title}.\n\n${result.summary}`,
+		approve: false,
+		classifiers: result.classifiers,
+		advisory: result.advisory,
+	};
+}
+
+type SeatState = { readonly count: number; readonly filled: number; readonly from: PeopleList; readonly by: readonly string[] };
+
+/** Fill Seats with approvers so that the most Seats are filled. One approver fills at most one Seat of a Rule. */
+async function fillSeats(groups: readonly SeatGroup[], facts: PullRequestFacts): Promise<SeatState[]> {
+	const eligible = await Promise.all(
+		groups.map(async (g) => {
+			const ok: number[] = [];
+			// A bot fills only a Seat whose People list names bots (`bots` or `bot:<name>`); `everyone` means people here.
+			const takesBots = g.from.some((e) => !e.exclude && (e.kind === "bots" || e.kind === "bot"));
+			for (const [i, a] of facts.approvers.entries()) {
+				if (a.isBot && !takesBots) continue;
+				if (await inPeopleList(a, g.from, facts)) ok.push(i);
+			}
+			return ok;
+		}),
+	);
+	const seats = groups.flatMap((g, gi) => Array.from({ length: g.count }, () => gi));
+	const owner = new Map<number, number>();
+	const tryFill = (seat: number, seen: Set<number>): boolean => {
+		for (const a of eligible[seats[seat]!]!) {
+			if (seen.has(a)) continue;
+			seen.add(a);
+			const holder = owner.get(a);
+			if (holder === undefined || tryFill(holder, seen)) {
+				owner.set(a, seat);
+				return true;
+			}
+		}
+		return false;
+	};
+	seats.forEach((_, seat) => tryFill(seat, new Set()));
+	const byGroup = groups.map(() => [] as string[]);
+	for (const [a, seat] of owner) byGroup[seats[seat]!]!.push(facts.approvers[a]!.login);
+	return groups.map((g, gi) => ({ count: g.count, filled: byGroup[gi]!.length, from: g.from, by: byGroup[gi]! }));
+}
+
+async function inPeopleList(person: Person, list: PeopleList, facts: PullRequestFacts): Promise<boolean> {
+	const positives = list.filter((e) => !e.exclude);
+	const included = positives.length === 0 ? ANY_PERSON : positives;
+	let inside = false;
+	for (const entry of included) if (await matchesEntry(person, entry, facts)) inside = true;
+	if (!inside) return false;
+	for (const entry of list.filter((e) => e.exclude)) if (await matchesEntry(person, entry, facts)) return false;
+	return true;
+}
+
+async function matchesEntry(person: Person, entry: PeopleEntry, facts: PullRequestFacts): Promise<boolean> {
+	const login = person.login.toLowerCase();
+	switch (entry.kind) {
+		case "everyone":
+			return true;
+		case "humans":
+			return !person.isBot;
+		case "bots":
+			return person.isBot;
+		case "login":
+			return login === entry.login;
+		case "bot":
+			return person.isBot && (login === entry.name || login === `${entry.name}[bot]`);
+		case "team":
+			return !person.isBot && (await facts.members(entry.org, entry.team)).has(login);
+		case "pr/authors":
+			return facts.authors.has(login);
+		case "pr/opened_by":
+			return login === facts.opener.login.toLowerCase();
+	}
+}
+
+/** A People list in a few words, for a Check title. */
+export function describePeople(list: PeopleList): string {
+	const positives = list.filter((e) => !e.exclude);
+	const names = (positives.length === 0 ? ANY_PERSON : positives).map((e) => {
+		switch (e.kind) {
+			case "humans":
+				return "any person";
+			case "everyone":
+				return "anyone";
+			case "bots":
+				return "any bot";
+			case "login":
+				return `@${e.login}`;
+			case "bot":
+				return `bot:${e.name}`;
+			case "team":
+				return `@${e.org}/${e.team}`;
+			case "pr/authors":
+				return "a pull request author";
+			case "pr/opened_by":
+				return "the person who opened the pull request";
+		}
+	});
+	const excludes = list.filter((e) => e.exclude);
+	let text = names.join(" or ");
+	if (excludes.some((e) => e.kind === "pr/authors")) text += " who is not an author";
+	else if (excludes.length > 0) text += " (with exceptions)";
+	return text;
+}
+
+function summaryText(
+	mode: PolicyMode,
+	requirements: readonly Requirement[],
+	seats: readonly SeatState[][],
+	uncovered: readonly string[],
+	classifiers: ReadonlyMap<ClassifierName, ClassifierValue>,
+	advisory: ReadonlyMap<ClassifierName, ClassifierValue>,
+): string {
+	const lines = [`Policy mode: ${mode}.`, ""];
+	requirements.forEach((req, i) => {
+		const states = seats[i]!;
+		const filled = sum(states.map((s) => s.filled));
+		const needed = sum(states.map((s) => s.count));
+		const by = states.flatMap((s) => s.by);
+		lines.push(
+			`- **${req.purpose}**: Open Ship ${req.openShip}; Seats ${filled}/${needed}${by.length ? ` (filled by ${by.map((b) => `@${b}`).join(", ")})` : ""}; files: ${req.files.map((f) => `\`${f}\``).join(", ")}`,
+		);
+	});
+	if (classifiers.size > 0) {
+		lines.push("", "Classifiers:", ...[...classifiers].map(([name, value]) => `- \`${name}\`: ${classifierText(value)}`));
+	}
+	if (advisory.size > 0) {
+		lines.push(
+			"",
+			"Advisory Classifiers (shown only; they change no Verdict):",
+			...[...advisory].map(([name, value]) => `- \`${name}\`: ${classifierText(value)}`),
+		);
+	}
+	if (uncovered.length > 0) {
+		lines.push("", `No Rule covers these files, so they ask nobody and Open Ship does not approve them: ${uncovered.map((f) => `\`${f}\``).join(", ")}`);
+	}
+	return lines.join("\n");
+}
+
+const CLASSIFIER_TEXT: Readonly<Record<Extract<ClassifierValue, string>, string>> = {
+	pass: "pass",
+	fail: "fail",
+	pending: "running",
+	error: "no result (error)",
+	incomplete: "no result (incomplete)",
+	unvouched: "not counted: a fork pull request's answers count only after a maintainer vouches for the commit",
+};
+
+/** A Classifier result in a few words, for the Check summary and the results comment. */
+export function classifierText(value: ClassifierValue): string {
+	if (typeof value === "string") return CLASSIFIER_TEXT[value];
+	return Object.entries(value.outputs)
+		.map(([name, answer]) => `${name} = ${answer.value}`)
+		.join(", ");
+}
+
+function sum(values: readonly number[]): number {
+	return values.reduce((a, b) => a + b, 0);
+}

@@ -1,0 +1,610 @@
+// The GitHub side of the Forge module: outbound calls through the GitHub App's installation tokens.
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { App } from "@octokit/app";
+import { Octokit } from "@octokit/rest";
+import type { GitHubSettings } from "../instance-config/instance-config.ts";
+import { git, GitError, gitBytes, isAncestor } from "../git/git.ts";
+import type {
+	CheckFailure,
+	CheckRun,
+	CreateCheck,
+	Forge,
+	IssueComment,
+	Permission,
+	PostApproval,
+	PostedReview,
+	PostReview,
+	PullRequest,
+	PullRequestRef,
+	PushCommits,
+	RepoRef,
+	ReviewThread,
+	SubmittedReview,
+	SubmittedReviewState,
+	UpdateCheck,
+} from "./forge.ts";
+import { PushRejected, repoFullName } from "./forge.ts";
+
+const PERMISSIONS: readonly Permission[] = ["admin", "maintain", "write", "triage", "read", "none"];
+const REVIEW_STATES: Readonly<Record<string, SubmittedReviewState>> = {
+	APPROVED: "approved",
+	CHANGES_REQUESTED: "changes_requested",
+	COMMENTED: "commented",
+	DISMISSED: "dismissed",
+};
+const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "startup_failure"]);
+/** The end of a check log that the Steward reads. */
+const LOG_TAIL_CHARS = 30_000;
+
+export interface GitHubForgeOptions {
+	/** Folder for the bare git mirrors that exports and pushes go through. Put it on the data volume. */
+	readonly gitDir?: string;
+}
+
+const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+	repository(owner: $owner, name: $name) {
+		pullRequest(number: $number) {
+			reviewThreads(first: 100, after: $cursor) {
+				pageInfo { hasNextPage endCursor }
+				nodes {
+					id
+					isResolved
+					path
+					line
+					originalLine
+					comments(first: 100) { nodes { body author { login } } }
+				}
+			}
+		}
+	}
+}`;
+
+const RESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
+	resolveReviewThread(input: { threadId: $threadId }) { thread { id } }
+}`;
+
+type ReviewThreadsData = {
+	repository: {
+		pullRequest: {
+			reviewThreads: {
+				pageInfo: { hasNextPage: boolean; endCursor: string | null };
+				nodes: {
+					id: string;
+					isResolved: boolean;
+					path: string;
+					line: number | null;
+					originalLine: number | null;
+					comments: { nodes: { body: string; author: { login: string } | null }[] };
+				}[];
+			};
+		} | null;
+	} | null;
+};
+
+type CheckRunData = {
+	id: number;
+	name: string;
+	head_sha: string;
+	external_id: string | null;
+	status: string;
+	conclusion: string | null;
+	output: { title: string | null; summary: string | null; text: string | null };
+};
+
+export function createGitHubForge(settings: GitHubSettings, options: GitHubForgeOptions = {}): Forge {
+	const gitDir = options.gitDir ?? join(tmpdir(), "open-ship-forge-git");
+	let app: App | undefined;
+	const clients = new Map<string, Promise<Octokit>>();
+
+	function getApp(): App {
+		app ??= new App({
+			appId: settings.appId,
+			privateKey: settings.privateKey,
+			Octokit: settings.baseUrl ? Octokit.defaults({ baseUrl: settings.baseUrl }) : Octokit,
+		});
+		return app;
+	}
+
+	/** The installation client for a Repo. Installation tokens refresh inside Octokit. */
+	function client(repo: RepoRef): Promise<Octokit> {
+		const key = repoFullName(repo).toLowerCase();
+		let found = clients.get(key);
+		if (!found) {
+			found = (async () => {
+				const a = getApp();
+				const { data } = await a.octokit.request("GET /repos/{owner}/{repo}/installation", {
+					owner: repo.owner,
+					repo: repo.name,
+				});
+				return (await a.getInstallationOctokit(data.id)) as unknown as Octokit;
+			})();
+			found.catch(() => clients.delete(key));
+			clients.set(key, found);
+		}
+		return found;
+	}
+
+	/** The installation client for an organization, for calls that are not about one Repo (team members). */
+	function orgClient(org: string): Promise<Octokit> {
+		const key = `org:${org.toLowerCase()}`;
+		let found = clients.get(key);
+		if (!found) {
+			found = (async () => {
+				const a = getApp();
+				const { data } = await a.octokit.request("GET /orgs/{org}/installation", { org });
+				return (await a.getInstallationOctokit(data.id)) as unknown as Octokit;
+			})();
+			found.catch(() => clients.delete(key));
+			clients.set(key, found);
+		}
+		return found;
+	}
+
+	let appLogin: Promise<string> | undefined;
+	/** The login that the GitHub App writes reviews and comments as: `<slug>[bot]`. */
+	function ownLogin(): Promise<string> {
+		if (!appLogin) {
+			appLogin = getApp()
+				.octokit.request("GET /app")
+				.then(({ data }) => `${(data as { slug: string }).slug}[bot]`);
+			appLogin.catch(() => {
+				appLogin = undefined;
+			});
+		}
+		return appLogin;
+	}
+
+	type ReviewData = {
+		id: number;
+		user: { login: string; type?: string } | null;
+		state: string;
+		commit_id: string | null;
+		body: string | null;
+	};
+
+	function toSubmitted(r: ReviewData, own: string): SubmittedReview | undefined {
+		const state = REVIEW_STATES[r.state];
+		if (!state) return undefined;
+		const author = r.user?.login ?? "";
+		return {
+			id: r.id,
+			author,
+			authorIsBot: r.user?.type === "Bot",
+			mine: author.toLowerCase() === own.toLowerCase(),
+			state,
+			commitId: r.commit_id ?? "",
+			body: r.body ?? "",
+		};
+	}
+
+	/** Environment for host git that sends the installation token as a header, so the token is never on disk. */
+	async function gitAuth(repo: RepoRef): Promise<{ url: string; env: Record<string, string> }> {
+		const octokit = await client(repo);
+		const { token } = (await (octokit as unknown as { auth(o: object): Promise<{ token: string }> }).auth({
+			type: "installation",
+		})) as { token: string };
+		const { data } = await octokit.rest.repos.get({ owner: repo.owner, repo: repo.name });
+		const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+		return {
+			url: data.clone_url,
+			env: {
+				GIT_CONFIG_NOSYSTEM: "1",
+				GIT_CONFIG_COUNT: "1",
+				GIT_CONFIG_KEY_0: "http.extraHeader",
+				GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+			},
+		};
+	}
+
+	/** The bare mirror of a Repo on the host. */
+	async function mirror(repo: RepoRef): Promise<string> {
+		const path = join(gitDir, repo.owner, `${repo.name}.git`);
+		await mkdir(path, { recursive: true });
+		await git(["init", "-q", "--bare"], { cwd: path });
+		return path;
+	}
+
+	function toCheck(data: CheckRunData): CheckRun {
+		return {
+			id: data.id,
+			name: data.name,
+			headSha: data.head_sha,
+			externalId: data.external_id ?? undefined,
+			status: data.status as CheckRun["status"],
+			conclusion: (data.conclusion ?? undefined) as CheckRun["conclusion"],
+			output: data.output.title
+				? { title: data.output.title, summary: data.output.summary ?? "", text: data.output.text ?? undefined }
+				: undefined,
+		};
+	}
+
+	return {
+		async getPullRequestDiff(pr: PullRequestRef): Promise<string> {
+			const octokit = await client(pr.repo);
+			const response = await octokit.rest.pulls.get({
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				mediaType: { format: "diff" },
+			});
+			return response.data as unknown as string;
+		},
+
+		async downloadCommit(repo: RepoRef, sha: string, destination: string): Promise<void> {
+			const octokit = await client(repo);
+			const response = await octokit.rest.repos.downloadTarballArchive({ owner: repo.owner, repo: repo.name, ref: sha });
+			const folder = await mkdtemp(join(tmpdir(), "open-ship-archive-"));
+			try {
+				const archive = join(folder, "commit.tar.gz");
+				await writeFile(archive, Buffer.from(response.data as ArrayBuffer));
+				// GitHub puts every file under one top folder named after the Repo and commit; strip it.
+				await promisify(execFile)("tar", [
+					"-xzf",
+					archive,
+					"-C",
+					destination,
+					"--strip-components=1",
+					"--no-same-owner",
+					"--no-same-permissions",
+				]);
+			} finally {
+				await rm(folder, { recursive: true, force: true });
+			}
+		},
+
+		async findCheck(repo: RepoRef, headSha: string, externalId: string): Promise<CheckRun | undefined> {
+			const octokit = await client(repo);
+			const runs = await octokit.paginate(octokit.rest.checks.listForRef, {
+				owner: repo.owner,
+				repo: repo.name,
+				ref: headSha,
+				filter: "all",
+				per_page: 100,
+			});
+			const found = runs.find((r) => r.external_id === externalId);
+			return found ? toCheck(found as CheckRunData) : undefined;
+		},
+
+		async createCheck(repo: RepoRef, check: CreateCheck): Promise<CheckRun> {
+			const octokit = await client(repo);
+			const { data } = await octokit.rest.checks.create({
+				owner: repo.owner,
+				repo: repo.name,
+				name: check.name,
+				head_sha: check.headSha,
+				external_id: check.externalId,
+				status: check.status,
+				...(check.conclusion && { conclusion: check.conclusion }),
+				...(check.output && { output: check.output }),
+			});
+			return toCheck(data as CheckRunData);
+		},
+
+		async updateCheck(repo: RepoRef, checkId: number, change: UpdateCheck): Promise<CheckRun> {
+			const octokit = await client(repo);
+			const { data } = await octokit.rest.checks.update({
+				owner: repo.owner,
+				repo: repo.name,
+				check_run_id: checkId,
+				...(change.status && { status: change.status }),
+				...(change.conclusion && { conclusion: change.conclusion }),
+				...(change.output && { output: change.output }),
+			});
+			return toCheck(data as CheckRunData);
+		},
+
+		async listReviews(pr: PullRequestRef): Promise<readonly PostedReview[]> {
+			const octokit = await client(pr.repo);
+			const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				per_page: 100,
+			});
+			return reviews.map((r) => ({ id: r.id, body: r.body ?? "" }));
+		},
+
+		async postReview(pr: PullRequestRef, review: PostReview): Promise<PostedReview> {
+			const octokit = await client(pr.repo);
+			const { data } = await octokit.rest.pulls.createReview({
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				commit_id: review.commitId,
+				body: review.body,
+				event: "COMMENT",
+				comments: review.comments.map((c) => ({ path: c.path, line: c.line, side: "RIGHT", body: c.body })),
+			});
+			return { id: data.id, body: data.body ?? "" };
+		},
+
+		async getPullRequest(pr: PullRequestRef): Promise<PullRequest> {
+			const octokit = await client(pr.repo);
+			const { data } = await octokit.rest.pulls.get({ owner: pr.repo.owner, repo: pr.repo.name, pull_number: pr.number });
+			return {
+				number: data.number,
+				title: data.title,
+				body: data.body ?? "",
+				draft: data.draft === true,
+				open: data.state === "open",
+				author: data.user?.login ?? "",
+				authorIsBot: data.user?.type === "Bot",
+				headRef: data.head.ref,
+				headSha: data.head.sha,
+				// A deleted fork has no head repository; it is still not this Repo.
+				headRepo: data.head.repo?.full_name ?? "(deleted fork)",
+				baseRef: data.base.ref,
+				baseSha: data.base.sha,
+				mergeable: data.mergeable ?? null,
+			};
+		},
+
+		async getBranchSha(repo: RepoRef, branch: string): Promise<string> {
+			const octokit = await client(repo);
+			const { data } = await octokit.rest.repos.getBranch({ owner: repo.owner, repo: repo.name, branch });
+			return data.commit.sha;
+		},
+
+		async getPermission(repo: RepoRef, login: string): Promise<Permission> {
+			const octokit = await client(repo);
+			try {
+				const { data } = await octokit.rest.repos.getCollaboratorPermissionLevel({
+					owner: repo.owner,
+					repo: repo.name,
+					username: login,
+				});
+				const role = (data as { role_name?: string }).role_name as Permission | undefined;
+				if (role && PERMISSIONS.includes(role)) return role;
+				return PERMISSIONS.includes(data.permission as Permission) ? (data.permission as Permission) : "none";
+			} catch (error) {
+				if ((error as { status?: number }).status === 404) return "none";
+				throw error;
+			}
+		},
+
+		async listCheckFailures(repo: RepoRef, headSha: string): Promise<readonly CheckFailure[]> {
+			const octokit = await client(repo);
+			const runs = await octokit.paginate(octokit.rest.checks.listForRef, {
+				owner: repo.owner,
+				repo: repo.name,
+				ref: headSha,
+				filter: "latest",
+				per_page: 100,
+			});
+			const failures: CheckFailure[] = [];
+			for (const run of runs) {
+				if (!run.conclusion || !FAILED_CONCLUSIONS.has(run.conclusion)) continue;
+				let log = run.output.text ?? "";
+				if (run.app?.slug === "github-actions") {
+					try {
+						const response = await octokit.rest.actions.downloadJobLogsForWorkflowRun({
+							owner: repo.owner,
+							repo: repo.name,
+							job_id: run.id,
+						});
+						log = String(response.data);
+					} catch {
+						// The log may have expired; the check output is the fallback.
+					}
+				}
+				failures.push({
+					name: run.name,
+					summary: run.output.title ?? run.output.summary ?? `${run.name} failed`,
+					log: log.length > LOG_TAIL_CHARS ? log.slice(-LOG_TAIL_CHARS) : log,
+				});
+			}
+			return failures;
+		},
+
+		async listComments(pr: PullRequestRef): Promise<readonly IssueComment[]> {
+			const octokit = await client(pr.repo);
+			const comments = await octokit.paginate(octokit.rest.issues.listComments, {
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				issue_number: pr.number,
+				per_page: 100,
+			});
+			return comments.map((c) => ({ id: c.id, body: c.body ?? "", author: c.user?.login ?? "" }));
+		},
+
+		async postComment(pr: PullRequestRef, body: string): Promise<IssueComment> {
+			const octokit = await client(pr.repo);
+			const { data } = await octokit.rest.issues.createComment({
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				issue_number: pr.number,
+				body,
+			});
+			return { id: data.id, body: data.body ?? "", author: data.user?.login ?? "" };
+		},
+
+		async exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array> {
+			const cwd = await mirror(repo);
+			const auth = await gitAuth(repo);
+			const remoteRef = `refs/open-ship/remote/${branch}`;
+			await git(["fetch", "-q", "--no-tags", auth.url, `+refs/heads/${branch}:${remoteRef}`], { cwd, env: auth.env });
+			if (!(await isAncestor(sha, remoteRef, { cwd }))) throw new Error(`${sha} is not on ${branch}`);
+			const ref = `refs/open-ship/export/${sha}`;
+			await git(["update-ref", ref, sha], { cwd });
+			try {
+				return await gitBytes(["bundle", "create", "-q", "-", ref], { cwd });
+			} finally {
+				await git(["update-ref", "-d", ref], { cwd });
+			}
+		},
+
+		async pushCommits(repo: RepoRef, push: PushCommits): Promise<void> {
+			const cwd = await mirror(repo);
+			const folder = await mkdtemp(join(tmpdir(), "open-ship-push-"));
+			try {
+				const file = join(folder, "push.bundle");
+				await writeFile(file, push.bundle);
+				await git(["bundle", "unbundle", file], { cwd });
+				if (!(await isAncestor(push.oldSha, push.newSha, { cwd }))) throw new PushRejected("not a fast-forward");
+				const auth = await gitAuth(repo);
+				// A plain push: no --force, no tags. GitHub refuses it when the branch is not an ancestor of newSha.
+				await git(["push", "-q", "--no-follow-tags", auth.url, `${push.newSha}:refs/heads/${push.branch}`], {
+					cwd,
+					env: auth.env,
+				});
+			} catch (error) {
+				if (error instanceof GitError && error.args[0] === "push") throw new PushRejected(error.stderr.trim());
+				throw error;
+			} finally {
+				await rm(folder, { recursive: true, force: true });
+			}
+		},
+
+		async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
+			const octokit = await client(repo);
+			try {
+				const { data } = await octokit.rest.repos.getContent({ owner: repo.owner, repo: repo.name, path, ref });
+				if (Array.isArray(data) || data.type !== "file" || !("content" in data)) return undefined;
+				return Buffer.from(data.content, "base64").toString("utf8");
+			} catch (error) {
+				if ((error as { status?: number }).status === 404) return undefined;
+				throw error;
+			}
+		},
+
+		async replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			await octokit.rest.pulls.createReplyForReviewComment({
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				comment_id: commentId,
+				body,
+			});
+		},
+
+		async listReviewThreads(pr: PullRequestRef): Promise<readonly ReviewThread[]> {
+			const octokit = await client(pr.repo);
+			const threads: ReviewThread[] = [];
+			let cursor: string | null = null;
+			do {
+				const data: ReviewThreadsData = await octokit.graphql<ReviewThreadsData>(REVIEW_THREADS_QUERY, {
+					owner: pr.repo.owner,
+					name: pr.repo.name,
+					number: pr.number,
+					cursor,
+				});
+				const page = data.repository?.pullRequest?.reviewThreads;
+				if (!page) break;
+				for (const node of page.nodes) {
+					threads.push({
+						id: node.id,
+						path: node.path,
+						line: node.line ?? node.originalLine ?? 0,
+						resolved: node.isResolved,
+						comments: node.comments.nodes.map((c) => ({ author: c.author?.login ?? "", body: c.body })),
+					});
+				}
+				cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+			} while (cursor);
+			return threads;
+		},
+
+		async resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			await octokit.graphql(RESOLVE_THREAD_MUTATION, { threadId });
+		},
+
+		async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {
+			const octokit = await client(repo);
+			const { data } = await octokit.rest.issues.updateComment({
+				owner: repo.owner,
+				repo: repo.name,
+				comment_id: commentId,
+				body,
+			});
+			return { id: data.id, body: data.body ?? "", author: data.user?.login ?? "" };
+		},
+
+		async getDefaultBranch(repo: RepoRef): Promise<string> {
+			const octokit = await client(repo);
+			const { data } = await octokit.rest.repos.get({ owner: repo.owner, repo: repo.name });
+			return data.default_branch;
+		},
+
+		async listSubmittedReviews(pr: PullRequestRef): Promise<readonly SubmittedReview[]> {
+			const octokit = await client(pr.repo);
+			const own = await ownLogin();
+			const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				per_page: 100,
+			});
+			return reviews.map((r) => toSubmitted(r as ReviewData, own)).filter((r) => r !== undefined);
+		},
+
+		async postApproval(pr: PullRequestRef, approval: PostApproval): Promise<SubmittedReview> {
+			const octokit = await client(pr.repo);
+			const { data } = await octokit.rest.pulls.createReview({
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				commit_id: approval.commitId,
+				body: approval.body,
+				event: "APPROVE",
+			});
+			const own = await ownLogin();
+			return toSubmitted(data as ReviewData, own) ?? {
+				id: data.id,
+				author: own,
+				authorIsBot: true,
+				mine: true,
+				state: "approved",
+				commitId: approval.commitId,
+				body: approval.body,
+			};
+		},
+
+		async dismissReview(pr: PullRequestRef, reviewId: number, message: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			await octokit.rest.pulls.dismissReview({
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				review_id: reviewId,
+				message,
+			});
+		},
+
+		async listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]> {
+			const octokit = await client(pr.repo);
+			const commits = await octokit.paginate(octokit.rest.pulls.listCommits, {
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				per_page: 100,
+			});
+			const logins = new Set<string>();
+			for (const c of commits) {
+				if (c.author?.login) logins.add(c.author.login);
+				if (c.committer?.login && c.committer.login !== "web-flow") logins.add(c.committer.login);
+			}
+			return [...logins];
+		},
+
+		async listTeamMembers(org: string, team: string): Promise<readonly string[]> {
+			const octokit = await orgClient(org);
+			try {
+				const members = await octokit.paginate(octokit.rest.teams.listMembersInOrg, {
+					org,
+					team_slug: team,
+					per_page: 100,
+				});
+				return members.map((m) => m.login);
+			} catch (error) {
+				if ((error as { status?: number }).status === 404) return [];
+				throw error;
+			}
+		},
+	};
+}

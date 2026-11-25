@@ -1,0 +1,694 @@
+// The Durable runtime module wraps pi-durable over one SQLite file. No other module imports pi-durable: its API
+// changes between minor versions, so every use of it stays here.
+//
+// A Run is one pi-durable conversation with one workflow task. A workflow is a list of named steps; each step runs
+// again from its start after a restart, so a step must make its side effects idempotent (Forge writes look for what
+// an earlier attempt wrote before they write).
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import {
+	configure,
+	createRegistry,
+	defineDoc,
+	defineDocFamily,
+	defineExtension,
+	defineSignal,
+	defineTask,
+	defineTool,
+	Harness,
+	UsageDoc,
+	type ConversationId,
+	type ToolRegistration,
+} from "@earendil-works/pi-durable";
+import { num, obj } from "@earendil-works/pi-schema";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import type { ModelRoleName } from "../instance-config/instance-config.ts";
+import type { InstanceModels } from "../models/models.ts";
+import type { ExecTarget } from "../sandbox/sandbox.ts";
+import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
+import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
+import { createRunReader, type RunSummary, type RunView, type RunWatch, SubagentKeyDoc } from "./runs.ts";
+import { copyJson, Records } from "./records.ts";
+import { CODING_TOOLS, type HostTool, SANDBOX_TOOLS, WorkspaceDoc, workspaceEnvs } from "./workspace.ts";
+
+export { defineHostTool, type HostTool, type HostToolCall } from "./workspace.ts";
+export type { RunAgentView, RunMessage, RunStatus, RunSummary, RunView, RunWatch } from "./runs.ts";
+
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+const ctx: Context = BACKGROUND_CONTEXT;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Agent outputs: a model ends its work by calling an output tool, which stores the structured value.
+
+const AgentOutputDoc = defineDoc<{ value: Json }>({
+	kind: "openship.agent-output",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ value: null }),
+	checkpointWhen: () => true,
+});
+
+export interface AgentOutput<T> {
+	readonly name: string;
+	readonly tool: ToolRegistration;
+	/** Type marker only. */
+	readonly sample?: T;
+}
+
+type ToolParameters = Parameters<typeof defineTool>[0]["parameters"];
+
+/** Define the tool a subagent calls to hand back its result. Register it with `openDurableRuntime`. */
+export function defineAgentOutput<T extends Json>(spec: {
+	readonly name: string;
+	readonly description: string;
+	readonly parameters: ToolParameters;
+}): AgentOutput<T> {
+	const tool = defineTool({
+		name: spec.name,
+		description: spec.description,
+		parameters: spec.parameters,
+		replay: "safe",
+		async execute(args, api, c) {
+			await api.commit(async (tx) => {
+				(await tx.doc(AgentOutputDoc, api.conversationId)).value = args as Json;
+			}, c);
+			return { output: [{ type: "text", text: "Recorded." }], control: { terminate: true } };
+		},
+	});
+	return { name: spec.name, tool: tool as ToolRegistration };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Workflows
+
+/**
+ * What a step does next: run step `next`, end the Run, or sleep before step `next`. A sleep costs no process and no
+ * model call. It ends at the next event that `DurableRuntime.signalRun` sends to the Run, or at `until` (a time on the
+ * Instance clock), whichever comes first.
+ */
+export type StepResult<S> =
+	| { readonly next: string; readonly state: S; readonly sleep?: { readonly until?: number } }
+	| { readonly done: true };
+
+export interface AgentRequest<T> {
+	readonly role: ModelRoleName;
+	readonly instructions: string;
+	readonly prompt: string;
+	readonly output: AgentOutput<T>;
+	readonly maxTurns?: number;
+	/**
+	 * A folder that the agent may read with read, grep, find and ls tools, confined to the folder. It gets no shell and
+	 * no write tool. Without it (and without `workspace`), the agent has only its output tool.
+	 */
+	readonly checkout?: string;
+	/**
+	 * Give the model the coding tools (read, write, edit, bash) in this Sandbox. `scope` is the data that host tools
+	 * of this conversation read and update.
+	 */
+	readonly workspace?: { readonly sandboxId: string; readonly scope: Json };
+	/** Host tools the model may call besides `output`. Register each one with `openDurableRuntime`. */
+	readonly tools?: readonly HostTool[];
+}
+
+export interface RunContext {
+	readonly runName: string;
+	/**
+	 * Run a model as a subagent of this Run until it calls `output`, and return the value; `undefined` when it ended
+	 * without one. After a restart the same key finds the same subagent and its earlier result.
+	 */
+	agent<T>(key: string, request: AgentRequest<T>): Promise<T | undefined>;
+	/** Drop the connection to a Sandbox that this Run is about to remove. */
+	releaseWorkspace(sandboxId: string): void;
+	/** Read and write records shared with `DurableRuntime.readRecord` and `writeRecord`. */
+	readRecord(key: string): Promise<Json>;
+	writeRecord(key: string, value: Json): Promise<void>;
+	/** Read a record and write `change(value)` in one commit, so two Runs that update it do not lose a change. */
+	updateRecord(key: string, change: (value: Json) => Json): Promise<Json>;
+	/** The Instance clock, in epoch milliseconds. */
+	now(): number;
+	/**
+	 * The events that `DurableRuntime.signalRun` sent to this Run and that no earlier step took, oldest first. The
+	 * events count as taken when the step ends, so a step that a restart cuts off gets them again.
+	 */
+	events(): Promise<Json[]>;
+	/**
+	 * Run a subagent like `agent`, inside a budget. Past `timeMs` (on the Instance clock, from the first call with this
+	 * key) or past `costUsd`, the subagent is aborted and `stopped` says which limit ended it. A restart keeps the
+	 * time the run started.
+	 */
+	agentWithin<T>(key: string, request: AgentRequest<T>, budget: AgentBudget): Promise<BudgetedResult<T>>;
+}
+
+/** The time and the cost that one subagent may spend. */
+export interface AgentBudget {
+	readonly timeMs: number;
+	readonly costUsd: number;
+}
+
+export interface BudgetedResult<T> {
+	/** `undefined` when the subagent ended without an output, or a limit stopped it. */
+	readonly value: T | undefined;
+	readonly stopped?: "time" | "cost";
+	/** The estimated cost of the subagent in US dollars. */
+	readonly costUsd: number;
+}
+
+export type Step<I, S> = (input: I, state: S, run: RunContext) => Promise<StepResult<S>>;
+
+export interface Workflow<I extends Json, S extends Json> {
+	readonly name: string;
+	readonly version: number;
+	readonly start: string;
+	initial(input: I): S;
+	readonly steps: Readonly<Record<string, Step<I, S>>>;
+	/** The Agent, Repo and pull request that the model calls of this workflow spend on. */
+	readonly spend?: WorkflowSpend<I, S>;
+}
+
+/**
+ * Before each step that is not `free`, the Durable runtime asks whether the Run may continue. At a Spend limit it runs
+ * `stop` instead of the step, and the Run ends. `stop` may run again after a restart, so its writes must be idempotent.
+ */
+export interface WorkflowSpend<I, S> {
+	account(input: I): SpendAccount;
+	/** Steps that make no model call, so a Spend limit does not stop them. */
+	readonly free?: readonly string[];
+	/** Clean up and tell the pull request why the Run stopped. `message` names the Spend limit. */
+	stop(input: I, state: S, run: RunContext, message: string): Promise<void>;
+}
+
+/** Where the Durable runtime reports the Spend of each subagent, and asks whether a Run may continue. */
+export interface DurableSpend {
+	record(entry: SpendEntry): void | Promise<void>;
+	check(account: SpendAccount): Promise<SpendStop | undefined>;
+}
+
+export function defineWorkflow<I extends Json, S extends Json>(workflow: Workflow<I, S>): Workflow<I, S> {
+	if (!(workflow.start in workflow.steps)) throw new Error(`Workflow ${workflow.name} has no step ${workflow.start}`);
+	return workflow;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Session documents
+
+/** Run name to its conversation. */
+const RunIndex = defineDocFamily<{ conversationId: number | null }, null>({
+	kind: "openship.run",
+	version: 1,
+	scope: "session",
+	family: true,
+	initial: () => ({ conversationId: null }),
+	checkpointWhen: () => true,
+});
+
+/** Request IDs (webhook delivery IDs) already handled. */
+const Requests = defineDocFamily<{ handled: boolean }, null>({
+	kind: "openship.request",
+	version: 1,
+	scope: "session",
+	family: true,
+	initial: () => ({ handled: false }),
+	checkpointWhen: () => true,
+});
+
+/** Subagent conversations of a task, by key. */
+const SubagentIndex = defineDocFamily<{ conversationId: number | null }, null>({
+	kind: "openship.subagent",
+	version: 1,
+	scope: "session",
+	family: true,
+	initial: () => ({ conversationId: null }),
+	checkpointWhen: () => true,
+});
+
+/** Later Runs of one name, started with `again: "when-idle"`. Run 2 is named `<name>/2`, and so on. */
+const RunSeries = defineDocFamily<{ count: number; latest: number | null }, null>({
+	kind: "openship.run-series",
+	version: 1,
+	scope: "session",
+	family: true,
+	initial: () => ({ count: 1, latest: null }),
+	checkpointWhen: () => true,
+});
+
+/** Events sent to a Run with `signalRun` that its steps have not taken yet, by Run name. */
+const Inbox = defineDocFamily<{ seq: number; events: { seq: number; event: Json }[] }, null>({
+	kind: "openship.inbox",
+	version: 1,
+	scope: "session",
+	family: true,
+	initial: () => ({ seq: 0, events: [] }),
+	checkpointWhen: () => true,
+});
+
+/** Wakes a sleeping Run. Its key is `wake-<seq>`: a Run sleeps on the key of the first event it has not taken. */
+const Wake = defineSignal({ name: "openship.wake", version: 1, schema: obj({ seq: num() }) });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Runtime
+
+/** `run-active`: a Run of this name is still running (only with `again: "when-idle"`). */
+export type StartRunResult = "started" | "duplicate-request" | "run-exists" | "run-active";
+
+/** `no-run`: no Run of this name is running, so nothing took the event. */
+export type SignalRunResult = "delivered" | "duplicate-request" | "no-run";
+
+/**
+ * The clock of the Instance. Tests give a clock they can move forward; the default is the system clock with
+ * `setTimeout`. `setTimer` calls `callback` once, about `delayMs` later on this clock, and returns a function that
+ * disarms it; `background` timers only free memory and must not keep the process alive.
+ */
+export interface Clock {
+	now(): number;
+	setTimer(callback: () => void, delayMs: number, background: boolean): (() => void) | undefined;
+}
+
+export interface DurableRuntime {
+	/**
+	 * Start a Run of `workflow` unless `requestId` was handled before or a Run named `name` exists. Both checks and the
+	 * start are one commit, so a request starts at most one Run.
+	 */
+	startRun<I extends Json, S extends Json>(
+		workflow: Workflow<I, S>,
+		run: {
+			readonly name: string;
+			readonly requestId: string;
+			readonly input: I;
+			/**
+			 * `never` (default): a Run named `name` that exists blocks the start. `when-idle`: when every earlier Run of
+			 * the name has ended, start another one, named `<name>/2` and so on; while one runs, start nothing.
+			 */
+			readonly again?: "never" | "when-idle";
+		},
+	): Promise<StartRunResult>;
+	/**
+	 * Send an event to the running Run named `name` (the latest of its series), and wake it when it sleeps. Each
+	 * `requestId` reaches a Run once.
+	 */
+	signalRun(name: string, requestId: string, event: Json): Promise<SignalRunResult>;
+	/** Mark `requestId` handled. True the first time, false when it was handled before. */
+	claimRequest(requestId: string): Promise<boolean>;
+	/** The value of a record, or `null` when it was never written. */
+	readRecord(key: string): Promise<Json>;
+	writeRecord(key: string, value: Json): Promise<void>;
+	/** Every Run, newest first. Reads only. */
+	listRuns(): Promise<RunSummary[]>;
+	/** Watch a Run: `listener` gets the current view at once, then each change. `undefined` for an unknown Run. */
+	watchRun(name: string, listener: (view: RunView) => void): Promise<RunWatch | undefined>;
+	close(): Promise<void>;
+}
+
+export interface OpenDurableOptions {
+	readonly dataDir: string;
+	readonly models: InstanceModels;
+	readonly workflows: readonly Workflow<any, any>[];
+	readonly outputs: readonly AgentOutput<unknown>[];
+	/** Host tools that agents may get through `AgentRequest.tools`. */
+	readonly tools?: readonly HostTool[];
+	/** Finds the Sandbox of a workspace; without it, no agent can have a workspace. */
+	readonly workspaces?: (sandboxId: string) => Promise<ExecTarget | undefined>;
+	readonly onError?: (error: unknown) => void;
+	/** Without it, no Spend is recorded. */
+	readonly spend?: DurableSpend;
+	/** The clock that sleeping Runs wake on; default the system clock. */
+	readonly clock?: Clock;
+}
+
+type TaskInput = { runName: string; input: Json };
+/** `cursor`: the sequence number of the last event the Run took. */
+type TaskState = { phase: string; state: Json; cursor?: number };
+
+export async function openDurableRuntime(options: OpenDurableOptions): Promise<DurableRuntime> {
+	const { models } = options;
+	const workspaces = workspaceEnvs(options.workspaces ?? (async () => undefined));
+	const clock = options.clock ?? SYSTEM_CLOCK;
+	const tasks = new Map(
+		options.workflows.map((w) => [w.name, workflowTask(w, models, workspaces, options.spend, clock)] as const),
+	);
+	const registry = createRegistry();
+	registry.install(
+		defineExtension({
+			name: "open-ship",
+			tools: [
+				...options.outputs.map((o) => o.tool),
+				...CHECKOUT_TOOLS,
+				...(options.tools ?? []).map((t) => t.tool),
+				...SANDBOX_TOOLS,
+			],
+			tasks: [...tasks.values()],
+		}),
+	);
+	await mkdir(options.dataDir, { recursive: true });
+	const storage = await openNodeSqliteStorage(join(options.dataDir, "state.sqlite"));
+	const harness = await Harness.open(
+		storage,
+		{
+			models: () => models.collection,
+			registry,
+			identity: { attribution: null },
+			// An agent with a checkout sees that folder and nothing else; an agent with a workspace works in its Sandbox.
+			env: async (target, c) => (target.cwd ? checkoutEnv(target.cwd) : workspaces.env(target, c)),
+			onReport: (report) => options.onError?.(report),
+			...(options.clock && {
+				now: () => options.clock!.now(),
+				setTimer: (callback: () => void, delayMs: number, o: { readonly background: boolean }) =>
+					options.clock!.setTimer(callback, delayMs, o.background),
+			}),
+		},
+		ctx,
+	);
+	harness.resume();
+	const runs = createRunReader(harness, options.workflows, ctx);
+
+	return {
+		async startRun(workflow, run) {
+			const task = tasks.get(workflow.name);
+			if (!task) throw new Error(`Workflow ${workflow.name} is not registered`);
+			return harness.commit(async (tx): Promise<StartRunResult> => {
+				const request = await tx.doc(Requests, run.requestId, null);
+				if (request.handled) return "duplicate-request";
+				request.handled = true;
+				let name = run.name;
+				let index = await tx.doc(RunIndex, run.name, null);
+				let series: { count: number; latest: number | null } | undefined;
+				if (index.conversationId !== null) {
+					if (run.again !== "when-idle") return "run-exists";
+					series = await tx.doc(RunSeries, run.name, null);
+					const latest = (series.latest ?? index.conversationId) as ConversationId;
+					const tasks = await tx.scanTasks({ conversationId: latest }, 10);
+					if (tasks.items.some((t) => t.state.status !== "terminal" && t.state.status !== "completing")) {
+						return "run-active";
+					}
+					series.count += 1;
+					name = `${run.name}/${series.count}`;
+					index = await tx.doc(RunIndex, name, null);
+				}
+				const conversation = await tx.createConversation({ ownership: { kind: "ownerless" } });
+				index.conversationId = conversation.id;
+				if (series) series.latest = conversation.id;
+				await tx.createTask(task, { runName: name, input: run.input }, {
+					ownership: { kind: "conversation" },
+					conversationId: conversation.id,
+				});
+				return "started";
+			}, ctx);
+		},
+		signalRun(name, requestId, event) {
+			return harness.commit(async (tx): Promise<SignalRunResult> => {
+				const index = await tx.doc(RunIndex, name, null);
+				if (index.conversationId === null) return "no-run";
+				const series = await tx.doc(RunSeries, name, null);
+				const runName = series.latest === null ? name : `${name}/${series.count}`;
+				const conversationId = (series.latest ?? index.conversationId) as ConversationId;
+				const tasks = await tx.scanTasks({ conversationId }, 10);
+				const task = tasks.items.find((t) => t.state.status !== "terminal" && t.state.status !== "completing");
+				if (!task) return "no-run";
+				const request = await tx.doc(Requests, `signal:${runName}:${requestId}`, null);
+				if (request.handled) return "duplicate-request";
+				request.handled = true;
+				const inbox = await tx.doc(Inbox, runName, null);
+				inbox.seq += 1;
+				inbox.events.push({ seq: inbox.seq, event });
+				const result = await tx.signal(task.id, Wake, `wake-${inbox.seq}`, { seq: inbox.seq });
+				return result === "delivered" || result === "duplicate" ? "delivered" : "no-run";
+			}, ctx);
+		},
+		claimRequest(requestId) {
+			return harness.commit(async (tx) => {
+				const request = await tx.doc(Requests, requestId, null);
+				if (request.handled) return false;
+				request.handled = true;
+				return true;
+			}, ctx);
+		},
+		async readRecord(key) {
+			return harness.commit(async (tx) => copyJson((await tx.doc(Records, key, null)).value), ctx);
+		},
+		async writeRecord(key, value) {
+			await harness.commit(async (tx) => {
+				(await tx.doc(Records, key, null)).value = value;
+			}, ctx);
+		},
+		listRuns: () => runs.listRuns(),
+		watchRun: (name, listener) => runs.watchRun(name, listener),
+		async close() {
+			await harness.close(ctx);
+			workspaces.closeAll();
+		},
+	};
+}
+
+type Workspaces = ReturnType<typeof workspaceEnvs>;
+
+const SYSTEM_CLOCK: Clock = {
+	now: () => Date.now(),
+	setTimer(callback, delayMs, background) {
+		const timer = setTimeout(callback, Math.min(Math.max(delayMs, 0), 2 ** 31 - 1));
+		if (background) timer.unref();
+		return () => clearTimeout(timer);
+	},
+};
+
+/** How often a budgeted subagent's cost is read while it runs, in real milliseconds. */
+const COST_POLL_MS = 50;
+
+function workflowTask(
+	workflow: Workflow<Json, Json>,
+	models: InstanceModels,
+	workspaces: Workspaces,
+	spend: DurableSpend | undefined,
+	clock: Clock,
+) {
+	const phases: Record<string, (task: any, runtime: any, context: Context) => Promise<void>> = {};
+	for (const [name, step] of Object.entries(workflow.steps)) {
+		phases[name] = async (task, rt, c) => {
+			const input = task.input as TaskInput;
+			const checkpoint = task.state.checkpoint as TaskState;
+			const account = workflow.spend?.account(input.input);
+			const inbox = { cursor: checkpoint.cursor ?? 0, taken: checkpoint.cursor ?? 0 };
+			const run = runContext(input.runName, rt, c, models, workspaces, spend && account && { ...spend, account }, inbox, clock);
+			const stop =
+				spend && account && workflow.spend && !workflow.spend.free?.includes(name) ? await spend.check(account) : undefined;
+			if (stop && workflow.spend) {
+				await workflow.spend.stop(input.input, checkpoint.state, run, stop.message);
+				await rt.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), c);
+				return;
+			}
+			const result = await step(input.input, checkpoint.state, run);
+			await rt.commit(async (tx: any) => {
+				if (inbox.taken > inbox.cursor) {
+					const doc = await tx.doc(Inbox, input.runName, null);
+					doc.events = doc.events.filter((e: { seq: number }) => e.seq > inbox.taken).map((e: any) => copyJson(e));
+				}
+				if ("done" in result) return { status: "terminal", outcome: { status: "completed", result: null } };
+				const next: TaskState = { phase: result.next, state: result.state, cursor: inbox.taken };
+				if (!result.sleep) return { status: "running", checkpoint: next };
+				return {
+					status: "sleeping",
+					...(result.sleep.until !== undefined && { until: result.sleep.until }),
+					signals: [Wake.key(`wake-${inbox.taken + 1}`)],
+					checkpoint: next,
+				};
+			}, c);
+		};
+	}
+	return defineTask<TaskInput, TaskState, null>({
+		name: workflow.name,
+		version: workflow.version,
+		initial: (input) => ({ phase: workflow.start, state: workflow.initial(input.input) }),
+		phases: phases as never,
+		abort: (_task, rt, c) => rt.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), c),
+	});
+}
+
+function runContext(
+	runName: string,
+	rt: any,
+	c: Context,
+	models: InstanceModels,
+	workspaces: Workspaces,
+	spend: (DurableSpend & { readonly account: SpendAccount }) | undefined,
+	inbox: { readonly cursor: number; taken: number },
+	clock: Clock,
+): RunContext {
+	/** The estimated cost in US dollars of a subagent conversation. */
+	async function costOf(childId: ConversationId): Promise<number> {
+		const usage = (await rt.snapshot(UsageDoc, childId, c)) as { models?: Record<string, any> } | undefined;
+		let costUsd = 0;
+		for (const [id, u] of Object.entries(usage?.models ?? {})) {
+			const slash = id.indexOf("/");
+			costUsd += models.estimateCost(id.slice(0, slash), id.slice(slash + 1), u);
+		}
+		return costUsd;
+	}
+
+	/** Create the subagent conversation of `key` the first time; return its id. */
+	async function subagent<T>(key: string, request: AgentRequest<T>): Promise<ConversationId> {
+		const model = models.role(request.role);
+		let childId: ConversationId | undefined;
+		await rt.commit(async (tx: any) => {
+			const index = await tx.doc(SubagentIndex, `${rt.taskId}/${key}`, null);
+			if (index.conversationId === null) {
+				const child = await tx.createConversation({ ownership: { kind: "task", taskId: rt.taskId } });
+				await configure(tx, child.id, {
+					model: { provider: model.provider, modelId: model.modelId },
+					...(model.thinking !== undefined && { thinkingLevel: model.thinking }),
+					instructions: request.instructions,
+					tools: [
+						...(request.checkout ? CHECKOUT_TOOLS : []),
+						request.output.tool,
+						...(request.workspace ? CODING_TOOLS : []),
+						...(request.tools ?? []).map((t) => t.tool),
+					],
+					...(request.checkout !== undefined && { cwd: request.checkout }),
+					maxTurns: request.maxTurns ?? 20,
+				});
+				if (request.workspace) {
+					const workspace = await tx.doc(WorkspaceDoc, child.id);
+					workspace.sandboxId = request.workspace.sandboxId;
+					workspace.scope = request.workspace.scope;
+				}
+				index.conversationId = child.id;
+				(await tx.doc(SubagentKeyDoc, child.id)).key = key;
+			}
+			childId = index.conversationId as ConversationId;
+			return undefined;
+		}, c);
+		return childId!;
+	}
+
+	async function finish<T>(key: string, request: AgentRequest<T>, childId: ConversationId): Promise<T | undefined> {
+		const model = models.role(request.role);
+		if (spend) await recordSpend(spend, `${runName}/${key}`, runName, model.subscription, await rt.snapshot(UsageDoc, childId, c));
+		const output = await rt.snapshot(AgentOutputDoc, childId, c);
+		return (output?.value ?? undefined) as T | undefined;
+	}
+
+	return {
+		runName,
+		now: () => rt.now(),
+		async events() {
+			const doc = (await rt.snapshot(Inbox, runName, c)) as { events: { seq: number; event: Json }[] } | undefined;
+			const fresh = (doc?.events ?? []).filter((e) => e.seq > inbox.cursor);
+			if (fresh.length > 0) inbox.taken = Math.max(inbox.taken, fresh[fresh.length - 1]!.seq);
+			return fresh.map((e) => copyJson(e.event));
+		},
+		releaseWorkspace: (sandboxId) => workspaces.release(sandboxId),
+		async readRecord(key) {
+			let value: Json = null;
+			await rt.commit(async (tx: any) => {
+				value = copyJson((await tx.doc(Records, key, null)).value);
+				return undefined;
+			}, c);
+			return value;
+		},
+		async writeRecord(key, value) {
+			await rt.commit(async (tx: any) => {
+				(await tx.doc(Records, key, null)).value = value;
+				return undefined;
+			}, c);
+		},
+		async updateRecord(key, change) {
+			let value: Json = null;
+			await rt.commit(async (tx: any) => {
+				const doc = await tx.doc(Records, key, null);
+				value = change(copyJson(doc.value));
+				doc.value = value;
+				return undefined;
+			}, c);
+			return copyJson(value);
+		},
+		async agent<T>(key: string, request: AgentRequest<T>): Promise<T | undefined> {
+			const childId = await subagent(key, request);
+			const child = await rt.conversation(childId, c);
+			const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
+			await submission.wait(c);
+			return finish(key, request, childId);
+		},
+		async agentWithin<T>(key: string, request: AgentRequest<T>, budget: AgentBudget): Promise<BudgetedResult<T>> {
+			const childId = await subagent(key, request);
+			// The deadline is kept, so a restart does not give the subagent its whole time again.
+			let deadline = 0;
+			await rt.commit(async (tx: any) => {
+				const doc = await tx.doc(Records, `${runName}/${key}/deadline`, null);
+				if (typeof doc.value !== "number") doc.value = rt.now() + budget.timeMs;
+				deadline = doc.value;
+				return undefined;
+			}, c);
+			const child = await rt.conversation(childId, c);
+			let stopped: "time" | "cost" | undefined;
+			let stop!: (reason: "time" | "cost") => void;
+			const limit = new Promise<"limit">((resolve) => {
+				stop = (reason) => {
+					stopped ??= reason;
+					resolve("limit");
+				};
+			});
+			const remaining = deadline - clock.now();
+			const disarm = remaining <= 0 ? undefined : clock.setTimer(() => stop("time"), remaining, false);
+			if (remaining <= 0) stop("time");
+			let polling = false;
+			const poll = setInterval(() => {
+				if (polling) return;
+				polling = true;
+				costOf(childId)
+					.then((cost) => {
+						if (cost > budget.costUsd) stop("cost");
+					})
+					.catch(() => undefined)
+					.finally(() => {
+						polling = false;
+					});
+			}, COST_POLL_MS);
+			try {
+				if (stopped === undefined) {
+					const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
+					const ended = submission.wait(c).then(
+						() => "ended" as const,
+						() => "ended" as const,
+					);
+					if ((await Promise.race([ended, limit])) === "limit") {
+						await child.abort(c);
+						await ended;
+					}
+				}
+			} finally {
+				disarm?.();
+				clearInterval(poll);
+			}
+			const value = await finish(key, request, childId);
+			const costUsd = await costOf(childId);
+			if (stopped === undefined && costUsd > budget.costUsd) stopped = "cost";
+			return { value: stopped ? undefined : value, ...(stopped && { stopped }), costUsd };
+		},
+	};
+}
+
+/**
+ * Report the Spend of a subagent conversation: pi-durable sums every model call of the conversation, failed attempts
+ * included. The same key replaces the earlier report, so a step that runs again counts nothing twice.
+ */
+async function recordSpend(
+	spend: DurableSpend & { readonly account: SpendAccount },
+	key: string,
+	runName: string,
+	subscription: boolean,
+	usage: { models: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: { total: number } }> } | undefined,
+): Promise<void> {
+	for (const [name, u] of Object.entries(usage?.models ?? {})) {
+		const slash = name.indexOf("/");
+		await spend.record({
+			key,
+			runName,
+			account: spend.account,
+			provider: name.slice(0, slash),
+			model: name.slice(slash + 1),
+			tokens: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens },
+			cost: subscription ? null : u.cost.total,
+		});
+	}
+}

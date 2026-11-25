@@ -1,0 +1,444 @@
+// The Approvals engine. Each pull request event and each submitted review starts one Approvals Run. The Run reads
+// the Policy from the default branch, gathers the pull request facts, evaluates, and writes the result: the
+// "Open Ship Approvals" Check, an approving review when the Policy allows it, and the dismissal of Open Ship's earlier
+// approvals that no longer hold. A pull request that changes the Policy also gets a comment that lists its errors.
+//
+// Runs of one pull request evaluate one at a time, so the last evaluation reads the latest Forge state. Every write
+// first looks for what an earlier attempt wrote, so a Run that resumes after a restart writes nothing twice.
+import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../durable/durable.ts";
+import { diffFiles } from "../forge/diff.ts";
+import type { StewardEvent } from "../steward/steward.ts";
+import { canWrite, type Forge, type Permission, type PullRequestRef, type RepoRef, shortSha, type SubmittedReview } from "../forge/forge.ts";
+import { breaksPolicyResult, type CheckResult, evaluatePolicy, type Person, type PullRequestFacts, unusablePolicyResult } from "./evaluate.ts";
+import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
+import { type ClassifierName, type ClassifierValue, CODE_REVIEW, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
+import { type Policy, parsePolicy, POLICY_PATH, policyClassifiers, rawPolicyMode } from "./policy.ts";
+import {
+	answerOf,
+	type ClassifierRequest,
+	type ClassifierResult,
+	classifierOfPath,
+	classifierReadErrors,
+	classifierResultKey,
+	classifierRunName,
+	type LoadedClassifier,
+	loadClassifier,
+} from "./classifiers.ts";
+
+export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
+
+const POLICY_COMMENT_MARKER = "<!-- open-ship-policy-check -->";
+const APPROVAL_MARKER = "<!-- open-ship-approval -->";
+const RESULTS_MARKER = "<!-- open-ship-approvals-results -->";
+
+/**
+ * What a Command or a comment change asks of an Approvals Run before it evaluates. `approve`: `@open-ship approve`
+ * fills a Seat for its author on `sha` (a full or short SHA). `revoke`: the comment was edited or deleted. `rerun`:
+ * `@open-ship approvals rerun [sha]` runs the Classifiers again; a full SHA from a maintainer also vouches for that
+ * commit of a fork pull request.
+ */
+export type ApprovalsAction =
+	| { readonly type: "approve"; readonly commentId: number; readonly author: string; readonly sha: string }
+	| { readonly type: "revoke"; readonly commentId: number }
+	| { readonly type: "rerun"; readonly sha?: string };
+
+type ApprovalsInput = { owner: string; repo: string; number: number; headSha: string; action?: ApprovalsAction & Json };
+
+export interface ApprovalsRequest {
+	readonly repo: RepoRef;
+	readonly number: number;
+	readonly headSha: string;
+	readonly deliveryId: string;
+	readonly action?: ApprovalsAction;
+}
+
+/** A Seat filled by `@open-ship approve`, by comment ID. */
+type CommentApprovals = Record<string, { author: string; sha: string }>;
+
+const FULL_SHA = /^[0-9a-f]{40}$/;
+
+export interface ApprovalsEngineOptions {
+	/** Start a Review of a head commit, for a Policy that reads `open-ship/code_review`. */
+	readonly requestReview?: RequestReview;
+	/** Send an event to the running Steward session of a pull request, if one runs. */
+	readonly wakeSteward?: (pr: PullRequestRef, requestId: string, event: StewardEvent) => Promise<unknown>;
+	/** Start a custom Classifier run; false when none can start (for example at a Spend limit). */
+	readonly startClassifier?: (request: ClassifierRequest) => Promise<boolean>;
+}
+
+export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOptions = {}) {
+	const requestReview: RequestReview = options.requestReview ?? (async () => false);
+	const queues = new Map<string, Promise<void>>();
+
+	/** Run `work` after every earlier evaluation of the same pull request. */
+	async function oneAtATime(key: string, work: () => Promise<void>): Promise<void> {
+		const before = queues.get(key) ?? Promise.resolve();
+		const mine = before.catch(() => undefined).then(work);
+		const tail = mine.catch(() => undefined);
+		queues.set(key, tail);
+		try {
+			await mine;
+		} finally {
+			if (queues.get(key) === tail) queues.delete(key);
+		}
+	}
+
+	const workflow = defineWorkflow<ApprovalsInput, null>({
+		name: "openship.approvals",
+		version: 1,
+		start: "evaluate",
+		initial: () => null,
+		steps: {
+			async evaluate(input, _state, run) {
+				await oneAtATime(`${input.owner}/${input.repo}#${input.number}`, async () => {
+					if (input.action) await applyAction(input, run);
+					await evaluate(input, run);
+				});
+				return { done: true };
+			},
+		},
+	});
+
+	/** Record what a Command or a comment change asks. Each change can be made again after a restart. */
+	async function applyAction(input: ApprovalsInput, run: RunContext): Promise<void> {
+		const key = prKey(input);
+		const action = input.action!;
+		if (action.type === "approve" || action.type === "revoke") {
+			await run.updateRecord(`${key}/comment-approvals`, (value) => {
+				const approvals = { ...((value ?? {}) as CommentApprovals) };
+				if (action.type === "approve") approvals[String(action.commentId)] = { author: action.author, sha: action.sha.toLowerCase() };
+				else delete approvals[String(action.commentId)];
+				return approvals as Json;
+			});
+			return;
+		}
+		const sha = action.sha?.toLowerCase();
+		if (sha !== undefined && FULL_SHA.test(sha)) {
+			await run.updateRecord(`${key}/vouched`, (value) => {
+				const vouched = (value ?? []) as string[];
+				return vouched.includes(sha) ? vouched : [...vouched, sha];
+			});
+		}
+		// Each rerun request adds one round for the commit: the Classifiers run again under new Run names.
+		await run.updateRecord(roundKey(key, sha !== undefined && FULL_SHA.test(sha) ? sha : input.headSha), (value) => {
+			const requests = (value ?? []) as string[];
+			return requests.includes(run.runName) ? requests : [...requests, run.runName];
+		});
+	}
+
+	async function evaluate(input: ApprovalsInput, run: RunContext): Promise<void> {
+		const repo: RepoRef = { owner: input.owner, name: input.repo };
+		const ref: PullRequestRef = { repo, number: input.number };
+		const pr = await forge.getPullRequest(ref);
+		// A later push has its own Run; this commit's result no longer matters.
+		if (!pr.open || pr.headSha !== input.headSha) return;
+		const files = diffFiles(await forge.getPullRequestDiff(ref));
+		const key = prKey(input);
+
+		const headErrors = await checkChangedPolicyFiles(ref, pr.headSha, files);
+
+		// The rules that apply are the ones on the default branch, never the pull request's own.
+		const defaultBranch = await forge.getDefaultBranch(repo);
+		const text = await forge.readFile(repo, POLICY_PATH, defaultBranch);
+		if (text === undefined) return;
+		const parsed = parsePolicy(text);
+		const loaded = parsed.ok ? await loadClassifiers(repo, parsed.policy, defaultBranch) : new Map<string, LoadedClassifier>();
+		const policyErrors = parsed.ok ? classifierReadErrors(parsed.policy, loaded) : parsed.errors;
+		const reviews = await forge.listSubmittedReviews(ref);
+
+		let result: CheckResult;
+		let wake = false;
+		if (!parsed.ok || policyErrors.length > 0) result = unusablePolicyResult(rawPolicyMode(text), policyErrors);
+		else if (headErrors.length > 0) result = breaksPolicyResult(parsed.policy.mode, headErrors);
+		else {
+			const policy = parsed;
+			// On a fork pull request, no Classifier answer counts until a maintainer vouches for the head commit.
+			const fork = pr.headRepo.toLowerCase() !== `${repo.owner}/${repo.name}`.toLowerCase();
+			const vouched = !fork || ((await run.readRecord(`${key}/vouched`)) as string[] | null)?.includes(pr.headSha.toLowerCase()) === true;
+			const round = (((await run.readRecord(roundKey(key, pr.headSha))) as string[] | null)?.length ?? 0) + 1;
+			let codeReview: Promise<CodeReviewResult> | undefined;
+			const classifier = async (name: ClassifierName): Promise<ClassifierValue> => {
+				if (!vouched) return "unvouched";
+				if (name === CODE_REVIEW) {
+					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
+					return (await codeReview).value;
+				}
+				const found = loaded.get(name);
+				if (found?.kind !== "ok") return "error";
+				const definition = found.definition;
+				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round);
+				const stored = (await run.readRecord(classifierResultKey(runName))) as ClassifierResult | null;
+				if (stored) return answerOf(definition, stored);
+				const started = await (options.startClassifier?.({
+					pr: ref,
+					headSha: pr.headSha,
+					title: pr.title,
+					body: pr.body,
+					baseRef: pr.baseRef,
+					definition,
+					round,
+				}) ?? Promise.resolve(false));
+				return started ? "pending" : "error";
+			};
+			const facts = await gatherFacts(
+				ref,
+				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef },
+				files,
+				reviews,
+				classifier,
+				((await run.readRecord(`${key}/comment-approvals`)) ?? {}) as CommentApprovals,
+			);
+			result = await evaluatePolicy(policy.policy, facts);
+			if (policy.policy.mode === "enforce" && codeReview && result.classifiers.get(CODE_REVIEW) === "fail" && result.conclusion !== "success") {
+				// The Check waits on an open Important Finding when a passing Review would change its result.
+				const passing = await evaluatePolicy(policy.policy, {
+					...facts,
+					classifier: async (name) => (name === CODE_REVIEW ? "pass" : classifier(name)),
+				});
+				if (passing.title !== result.title || passing.conclusion !== result.conclusion) wake = true;
+			}
+		}
+
+		await writeApproval(ref, pr.headSha, result.approve, reviews);
+		await writeResults(ref, pr.headSha, result);
+		await writeCheck(repo, ref, pr.headSha, result);
+		if (wake) await wakeSteward(ref, pr.headSha);
+	}
+
+	async function gatherFacts(
+		ref: PullRequestRef,
+		pr: { author: string; authorIsBot: boolean; headSha: string; baseRef: string },
+		files: PullRequestFacts["files"],
+		reviews: readonly SubmittedReview[],
+		classifier: PullRequestFacts["classifier"],
+		commentApprovals: CommentApprovals,
+	): Promise<PullRequestFacts> {
+		const permissions = new Map<string, Promise<Permission>>();
+		const permission = (login: string) => {
+			const key = login.toLowerCase();
+			let found = permissions.get(key);
+			if (!found) permissions.set(key, (found = forge.getPermission(ref.repo, login)));
+			return found;
+		};
+		const teams = new Map<string, Promise<ReadonlySet<string>>>();
+		const members = (org: string, team: string) => {
+			const key = `${org}/${team}`.toLowerCase();
+			let found = teams.get(key);
+			if (!found) {
+				found = forge.listTeamMembers(org, team).then((logins) => new Set(logins.map((l) => l.toLowerCase())));
+				teams.set(key, found);
+			}
+			return found;
+		};
+
+		const opener: Person = { login: pr.author, isBot: pr.authorIsBot };
+		const authors = new Set([pr.author, ...(await forge.listCommitAuthors(ref))].map((l) => l.toLowerCase()));
+
+		// The latest approving or change-requesting review of each person decides; comments do not change it.
+		const latest = new Map<string, SubmittedReview>();
+		for (const review of reviews) {
+			if (review.mine || review.state === "commented") continue;
+			latest.set(review.author.toLowerCase(), review);
+		}
+		const approvers: Person[] = [];
+		const changesRequestedBy: string[] = [];
+		for (const review of latest.values()) {
+			const counts = review.authorIsBot || canWrite(await permission(review.author));
+			if (!counts) continue;
+			if (review.state === "approved" && review.commitId === pr.headSha) {
+				approvers.push({ login: review.author, isBot: review.authorIsBot });
+			} else if (review.state === "changes_requested") changesRequestedBy.push(review.author);
+		}
+		// `@open-ship approve` fills a Seat for its author on the commit it names, while the comment stands unchanged.
+		for (const approval of Object.values(commentApprovals)) {
+			if (!pr.headSha.toLowerCase().startsWith(approval.sha)) continue;
+			if (approvers.some((a) => a.login.toLowerCase() === approval.author.toLowerCase())) continue;
+			if (changesRequestedBy.some((l) => l.toLowerCase() === approval.author.toLowerCase())) continue;
+			if (canWrite(await permission(approval.author))) approvers.push({ login: approval.author, isBot: false });
+		}
+		// `pr/approved_by` holds the people who approved; an author or a bot never counts there.
+		const approvedBy = approvers.filter((a) => !a.isBot && !authors.has(a.login.toLowerCase()));
+		// A person with write access who opens a pull request fills one Seat, unless a People list excludes the authors.
+		if (
+			!opener.isBot &&
+			!approvers.some((a) => a.login.toLowerCase() === opener.login.toLowerCase()) &&
+			canWrite(await permission(opener.login))
+		) {
+			approvers.push(opener);
+		}
+		return {
+			files,
+			opener,
+			authors,
+			approvers,
+			changesRequestedBy,
+			members,
+			baseRef: pr.baseRef,
+			approvedBy,
+			classifier,
+		};
+	}
+
+	/** Keep exactly one approval of Open Ship, on the head commit, when the result approves; dismiss every other one. */
+	async function writeApproval(ref: PullRequestRef, headSha: string, approve: boolean, reviews: readonly SubmittedReview[]): Promise<void> {
+		const active = reviews.filter((r) => r.mine && r.state === "approved");
+		for (const review of active) {
+			if (approve && review.commitId === headSha) continue;
+			const message =
+				review.commitId === headSha
+					? "The Policy no longer lets Open Ship approve this pull request."
+					: `A new commit was pushed. Open Ship approved ${shortSha(review.commitId)} only.`;
+			await forge.dismissReview(ref, review.id, message);
+		}
+		if (approve && !active.some((r) => r.commitId === headSha)) {
+			await forge.postApproval(ref, {
+				commitId: headSha,
+				body: `Open Ship approves ${shortSha(headSha)}: every Rule of the Policy that applies lets Open Ship approve, and every Seat is filled.\n\n${APPROVAL_MARKER}`,
+			});
+		}
+	}
+
+	async function writeCheck(repo: RepoRef, ref: PullRequestRef, headSha: string, result: CheckResult): Promise<void> {
+		const externalId = `${repo.owner}/${repo.name}#${ref.number}/approvals/${headSha}`;
+		const output = { title: result.title, summary: result.summary };
+		const existing = await forge.findCheck(repo, headSha, externalId);
+		if (!existing) {
+			await forge.createCheck(repo, {
+				name: APPROVALS_CHECK_NAME,
+				headSha,
+				externalId,
+				status: result.status,
+				...(result.conclusion && { conclusion: result.conclusion }),
+				output,
+			});
+			return;
+		}
+		await forge.updateCheck(repo, existing.id, {
+			status: result.status,
+			...(result.conclusion && { conclusion: result.conclusion }),
+			output,
+		});
+	}
+
+	/**
+	 * Wake the Steward session of the pull request, if one runs, to look at the open Important Findings that hold the
+	 * Check. The session finds them itself and skips the ones it already worked on. It wakes once per head commit,
+	 * however often the Policy is evaluated.
+	 */
+	async function wakeSteward(ref: PullRequestRef, headSha: string): Promise<void> {
+		const requestId = `${ref.repo.owner}/${ref.repo.name}#${ref.number}/approvals-wake/${headSha}`;
+		await options.wakeSteward?.(ref, requestId, { type: "look" });
+	}
+
+	/**
+	 * Keep one results comment on a pull request whose Policy reads a Classifier: the Check title, each Classifier
+	 * result and the Policy state. Each evaluation edits it in place. A pull request whose Policy reads no Classifier
+	 * gets none, but a comment that exists is kept up to date.
+	 */
+	async function writeResults(ref: PullRequestRef, headSha: string, result: CheckResult): Promise<void> {
+		const existing = (await forge.listComments(ref)).find((c) => c.body.includes(RESULTS_MARKER));
+		if (!existing && result.classifiers.size === 0 && result.advisory.size === 0) return;
+		const body = [`**Open Ship Approvals** for ${shortSha(headSha)}: ${result.title}`, "", result.summary, "", RESULTS_MARKER].join("\n");
+		if (!existing) await forge.postComment(ref, body);
+		else if (existing.body !== body) await forge.editComment(ref.repo, existing.id, body);
+	}
+
+	/** Read the custom Classifiers that a Policy reads, at a ref. */
+	async function loadClassifiers(repo: RepoRef, policy: Policy, ref: string): Promise<Map<string, LoadedClassifier>> {
+		const names = policyClassifiers(policy);
+		const loaded = await Promise.all(names.map((name) => loadClassifier(forge, repo, name.slice(REPO_CLASSIFIER_PREFIX.length), ref)));
+		return new Map(names.map((name, i) => [name, loaded[i]!]));
+	}
+
+	/**
+	 * Validate the policy files that a pull request changes (the Policy and Classifier definitions) at its head commit,
+	 * and comment on their errors. Returns the errors.
+	 */
+	async function checkChangedPolicyFiles(ref: PullRequestRef, headSha: string, files: PullRequestFacts["files"]): Promise<string[]> {
+		const paths = files.flatMap((f) => [f.path, f.oldPath]);
+		const changed: string[] = [];
+		const errors: string[] = [];
+		if (paths.includes(POLICY_PATH)) {
+			const text = await forge.readFile(ref.repo, POLICY_PATH, headSha);
+			if (text !== undefined) {
+				changed.push(POLICY_PATH);
+				const parsed = parsePolicy(text);
+				if (!parsed.ok) errors.push(...parsed.errors);
+				else errors.push(...classifierReadErrors(parsed.policy, await loadClassifiers(ref.repo, parsed.policy, headSha)));
+			}
+		}
+		const names = [...new Set(paths.map(classifierOfPath).filter((n) => n !== undefined))];
+		for (const name of names) {
+			const loaded = await loadClassifier(forge, ref.repo, name, headSha);
+			if (loaded.kind === "missing") continue;
+			changed.push(`.open-ship/classifiers/${name}/`);
+			if (loaded.kind === "invalid") errors.push(...loaded.errors);
+		}
+		if (changed.length > 0) await commentOnPolicy(ref, headSha, changed, errors);
+		return errors;
+	}
+
+	/** List the errors of the policy files that a pull request changes, in one comment that later pushes edit in place. */
+	async function commentOnPolicy(ref: PullRequestRef, headSha: string, changed: readonly string[], errors: readonly string[]): Promise<void> {
+		const existing = (await forge.listComments(ref)).find((c) => c.body.includes(POLICY_COMMENT_MARKER));
+		const short = shortSha(headSha);
+		const names = changed.map((p) => `\`${p}\``).join(", ");
+		const one = changed.length === 1;
+		let body: string;
+		if (errors.length > 0) {
+			const count = errors.length === 1 ? "1 error" : `${errors.length} errors`;
+			body = [
+				`**Open Ship**: ${names} in this pull request ${one ? "has" : "have"} ${count} (at ${short}). The policy files on the default branch stay in force until valid ones are merged.`,
+				"",
+				...errors.map((e) => `- ${e}`),
+				"",
+				POLICY_COMMENT_MARKER,
+			].join("\n");
+		} else {
+			if (!existing) return;
+			body = `**Open Ship**: ${names} in this pull request ${one ? "is" : "are"} valid (at ${short}).\n\n${POLICY_COMMENT_MARKER}`;
+		}
+		if (!existing) await forge.postComment(ref, body);
+		else if (existing.body !== body) await forge.editComment(ref.repo, existing.id, body);
+	}
+
+	return {
+		workflows: [workflow],
+		/**
+		 * Evaluate the Policy again after a Review of a head commit ended, when the Policy on the default branch reads
+		 * the Review. Other Repos get no Approvals Run.
+		 */
+		async afterReview(runtime: DurableRuntime, pr: PullRequestRef, headSha: string, runName: string): Promise<StartRunResult | undefined> {
+			const text = await forge.readFile(pr.repo, POLICY_PATH, await forge.getDefaultBranch(pr.repo));
+			if (text === undefined || !text.includes(CODE_REVIEW)) return undefined;
+			return this.start(runtime, { repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` });
+		},
+		/** Evaluate the Policy again after a custom Classifier run stored its result. */
+		afterClassifier(runtime: DurableRuntime, pr: PullRequestRef, headSha: string, runName: string): Promise<StartRunResult> {
+			return this.start(runtime, { repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` });
+		},
+		start(runtime: DurableRuntime, request: ApprovalsRequest): Promise<StartRunResult> {
+			const { repo } = request;
+			return runtime.startRun(workflow, {
+				name: `${repo.owner}/${repo.name}#${request.number}/approvals/${request.headSha}/${request.deliveryId}`,
+				requestId: `${request.deliveryId}/approvals`,
+				input: {
+					owner: repo.owner,
+					repo: repo.name,
+					number: request.number,
+					headSha: request.headSha,
+					...(request.action && { action: request.action as ApprovalsAction & Json }),
+				},
+			});
+		},
+	};
+}
+
+function prKey(input: { owner: string; repo: string; number: number }): string {
+	return `${input.owner}/${input.repo}#${input.number}`;
+}
+
+/** The record that lists the rerun requests for a head commit; the round of its Classifier runs is one more. */
+function roundKey(key: string, headSha: string): string {
+	return `${key}/classifier-reruns/${headSha.toLowerCase()}`;
+}

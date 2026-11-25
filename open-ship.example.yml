@@ -1,0 +1,102 @@
+# Instance config for Open Ship. Secrets never go in this file: each secret is
+# named by the environment variable that holds it.
+
+# Folder for the SQLite storage. Mount a persistent volume here.
+data_dir: /data
+
+# Comments that start with this phrase are Commands.
+trigger_phrase: "@open-ship"
+
+server:
+  host: 0.0.0.0
+  port: 3000
+
+github:
+  app_id: 123456
+  private_key_env: GITHUB_APP_PRIVATE_KEY
+  webhook_secret_env: GITHUB_WEBHOOK_SECRET
+  # REST API base URL for GitHub Enterprise Server:
+  # base_url: https://github.example.com/api/v3
+
+# Credentials pay for model calls. An api_key credential names the
+# environment variable that holds the key. One credential per provider.
+credentials:
+  anthropic:
+    type: api_key
+    env: ANTHROPIC_API_KEY
+  # A Subscription sign-in, stored by "open-ship login <provider>". Read the
+  # terms risk in the README first.
+  # claude:
+  #   type: subscription
+  #   provider: anthropic
+
+# The environment variable that holds the key of the stored Subscription
+# sign-ins. Needed only when a credential has type subscription.
+# sign_in_key_env: OPEN_SHIP_SIGN_IN_KEY
+
+# Providers to add to the pi-ai built-in ones, such as an OpenAI-compatible
+# server (Ollama, vLLM). A Model role can then use the name as its provider.
+# providers:
+#   ollama:
+#     base_url: http://ollama:11434/v1
+#     api: openai-completions
+#     context_window: 128000
+#     max_tokens: 8192
+
+# Each Model role maps to one provider, model and credential. The lens role
+# is required. Optional: thinking (off, minimal, low, medium, high, xhigh, max).
+# Roles: lens (finds problems), verifier (tries to disprove each one; falls
+# back to lens), deep_verifier (verifies Deep Reviews; falls back to verifier),
+# steward and classifier.
+model_roles:
+  lens:
+    provider: anthropic
+    model: claude-haiku-4-5
+    credential: anthropic
+  # lens:
+  #   provider: ollama
+  #   model: llama3.1:8b
+
+# How deep a Review goes: quick (one general Lens, verifies only Important
+# Candidate findings), standard (general, correctness and security Lenses,
+# verifies every Candidate finding) or deep (adds performance, concurrency and
+# tests Lenses, verifies with deep_verifier). Default: standard.
+review:
+  level: standard
+
+# The most Spend, in US dollars, for the whole Instance in one calendar month
+# (UTC). When it is reached, all Agents stop until the next month. Leave it out
+# for no Instance limit. Calls on a Subscription sign-in have no cost and do not
+# count toward it. Each Repo config can set its own limits as well.
+# spend_limit: 200
+
+# Only these Repos get Runs, even when the GitHub App is installed on more.
+repos:
+  - acme/app
+
+# Where Steward sessions run commands. docker (the default) runs one container per
+# Steward session; the image needs git. local runs commands in a folder on the host
+# with no isolation: model commands can read the data folder, including the
+# GitHub App private key. Use it only for development and tests; it needs
+# allow_unsafe_local: true. See "Sandbox backend" in README.md.
+sandbox:
+  backend: docker
+  # allow_unsafe_local: true
+  image: node:22-bookworm
+  # memory: 4g
+  # cpus: 2
+
+# The read-only web dashboard, on the same port as the webhooks. People sign in
+# with GitHub through the GitHub App. Only members of the organization can sign
+# in, and each person sees only the Repos they can read. Leave it out to turn
+# the dashboard off. "open-ship setup" writes the client ID to
+# <data_dir>/github-app/app.json and the client secret to
+# <data_dir>/github-app/client-secret.
+# dashboard:
+#   organization: acme
+#   client_id: Iv1.0123456789abcdef
+#   client_secret_file: /data/github-app/client-secret
+#   # or: client_secret_env: GITHUB_APP_CLIENT_SECRET
+#   # The public URL of the Instance. GitHub sends people back to
+#   # <public_url>/auth/callback after sign-in. Default: the Host header.
+#   public_url: https://open-ship.example.com
