@@ -256,6 +256,61 @@ describe("open-ship login", () => {
 	});
 });
 
+describe("open-ship personal-sign-ins", () => {
+	let folder: string | undefined;
+	afterEach(async () => {
+		if (folder) await rm(folder, { recursive: true, force: true });
+		folder = undefined;
+	});
+
+	async function writeConfig(): Promise<string> {
+		folder = await mkdtemp(join(tmpdir(), "open-ship-cli-"));
+		const path = join(folder, "open-ship.yml");
+		await writeFile(path, stringify(serveConfig(join(folder, "data"))));
+		return path;
+	}
+
+	it("lists no sign-in on a new data volume", async () => {
+		const configPath = await writeConfig();
+
+		const run = await runCli(["personal-sign-ins", "list", "--config", configPath], { ...SERVE_ENV, OPEN_SHIP_SIGN_IN_KEY: "k" });
+
+		expect(run.stdout).toBe("No Member has a Personal sign-in.\n");
+		expect(run.code).toBe(0);
+	});
+
+	it("exits 1 with a message when remove names a login with no sign-in", async () => {
+		const configPath = await writeConfig();
+
+		const run = await runCli(["personal-sign-ins", "remove", "carol", "--config", configPath], {
+			...SERVE_ENV,
+			OPEN_SHIP_SIGN_IN_KEY: "k",
+		});
+
+		expect(run.stderr).toBe("No Personal sign-in for carol.\n");
+		expect(run.code).toBe(1);
+	});
+
+	it("says which variable is missing when the sign-in key is not set", async () => {
+		const configPath = await writeConfig();
+
+		const run = await runCli(["personal-sign-ins", "list", "--config", configPath], SERVE_ENV);
+
+		expect(run.stderr).toContain("The environment variable OPEN_SHIP_SIGN_IN_KEY is not set");
+		expect(run.code).toBe(1);
+	});
+
+	it("prints the usage and exits 1 without a subcommand, or without the login of remove", async () => {
+		const configPath = await writeConfig();
+
+		for (const args of [["personal-sign-ins"], ["personal-sign-ins", "remove"], ["personal-sign-ins", "add", "x"]]) {
+			const run = await runCli([...args, "--config", configPath], { ...SERVE_ENV, OPEN_SHIP_SIGN_IN_KEY: "k" });
+			expect(run.stderr).toContain("Usage: open-ship personal-sign-ins list | remove <login> [--config <path>]");
+			expect(run.code).toBe(1);
+		}
+	});
+});
+
 describe("open-ship setup", () => {
 	let folder: string | undefined;
 	let child: ChildProcess | undefined;
