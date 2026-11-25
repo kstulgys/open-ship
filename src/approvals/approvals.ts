@@ -290,6 +290,15 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 	return {
 		workflows: [workflow],
+		/**
+		 * Evaluate the Policy again after a Review of a head commit ended, when the Policy on the default branch reads
+		 * the Review. Other Repos get no Approvals Run.
+		 */
+		async afterReview(runtime: DurableRuntime, pr: PullRequestRef, headSha: string, runName: string): Promise<StartRunResult | undefined> {
+			const text = await forge.readFile(pr.repo, POLICY_PATH, await forge.getDefaultBranch(pr.repo));
+			if (text === undefined || !text.includes(CODE_REVIEW)) return undefined;
+			return this.start(runtime, { repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` });
+		},
 		start(runtime: DurableRuntime, request: ApprovalsRequest): Promise<StartRunResult> {
 			const { repo } = request;
 			return runtime.startRun(workflow, {

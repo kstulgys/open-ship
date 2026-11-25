@@ -80,8 +80,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		level: config.review.level,
 		roles: new Set(config.modelRoles.keys()),
 		// A finished Review can change the result of `open-ship/code_review`, so the Policy is evaluated again.
-		onDone: (pr, headSha, runName) =>
-			approvals.start(runtime, { repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` }),
+		onDone: (pr, headSha, runName) => approvals.afterReview(runtime, pr, headSha, runName),
 	});
 	const configCheck = createRepoConfigCheck(forge);
 	const approvals = createApprovalsEngine(forge, {
