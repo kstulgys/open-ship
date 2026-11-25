@@ -265,20 +265,23 @@ describe("Review pipeline", () => {
 					"src/limits.ts": "export const MAX_ITEMS = 10;\n",
 				},
 			});
-			let tools: string[] = [];
+			// The scripted Lens reports the file it read when it has only the read-only tools, and the tools it got when not.
 			instance.lens.reply(
 				fauxAssistantMessage([fauxToolCall("read", { path: "src/limits.ts" })], { stopReason: "toolUse" }),
 				(context: ScriptedContext) => {
-					tools = toolNames(context);
+					const tools = toolNames(context).join(", ");
 					const read = toolResults(context).find((r) => r.toolName === "read");
-					return findingsMessage([{ path: "src/sum.ts", line: 2, body: `sum ignores the limit: ${read?.text.trim()}` }]);
+					const body =
+						tools === "find, grep, ls, read, submit_findings"
+							? `sum ignores the limit: ${read?.text.trim()}`
+							: `The Lens got other tools: ${tools}`;
+					return findingsMessage([{ path: "src/sum.ts", line: 2, body }]);
 				},
 			);
 
 			const { review: posted } = await review(pr);
 
-			expect(tools).toEqual(["find", "grep", "ls", "read", "submit_findings"]);
-			expect(posted.comments[0]!.body).toContain("export const MAX_ITEMS = 10;");
+			expect(posted.comments[0]!.body).toContain("sum ignores the limit: export const MAX_ITEMS = 10;");
 		});
 
 		it("answers grep, find and ls inside the checkout and refuses paths outside it", async () => {
@@ -293,7 +296,7 @@ describe("Review pipeline", () => {
 					escape: { symlink: "/etc/hostname" },
 				},
 			});
-			let results: ReturnType<typeof toolResults> = [];
+			// The scripted Lens checks each tool result and reports what it found wrong, or that every answer was right.
 			instance.lens.reply(
 				fauxAssistantMessage(
 					[
@@ -307,22 +310,24 @@ describe("Review pipeline", () => {
 					{ stopReason: "toolUse" },
 				),
 				(context: ScriptedContext) => {
-					results = toolResults(context);
-					return findingsMessage([]);
+					const [grep, find, ls, readAbsolute, readSymlink, lsParent] = toolResults(context);
+					const wrong: string[] = [];
+					if (grep?.toolName !== "grep" || grep.isError || !grep.text.includes("src/limits.ts:1:")) wrong.push(`grep: ${grep?.text}`);
+					if (find?.toolName !== "find" || find.isError || find.text.split("\n").sort().join(",") !== "src/limits.ts,src/sum.ts") {
+						wrong.push(`find: ${find?.text}`);
+					}
+					if (ls?.toolName !== "ls" || ls.isError || ls.text.split("\n").join(",") !== "limits.ts,sum.ts") wrong.push(`ls: ${ls?.text}`);
+					if (readAbsolute?.toolName !== "read" || !readAbsolute.isError) wrong.push(`read /etc/hostname: ${readAbsolute?.text}`);
+					if (readSymlink?.toolName !== "read" || !readSymlink.isError) wrong.push(`read escape: ${readSymlink?.text}`);
+					if (lsParent?.toolName !== "ls" || !lsParent.isError) wrong.push(`ls ../..: ${lsParent?.text}`);
+					const body = wrong.length === 0 ? "Every tool answer was right." : `Wrong tool answers: ${wrong.join(" | ")}`;
+					return findingsMessage([{ path: "src/sum.ts", line: 2, body }]);
 				},
 			);
 
-			await review(pr);
+			const { review: posted } = await review(pr);
 
-			const [grep, find, ls, readAbsolute, readSymlink, lsParent] = results;
-			expect(grep).toMatchObject({ toolName: "grep", isError: false, text: expect.stringContaining("src/limits.ts:1:") });
-			expect(find).toMatchObject({ toolName: "find", isError: false });
-			expect(find!.text.split("\n").sort()).toEqual(["src/limits.ts", "src/sum.ts"]);
-			expect(ls).toMatchObject({ toolName: "ls", isError: false });
-			expect(ls!.text.split("\n")).toEqual(["limits.ts", "sum.ts"]);
-			expect(readAbsolute).toMatchObject({ toolName: "read", isError: true });
-			expect(readSymlink).toMatchObject({ toolName: "read", isError: true });
-			expect(lsParent).toMatchObject({ toolName: "ls", isError: true });
+			expect(posted.comments[0]!.body).toContain("Every tool answer was right.");
 		});
 	});
 

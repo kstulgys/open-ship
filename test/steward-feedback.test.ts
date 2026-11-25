@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
-import { type ToolResultSeen, userText } from "./harness/scripted-models.ts";
+import { toolResults, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
@@ -100,12 +100,15 @@ describe("The Steward keeps a pull request mergeable", () => {
 		const pr = await gitPullRequest(instance, 203);
 		await instance.forge.commitToBranch("acme/app", "main", { "src/sum.ts": MAIN_SUM }, "Take readonly values");
 		instance.steward.replyWithToolCall("push", { message: "Merge main" });
-		const seen: ToolResultSeen[] = [];
-		instance.steward.replyWithToolCallAfter((r) => seen.push(r), "finish_steward", { summary: "Could not resolve." });
+		// The scripted model ends with the answer of the push tool as its summary, which the Steward posts.
+		instance.steward.reply((context) => {
+			const pushed = toolResults(context).find((r) => r.toolName === "push");
+			return toolCall("finish_steward", { summary: pushed?.isError ? `Push refused: ${pushed.text}` : "The push went through." });
+		});
 		await instance.sendComment(pr, "@open-ship steward");
 		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /pushed no change/) === 1);
 		expect(instance.forge.pushes).toEqual([]);
-		expect(seen[0]).toMatchObject({ toolName: "push", isError: true, text: expect.stringContaining("conflict markers are left in src/sum.ts") });
+		expect(commentsMatching(instance, pr, /Push refused: [\s\S]*conflict markers are left in src\/sum\.ts/)).toBe(1);
 		expect(await mergeable(instance, pr)).toBe(false);
 	});
 });
@@ -186,19 +189,19 @@ describe("The Steward answers review comments", () => {
 		await pause(500);
 		expect(instance.steward.calls).toBe(0);
 
-		// A comment from a person with write access wakes it, and the round sees only that comment.
-		const prompts: string[] = [];
+		// A comment from a person with write access wakes it, and the round sees only that comment. The scripted model
+		// answers the question only when its task has that comment and none of the others.
 		const fromMaintainer = instance.forge.addReviewComment(pr, { author: "maintainer", path: "src/sum.ts", line: 2, body: "Why start at 0?" });
 		instance.steward.reply((context) => {
-			prompts.push(userText(context));
-			return toolCall("reply_to_review_comment", { comment_id: fromMaintainer.id, body: "The sum of no values is 0." });
+			const task = userText(context);
+			const onlyTheQuestion = task.includes("Why start at 0?") && !task.includes("Rename `total`.") && !task.includes("Delete this file.");
+			const body = onlyTheQuestion ? "The sum of no values is 0." : "The task also had comments from a bot or a reader.";
+			return toolCall("reply_to_review_comment", { comment_id: fromMaintainer.id, body });
 		});
 		instance.steward.replyWithToolCall("finish_steward", { summary: "Answered the question." });
 		await instance.sendReviewComment(pr, fromMaintainer);
 		await instance.forge.waitFor(() => threadOf(instance!, pr, fromMaintainer.threadId).comments.length === 2);
-		expect(prompts[0]).toContain("Why start at 0?");
-		expect(prompts[0]).not.toContain("Rename `total`.");
-		expect(prompts[0]).not.toContain("Delete this file.");
+		expect(threadOf(instance, pr, fromMaintainer.threadId).comments[1]!.body).toContain("The sum of no values is 0.");
 	});
 });
 
@@ -228,19 +231,20 @@ describe("The Steward acts on Important Findings", () => {
 		instance.lens.replyWithFindings([
 			{ path: "src/sum.ts", line: 3, severity: "important", body: "The loop skips negative values: use `total += v` for every value." },
 		]);
-		const prompts: string[] = [];
+		// The scripted model fixes the code only when its task has the Important Finding and neither of the others.
 		instance.steward.reply((context) => {
-			prompts.push(userText(context));
-			return toolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "total += v;", newText: "total = total + v;" }] });
+			const task = userText(context);
+			const onlyImportant =
+				task.includes("The loop skips negative values") && !task.includes("Call the variable `result`.") && !task.includes("no doc comment");
+			return onlyImportant
+				? toolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "total += v;", newText: "total = total + v;" }] })
+				: toolCall("finish_steward", { summary: "The task has more than the Important Finding." });
 		});
 		instance.steward.replyWithToolCall("push", { message: "Add every value to the total" });
 		instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed the Important Finding." });
 		await instance.sendComment(pr, "@open-ship review");
 		await instance.forge.waitFor((f) => f.pushes.length === 1 && instance!.steward.pending === 0);
 
-		expect(prompts[0]).toContain("The loop skips negative values");
-		expect(prompts[0]).not.toContain("Call the variable `result`.");
-		expect(prompts[0]).not.toContain("no doc comment");
 		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
 		expect(commit!.subject).toBe("Add every value to the total");
 		const calls = instance.steward.calls;
