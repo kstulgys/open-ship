@@ -1,5 +1,5 @@
 import { sign } from "@octokit/webhooks-methods";
-import type { FakePullRequest } from "./fake-forge.ts";
+import type { FakePullRequest, FakeReviewComment } from "./fake-forge.ts";
 
 /** A GitHub-shaped `pull_request` webhook payload for a pull request held by the fake Forge. */
 export function pullRequestPayload(action: string, pr: FakePullRequest): Record<string, unknown> {
@@ -91,6 +91,32 @@ export function checkRunPayload(
 	};
 }
 
+/** A GitHub-shaped `pull_request_review_comment` webhook payload for a new review comment. */
+export function reviewCommentPayload(pr: FakePullRequest, comment: FakeReviewComment): Record<string, unknown> {
+	const base = pullRequestPayload("created", pr);
+	const user = { login: comment.author, type: comment.authorType };
+	return {
+		action: "created",
+		comment: {
+			id: comment.id,
+			pull_request_review_id: comment.id + 100_000,
+			body: comment.body,
+			path: comment.path,
+			line: comment.line,
+			original_line: comment.line,
+			side: "RIGHT",
+			commit_id: pr.headSha,
+			...(comment.inReplyTo !== undefined && { in_reply_to_id: comment.inReplyTo }),
+			user,
+			author_association: "MEMBER",
+		},
+		pull_request: base.pull_request,
+		repository: base.repository,
+		installation: { id: 42 },
+		sender: user,
+	};
+}
+
 /** A GitHub-shaped `pull_request_review` webhook payload. */
 export function pullRequestReviewPayload(
 	action: "submitted" | "dismissed",
@@ -106,6 +132,24 @@ export function pullRequestReviewPayload(
 		repository,
 		installation: { id: 42 },
 		sender: user,
+	};
+}
+
+/** A GitHub-shaped `push` webhook payload: `branch` moved from `before` to `after`. */
+export function pushPayload(repo: string, branch: string, before: string, after: string): Record<string, unknown> {
+	const [owner, name] = repo.split("/") as [string, string];
+	const repository = { id: 1000, name, full_name: repo, owner: { login: owner, name: owner, type: "Organization" }, private: true };
+	return {
+		ref: `refs/heads/${branch}`,
+		before,
+		after,
+		created: false,
+		deleted: false,
+		forced: false,
+		repository,
+		installation: { id: 42 },
+		pusher: { name: "developer" },
+		sender: { login: "developer", type: "User" },
 	};
 }
 

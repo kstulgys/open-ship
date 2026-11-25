@@ -140,6 +140,11 @@ export interface ReviewEngineOptions {
 	readonly roles: ReadonlySet<ModelRoleName>;
 	/** Called when a Review has completed its Check, so that a Policy that reads the Review is evaluated again. */
 	readonly onDone?: (pr: PullRequestRef, headSha: string, runName: string) => Promise<unknown>;
+	/**
+	 * Called after a Review posted at least one Important Finding, so the Steward session of the pull request can act
+	 * on it. `requestId` is the same when a restart repeats the call.
+	 */
+	readonly onImportantFindings?: (pr: PullRequestRef, requestId: string) => Promise<unknown>;
 }
 
 export interface ReviewEngine {
@@ -373,6 +378,9 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 								.map((f) => ({ path: f.path, line: f.line, body: inlineComment(f) })),
 						});
 					}
+				}
+				if (findings?.some((f) => f.severity === "important")) {
+					await options.onImportantFindings?.(pr, `${run.runName}/important-findings`);
 				}
 				if (findings !== null) await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.

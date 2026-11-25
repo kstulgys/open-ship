@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { createApprovalsEngine } from "./approvals/approvals.ts";
 import { createDashboard, type Dashboard } from "./dashboard/dashboard.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
-import { type Clock, openDurableRuntime } from "./durable/durable.ts";
+import { type Clock, type DurableRuntime, openDurableRuntime } from "./durable/durable.ts";
 import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readWebhook } from "./forge/webhooks.ts";
@@ -75,16 +75,22 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		extraProviders: options.extraProviders,
 		source: options.configSource,
 	});
+	// A Review that resumes at boot can post before the durable runtime is open; it waits for it.
+	let runtimeReady!: (runtime: DurableRuntime) => void;
+	const opened = new Promise<DurableRuntime>((resolve) => {
+		runtimeReady = resolve;
+	});
 	const review = createReviewEngine(forge, {
 		checkoutDir: join(config.dataDir, "checkouts"),
 		level: config.review.level,
 		roles: new Set(config.modelRoles.keys()),
 		// A finished Review can change the result of `open-ship/code_review`, so the Policy is evaluated again.
-		onDone: (pr, headSha, runName) => approvals.afterReview(runtime, pr, headSha, runName),
+		onDone: async (pr, headSha, runName) => approvals.afterReview(await opened, pr, headSha, runName),
+		onImportantFindings: async (pr, requestId) => steward.signal(await opened, pr, requestId, { type: "look" }),
 	});
 	const configCheck = createRepoConfigCheck(forge);
 	const approvals = createApprovalsEngine(forge, {
-		wakeSteward: (pr, requestId, event) => steward.signal(runtime, pr, requestId, event),
+		wakeSteward: async (pr, requestId, event) => steward.signal(await opened, pr, requestId, event),
 		// A Policy that reads `open-ship/code_review` starts the Review it needs, unless a Spend limit is reached.
 		async requestReview(ref, headSha) {
 			const pr = await forge.getPullRequest(ref);
@@ -93,7 +99,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			const repoConfig = loaded.kind === "ok" ? loaded.config : undefined;
 			const account = { agent: "review" as const, repo: repoFullName(ref.repo), pullRequest: ref.number, baseRef: pr.baseRef };
 			if (await spendGuard.check(account, repoConfig?.spendLimits)) return false;
-			await review.start(runtime, {
+			await review.start(await opened, {
 				repo: ref.repo,
 				pullRequest: {
 					number: pr.number,
@@ -137,6 +143,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		spend: { record: (entry) => ledger.record(entry), check: (account) => spendGuard.check(account) },
 		clock: options.clock,
 	});
+	runtimeReady(runtime);
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
 		repos: config.repos,
@@ -151,6 +158,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			setReviewSubscription: (pr, subscribed) => runtime.writeRecord(subscriptionKey(pr), subscribed),
 			startSteward: (request) => steward.request(runtime, request),
 			signalSteward: (pr, deliveryId, event) => steward.signal(runtime, pr, deliveryId, event),
+			stewardBaseMoved: (repo, branch, deliveryId) => steward.baseMoved(runtime, repo, branch, deliveryId),
 		},
 	});
 

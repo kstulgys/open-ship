@@ -21,6 +21,11 @@ export type Finding = LensFinding & { inline: boolean; earlierThread?: string };
 /** The hidden line that marks an inline comment as an Open Ship Finding, so a later Review finds its thread. */
 export const FINDING_MARKER = "<!-- open-ship-finding -->";
 
+/** Whether a review comment is an inline Important Finding that a Review posted. */
+export function isImportantFindingComment(body: string): boolean {
+	return body.includes(FINDING_MARKER) && body.startsWith(`${MARKER.important} **${LABEL.important}**`);
+}
+
 export type SeverityCounts = { important: number; nit: number; pre_existing: number };
 
 function rank(severity: Severity): number {

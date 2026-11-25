@@ -126,6 +126,8 @@ export interface RunContext {
 	/** Read and write records shared with `DurableRuntime.readRecord` and `writeRecord`. */
 	readRecord(key: string): Promise<Json>;
 	writeRecord(key: string, value: Json): Promise<void>;
+	/** Read a record and write `change(value)` in one commit, so two Runs that update it do not lose a change. */
+	updateRecord(key: string, change: (value: Json) => Json): Promise<Json>;
 	/** The Instance clock, in epoch milliseconds. */
 	now(): number;
 	/**
@@ -520,6 +522,16 @@ function runContext(
 				(await tx.doc(Records, key, null)).value = value;
 				return undefined;
 			}, c);
+		},
+		async updateRecord(key, change) {
+			let value: Json = null;
+			await rt.commit(async (tx: any) => {
+				const doc = await tx.doc(Records, key, null);
+				value = change(copyJson(doc.value));
+				doc.value = value;
+				return undefined;
+			}, c);
+			return copyJson(value);
 		},
 		async agent<T>(key: string, request: AgentRequest<T>): Promise<T | undefined> {
 			const model = models.role(request.role);

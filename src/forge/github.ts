@@ -339,7 +339,14 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				headRepo: data.head.repo?.full_name ?? "(deleted fork)",
 				baseRef: data.base.ref,
 				baseSha: data.base.sha,
+				mergeable: data.mergeable ?? null,
 			};
+		},
+
+		async getBranchSha(repo: RepoRef, branch: string): Promise<string> {
+			const octokit = await client(repo);
+			const { data } = await octokit.rest.repos.getBranch({ owner: repo.owner, repo: repo.name, branch });
+			return data.commit.sha;
 		},
 
 		async getPermission(repo: RepoRef, login: string): Promise<Permission> {
@@ -462,6 +469,17 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				if ((error as { status?: number }).status === 404) return undefined;
 				throw error;
 			}
+		},
+
+		async replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			await octokit.rest.pulls.createReplyForReviewComment({
+				owner: pr.repo.owner,
+				repo: pr.repo.name,
+				pull_number: pr.number,
+				comment_id: commentId,
+				body,
+			});
 		},
 
 		async listReviewThreads(pr: PullRequestRef): Promise<readonly ReviewThread[]> {

@@ -24,7 +24,7 @@ import type {
 } from "../../src/forge/forge.ts";
 import type { ForgeSignIn, SignedInUser } from "../../src/forge/forge.ts";
 import { PushRejected, repoFullName } from "../../src/forge/forge.ts";
-import { git, gitBytes, isAncestor } from "../../src/git/git.ts";
+import { git, GitError, gitBytes, isAncestor } from "../../src/git/git.ts";
 
 /** A file of a commit: its text, or a symlink to `symlink`. */
 export type FakeFile = string | { readonly symlink: string };
@@ -103,6 +103,21 @@ export interface FakeThread extends ReviewThread {
 	readonly pullNumber: number;
 }
 
+/** A review comment that a person or another app left on a line of a pull request. */
+export interface FakeReviewComment {
+	readonly id: number;
+	readonly threadId: string;
+	readonly repo: string;
+	readonly pullNumber: number;
+	readonly author: string;
+	readonly authorType: "User" | "Bot";
+	readonly path: string;
+	readonly line: number;
+	readonly body: string;
+	/** The first comment of the thread, for a reply. */
+	readonly inReplyTo: number | undefined;
+}
+
 export interface FakeReview {
 	readonly id: number;
 	readonly repo: string;
@@ -149,6 +164,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	readonly #files = new Map<string, string>();
 	readonly #permissions = new Map<string, Permission>();
 	readonly #failures = new Map<string, CheckFailure[]>();
+	readonly #mergeable = new Map<string, boolean | null>();
 	readonly #submitted: FakeSubmittedReview[] = [];
 	readonly #defaultBranches = new Map<string, string>();
 	readonly #teams = new Map<string, readonly string[]>();
@@ -273,6 +289,59 @@ export class FakeForge implements Forge, ForgeSignIn {
 		return this.#threads.filter((t) => t.repo === repo && t.pullNumber === pullNumber);
 	}
 
+	/**
+	 * A person (or another app) leaves a review comment: a new thread on a line, or a reply to the first comment of
+	 * a thread with `inReplyTo`. Send it to the Instance with `TestInstance.sendReviewComment`.
+	 */
+	addReviewComment(
+		pr: FakePullRequest,
+		comment: { author: string; authorType?: "User" | "Bot"; path: string; line: number; body: string; inReplyTo?: number },
+	): FakeReviewComment {
+		const id = this.#nextId++;
+		let threadId: string;
+		if (comment.inReplyTo === undefined) {
+			threadId = `thread-${this.#nextId++}`;
+			this.#threads.push({
+				id: threadId,
+				repo: pr.repo,
+				pullNumber: pr.number,
+				path: comment.path,
+				line: comment.line,
+				resolved: false,
+				comments: [{ id, author: comment.author, body: comment.body }],
+			});
+		} else {
+			const thread = this.#threadOfComment(comment.inReplyTo);
+			threadId = thread.id;
+			this.#appendToThread(threadId, { id, author: comment.author, body: comment.body });
+		}
+		this.#changed();
+		return {
+			id,
+			threadId,
+			repo: pr.repo,
+			pullNumber: pr.number,
+			author: comment.author,
+			authorType: comment.authorType ?? "User",
+			path: comment.path,
+			line: comment.line,
+			body: comment.body,
+			inReplyTo: comment.inReplyTo,
+		};
+	}
+
+	#threadOfComment(commentId: number): FakeThread {
+		const thread = this.#threads.find((t) => t.comments.some((c) => c.id === commentId));
+		if (!thread) throw new Error(`FakeForge: no review comment ${commentId}`);
+		return thread;
+	}
+
+	#appendToThread(threadId: string, comment: { id: number; author: string; body: string }): void {
+		const index = this.#threads.findIndex((t) => t.id === threadId);
+		const thread = this.#threads[index]!;
+		this.#threads[index] = { ...thread, comments: [...thread.comments, comment] };
+	}
+
 	/** A person replies in a review thread. */
 	replyToThread(threadId: string, author: string, body: string): void {
 		const index = this.#threads.findIndex((t) => t.id === threadId);
@@ -349,6 +418,40 @@ export class FakeForge implements Forge, ForgeSignIn {
 		await git(["push", "-q", bare, baseRef, headRef], opts);
 		await rm(work, { recursive: true, force: true });
 		return this.addPullRequest({ ...pr, baseRef, headRef, baseSha, headSha, diff: `${diff}\n` });
+	}
+
+	/**
+	 * Commit `files` on top of `branch` of a fake git repository, as a person's push does, and return the new commit.
+	 * Pull requests whose base or head branch it is follow it.
+	 */
+	async commitToBranch(repo: string, branch: string, files: Readonly<Record<string, string>>, message: string): Promise<string> {
+		const bare = await this.#bare(repo);
+		const work = await mkdtemp(join(await this.#root(), "work-"));
+		const opts = { cwd: work, env: GIT_IDENTITY };
+		await git(["clone", "-q", "--branch", branch, bare, "."], opts);
+		for (const [path, content] of Object.entries(files)) {
+			await mkdir(dirname(join(work, path)), { recursive: true });
+			await writeFile(join(work, path), content);
+		}
+		await git(["add", "-A"], opts);
+		await git(["commit", "-q", "-m", message], opts);
+		const sha = await git(["rev-parse", "HEAD"], opts);
+		await git(["push", "-q", "origin", branch], opts);
+		await rm(work, { recursive: true, force: true });
+		for (const [key, pull] of this.#pulls) {
+			if (pull.repo !== repo) continue;
+			if (pull.baseRef === branch) this.#pulls.set(key, { ...pull, baseSha: sha });
+			if (pull.headRepo === repo && pull.headRef === branch) this.#pulls.set(key, { ...pull, headSha: sha });
+		}
+		this.#changed();
+		return sha;
+	}
+
+	/** Make `getPullRequest` report this mergeable state, such as `null` while GitHub computes it; `undefined` undoes it. */
+	setMergeable(pr: FakePullRequest, mergeable: boolean | null | undefined): void {
+		const key = `${pr.repo}#${pr.number}`;
+		if (mergeable === undefined) this.#mergeable.delete(key);
+		else this.#mergeable.set(key, mergeable);
 	}
 
 	/** The commit a branch of a fake git repository points at. */
@@ -537,7 +640,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 				path: c.path,
 				line: c.line,
 				resolved: false,
-				comments: [{ author: "open-ship[bot]", body: c.body }],
+				comments: [{ id: this.#nextId++, author: "open-ship[bot]", body: c.body }],
 			});
 		}
 		this.#changed();
@@ -547,7 +650,10 @@ export class FakeForge implements Forge, ForgeSignIn {
 
 	async getPullRequest(pr: PullRequestRef): Promise<PullRequest> {
 		const p = this.#pull(pr);
+		const key = `${p.repo}#${p.number}`;
+		const mergeable = this.#mergeable.has(key) ? this.#mergeable.get(key)! : await this.#mergesCleanly(p);
 		return {
+			mergeable,
 			number: p.number,
 			title: p.title,
 			body: p.body,
@@ -561,6 +667,19 @@ export class FakeForge implements Forge, ForgeSignIn {
 			baseRef: p.baseRef,
 			baseSha: p.baseSha,
 		};
+	}
+
+	/** Whether the head commit merges into the base branch with no conflict. A pull request with no git repository does. */
+	async #mergesCleanly(p: FakePullRequest): Promise<boolean> {
+		const bare = this.#bares.get(p.repo);
+		if (!bare) return true;
+		try {
+			await git(["merge-tree", "--write-tree", "--no-messages", `refs/heads/${p.baseRef}`, p.headSha], { cwd: await bare });
+			return true;
+		} catch (error) {
+			if (error instanceof GitError && error.exitCode === 1) return false;
+			throw error;
+		}
 	}
 
 	async getPermission(repo: RepoRef, login: string): Promise<Permission> {
@@ -667,6 +786,14 @@ export class FakeForge implements Forge, ForgeSignIn {
 		}));
 	}
 
+	async replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void> {
+		const thread = this.#threadOfComment(commentId);
+		if (thread.repo !== repoFullName(pr.repo) || thread.pullNumber !== pr.number) throw new Error(`FakeForge: comment ${commentId} is not on this pull request`);
+		if (thread.comments[0]?.id !== commentId) throw new Error("FakeForge: GitHub takes replies only to the first comment of a thread");
+		this.#appendToThread(thread.id, { id: this.#nextId++, author: "open-ship[bot]", body });
+		this.#changed();
+	}
+
 	async resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void> {
 		const index = this.#threads.findIndex(
 			(t) => t.id === threadId && t.repo === repoFullName(pr.repo) && t.pullNumber === pr.number,
@@ -678,6 +805,10 @@ export class FakeForge implements Forge, ForgeSignIn {
 
 	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
 		return this.#files.get(`${repoFullName(repo)}@${ref}:${path}`);
+	}
+
+	async getBranchSha(repo: RepoRef, branch: string): Promise<string> {
+		return this.branchHead(repoFullName(repo), branch);
 	}
 
 	async exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array> {
