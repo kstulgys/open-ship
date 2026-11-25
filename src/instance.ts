@@ -7,7 +7,7 @@ import { createClassifierEngine } from "./approvals/classifiers.ts";
 import { createDashboard, type Dashboard } from "./dashboard/dashboard.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
 import { type Clock, type DurableRuntime, openDurableRuntime } from "./durable/durable.ts";
-import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "./forge/forge.ts";
+import { type Forge, type ForgeSignIn, openerOf, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readWebhook } from "./forge/webhooks.ts";
 import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
@@ -129,6 +129,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 					draft: pr.draft,
 					fork,
 					author: pr.author,
+					authorIsBot: pr.authorIsBot,
 					headRef: pr.headRef,
 					headSha: pr.headSha,
 					baseRef: pr.baseRef,
@@ -137,6 +138,8 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 				deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}`,
 				level: repoConfig.review.level,
 				trigger: "automatic",
+				// The opener of the pull request pays, as for any automatic Review.
+				payer: openerOf(pr),
 			});
 			return true;
 		},

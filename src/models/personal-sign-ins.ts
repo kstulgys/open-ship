@@ -41,14 +41,6 @@ export class PersonalSignInFiles {
 		return contents && { provider: contents.provider, connectedAt: contents.connectedAt, state: contents.state };
 	}
 
-	/** Delete the Member's file. False: the Member has no Personal sign-in. */
-	async remove(login: string): Promise<boolean> {
-		const file = await this.#file(login);
-		if ((await file.read()) === undefined) return false;
-		await file.remove();
-		return true;
-	}
-
 	/** The lower-case logins of the Members who have a file. */
 	async logins(): Promise<string[]> {
 		const names = await readdir(this.folder).catch((error: NodeJS.ErrnoException) => {
@@ -56,6 +48,13 @@ export class PersonalSignInFiles {
 			throw error;
 		});
 		return names.filter((n) => n.endsWith(SUFFIX)).map((n) => n.slice(0, -SUFFIX.length));
+	}
+
+	/** Delete the Personal sign-in of a Member, under the lock of its file. `false`: the Member has no file. */
+	async remove(login: string): Promise<boolean> {
+		if (!(await this.logins()).includes(login.toLowerCase())) return false;
+		await (await this.#file(login)).remove();
+		return true;
 	}
 
 	/**

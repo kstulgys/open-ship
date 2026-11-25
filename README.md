@@ -54,7 +54,7 @@ Before the first pull request, check the config:
 open-ship check-config --config open-ship.yml
 ```
 
-`check-config` validates the Instance config and makes one small test call for each Credential. It prints each Credential as `working` or `failing`, with the provider error, and exits with code 1 when one fails. With Docker Compose, run `docker compose run --rm open-ship check-config`.
+`check-config` validates the Instance config and makes one small test call for each Credential. It prints each Credential as `working` or `failing`, with the provider error, and exits with code 1 when one fails. Then it prints the Personal sign-in settings (see "Personal sign-ins"): `off`, or the fallback and, for each Model role, the model for each provider in its `personal` map. It makes no test call on a Personal sign-in. With Docker Compose, run `docker compose run --rm open-ship check-config`.
 
 ## Credentials
 
@@ -109,7 +109,13 @@ The sign-ins are in `<data_dir>/sign-ins.enc`, encrypted with AES-256-GCM. When 
 
 ### Personal sign-ins
 
-With Personal sign-ins, each Member connects their own model subscription on the dashboard. A Review that a Member asks for with `@open-ship review` then uses that Member's subscription. The Member who causes a Run is its Payer. Other Runs, and Runs whose Payer has no Personal sign-in, use the Instance Credential of each Model role.
+With Personal sign-ins, each Member connects their own model subscription on the dashboard. The Member who causes a Run is its Payer, and the Payer's subscription pays for the Run:
+
+- A Review that a Member asks for with `@open-ship review`: the commenter.
+- A Steward session: the person who added the `open-ship-steward` label or commented `@open-ship steward`, for every round of the session. An instruction from another person does not change the Payer.
+- An automatic Review, a Review that a Policy starts for `open-ship/code_review`, a custom Classifier run, and a Steward session that the Repo config starts: the person who opened the pull request.
+
+A pull request that a bot opened gives no Payer to these automatic Runs. Runs with no Payer, and Runs whose Payer has no Personal sign-in, use the Instance Credential of each Model role. A Run keeps its Payer until it ends, also after a restart.
 
 > **Terms risk.** When an automated service uses a consumer subscription, this can break the terms of the provider, also when each person pays only for their own work. The "My sign-in" page tells each Member this before they connect.
 
@@ -144,6 +150,21 @@ A Member opens "My sign-in" on the dashboard (`/me/sign-in`) and selects a provi
 When the sign-in is complete, the page shows the provider, the time of connection and the state. A Member has one sign-in flow at a time: the page refuses a second flow until the first one ends. "Cancel the sign-in" stops a flow. Open Ship cancels a flow that waits more than 15 minutes. A restart of the Instance stops a sign-in that is not complete, and the Member must start it again. A new connection replaces the earlier one, also when it is for a different provider. "Disconnect" deletes the Member's sign-in file, and the Runs that start after this use the Instance Credential. These requests are the only writes of the dashboard: each one needs the session cookie and a CSRF token of that session.
 
 Each Member's sign-in is in its own file, `<data_dir>/personal-sign-ins/<login>.enc`, named by the lower-case GitHub login. The format and the lock are the same as for `sign-ins.enc`, so a refresh for one Member never blocks the sign-in of another. The Operator holds the key and can decrypt every Personal sign-in. A Member whose GitHub login changes must connect again. Model calls stay in the Instance process, so the Sandbox never gets a Personal sign-in.
+
+#### List and remove Personal sign-ins
+
+Use these commands in a shell on the Instance host. They need the sign-in key variable.
+
+```sh
+open-ship personal-sign-ins list --config open-ship.yml
+open-ship personal-sign-ins remove <login> --config open-ship.yml
+```
+
+`list` prints one line for each Member who has a Personal sign-in: the login, the provider, the time of connection (ISO 8601, UTC) and the state (`working` or `needs-reconnect`). It prints no token.
+
+`remove` deletes the Personal sign-in of a Member, for example when a person leaves the team. A running Instance sees the change at once: the next Run of that Member pays as for a Member with no Personal sign-in. `remove` exits with code 1 when the Member has no Personal sign-in.
+
+Both commands also work when the Instance config has no `personal_sign_ins`, so you can remove the files after you turn Personal sign-ins off. With Docker Compose, run `docker compose run --rm open-ship personal-sign-ins list`.
 
 ## Turn on Review in a Repo
 

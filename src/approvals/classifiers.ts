@@ -321,6 +321,8 @@ export interface ClassifierRequest {
 	readonly definition: ClassifierDefinition;
 	/** 1 for the first run on a head commit; each `@open-ship approvals rerun` adds one. */
 	readonly round: number;
+	/** The GitHub login of the Payer: the opener of the pull request; none when a bot opened it. */
+	readonly payer?: string;
 }
 
 export interface ClassifierEngineOptions {
@@ -423,6 +425,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 			return runtime.startRun(workflow, {
 				name,
 				requestId: `${name}/start`,
+				payer: request.payer,
 				input: {
 					owner: pr.repo.owner,
 					repo: pr.repo.name,
