@@ -8,7 +8,7 @@
 import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../durable/durable.ts";
 import { diffFiles } from "../forge/diff.ts";
 import type { StewardEvent } from "../steward/steward.ts";
-import { canWrite, type Forge, type Permission, type PullRequestRef, type RepoRef, shortSha, type SubmittedReview } from "../forge/forge.ts";
+import { canWrite, type Forge, openerOf, type Permission, type PullRequestRef, type RepoRef, shortSha, type SubmittedReview } from "../forge/forge.ts";
 import { breaksPolicyResult, type CheckResult, evaluatePolicy, type Person, type PullRequestFacts, unusablePolicyResult } from "./evaluate.ts";
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
 import { type ClassifierName, type ClassifierValue, CODE_REVIEW, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
@@ -177,6 +177,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					baseRef: pr.baseRef,
 					definition,
 					round,
+					payer: openerOf(pr),
 				}) ?? Promise.resolve(false));
 				return started ? "pending" : "error";
 			};

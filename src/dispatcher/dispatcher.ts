@@ -4,7 +4,7 @@
 // says, or when a person asks (`@open-ship steward` or the `open-ship-steward` label), and sends later events and
 // Commands (`@open-ship stop`, `@open-ship <instruction>`) to the session.
 import { changedPaths } from "../forge/diff.ts";
-import { canWrite, type Forge, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
+import { canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
 import type { ApprovalsRequest } from "../approvals/approvals.ts";
 import type {
 	CheckRunEvent,
@@ -137,12 +137,15 @@ export function createDispatcher(options: {
 		const limits = config.kind === "ok" ? config.config.spendLimits : {};
 		if (push) await targets.signalSteward(ref, event.deliveryId, { type: "push" });
 		else if (config.kind === "ok" && stewardStartsOn(config.config, pr)) {
-			await startSteward({ pr: ref, deliveryId: event.deliveryId, automatic: true }, pr.baseRef, pr.headSha, limits);
+			// The Repo config starts the session, so the opener pays, as for an automatic Review.
+			await startSteward({ pr: ref, deliveryId: event.deliveryId, automatic: true, payer: openerOf(pr) }, pr.baseRef, pr.headSha, limits);
 		}
 
+		// The opener of the pull request pays for an automatic Review.
+		const payer = openerOf(pr);
 		// A subscription is a person's request, so it also covers drafts, forks and Repos without a Repo config.
 		if (push && (await targets.reviewSubscribed(ref))) {
-			await startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic" }, limits);
+			await startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic", payer }, limits);
 			return;
 		}
 		if (config.kind !== "ok") return;
@@ -153,7 +156,7 @@ export function createDispatcher(options: {
 			await postTip(ref, pr);
 			return;
 		}
-		await startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic" }, limits);
+		await startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic", payer }, limits);
 	}
 
 	async function dispatchCheckRun(event: CheckRunEvent): Promise<void> {
@@ -175,7 +178,8 @@ export function createDispatcher(options: {
 		const config = await loadRepoConfig(forge, event.repo, baseRef);
 		if (await stewardOff(ref, config, baseRef)) return;
 		const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
-		await startSteward({ pr: ref, deliveryId: event.deliveryId }, baseRef, headSha, limits);
+		// The person who added the label pays for the whole session.
+		await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.sender.login }, baseRef, headSha, limits);
 	}
 
 	/** A submitted or dismissed review can fill or empty a Seat, so the Policy is evaluated again. */
@@ -203,7 +207,8 @@ export function createDispatcher(options: {
 			const config = await loadRepoConfig(forge, event.repo, pr.baseRef);
 			if (await stewardOff(ref, config, pr.baseRef)) return;
 			const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
-			await startSteward({ pr: ref, deliveryId: event.deliveryId }, pr.baseRef, pr.headSha, limits);
+			// The commenter pays for the whole session.
+			await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.comment.author }, pr.baseRef, pr.headSha, limits);
 			return;
 		}
 		if (command.name === "stop") {
@@ -312,7 +317,7 @@ export function createDispatcher(options: {
 	): Promise<void> {
 		const { pr } = request;
 		const account: SpendAccount = { agent: "steward", repo: repoFullName(pr.repo), pullRequest: pr.number, baseRef };
-		if (await spendStopped(account, limits, headSha, "the Steward")) return;
+		if ((await instancePays(request.payer)) && (await spendStopped(account, limits, headSha, "the Steward"))) return;
 		await targets.startSteward(request);
 	}
 
@@ -397,6 +402,7 @@ function pullRequestInfo(repo: RepoRef, pr: PullRequest): PullRequestInfo {
 		draft: pr.draft,
 		fork: pr.headRepo.toLowerCase() !== repoFullName(repo).toLowerCase(),
 		author: pr.author,
+		authorIsBot: pr.authorIsBot,
 		headRef: pr.headRef,
 		headSha: pr.headSha,
 		baseRef: pr.baseRef,

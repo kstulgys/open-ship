@@ -7,7 +7,7 @@ import { createClassifierEngine } from "./approvals/classifiers.ts";
 import { createDashboard, type Dashboard } from "./dashboard/dashboard.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
 import { type Clock, type DurableRuntime, openDurableRuntime } from "./durable/durable.ts";
-import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "./forge/forge.ts";
+import { type Forge, type ForgeSignIn, openerOf, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readWebhook } from "./forge/webhooks.ts";
 import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
@@ -103,7 +103,9 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			const loaded = await loadRepoConfig(forge, request.pr.repo, request.baseRef);
 			const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 			const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
-			if (await spendGuard.check(account, limits)) return false;
+			// A run on a Personal sign-in is outside the Spend limits.
+			const instancePays = (await models.paidBy(request.payer)).type === "instance";
+			if (instancePays && (await spendGuard.check(account, limits))) return false;
 			await classifiers.start(await opened, request);
 			return true;
 		},
@@ -119,7 +121,8 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			const fork = pr.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase();
 			if (repoConfig.review.trigger === "manual" || pr.draft || fork) return false;
 			const account = { agent: "review" as const, repo: repoFullName(ref.repo), pullRequest: ref.number, baseRef: pr.baseRef };
-			if (await spendGuard.check(account, repoConfig.spendLimits)) return false;
+			const instancePays = (await models.paidBy(openerOf(pr))).type === "instance";
+			if (instancePays && (await spendGuard.check(account, repoConfig.spendLimits))) return false;
 			await review.start(await opened, {
 				repo: ref.repo,
 				pullRequest: {
@@ -129,6 +132,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 					draft: pr.draft,
 					fork,
 					author: pr.author,
+					authorIsBot: pr.authorIsBot,
 					headRef: pr.headRef,
 					headSha: pr.headSha,
 					baseRef: pr.baseRef,
@@ -137,6 +141,8 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 				deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}`,
 				level: repoConfig.review.level,
 				trigger: "automatic",
+				// The opener of the pull request pays, as for any automatic Review.
+				payer: openerOf(pr),
 			});
 			return true;
 		},

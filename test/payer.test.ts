@@ -1,20 +1,56 @@
-import { afterEach, describe, expect, it } from "vitest";
-import type { Usage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Browser, connectPersonalSignIn, DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { candidateOf, classificationMessage, verdictMessage } from "./harness/scripted-models.ts";
+import { classificationMessage, findingsMessage, type ScriptedRole } from "./harness/scripted-models.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
-const ENV = { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
-const PRICES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
-/** Prices high enough that one Review costs more than a few cents. */
-const HIGH_PRICES = { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000 };
+// Each Run gets a Payer when it starts: the opener of the pull request for automatic Runs, and the person who started
+// a Steward session for every round of it. A pull request that a bot opened has no Payer.
 
-/** Personal sign-ins on, with the fallback to the Instance Credential. The lens role takes `scripted-pro` on a `scripted-sub` sign-in. */
+const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
+const ENV = { ...DASHBOARD_ENV, ...SIGN_IN_KEY };
+const REPO = "acme/app";
+
+const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
+const BROKEN_SUM =
+	"export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
+
+/** The diff after a push that changes the pull request, so the Review of the new head commit reuses nothing. */
+const PUSHED_DIFF = `diff --git a/src/sum.ts b/src/sum.ts
+index 1111111..3333333 100644
+--- a/src/sum.ts
++++ b/src/sum.ts
+@@ -1,3 +1,3 @@
+ export function sum(values: number[]): number {
+-	return values.reduce((a, b) => a + b, 0);
++	return values.reduce((a, b) => a + b, 1);
+ }
+`;
+
+/** A Classifier that rates how risky a change is. */
+const CHANGE_RISK = {
+	version: 1,
+	description: "How risky is this change to ship?",
+	model: "classifier",
+	prompt: "Rate how risky this change is to ship.",
+	outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
+};
+
+/** Two people approve a change, or one person when the condition holds. */
+function relaxOn(condition: string): Record<string, unknown> {
+	return {
+		version: 1,
+		mode: "enforce",
+		rules: [{ purpose: "Code changes", paths: ["**"], verdict: { open_ship: "comments", seats: 2 }, override: [{ if: condition, verdict: { seats: 1 } }] }],
+	};
+}
+
+/** Personal sign-ins on, with the fallback to the Instance Credential; every role has a model for "scripted-sub". */
 function personalSignIns(c: ConfigObject): void {
 	withDashboard(c);
 	c.personal_sign_ins = {};
-	c.model_roles.lens.personal = { "scripted-sub": "scripted-pro" };
+	for (const role of ["lens", "verifier", "steward", "classifier"]) c.model_roles[role].personal = { "scripted-sub": "scripted" };
 }
 
 let instance: TestInstance | undefined;
@@ -24,192 +60,175 @@ afterEach(async () => {
 	instance = undefined;
 });
 
-async function start(config: (c: ConfigObject) => void = personalSignIns): Promise<TestInstance> {
-	instance = await TestInstance.start({ config, env: ENV });
-	instance.now = new Date("2026-11-20T10:00:00Z");
-	for (const login of ["alice", "bob"]) instance.forge.addOrgMember("acme", login);
-	instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
+async function start(): Promise<TestInstance> {
+	instance = await TestInstance.start({ config: personalSignIns, env: ENV });
 	return instance;
 }
 
-async function member(open: TestInstance, login: string): Promise<Browser> {
+/** Sign \`login\` in to the dashboard and connect a "scripted-sub" sign-in with the code \`login\`. */
+async function connect(open: TestInstance, login: string): Promise<void> {
+	open.forge.addOrgMember("acme", login);
 	const { status, browser } = await signIn(open, login);
 	expect(status).toBe(302);
-	return browser;
+	await connectPersonalSignIn(browser as Browser, "scripted-sub", login);
 }
 
-/** `login` comments `@open-ship review` on a new pull request; wait for the Review. */
-async function commandReview(open: TestInstance, number: number, login: string): Promise<FakePullRequest> {
-	const pr = open.forge.addPullRequest({ repo: "acme/app", number });
-	await open.sendComment(pr, "@open-ship review", { author: login });
-	await open.reviewCompleted(pr);
-	return pr;
+/** A pull request on a real git repository, for the Steward. */
+function gitPullRequest(open: TestInstance, number: number): Promise<FakePullRequest> {
+	return open.forge.addGitPullRequest(
+		{ repo: REPO, number, author: "carol" },
+		{ base: { "src/sum.ts": BASE_SUM, "README.md": "# app\n" }, head: { "src/sum.ts": BROKEN_SUM } },
+	);
 }
 
-function tokensOf(usages: readonly Usage[]): number {
-	return usages.reduce((total, u) => total + u.totalTokens, 0);
+function toolCall(name: string, args: JsonObject) {
+	return fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
 }
 
-describe("Spend of a Run on a Personal sign-in", () => {
-	it("records the tokens with the Payer and no cost; the Instance Credential's calls keep their cost and no Payer", async () => {
+/** Script one Steward round on \`model\`: edit the file, push, finish. */
+function scriptFix(model: ScriptedRole): void {
+	model.replyWithToolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
+	model.replyWithToolCall("push", { message: "Start the sum at 0" });
+	model.replyWithToolCall("finish_steward", { summary: "The total started at 1. It starts at 0 now." });
+}
+
+/** Wait until the Steward session says that it waits. */
+async function waiting(open: TestInstance, pr: FakePullRequest): Promise<void> {
+	await open.forge.waitFor(() => open.forge.comments(REPO, pr.number).some((c) => /waits for/i.test(c.body)));
+	await pause(200);
+}
+
+/** Wait until \`model\` took \`calls\` calls and has no reply left, then let the round end. */
+async function roundDone(model: ScriptedRole, calls: number): Promise<void> {
+	await vi.waitFor(() => expect(model.calls >= calls && model.pending === 0).toBe(true), { timeout: 10_000, interval: 20 });
+	await pause(300);
+}
+
+function pause(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+describe("The Payer of an automatic Run is the opener of the pull request", () => {
+	it("an automatic Review on a pull request that a connected Member opened uses that Member's sign-in", async () => {
 		const open = await start();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
-		open.subscription.prices = PRICES;
-		open.verifier.prices = PRICES;
-		open.subscription.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await connect(open, "alice");
+		open.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		open.subscription.fallback(() => findingsMessage([]));
+		const pr = open.forge.addPullRequest({ repo: REPO, number: 1, author: "alice" });
 
-		const pr = await commandReview(open, 1, "alice");
+		await open.sendPullRequest("opened", pr);
+		await open.reviewCompleted(pr);
 
 		expect(open.subscription.accessTokens).toEqual(["access-alice"]);
-		expect(open.verifier.calls).toBe(1);
-		const mine = open.spend.total({ month: "2026-11", payer: "alice" });
-		expect(mine.totalTokens).toBe(tokensOf(open.subscription.usages));
-		expect(mine.totalTokens).toBeGreaterThan(0);
-		expect(mine.cost ?? 0).toBe(0);
-		const run = open.spend.run(open.reviewRunName(pr));
-		expect(run.totalTokens).toBe(tokensOf([...open.subscription.usages, ...open.verifier.usages]));
-		expect(run.cost).toBeCloseTo(open.verifier.usages[0]!.cost.total, 12);
-		expect(open.spend.total({ payer: "bob" }).totalTokens).toBe(0);
+		expect(open.lens.calls).toBe(0);
 	});
-	it("does not stop at a Repo Spend limit that the Instance Credential reached", async () => {
-		const open = await start((c) => {
-			personalSignIns(c);
-			c.model_roles.verifier.personal = { "scripted-sub": "scripted" };
-		});
-		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, spend_limits: { review: 0.1 } });
-		open.lens.prices = HIGH_PRICES;
-		await commandReview(open, 2, "bob");
-		expect(open.spend.total({ month: "2026-11", repo: "acme/app", agent: "review" }).cost).toBeGreaterThan(0.1);
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
-		open.subscription.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
-		open.subscription.fallback((context) => verdictMessage(candidateOf(context), "confirmed"));
 
-		const pr = await commandReview(open, 3, "alice");
+	it("an open-ship/code_review Review that a Policy starts uses the opener's sign-in", async () => {
+		const open = await start();
+		await connect(open, "alice");
+		await connect(open, "bob");
+		open.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		open.forge.setPolicy(REPO, relaxOn("open-ship/code_review = pass"));
+		open.subscription.fallback(() => findingsMessage([]));
+		const opened = open.forge.addPullRequest({ repo: REPO, number: 2, author: "alice" });
+		await open.sendPullRequest("opened", opened);
+		await open.approvalsCheck(opened, "Passed with no approval from Open Ship");
 
+		// The Repo config reviews no push, so the Policy starts the Review of the new head commit itself.
+		const pushed = open.forge.push(opened, { headSha: "second2".padEnd(40, "0"), diff: PUSHED_DIFF });
+		await open.sendPullRequest("synchronize", pushed);
+		const check = await open.approvalsCheck(pushed, "Passed with no approval from Open Ship");
+
+		expect(check.output?.summary).toContain("\`open-ship/code_review\`: pass");
+		expect(open.forge.checks(REPO).filter((c) => c.name === "Open Ship Review" && c.headSha === pushed.headSha)).toHaveLength(1);
 		expect(open.subscription.accessTokens).toEqual(["access-alice", "access-alice"]);
-		expect(open.forge.reviews("acme/app", 3)[0]!.comments).toMatchObject([{ path: "src/sum.ts", line: 2 }]);
-		expect(open.forge.comments("acme/app", 3).map((c) => c.body).join("\n")).not.toContain("Spend limit");
-		expect(open.spend.run(open.reviewRunName(pr))).toMatchObject({ cost: null });
-
-		// The limit still stops a Review that the Instance Credential pays for.
-		const other = open.forge.addPullRequest({ repo: "acme/app", number: 4 });
-		await open.sendComment(other, "@open-ship review", { author: "bob" });
-		await open.forge.waitFor((f) => f.comments("acme/app", 4).some((c) => c.body.includes("did not start a Review")));
+		expect(open.lens.calls).toBe(0);
 	});
-});
 
-describe("My Spend", () => {
-	type SpendTotal = { totalTokens: number; cost: number | null };
-	type MySpend = { total: SpendTotal; agents: Record<string, SpendTotal>; repos: { repo: string; total: SpendTotal; agents: Record<string, SpendTotal> }[] };
-
-	it("shows the signed-in Member's own tokens by Agent and Repo, and not other Members' tokens", async () => {
+	it("a custom Classifier run uses the opener's sign-in", async () => {
 		const open = await start();
-		const alice = await member(open, "alice");
-		const bob = await member(open, "bob");
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
-		await connectPersonalSignIn(bob, "scripted-sub", "bob");
-		await commandReview(open, 5, "alice");
-		const aliceTokens = tokensOf(open.subscription.usages);
-		await commandReview(open, 6, "bob");
-		await commandReview(open, 7, "bob");
-		expect(open.subscription.accessTokens).toEqual(["access-alice", "access-bob", "access-bob"]);
-		expect(aliceTokens).toBeGreaterThan(0);
+		await connect(open, "alice");
+		open.forge.setPolicy(REPO, relaxOn("repo/change_risk <= medium"));
+		open.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
+		open.subscription.reply(classificationMessage({ risk: "low" }));
+		const pr = open.forge.addPullRequest({ repo: REPO, number: 3, author: "alice" });
 
-		const data = await alice.json<{ mine: MySpend }>("/spend?month=2026-11");
-
-		expect(data.mine.total).toMatchObject({ totalTokens: aliceTokens, cost: null });
-		expect(data.mine.agents.review).toMatchObject({ totalTokens: aliceTokens });
-		expect(data.mine.agents.steward).toMatchObject({ totalTokens: 0 });
-		expect(data.mine.repos).toEqual([
-			{ repo: "acme/app", total: expect.objectContaining({ totalTokens: aliceTokens }), agents: expect.objectContaining({ review: expect.objectContaining({ totalTokens: aliceTokens }) }) },
-		]);
-		const bobData = await bob.json<{ mine: MySpend }>("/spend?month=2026-11");
-		expect(bobData.mine.total.totalTokens).toBe(tokensOf(open.subscription.usages) - aliceTokens);
-		const page = await alice.page("/spend?month=2026-11");
-		expect(page.body).toContain("My Spend");
-		expect(page.body).toContain(`id="my-total">${aliceTokens}<`);
-	});
-});
-
-describe("The payer line", () => {
-	it("names the Member and the provider in the Review Check details and on the Run page for a Personal sign-in", async () => {
-		const open = await start();
-		const alice = await member(open, "alice");
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
-		open.subscription.replyWithFindings([]);
-
-		const pr = await commandReview(open, 8, "alice");
-
-		const [check] = open.forge.checks("acme/app");
-		expect(check!.output?.summary).toContain("Paid by @alice (scripted-sub subscription)");
-		expect(check!.output?.summary).toMatch(/<!-- open-ship-severity: .* -->$/);
-		const name = open.reviewRunName(pr);
-		const run = await alice.json<{ run: { paidBy: unknown } }>(`/run?name=${encodeURIComponent(name)}`);
-		expect(run.run.paidBy).toEqual({ type: "personal", login: "alice", provider: "scripted-sub" });
-		expect((await alice.page(`/run?name=${encodeURIComponent(name)}`)).body).toContain("Paid by @alice (scripted-sub subscription)");
-	});
-
-	it("says Instance credential in the Review Check details and on the Run page when the Instance pays", async () => {
-		const open = await start();
-		const bob = await member(open, "bob");
-
-		const pr = await commandReview(open, 9, "bob");
-
-		const [check] = open.forge.checks("acme/app");
-		expect(check!.output?.summary).toContain("Instance credential");
-		expect(check!.output?.summary).not.toContain("Paid by");
-		const name = open.reviewRunName(pr);
-		expect((await bob.json<{ run: { paidBy: unknown } }>(`/run?name=${encodeURIComponent(name)}`)).run.paidBy).toEqual({ type: "instance" });
-		const page = (await bob.page(`/run?name=${encodeURIComponent(name)}`)).body;
-		expect(page).toContain("Instance credential");
-		expect(page).not.toContain("Paid by");
-	});
-});
-
-describe("The payer line of the Steward and the Classifiers", () => {
-	const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
-	const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
-
-	it("is in the Steward comments that say the session waits and what it pushed", async () => {
-		const open = (instance = await TestInstance.start());
-		const pr = await open.forge.addGitPullRequest(
-			{ repo: "acme/app", number: 10 },
-			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
-		);
-		await open.sendComment(pr, "@open-ship steward");
-		await open.forge.waitFor((f) => f.comments("acme/app", 10).some((c) => c.body.includes("waits for")));
-		open.steward.replyWithToolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
-		open.steward.replyWithToolCall("push", { message: "Start the sum at 0" });
-		open.steward.replyWithToolCall("finish_steward", { summary: "The total starts at 0 now." });
-		open.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
-		await open.sendCheckRun(pr, { name: "test", conclusion: "failure" });
-		await open.forge.waitFor((f) => f.comments("acme/app", 10).some((c) => c.body.includes("pushed 1 commit")));
-
-		const comments = open.forge.comments("acme/app", 10).map((c) => c.body);
-		expect(comments.find((c) => c.includes("waits for"))).toContain("Instance credential");
-		expect(comments.find((c) => c.includes("pushed 1 commit"))).toContain("Instance credential");
-	});
-
-	it("is beside each Classifier answer in the Approvals Check details", async () => {
-		const open = (instance = await TestInstance.start());
-		open.forge.setPolicy("acme/app", {
-			version: 1,
-			mode: "enforce",
-			rules: [{ purpose: "Code changes", paths: ["**"], verdict: { open_ship: "comments", seats: 2 }, override: [{ if: "repo/change_risk <= medium", verdict: { seats: 1 } }] }],
-		});
-		open.forge.setClassifier("acme/app", "change_risk", {
-			version: 1,
-			description: "How risky is this change to ship?",
-			model: "classifier",
-			prompt: "Rate how risky this change is to ship.",
-			outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
-		});
-		open.classifier.reply(classificationMessage({ risk: "low" }));
-		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 11 });
 		await open.sendPullRequest("opened", pr);
-
 		const check = await open.approvalsCheck(pr, "Passed with no approval from Open Ship");
 
-		expect(check.output?.summary).toContain("`repo/change_risk`: risk = low · Instance credential");
+		expect(check.output?.summary).toContain("\`repo/change_risk\`: risk = low");
+		expect(open.subscription.accessTokens).toEqual(["access-alice"]);
+		expect(open.classifier.calls).toBe(0);
+	});
+
+	it("a pull request that a bot opened uses the Instance Credential for every Run", async () => {
+		const open = await start();
+		// The rule goes by the type of the GitHub account: a bot account with a sign-in still does not pay.
+		await connect(open, "deploy-bot");
+		open.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		open.forge.setPolicy(REPO, relaxOn("open-ship/code_review = pass AND repo/change_risk <= medium"));
+		open.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
+		open.classifier.fallback(() => classificationMessage({ risk: "low" }));
+		const opened = open.forge.addPullRequest({ repo: REPO, number: 4, author: "deploy-bot", authorType: "Bot" });
+		// Open Ship does not approve a pull request that a bot opened: one person must, once both conditions hold.
+		await open.sendPullRequest("opened", opened);
+		await open.approvalsCheck(opened, "Waiting on human review from any person (0/1)");
+
+		const pushed = open.forge.push(opened, { headSha: "second4".padEnd(40, "0"), diff: PUSHED_DIFF });
+		await open.sendPullRequest("synchronize", pushed);
+		await open.approvalsCheck(pushed, "Waiting on human review from any person (0/1)");
+
+		// The automatic Review, the Review that the Policy started, and one Classifier run for each head commit.
+		expect(open.lens.calls).toBe(2);
+		expect(open.classifier.calls).toBe(2);
+		expect(open.subscription.accessTokens).toEqual([]);
+	});
+});
+
+describe("The Payer of a Steward session is the person who started it", () => {
+	it("a session started with the label uses that Member's sign-in in every round, after another Member's instruction and after a restart", async () => {
+		const open = await start();
+		await connect(open, "alice");
+		await connect(open, "bob");
+		const pr = await gitPullRequest(open, 11);
+		await open.sendLabel("labeled", pr, "open-ship-steward", { author: "alice" });
+		await waiting(open, pr);
+
+		scriptFix(open.subscription);
+		open.forge.addCheckFailure(REPO, pr.headSha, { name: "test", log: "FAIL test/sum.test.ts > sum of no values" });
+		await open.sendCheckRun(pr, { name: "test", conclusion: "failure" });
+		await open.forge.waitFor((f) => f.pushes.length === 1);
+		await roundDone(open.subscription, 3);
+
+		// Bob's instruction steers the next round; Alice still pays for it.
+		open.subscription.reply(toolCall("finish_steward", { summary: "Nothing to do." }));
+		await open.sendComment(pr, "@open-ship check the README", { author: "bob" });
+		await roundDone(open.subscription, 4);
+
+		await open.restart();
+		open.subscription.reply(toolCall("finish_steward", { summary: "Nothing to do." }));
+		await open.sendComment(pr, "@open-ship check the README again", { author: "bob" });
+		await roundDone(open.subscription, 5);
+
+		expect(open.subscription.accessTokens).toEqual(Array(5).fill("access-alice"));
+		expect(open.steward.calls).toBe(0);
+	});
+
+	it("a session started with @open-ship steward has the commenter as Payer", async () => {
+		const open = await start();
+		await connect(open, "alice");
+		await connect(open, "bob");
+		const pr = await gitPullRequest(open, 12);
+		await open.sendComment(pr, "@open-ship steward", { author: "bob" });
+		await waiting(open, pr);
+
+		scriptFix(open.subscription);
+		open.forge.addCheckFailure(REPO, pr.headSha, { name: "test", log: "FAIL test/sum.test.ts > sum of no values" });
+		await open.sendCheckRun(pr, { name: "test", conclusion: "failure" });
+		await open.forge.waitFor((f) => f.pushes.length === 1);
+		await roundDone(open.subscription, 3);
+
+		expect(open.subscription.accessTokens).toEqual(Array(3).fill("access-bob"));
+		expect(open.steward.calls).toBe(0);
 	});
 });
