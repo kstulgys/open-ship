@@ -1,0 +1,214 @@
+// Contract tests: the GitHub Forge against real GitHub, on a scratch Repo. Opt-in and local only (never GitHub Actions).
+// Run: OPEN_SHIP_GITHUB_CONTRACT=1 OPEN_SHIP_CONTRACT_PRIVATE_KEY="<PEM or base64 of PEM>" npm test -- test/github-contract.test.ts
+// The test opens a pull request on a new branch, then closes it, deletes the branch and deletes the comments it wrote.
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { App } from "@octokit/app";
+import { Octokit } from "@octokit/rest";
+import { sign } from "@octokit/webhooks-methods";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Forge, PullRequestRef, RepoRef } from "../src/forge/forge.ts";
+import { createGitHubForge } from "../src/forge/github.ts";
+import { readWebhook, type ForgeEvent } from "../src/forge/webhooks.ts";
+
+const ENABLED = process.env.OPEN_SHIP_GITHUB_CONTRACT === "1";
+const APP_ID = process.env.OPEN_SHIP_CONTRACT_APP_ID ?? "5941680";
+const REPO_NAME = process.env.OPEN_SHIP_CONTRACT_REPO ?? "kstulgys/open-ship-contract";
+/** The scratch Repo's App sends its webhooks to no receiver, so the test signs each delivered payload with its own secret. */
+const WEBHOOK_SECRET = "open-ship-contract";
+const SLOW = 120_000;
+
+/** The private key as PEM. The variable holds the PEM or a base64 copy of it. */
+function privateKey(): string {
+	const value = (process.env.OPEN_SHIP_CONTRACT_PRIVATE_KEY ?? "").trim();
+	if (!value) throw new Error("Set OPEN_SHIP_CONTRACT_PRIVATE_KEY to the GitHub App private key (PEM or base64 of PEM).");
+	return value.includes("-----BEGIN") ? value : Buffer.from(value, "base64").toString("utf8");
+}
+
+async function eventually<T>(what: string, read: () => Promise<T | undefined>, timeoutMs = 90_000): Promise<T> {
+	const end = Date.now() + timeoutMs;
+	for (;;) {
+		const value = await read();
+		if (value !== undefined) return value;
+		if (Date.now() > end) throw new Error(`Timed out: ${what}`);
+		await new Promise((resolve) => setTimeout(resolve, 3_000));
+	}
+}
+
+describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
+	const [owner, name] = REPO_NAME.split("/") as [string, string];
+	const repo: RepoRef = { owner, name };
+	const stamp = `${Date.now()}`;
+	const branch = `open-ship-contract/${stamp}`;
+	const path = `contract/${stamp}.txt`;
+	let folder: string;
+	let app: App;
+	let octokit: Octokit;
+	let forge: Forge;
+	let pr: PullRequestRef;
+	let headSha: string;
+	let branchCreated = false;
+	const issueComments: number[] = [];
+
+	beforeAll(async () => {
+		folder = await mkdtemp(join(tmpdir(), "open-ship-contract-"));
+		const key = privateKey();
+		// As the Instance builds it (src/cli.ts).
+		forge = createGitHubForge(
+			{ appId: APP_ID, privateKey: key, webhookSecret: WEBHOOK_SECRET, baseUrl: undefined },
+			{ gitDir: join(folder, "forge-git"), tempDir: join(folder, "tmp") },
+		);
+		// A second client for what the Forge does not do: set up the pull request and clean up after the test.
+		app = new App({ appId: APP_ID, privateKey: key, Octokit });
+		const { data } = await app.octokit.request("GET /repos/{owner}/{repo}/installation", { owner, repo: name });
+		octokit = (await app.getInstallationOctokit(data.id)) as unknown as Octokit;
+
+		const base = await forge.getDefaultBranch(repo);
+		const { data: baseRef } = await octokit.rest.git.getRef({ owner, repo: name, ref: `heads/${base}` });
+		await octokit.rest.git.createRef({ owner, repo: name, ref: `refs/heads/${branch}`, sha: baseRef.object.sha });
+		branchCreated = true;
+		const { data: file } = await octokit.rest.repos.createOrUpdateFileContents({
+			owner,
+			repo: name,
+			path,
+			branch,
+			message: "Add a file for the Open Ship contract test",
+			content: Buffer.from("line 1\nline 2\nline 3\n").toString("base64"),
+		});
+		headSha = file.commit.sha!;
+		const { data: pull } = await octokit.rest.pulls.create({
+			owner,
+			repo: name,
+			head: branch,
+			base,
+			title: `Open Ship contract test ${stamp}`,
+			body: "The Open Ship contract test opened this pull request. It closes it when it ends.",
+		});
+		pr = { repo, number: pull.number };
+	}, SLOW);
+
+	afterAll(async () => {
+		const attempts: Promise<unknown>[] = [];
+		if (pr) {
+			const reviewComments = await octokit.paginate(octokit.rest.pulls.listReviewComments, {
+				owner,
+				repo: name,
+				pull_number: pr.number,
+				per_page: 100,
+			});
+			for (const c of reviewComments) attempts.push(octokit.rest.pulls.deleteReviewComment({ owner, repo: name, comment_id: c.id }));
+			for (const id of issueComments) attempts.push(octokit.rest.issues.deleteComment({ owner, repo: name, comment_id: id }));
+			attempts.push(octokit.rest.pulls.update({ owner, repo: name, pull_number: pr.number, state: "closed" }));
+		}
+		await Promise.allSettled(attempts);
+		if (branchCreated) await octokit.rest.git.deleteRef({ owner, repo: name, ref: `heads/${branch}` }).catch(() => undefined);
+		if (folder) await rm(folder, { recursive: true, force: true });
+	}, SLOW);
+
+	it("reads the commit that a branch with a slash in its name points at", async () => {
+		expect(await forge.getBranchSha(repo, branch)).toBe(headSha);
+	});
+
+	it("lists a review thread, replies in it and resolves it", async () => {
+		await forge.postReview(pr, {
+			commitId: headSha,
+			body: "Open Ship contract test review",
+			comments: [{ path, line: 2, body: "A finding on line 2" }],
+		});
+
+		const [thread] = await forge.listReviewThreads(pr);
+		expect(thread).toMatchObject({ path, line: 2, resolved: false });
+		expect(thread!.comments.map((c) => c.body)).toEqual(["A finding on line 2"]);
+
+		// The Steward gets the first comment's ID from the pull_request_review_comment webhook.
+		const [first] = await octokit.paginate(octokit.rest.pulls.listReviewComments, {
+			owner,
+			repo: name,
+			pull_number: pr.number,
+			per_page: 100,
+		});
+		await forge.replyToReviewComment(pr, first!.id, "A reply from the Steward");
+		const [replied] = await forge.listReviewThreads(pr);
+		expect(replied!.id).toBe(thread!.id);
+		expect(replied!.comments.map((c) => c.body)).toEqual(["A finding on line 2", "A reply from the Steward"]);
+
+		await forge.resolveReviewThread(pr, thread!.id);
+		await forge.resolveReviewThread(pr, thread!.id);
+		const [resolved] = await forge.listReviewThreads(pr);
+		expect(resolved!.resolved).toBe(true);
+	}, SLOW);
+
+	it("moves a completed Check back to in_progress", async () => {
+		const externalId = `contract/${stamp}`;
+		const check = await forge.createCheck(repo, {
+			name: "Open Ship contract",
+			headSha,
+			externalId,
+			status: "completed",
+			conclusion: "failure",
+			output: { title: "Held", summary: "The contract test completed this Check." },
+		});
+		expect(check).toMatchObject({ status: "completed", conclusion: "failure" });
+
+		const moved = await forge.updateCheck(repo, check.id, {
+			status: "in_progress",
+			output: { title: "Waiting", summary: "The contract test moved this Check back to in_progress." },
+		});
+		expect(moved).toMatchObject({ status: "in_progress", conclusion: undefined, output: { title: "Waiting" } });
+		expect(await forge.findCheck(repo, headSha, externalId)).toMatchObject({
+			id: moved.id,
+			status: "in_progress",
+			conclusion: undefined,
+		});
+		expect((await forge.listCheckFailures(repo, headSha)).map((f) => f.name)).not.toContain("Open Ship contract");
+
+		await forge.updateCheck(repo, moved.id, { status: "completed", conclusion: "neutral" });
+	}, SLOW);
+
+	it("parses the issue_comment.edited and .deleted deliveries that GitHub sends", async () => {
+		const comment = await forge.postComment(pr, "First text");
+		issueComments.push(comment.id);
+		const delivered = async (action: string): Promise<ForgeEvent> =>
+			eventually(`the issue_comment.${action} delivery`, async () => {
+				const { data: list } = await app.octokit.request("GET /app/hook/deliveries", { per_page: 50 });
+				// Delivery IDs pass 2^53, so Octokit parses them as bigint; pass them on as they are.
+				for (const d of list.filter((d) => d.event === "issue_comment" && d.action === action)) {
+					const { data: one } = await app.octokit.request("GET /app/hook/deliveries/{delivery_id}", { delivery_id: d.id as number });
+					const payload = one.request.payload as { comment?: { id?: number } } | null;
+					if (payload?.comment?.id !== comment.id) continue;
+					const raw = JSON.stringify(payload);
+					const result = await readWebhook(
+						WEBHOOK_SECRET,
+						{ "x-hub-signature-256": await sign(WEBHOOK_SECRET, raw), "x-github-delivery": d.guid, "x-github-event": d.event },
+						raw,
+					);
+					if (!result.ok) throw new Error(result.reason);
+					return result.event;
+				}
+				return undefined;
+			});
+
+		await forge.editComment(repo, comment.id, "Second text");
+		// GitHub drops the edited delivery when the comment is gone before it sends it: delete only after it arrives.
+		expect(await delivered("edited")).toMatchObject({
+			kind: "issue_comment.edited",
+			repo: { owner, name },
+			number: pr.number,
+			isPullRequest: true,
+			comment: { id: comment.id, body: "Second text", author: comment.author, authorIsBot: true },
+			previousBody: "First text",
+		});
+
+		await octokit.rest.issues.deleteComment({ owner, repo: name, comment_id: comment.id });
+		issueComments.splice(issueComments.indexOf(comment.id), 1);
+		expect(await delivered("deleted")).toMatchObject({
+			kind: "issue_comment.deleted",
+			repo: { owner, name },
+			number: pr.number,
+			isPullRequest: true,
+			comment: { id: comment.id, body: "Second text" },
+			previousBody: "Second text",
+		});
+	}, SLOW);
+});

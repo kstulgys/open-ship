@@ -180,6 +180,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	#nextId = 1;
 	#waiters: (() => void)[] = [];
 	#holds = new Map<HeldOperation, { reached: () => void; released: Promise<void> }>();
+	#writeErrors = new Map<HeldOperation, Error[]>();
 
 	readonly #readFailures = new Map<string, string>();
 
@@ -573,6 +574,19 @@ export class FakeForge implements Forge, ForgeSignIn {
 		return { reached: reachedPromise, release };
 	}
 
+	/**
+	 * The next `times` calls of `operation` throw `error` and write nothing, as a Forge that answers with an error
+	 * does. Make the error with `forgeHttpError`.
+	 */
+	failNext(operation: HeldOperation, error: Error, times = 1): void {
+		this.#writeErrors.set(operation, [...(this.#writeErrors.get(operation) ?? []), ...Array.from({ length: times }, () => error)]);
+	}
+
+	#beforeWrite(operation: HeldOperation): void {
+		const error = this.#writeErrors.get(operation)?.shift();
+		if (error) throw error;
+	}
+
 	async #afterWrite(operation: HeldOperation): Promise<void> {
 		const hold = this.#holds.get(operation);
 		if (!hold) return;
@@ -613,6 +627,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async createCheck(repo: RepoRef, check: CreateCheck): Promise<CheckRun> {
+		this.#beforeWrite("createCheck");
 		const created: FakeCheck = {
 			id: this.#nextId++,
 			repo: repoFullName(repo),
@@ -630,6 +645,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async updateCheck(repo: RepoRef, checkId: number, change: UpdateCheck): Promise<CheckRun> {
+		this.#beforeWrite("updateCheck");
 		const index = this.#checks.findIndex((c) => c.id === checkId && c.repo === repoFullName(repo));
 		if (index < 0) throw new Error(`FakeForge: no check ${checkId}`);
 		const updated: FakeCheck = {
@@ -649,6 +665,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async postReview(pr: PullRequestRef, review: PostReview): Promise<PostedReview> {
+		this.#beforeWrite("postReview");
 		const pull = this.#pull(pr);
 		const posted: FakeReview = {
 			id: this.#nextId++,
@@ -723,6 +740,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async postComment(pr: PullRequestRef, body: string): Promise<IssueComment> {
+		this.#beforeWrite("postComment");
 		const pull = this.#pull(pr);
 		const comment: FakeComment = { id: this.#nextId++, repo: pull.repo, pullNumber: pull.number, body, author: "open-ship[bot]" };
 		this.#comments.push(comment);
@@ -732,6 +750,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {
+		this.#beforeWrite("editComment");
 		const index = this.#comments.findIndex((c) => c.id === commentId && c.repo === repoFullName(repo));
 		if (index < 0) throw new Error(`FakeForge: no comment ${commentId}`);
 		const edited: FakeComment = { ...this.#comments[index]!, body };
@@ -763,6 +782,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async postApproval(pr: PullRequestRef, approval: PostApproval): Promise<SubmittedReview> {
+		this.#beforeWrite("postApproval");
 		const pull = this.#pull(pr);
 		const posted: FakeSubmittedReview = {
 			id: this.#nextId++,
@@ -782,6 +802,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async dismissReview(pr: PullRequestRef, reviewId: number, message: string): Promise<void> {
+		this.#beforeWrite("dismissReview");
 		const index = this.#submitted.findIndex((r) => r.id === reviewId && r.repo === repoFullName(pr.repo));
 		if (index < 0) throw new Error(`FakeForge: no review ${reviewId}`);
 		const review = this.#submitted[index]!;
@@ -874,6 +895,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 		}
 		this.#changed();
 	}
+}
+
+/** An error as the GitHub client throws it: an HTTP status and a message. For `FakeForge.failNext`. */
+export function forgeHttpError(status: number, message: string): Error & { status: number } {
+	return Object.assign(new Error(message), { name: "HttpError", status });
 }
 
 function parseRepo(fullName: string): RepoRef {

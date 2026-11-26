@@ -77,7 +77,8 @@ function runTable(runs: readonly RunRow[], withPull: boolean): string {
 	return `<table><thead><tr>${withPull ? "<th>Repo</th><th>Pull request</th>" : ""}<th>Agent</th><th>Run</th><th>Status</th><th>Started (UTC)</th><th class="n">Spend</th><th class="n">Tokens</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-export function renderRuns(user: PageUser, runs: readonly RunRow[]): string {
+/** `next`: the path of the next page of older Runs, or `null` on the last page. */
+export function renderRuns(user: PageUser, runs: readonly RunRow[], next: string | null = null): string {
 	const byRepo = new Map<string, RunRow[]>();
 	for (const run of runs) {
 		const repo = run.repo ?? "";
@@ -87,7 +88,8 @@ export function renderRuns(user: PageUser, runs: readonly RunRow[]): string {
 		.sort(([a], [b]) => a.localeCompare(b))
 		.map(([repo, list]) => `<h2>${escapeHtml(repo)}</h2>${runTable(list, true)}`)
 		.join("");
-	return layout(user, "Runs", sections || `<p class="muted">No Runs on the Repos you can read.</p>`);
+	const more = next === null ? "" : `<p><a href="${escapeHtml(next)}">Older Runs</a></p>`;
+	return layout(user, "Runs", (sections || `<p class="muted">No Runs on the Repos you can read.</p>`) + more);
 }
 
 function findingsHtml(findings: Json): string {

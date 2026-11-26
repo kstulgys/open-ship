@@ -43,6 +43,7 @@ import {
 } from "../instance-config/instance-config.ts";
 import { PersonalSignInFiles, type PersonalSignInInfo } from "./personal-sign-ins.ts";
 import { SignInStore, SignInStoreError } from "./sign-in-store.ts";
+import { withoutSecrets } from "../shared/errors.ts";
 
 export type { PersonalSignInInfo, PersonalSignInState } from "./personal-sign-ins.ts";
 
@@ -77,25 +78,6 @@ function modelErrorClass(message: string): string {
 	if (/\b(500|502|503|504|529)\b|overloaded/i.test(message)) return "Provider error";
 	if (/\b(400|404|422)\b|invalid_request|not[ _]found/i.test(message)) return "Request error";
 	return "Model error";
-}
-
-/** `text` with each value that looks like a key, a token or a password replaced by `[redacted]`. */
-export function withoutSecrets(text: string): string {
-	return (
-		text
-			// An Authorization header value.
-			.replace(/\b(Bearer|Basic)\s+[^\s"',;]+/gi, "$1 [redacted]")
-			// A value after a name such as api_key, token or password.
-			.replace(
-				/\b((?:x-)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization)["']?\s*[:=]\s*["']?)[^\s"',;}]+/gi,
-				"$1[redacted]",
-			)
-			// Keys with a known prefix: sk-…, sk-ant-…, GitHub, Slack, Google and AWS keys.
-			.replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, "[redacted]")
-			.replace(/\b(?:gh[pousr]_|github_pat_|xox[abprs]-|AIza|AKIA)[A-Za-z0-9_-]{8,}/g, "[redacted]")
-			// Any other long run of letters and digits, such as a key with no known prefix.
-			.replace(/\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}/g, "[redacted]")
-	);
 }
 
 /** The payer line of the Check details and the Run page: who paid for the model calls of a Run. */

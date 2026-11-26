@@ -1,4 +1,5 @@
 // The GitHub side of the Forge module: outbound calls through the GitHub App's installation tokens.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -39,12 +40,16 @@ const REVIEW_STATES: Readonly<Record<string, SubmittedReviewState>> = {
 const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "startup_failure"]);
 /** The end of a check log that the Steward reads. */
 const LOG_TAIL_CHARS = 30_000;
+/** The request log line that Octokit writes for a 404 answer. */
+const NOT_FOUND_LINE = / - 404 with id /;
 
 export interface GitHubForgeOptions {
 	/** Folder for the bare git mirrors that exports and pushes go through. Put it on the data volume. */
 	readonly gitDir?: string;
 	/** Folder for temporary files (archives, bundles). Put it on the data volume: the image's root is read-only. */
 	readonly tempDir?: string;
+	/** Where failed GitHub requests are logged. The default is `console.error`. */
+	readonly log?: (message: string) => void;
 }
 
 const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -106,12 +111,27 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 	};
 	let app: App | undefined;
 	const clients = new Map<string, Promise<Octokit>>();
+	const log = options.log ?? ((message: string) => console.error(message));
+	// Set while a request runs whose 404 answer the Forge turns into a value, such as a missing Review instruction
+	// file. That 404 is expected, so it gets no log line.
+	const expectedNotFound = new AsyncLocalStorage<true>();
+	const requestLog = {
+		debug: () => {},
+		info: () => {},
+		warn: (message: string) => console.warn(message),
+		error: (message: string) => {
+			if (expectedNotFound.getStore() && NOT_FOUND_LINE.test(message)) return;
+			log(message);
+		},
+	};
+	/** Run one request whose 404 answer the caller handles. */
+	const notFoundExpected = <T>(request: () => Promise<T>): Promise<T> => expectedNotFound.run(true, request);
 
 	function getApp(): App {
 		app ??= new App({
 			appId: settings.appId,
 			privateKey: settings.privateKey,
-			Octokit: settings.baseUrl ? Octokit.defaults({ baseUrl: settings.baseUrl }) : Octokit,
+			Octokit: Octokit.defaults({ log: requestLog, ...(settings.baseUrl && { baseUrl: settings.baseUrl }) }),
 		});
 		return app;
 	}
@@ -272,7 +292,8 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				filter: "all",
 				per_page: 100,
 			});
-			const found = runs.find((r) => r.external_id === externalId);
+			// updateCheck can add a run with the same external ID; the newest (highest ID) is the one in use.
+			const found = runs.filter((r) => r.external_id === externalId).sort((a, b) => b.id - a.id)[0];
 			return found ? toCheck(found as CheckRunData) : undefined;
 		},
 
@@ -301,7 +322,19 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				...(change.conclusion && { conclusion: change.conclusion }),
 				...(change.output && { output: change.output }),
 			});
-			return toCheck(data as CheckRunData);
+			if (!change.status || change.status === "completed" || data.status !== "completed") return toCheck(data as CheckRunData);
+			// GitHub never moves a completed check run back to queued or in_progress: it keeps the status and conclusion.
+			// A new run with the same name and external ID takes its place, as the latest run of that name.
+			const { data: next } = await octokit.rest.checks.create({
+				owner: repo.owner,
+				repo: repo.name,
+				name: data.name,
+				head_sha: data.head_sha,
+				...(data.external_id && { external_id: data.external_id }),
+				status: change.status,
+				...(change.output && { output: change.output }),
+			});
+			return toCheck(next as CheckRunData);
 		},
 
 		async listReviews(pr: PullRequestRef): Promise<readonly PostedReview[]> {
@@ -359,11 +392,9 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		async getPermission(repo: RepoRef, login: string): Promise<Permission> {
 			const octokit = await client(repo);
 			try {
-				const { data } = await octokit.rest.repos.getCollaboratorPermissionLevel({
-					owner: repo.owner,
-					repo: repo.name,
-					username: login,
-				});
+				const { data } = await notFoundExpected(() =>
+					octokit.rest.repos.getCollaboratorPermissionLevel({ owner: repo.owner, repo: repo.name, username: login }),
+				);
 				const role = (data as { role_name?: string }).role_name as Permission | undefined;
 				if (role && PERMISSIONS.includes(role)) return role;
 				return PERMISSIONS.includes(data.permission as Permission) ? (data.permission as Permission) : "none";
@@ -469,7 +500,9 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
 			const octokit = await client(repo);
 			try {
-				const { data } = await octokit.rest.repos.getContent({ owner: repo.owner, repo: repo.name, path, ref });
+				const { data } = await notFoundExpected(() =>
+					octokit.rest.repos.getContent({ owner: repo.owner, repo: repo.name, path, ref }),
+				);
 				if (Array.isArray(data) || data.type !== "file" || !("content" in data)) return undefined;
 				return Buffer.from(data.content, "base64").toString("utf8");
 			} catch (error) {
@@ -606,11 +639,9 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		async listTeamMembers(org: string, team: string): Promise<readonly string[]> {
 			const octokit = await orgClient(org);
 			try {
-				const members = await octokit.paginate(octokit.rest.teams.listMembersInOrg, {
-					org,
-					team_slug: team,
-					per_page: 100,
-				});
+				const members = await notFoundExpected(() =>
+					octokit.paginate(octokit.rest.teams.listMembersInOrg, { org, team_slug: team, per_page: 100 }),
+				);
 				return members.map((m) => m.login);
 			} catch (error) {
 				if ((error as { status?: number }).status === 404) return [];

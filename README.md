@@ -7,7 +7,7 @@ This README is the hosting guide for an Operator. An Instance is one Docker imag
 ## What an Instance needs
 
 - One container of the image in this repository (`Dockerfile`). It runs Node 22 as the non-root user `node` (uid 1000).
-- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`). The image can run with a read-only root file system.
+- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`). The image can run with a read-only root file system. The SQLite storage keeps the ID of each handled webhook delivery for 30 days, so that a GitHub redelivery starts nothing twice. Then the Instance deletes the ID, at boot and once a day.
 - A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
 - The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
 - The environment variables that the Instance config names, such as the model API keys. `open-ship.example.env` lists the ones that the example config needs.
@@ -212,6 +212,8 @@ People with write access can comment these Commands on a pull request, also in a
 
 Open Ship reads the Repo config from the base branch, so a pull request cannot change how it is itself reviewed. When a pull request changes `.open-ship/config.yml`, Open Ship posts a comment that lists each error in the new file.
 
+When GitHub answers with a server error (5xx), a rate limit (429) or a network error, Open Ship runs that step of the Review again, up to three times in all. When the step still fails, or GitHub refuses the call, the Review Check ends neutral with the title "Review did not finish: <error>". Comment `@open-ship review` to start the Review again.
+
 ### Review instructions
 
 A Review follows `REVIEW.md` and the agent instruction files `AGENTS.md` and `CLAUDE.md`. Open Ship reads them from the base branch, at the root and in each parent folder of a changed file. A file in a folder applies to the files in that folder and below it. Write in them what the Review must check, what it must skip, and how to rate Severity. A pull request that changes one of these files does not change its own Review.
@@ -220,7 +222,7 @@ Open Ship reads at most 20,000 characters from one file and 60,000 characters fr
 
 ### Earlier Findings
 
-Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again.
+Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again. The thread stays open, but later Reviews do not read it again until it gets a new reply.
 
 ## Turn on Approvals in a Repo
 
@@ -333,6 +335,8 @@ A change to a protected file always needs one person with write access who is no
 
 GitHub counts Open Ship's approving review as one approval. In branch protection, require the "Open Ship Approvals" Check, require at most one approval, and turn on "Dismiss stale pull request approvals when new commits are pushed". Put larger Seat counts in the Policy.
 
+An evaluation that GitHub errors end gets the same retries as a Review. Then the Check fails with the title "Approvals did not finish: <error>", so that nothing passes without the Policy. In Observe mode it ends neutral. A push, a review or `@open-ship approvals rerun` evaluates the Policy again.
+
 ## Spend limits
 
 Open Ship records the Spend of each model call in `<data_dir>/spend.sqlite`: the tokens and the estimated cost in US dollars, against the Run, the Agent, the Repo and the calendar month (UTC). The cost comes from the price list of the model in pi-ai. A call on a Subscription sign-in records tokens and no cost, so it never counts toward a Spend limit. A call on a Personal sign-in also records tokens and no cost, and the login of the Payer. The Spend limits do not stop a Run that a Personal sign-in pays for, unless one of its Model roles has no model for the provider of that sign-in: with `fallback: instance`, that role's calls use the Instance Credential, so the Spend limits apply to the Run.
@@ -342,7 +346,7 @@ Two kinds of limit apply, both in US dollars:
 - `spend_limit` in the Instance config: the most Spend for the whole Instance in one calendar month. When it is reached, all Agents stop.
 - `spend_limits` in the Repo config: the most Spend for each Agent in the Repo in one calendar month (`review`, `steward`, `approvals`), and the most Steward Spend for one pull request over all of its Steward sessions (`steward_per_pull_request`).
 
-A limit is reached when the Spend is at the limit or above it, so a limit of 0 turns the Agent off. Open Ship checks the limits before a Run starts and between the steps of a Run. A Run at a limit stops and posts a short comment on the pull request that names the limit. A Review that stops completes its Check as neutral, with the title "Stopped: Spend limit reached". The monthly totals start again at 0 on the first day of each month (UTC). A model call that is in progress when a limit is reached ends before the Run stops, so the Spend can go a little above the limit.
+A limit is reached when the Spend is at the limit or above it, so a limit of 0 turns the Agent off. Open Ship records the Spend after each model response, and checks the limits before a Run starts, between the steps of a Run and after each model response. A model response that reaches a limit is the last one: the agent does not make its next model call. A Run at a limit stops and posts a short comment on the pull request that names the limit. A Review that stops completes its Check as neutral, with the title "Stopped: Spend limit reached". The monthly totals start again at 0 on the first day of each month (UTC). A model call that is in progress when a limit is reached ends before the Run stops, so the Spend can go a little above the limit.
 ## Turn on the Steward in a Repo
 
 The Steward keeps a pull request green and mergeable. It fixes failing checks, resolves merge conflicts, fixes Important Findings and answers review comments in a Sandbox, and pushes new commits to the head branch. One Steward session runs for each pull request. Between events it sleeps and makes no model calls.
@@ -396,7 +400,7 @@ The image has the docker CLI. To use the `docker` backend from the image, give t
 
 The dashboard is a read-only web page set on the same port as the webhooks. It shows:
 
-- the Runs of each Repo and pull request, with their status and Spend;
+- the Runs of each Repo and pull request, with their status and Spend. The Runs list shows the newest 50 Runs on each page, with a link to the older Runs. The JSON answer gives the path of the next page in `next`;
 - the Findings that each Review posted, and the Steward pushes with their commits;
 - a live view of each Run: the model output and the tool calls as they stream, for each Lens, verifier or Steward round;
 - the Spend for each Agent and each Repo in a calendar month (UTC). The totals count only the Repos you can read. Calls on a Subscription sign-in show tokens only;
@@ -573,7 +577,7 @@ Add a Service for port 3000 and an Ingress with TLS at the public URL.
 
 The data volume holds all state of the Instance: the Runs, the GitHub App keys that `setup` wrote, and the encrypted Subscription sign-ins. A copy of the volume moves the Instance to a new host. On the new host, the Runs that were in progress when the Instance stopped continue from where they stopped.
 
-Stop the Instance before you copy the volume. A copy of a running SQLite file can be inconsistent. On the new host, mount the copy at the same path, `/data`, and keep `data_dir` the same: a Review in progress keeps the absolute path of its checkout.
+Stop the Instance before you copy the volume. A copy of a running SQLite file can be inconsistent. On the new host, mount the copy at any path and set `data_dir` to it. A Run keeps the paths of its files relative to the data folder, so a Review in progress continues.
 
 With a Docker volume (the local CI script `scripts/ci.sh` runs these steps in `test/image/smoke.sh`):
 
@@ -625,6 +629,24 @@ SKIP_IMAGE=1 npm run ci     # with no Docker: install, typecheck and tests only
 ```
 
 With Docker, the tests also run the Steward in the Docker Sandbox. Without Docker, that test is skipped.
+
+### Contract tests against real GitHub
+
+`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries, `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, and the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`). `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+
+```sh
+OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
+  OPEN_SHIP_GITHUB_CONTRACT=1 npx vitest run test/github-contract.test.ts
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OPEN_SHIP_GITHUB_CONTRACT` | (unset) | `1` runs the file. Without it, the file is skipped. |
+| `OPEN_SHIP_CONTRACT_PRIVATE_KEY` | (required) | The test GitHub App's private key, as PEM or as base64 of the PEM. |
+| `OPEN_SHIP_CONTRACT_APP_ID` | `5941680` | The test GitHub App. |
+| `OPEN_SHIP_CONTRACT_REPO` | `kstulgys/open-ship-contract` | The scratch Repo. The App must be installed on it. |
+
+The test opens a pull request on a new branch. When it ends, it deletes its comments, closes the pull request and deletes the branch. GitHub keeps the closed pull request, its review and its check runs.
 
 ## License
 

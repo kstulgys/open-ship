@@ -9,7 +9,17 @@ import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type S
 import { diffFiles } from "../forge/diff.ts";
 import type { ClassifierWork, StewardEvent } from "../steward/steward.ts";
 import { canWrite, type Forge, openerOf, type Permission, type PullRequestRef, type RepoRef, shortSha, type SubmittedReview } from "../forge/forge.ts";
-import { breaksPolicyResult, type CheckResult, classifierText, evaluatePolicy, type Person, type PullRequestFacts, unusablePolicyResult } from "./evaluate.ts";
+import {
+	breaksPolicyResult,
+	type CheckResult,
+	classifierText,
+	evaluatePolicy,
+	type Person,
+	type PullRequestFacts,
+	unfinishedResult,
+	unusablePolicyResult,
+} from "./evaluate.ts";
+import { errorText } from "../shared/errors.ts";
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
 import {
 	type AnswerValue,
@@ -104,6 +114,12 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				});
 				return { done: true };
 			},
+		},
+		async fail(input, _state, _run, error) {
+			const repo: RepoRef = { owner: input.owner, name: input.repo };
+			const text = await forge.readFile(repo, POLICY_PATH, await forge.getDefaultBranch(repo)).catch(() => undefined);
+			const result = unfinishedResult(text === undefined ? "enforce" : rawPolicyMode(text), errorText(error));
+			await writeCheck(repo, { repo, number: input.number }, input.headSha, result);
 		},
 	});
 

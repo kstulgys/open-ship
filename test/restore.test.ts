@@ -1,10 +1,11 @@
 import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
+import { findingsMessage } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 // The hosting guide moves an Instance to a new host by copying its data volume. These tests do the same with the
-// data folder and boot a new Instance on the copy. The image mounts the volume at /data on every host, so the copy
-// goes to the same path: a Review in progress keeps the absolute path of its checkout in its Run state.
+// data folder and boot a new Instance on the copy, at another path: a Run keeps the paths of its files relative to the
+// data folder.
 describe("Restore of the data folder on a new host", () => {
 	const instances: TestInstance[] = [];
 	const backups: string[] = [];
@@ -28,17 +29,25 @@ describe("Restore of the data folder on a new host", () => {
 		await original.close();
 		expect(original.forge.checks("acme/app")).toMatchObject([{ status: "in_progress" }]);
 
+		let read = "";
 		const restored = await TestInstance.start({
-			config: (config) => {
-				config.data_dir = original.dataDir;
-			},
 			forge: original.forge,
 			restoreData: backup,
-			prepare: (instance) =>
-				instance.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]),
+			prepare: (instance) => {
+				// The Lens reads a file of the checkout, then reports a Finding.
+				instance.lens.replyWithToolCall("read", { path: "src/sum.ts" });
+				instance.lens.reply((context) => {
+					const last = [...context.messages].reverse().find((m) => m.role === "toolResult");
+					read = last?.role === "toolResult" ? last.content.map((c) => (c.type === "text" ? c.text : "")).join("") : "";
+					return findingsMessage([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+				});
+			},
 		});
 		instances.push(restored);
+		expect(restored.dataDir).not.toBe(original.dataDir);
 		await restored.reviewCompleted(pr);
+
+		expect(read).toContain("let total = 1;");
 
 		expect(restored.forge.checks("acme/app")).toMatchObject([
 			{ name: "Open Ship Review", headSha: pr.headSha, status: "completed", conclusion: "neutral" },

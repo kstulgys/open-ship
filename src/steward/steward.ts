@@ -37,7 +37,8 @@ import {
 import { earlierFinding } from "../review/continuity.ts";
 import { type Finding, isImportantFindingComment } from "../review/findings.ts";
 import { reviewFindingsKey, reviewRunName } from "../review/review.ts";
-import { payerLine, withoutSecrets } from "../models/models.ts";
+import { payerLine } from "../models/models.ts";
+import { errorText } from "../shared/errors.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 import { mappedRole, type ModelRoleName } from "../instance-config/instance-config.ts";
@@ -442,13 +443,13 @@ export function createStewardEngine(options: {
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			},
 		},
-		async fault(input, state, run, error) {
+		async fail(input, state, run, error) {
 			await unregister(run, input);
 			await postOnce(
 				run,
 				input,
-				"end fault",
-				`**Open Ship Steward** stopped: round ${state.round} failed with an error, so the session ended.\n\n\`\`\`\n${errorText(error)}\n\`\`\`\n\nComment \`${triggerPhrase} steward\` to start a new session.`,
+				"end error",
+				`**Open Ship Steward** stopped: round ${state.round} failed with an error, so the session ended.\n\n\`\`\`\n${errorText(error).replaceAll("\`\`\`", "'''")}\n\`\`\`\n\nComment \`${triggerPhrase} steward\` to start a new session.`,
 			);
 			await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 		},
@@ -722,12 +723,6 @@ export function createStewardEngine(options: {
 			}
 		},
 	};
-}
-
-/** The text of a thrown value for a comment, on one or more lines with no Markdown fence in it. */
-function errorText(error: unknown): string {
-	const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-	return withoutSecrets(text).replaceAll("```", "'''");
 }
 
 function asObject(value: Json): Record<string, Json> {

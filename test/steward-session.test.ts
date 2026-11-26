@@ -158,7 +158,7 @@ describe("A Steward session ends", () => {
 
 	it("at its Spend limit for the pull request, with a comment that says why", async () => {
 		instance = await TestInstance.start();
-		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0.000001 } });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
 		instance.steward.prices = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
 		const pr = await gitPullRequest(instance, 114);
 		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
@@ -167,6 +167,9 @@ describe("A Steward session ends", () => {
 		await instance.sendComment(pr, "@open-ship steward");
 		await instance.forge.waitFor(() => instance!.forge.pushes.length === 1 && instance!.steward.pending === 0);
 		const calls = instance.steward.calls;
+		// The first round spent more than this. A model response that reaches the limit is the last of its round, so
+		// the limit comes after the first round here.
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0.000001 } });
 
 		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
 		instance.forge.addCheckFailure("acme/app", commit!.sha, { name: "lint", log: "1 problem" });
