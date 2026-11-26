@@ -304,15 +304,17 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			});
 			if (!change.status || change.status === "completed" || data.status !== "completed") return toCheck(data as CheckRunData);
 			// GitHub never moves a completed check run back to queued or in_progress: it keeps the status and conclusion.
-			// A new run with the same name and external ID takes its place, as the latest run of that name.
+			// A new run with the same name, external ID and output takes its place, as the latest run of that name.
+			const kept = data.output.title && data.output.summary ? { title: data.output.title, summary: data.output.summary } : undefined;
+			const output = change.output ?? kept;
 			const { data: next } = await octokit.rest.checks.create({
 				owner: repo.owner,
 				repo: repo.name,
 				name: data.name,
 				head_sha: data.head_sha,
-				...(data.external_id && { external_id: data.external_id }),
+				...(data.external_id !== null && { external_id: data.external_id }),
 				status: change.status,
-				...(change.output && { output: change.output }),
+				...(output && { output }),
 			});
 			return toCheck(next as CheckRunData);
 		},

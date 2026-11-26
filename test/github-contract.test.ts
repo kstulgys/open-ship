@@ -166,6 +166,24 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		await forge.updateCheck(repo, moved.id, { status: "completed", conclusion: "neutral" });
 	}, SLOW);
 
+	it("keeps the output and the external ID when only the status of a completed Check changes", async () => {
+		const externalId = `contract/${stamp}/status-only`;
+		const check = await forge.createCheck(repo, {
+			name: "Open Ship contract status only",
+			headSha,
+			externalId,
+			status: "completed",
+			conclusion: "failure",
+			output: { title: "Held", summary: "The contract test completed this Check." },
+		});
+
+		const moved = await forge.updateCheck(repo, check.id, { status: "in_progress" });
+		expect(moved).toMatchObject({ status: "in_progress", output: { title: "Held" } });
+		expect(await forge.findCheck(repo, headSha, externalId)).toMatchObject({ id: moved.id, output: { title: "Held" } });
+
+		await forge.updateCheck(repo, moved.id, { status: "completed", conclusion: "neutral" });
+	}, SLOW);
+
 	it("parses the issue_comment.edited and .deleted deliveries that GitHub sends", async () => {
 		const comment = await forge.postComment(pr, "First text");
 		issueComments.push(comment.id);
