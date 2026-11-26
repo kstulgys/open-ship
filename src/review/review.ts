@@ -4,7 +4,7 @@
 // review body, and an "Open Ship Review" Check that always ends neutral.
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { arr, int, obj, oneOf, str } from "@earendil-works/pi-schema";
 import {
 	defineAgentOutput,
@@ -114,6 +114,10 @@ type LastReview = { headSha: string; diffHash: string; output: CheckText };
 
 type ReviewState = {
 	checkId: number | null;
+	/**
+	 * The checkout folder, relative to the checkout folder of the Instance, so that a data folder restored to another
+	 * path keeps working. Runs that started before keep an absolute path.
+	 */
 	checkout: string | null;
 	/** `null` until the find step ends, and after it when no Lens gave a result. */
 	candidates: Candidate[] | null;
@@ -176,6 +180,18 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		return options.roles.has("verifier") ? "verifier" : "lens";
 	}
 
+	/** The checkout folder of a Review, from its Run state; `undefined` when it has none. */
+	function checkoutOf(state: ReviewState): string | undefined {
+		return state.checkout === null ? undefined : resolve(options.checkoutDir, state.checkout);
+	}
+
+	async function removeCheckout(state: ReviewState): Promise<void> {
+		const folder = checkoutOf(state);
+		if (folder === undefined) return;
+		await rm(folder, { recursive: true, force: true });
+		await rm(`${folder}.ready`, { force: true });
+	}
+
 	const review = defineWorkflow<ReviewInput, ReviewState>({
 		name: "openship.review",
 		version: 2,
@@ -206,10 +222,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				if (!(await forge.listComments(pr)).some((c) => c.body.includes(marker))) {
 					await forge.postComment(pr, `**Open Ship** ${stopVerb(stop)} this Review: ${stop.message}\n\n${marker}`);
 				}
-				if (state.checkout !== null) {
-					await rm(state.checkout, { recursive: true, force: true });
-					await rm(`${state.checkout}.ready`, { force: true });
-				}
+				await removeCheckout(state);
 				if (state.checkId !== null) {
 					await forge.updateCheck(repo, state.checkId, {
 						status: "completed",
@@ -223,10 +236,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		// The Review Check never fails, so a Review that a Forge error ends completes it neutral and says why.
 		async fail(input, state, run, error) {
 			const repo = { owner: input.owner, name: input.repo };
-			if (state.checkout !== null) {
-				await rm(state.checkout, { recursive: true, force: true });
-				await rm(`${state.checkout}.ready`, { force: true });
-			}
+			await removeCheckout(state);
 			const output = {
 				title: `Review did not finish: ${errorText(error)}`,
 				summary: `Open Ship could not finish this Review: ${errorText(error)}\n\nComment \`@open-ship review\` to start it again.\n\n${payerLine(run.paidBy)}`,
@@ -272,7 +282,8 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						return { next: "post", state: { ...state, diffHash, reused: last } };
 					}
 				}
-				const folder = join(options.checkoutDir, createHash("sha256").update(run.runName).digest("hex").slice(0, 24));
+				const name = createHash("sha256").update(run.runName).digest("hex").slice(0, 24);
+				const folder = join(options.checkoutDir, name);
 				const ready = `${folder}.ready`;
 				if (!(await exists(ready))) {
 					await rm(folder, { recursive: true, force: true });
@@ -280,7 +291,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await forge.downloadCommit({ owner: input.owner, name: input.repo }, input.headSha, folder);
 					await writeFile(ready, input.headSha);
 				}
-				return { next: "instructions", state: { ...state, checkout: folder } };
+				return { next: "instructions", state: { ...state, checkout: name } };
 			},
 
 			async instructions(input, state) {
@@ -309,7 +320,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 							instructions: FOLLOW_UP_INSTRUCTIONS,
 							prompt: followUpPrompt(input, finding, diff, state.instructions),
 							output: FollowUpOutput,
-							checkout: state.checkout ?? undefined,
+							checkout: checkoutOf(state),
 							maxTurns: 30,
 						});
 					}),
@@ -337,7 +348,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 							instructions: lensInstructions(lens),
 							prompt: lensPrompt(input, diff, state.instructions, state.earlier),
 							output: LensFindings,
-							checkout: state.checkout ?? undefined,
+							checkout: checkoutOf(state),
 							maxTurns: 40,
 						});
 						return result ? { lens, findings: result.findings } : undefined;
@@ -366,7 +377,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 									instructions: VERIFIER_INSTRUCTIONS,
 									prompt: verifierPrompt(input, candidate, diff, state.instructions, state.earlier),
 									output: VerifierVerdict,
-									checkout: state.checkout ?? undefined,
+									checkout: checkoutOf(state),
 									maxTurns: 30,
 								}),
 					),
@@ -436,10 +447,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
 					await run.writeRecord(lastReviewKey(pr), last);
 				}
-				if (state.checkout !== null) {
-					await rm(state.checkout, { recursive: true, force: true });
-					await rm(`${state.checkout}.ready`, { force: true });
-				}
+				await removeCheckout(state);
 				if (state.checkId !== null) {
 					await forge.updateCheck(repo, state.checkId, { status: "completed", conclusion: "neutral", output });
 				}

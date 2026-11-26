@@ -5,7 +5,7 @@
 // again from its start after a restart, so a step must make its side effects idempotent (Forge writes look for what
 // an earlier attempt wrote before they write).
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import {
 	configure,
@@ -358,7 +358,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 	const workspaces = workspaceEnvs(options.workspaces ?? (async () => undefined));
 	const clock = options.clock ?? SYSTEM_CLOCK;
 	const tasks = new Map(
-		options.workflows.map((w) => [w.name, workflowTask(w, models, workspaces, options.spend, clock, options.mySignInUrl ?? "/me/sign-in", options.onError ?? (() => {}))] as const),
+		options.workflows.map((w) => [w.name, workflowTask(w, models, workspaces, options.spend, clock, options.mySignInUrl ?? "/me/sign-in", options.onError ?? (() => {}), options.dataDir)] as const),
 	);
 	const registry = createRegistry();
 	registry.install(
@@ -382,7 +382,8 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			registry,
 			identity: { attribution: null },
 			// An agent with a checkout sees that folder and nothing else; an agent with a workspace works in its Sandbox.
-			env: async (target, c) => (target.cwd ? checkoutEnv(target.cwd) : workspaces.env(target, c)),
+			// A subagent keeps its checkout relative to the data folder, so a data folder restored to another path works.
+			env: async (target, c) => (target.cwd ? checkoutEnv(resolve(options.dataDir, target.cwd)) : workspaces.env(target, c)),
 			onReport: (report) => options.onError?.(report),
 			...(options.clock && {
 				now: () => options.clock!.now(),
@@ -503,6 +504,7 @@ function workflowTask(
 	clock: Clock,
 	mySignInUrl: string,
 	onError: (error: unknown) => void,
+	dataDir: string,
 ) {
 	const phases: Record<string, (task: any, runtime: any, context: Context) => Promise<void>> = {};
 	for (const [name, step] of Object.entries(workflow.steps)) {
@@ -512,7 +514,7 @@ function workflowTask(
 			const account = workflow.spend?.account(input.input);
 			const inbox = { cursor: checkpoint.cursor ?? 0, taken: checkpoint.cursor ?? 0 };
 			const paidBy = input.paidBy ?? INSTANCE_PAYS;
-			const run = runContext(input.runName, paidBy, rt, c, models, workspaces, spend && account && { ...spend, account }, inbox, clock);
+			const run = runContext(input.runName, paidBy, rt, c, models, workspaces, spend && account && { ...spend, account }, inbox, clock, dataDir);
 			const stopRun = async (stop: RunStop): Promise<void> => {
 				await workflow.spend?.stop(input.input, checkpoint.state, run, stop);
 				await rt.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), c);
@@ -637,6 +639,7 @@ function runContext(
 	spend: (DurableSpend & { readonly account: SpendAccount }) | undefined,
 	inbox: { readonly cursor: number; taken: number },
 	clock: Clock,
+	dataDir: string,
 ): RunContext {
 	/** The estimated cost in US dollars of a subagent conversation. */
 	async function costOf(childId: ConversationId): Promise<number> {
@@ -667,7 +670,7 @@ function runContext(
 						...(request.workspace ? CODING_TOOLS : []),
 						...(request.tools ?? []).map((t) => t.tool),
 					],
-					...(request.checkout !== undefined && { cwd: request.checkout }),
+					...(request.checkout !== undefined && { cwd: relative(dataDir, resolve(request.checkout)) }),
 					maxTurns: request.maxTurns ?? 20,
 				});
 				if (request.workspace) {
