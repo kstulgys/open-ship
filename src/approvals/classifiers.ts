@@ -20,6 +20,7 @@ import {
 import { type Forge, prOf, type PullRequestRef, type RepoRef } from "../forge/forge.ts";
 import { MODEL_ROLE_NAMES, type ModelRoleName } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
+import { errorText } from "../shared/errors.ts";
 import { exists } from "../shared/files.ts";
 import {
 	type AnswerValue,
@@ -386,6 +387,17 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 				await options.onDone?.(prOf(input), input.headSha, run.runName);
 			},
 		},
+		// A step that still fails after its retries gives `error`, as a run with no answer does, and the Policy is evaluated again.
+		async fail(input, state, run, error) {
+			// The `start` step can fail in the download, before its state names the checkout.
+			await removeCheckout(join(options.checkoutDir, checkoutName(run.runName)));
+			if (state.checkout !== null) await removeCheckout(checkoutOf(state)!);
+			// The `done` step can fail after it stored the answer: keep that answer.
+			if ((await run.readRecord(input.resultKey)) === null) {
+				await run.writeRecord(input.resultKey, { status: "error", reason: `the run did not finish: ${errorText(error)}` });
+			}
+			await options.onDone?.(prOf(input), input.headSha, run.runName);
+		},
 		steps: {
 			async start(input, state, run) {
 				const definition = input.definition as ClassifierDefinition;
@@ -394,7 +406,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					return { next: "done", state: { ...state, result } };
 				}
 				if (!definition.tools.includes("code")) return { next: "classify", state };
-				const name = createHash("sha256").update(run.runName).digest("hex").slice(0, 24);
+				const name = checkoutName(run.runName);
 				const folder = join(options.checkoutDir, name);
 				const ready = `${folder}.ready`;
 				if (!(await exists(ready))) {
@@ -535,6 +547,10 @@ function classifierPrompt(input: ClassifierInput, definition: ClassifierDefiniti
 	].join("\n");
 }
 
+/** The checkout folder of a run, in the checkout folder of the Instance. */
+function checkoutName(runName: string): string {
+	return createHash("sha256").update(runName).digest("hex").slice(0, 24);
+}
 
 async function removeCheckout(folder: string): Promise<void> {
 	await rm(folder, { recursive: true, force: true });

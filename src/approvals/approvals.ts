@@ -19,7 +19,7 @@ import {
 	unfinishedResult,
 	unusablePolicyResult,
 } from "./evaluate.ts";
-import { errorText } from "../shared/errors.ts";
+import { errorText, withoutSecrets } from "../shared/errors.ts";
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
 import {
 	type AnswerValue,
@@ -182,6 +182,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const vouched = !fork || ((await run.readRecord(`${key}/vouched`)) as string[] | null)?.includes(pr.headSha.toLowerCase()) === true;
 			const round = (((await run.readRecord(roundKey(key, pr.headSha))) as string[] | null)?.length ?? 0) + 1;
 			let codeReview: Promise<CodeReviewResult> | undefined;
+			/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
+			const reasons = new Map<ClassifierName, string>();
 			const classifier = async (name: ClassifierName): Promise<ClassifierValue> => {
 				if (!vouched) return "unvouched";
 				if (name === CODE_REVIEW) {
@@ -193,7 +195,10 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				const definition = found.definition;
 				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round);
 				const stored = (await run.readRecord(classifierResultKey(runName))) as ClassifierResult | null;
-				if (stored) return answerOf(definition, stored);
+				if (stored) {
+					if (stored.status !== "answered") reasons.set(name, withoutSecrets(stored.reason.split("\n")[0]!.trim()));
+					return answerOf(definition, stored);
+				}
 				const started = await (options.startClassifier?.({
 					pr: ref,
 					headSha: pr.headSha,
@@ -206,7 +211,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				}) ?? Promise.resolve(false));
 				return started ? "pending" : "error";
 			};
-			const facts = await gatherFacts(
+			const gathered = await gatherFacts(
 				ref,
 				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef },
 				files,
@@ -214,6 +219,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				classifier,
 				((await run.readRecord(`${key}/comment-approvals`)) ?? {}) as CommentApprovals,
 			);
+			const facts: PullRequestFacts = { ...gathered, reason: (name) => reasons.get(name) };
 			result = await evaluatePolicy(policy.policy, facts);
 			if (policy.policy.mode === "enforce" && codeReview && result.classifiers.get(CODE_REVIEW) === "fail" && result.conclusion !== "success") {
 				// The Check waits on an open Important Finding when a passing Review would change its result.

@@ -2,7 +2,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { diffOf } from "./harness/approvals.ts";
-import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { classificationMessage, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
@@ -156,7 +156,7 @@ describe("Custom Classifiers", () => {
 		t.clock.advance(61_000);
 
 		const check = await t.approvalsCheck(pr, "Waiting on human review from any person (1/3)");
-		expect(check.output?.summary).toContain("`repo/change_risk`: no result (error)");
+		expect(check.output?.summary).toContain("`repo/change_risk`: no result (error): the run took longer than its budget of 60 s");
 	});
 
 	it("gives incomplete when a run ends with no answer, and a Rule's own if that needs it fails the Check", async () => {
@@ -171,6 +171,48 @@ describe("Custom Classifiers", () => {
 		const check = await t.approvalsCheck(pr, "A classifier had no result");
 		expect(check.conclusion).toBe("failure");
 		expect(check.output?.summary).toContain("`repo/change_risk`: no result (incomplete)");
+	});
+
+	it("gives error when a step of the run fails, fails the Check in Enforce mode and shows the error", async () => {
+		const t = await start(
+			{
+				version: 1,
+				mode: "enforce",
+				rules: [{ purpose: "Low risk only", paths: ["**"], if: "repo/change_risk = low", verdict: { open_ship: "comments", seats: 1 } }],
+			},
+			{ change_risk: { ...CHANGE_RISK, tools: ["code"] } },
+		);
+		t.forge.failNext("downloadCommit", forgeHttpError(422, "Unprocessable Entity"));
+		const pr = await open(t, 20);
+
+		const check = await t.approvalsCheck(pr, "A classifier had no result");
+		expect(check.conclusion).toBe("failure");
+		expect(check.output?.summary).toContain("`repo/change_risk`: no result (error): the run did not finish: 422 Unprocessable Entity");
+		expect(t.classifier.calls).toBe(0);
+	});
+
+	it("gives error when a transient error does not pass, and the Check is neutral in Observe mode", async () => {
+		const t = await start(
+			{
+				version: 1,
+				mode: "observe",
+				rules: [{ purpose: "Low risk only", paths: ["**"], if: "repo/change_risk = low", verdict: { open_ship: "comments", seats: 1 } }],
+			},
+			{ change_risk: { ...CHANGE_RISK, tools: ["code"] } },
+		);
+		t.forge.failNext("downloadCommit", forgeHttpError(503, "Service Unavailable"), 10);
+		const pr = await open(t, 21);
+
+		// The retries wait on the Instance clock.
+		const ticking = setInterval(() => t.clock.advance(60_000), 20);
+		let check;
+		try {
+			check = await t.approvalsCheck(pr, "(observe mode) A classifier had no result");
+		} finally {
+			clearInterval(ticking);
+		}
+		expect(check.conclusion).toBe("neutral");
+		expect(check.output?.summary).toContain("`repo/change_risk`: no result (error): the run did not finish: 503 Service Unavailable");
 	});
 
 	it("runs an advisory Classifier and shows its answer, but changes no Verdict", async () => {
