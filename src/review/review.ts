@@ -299,21 +299,29 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				const role = verifierRole(input.level);
 				const found = threads.map(earlierFinding);
 				const results = await Promise.all(
-					found.map((finding) =>
-						run.agent(`follow-up/${finding.threadId}`, {
+					threads.map(async (thread, index) => {
+						// A thread that a follow-up disproved is not asked about again until it gets a new comment.
+						const known = (await run.readRecord(disprovedKey(pr, thread.id))) as Disproved | null;
+						if (known?.comments === thread.comments.length) return { status: "disproved" as const };
+						const finding = found[index]!;
+						return run.agent(`follow-up/${finding.threadId}`, {
 							role,
 							instructions: FOLLOW_UP_INSTRUCTIONS,
 							prompt: followUpPrompt(input, finding, diff, state.instructions),
 							output: FollowUpOutput,
 							checkout: state.checkout ?? undefined,
 							maxTurns: 30,
-						}),
-					),
+						});
+					}),
 				);
 				// A follow-up that gives no status leaves the Finding open.
 				const earlier = found.map((finding, index) => ({ ...finding, status: results[index]?.status ?? "open" }));
-				for (const finding of earlier) {
+				for (const [index, finding] of earlier.entries()) {
 					if (finding.status === "fixed") await forge.resolveReviewThread(pr, finding.threadId);
+					if (finding.status === "disproved") {
+						const disproved: Disproved = { comments: threads[index]!.comments.length };
+						await run.writeRecord(disprovedKey(pr, finding.threadId), disproved);
+					}
 				}
 				return { next: "find", state: { ...state, earlier } };
 			},
@@ -471,6 +479,13 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 /** The record that holds the Findings a Review posted, for the dashboard. */
 export function reviewFindingsKey(runName: string): string {
 	return `${runName}/findings`;
+}
+
+/** A Finding thread that a follow-up disproved, with the number of comments the thread had then. */
+type Disproved = { comments: number };
+
+function disprovedKey(pr: PullRequestRef, threadId: string): string {
+	return `${pr.repo.owner}/${pr.repo.name}#${pr.number}/disproved/${threadId}`;
 }
 
 function lastReviewKey(pr: PullRequestRef): string {
