@@ -156,12 +156,15 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 			output: { title: "Waiting", summary: "The contract test moved this Check back to in_progress." },
 		});
 		expect(moved).toMatchObject({ status: "in_progress", conclusion: undefined, output: { title: "Waiting" } });
-		expect(await forge.findCheck(repo, headSha, externalId)).toMatchObject({
-			id: moved.id,
-			status: "in_progress",
-			conclusion: undefined,
+		// GitHub's lists of check runs can show the old run for a few seconds.
+		const found = await eventually("the new run in the list", async () => {
+			const run = await forge.findCheck(repo, headSha, externalId);
+			return run?.id === moved.id ? run : undefined;
 		});
-		expect((await forge.listCheckFailures(repo, headSha)).map((f) => f.name)).not.toContain("Open Ship contract");
+		expect(found).toMatchObject({ status: "in_progress", conclusion: undefined });
+		await eventually("the old run leaves the check failures", async () =>
+			(await forge.listCheckFailures(repo, headSha)).some((f) => f.name === "Open Ship contract") ? undefined : true,
+		);
 
 		await forge.updateCheck(repo, moved.id, { status: "completed", conclusion: "neutral" });
 	}, SLOW);
@@ -174,12 +177,17 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 			externalId,
 			status: "completed",
 			conclusion: "failure",
-			output: { title: "Held", summary: "The contract test completed this Check." },
+			output: { title: "Held", summary: "The contract test completed this Check.", text: "Details" },
 		});
 
 		const moved = await forge.updateCheck(repo, check.id, { status: "in_progress" });
-		expect(moved).toMatchObject({ status: "in_progress", output: { title: "Held" } });
-		expect(await forge.findCheck(repo, headSha, externalId)).toMatchObject({ id: moved.id, output: { title: "Held" } });
+		expect(moved).toMatchObject({ status: "in_progress", output: { title: "Held", text: "Details" } });
+		// GitHub's list of check runs can show the old run for a few seconds.
+		const found = await eventually("the new run in the list", async () => {
+			const run = await forge.findCheck(repo, headSha, externalId);
+			return run?.id === moved.id ? run : undefined;
+		});
+		expect(found).toMatchObject({ output: { title: "Held", text: "Details" } });
 
 		await forge.updateCheck(repo, moved.id, { status: "completed", conclusion: "neutral" });
 	}, SLOW);
