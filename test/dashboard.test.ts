@@ -129,6 +129,19 @@ describe("Repos a user cannot read", () => {
 });
 
 describe("Runs list paging", () => {
+	it("refuses a page cursor that is not a start time and a Run name", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+
+		for (const before of ["99999999999999999999~run", "1e3~run", "abc", "12~"]) {
+			const page = await browser.page(`/?before=${encodeURIComponent(before)}`);
+			expect(page.status, before).toBe(400);
+			expect(page.body).toContain("cursor");
+		}
+		expect((await browser.page("/")).status).toBe(200);
+	});
+
 	it("shows the newest 50 readable Runs on each page, with a link to the next page", async () => {
 		instance = await TestInstance.start({
 			config: (c) => {

@@ -92,6 +92,28 @@ describe("Webhook deliveries", () => {
 		expect(reviews()).toBe(2);
 	});
 
+	it("forgets each old day of deliveries, also when the clock moved back between them", async () => {
+		instance = await TestInstance.start();
+		const newer = instance.forge.addPullRequest({ repo: "acme/app", number: 23 });
+		const older = instance.forge.addPullRequest({ repo: "acme/app", number: 24 });
+		await instance.sendComment(newer, "@open-ship review", { deliveryId: "newer-delivery" });
+		await instance.reviewCompleted(newer);
+		// The clock moves back two days: the day of this delivery comes after a later day in the list.
+		instance.clock.advance(-2 * DAY);
+		await instance.sendComment(older, "@open-ship review", { deliveryId: "older-delivery" });
+		await instance.reviewCompleted(older);
+
+		// 31 days after the older delivery, 29 days after the newer one.
+		instance.clock.advance(2 * DAY + 29 * DAY);
+		await instance.restart();
+		await instance.sendComment(older, "@open-ship review", { deliveryId: "older-delivery" });
+		await instance.sendComment(newer, "@open-ship review", { deliveryId: "newer-delivery" });
+		await instance.settle();
+
+		expect(instance.forge.reviews("acme/app", 24)).toHaveLength(2);
+		expect(instance.forge.reviews("acme/app", 23)).toHaveLength(1);
+	});
+
 	it("forgets old deliveries on a daily timer while the Instance runs", async () => {
 		instance = await TestInstance.start();
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 22 });

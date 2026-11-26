@@ -213,7 +213,13 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 
 		if (path === "/") {
 			// Paging comes after the permission filter, so a page is full while more readable Runs exist.
-			const { runs: list, next } = pageOf(await visibleRuns(user), url.searchParams.get("before"));
+			const paged = pageOf(await visibleRuns(user), url.searchParams.get("before"));
+			if (!paged) {
+				const message = "The page cursor (before) is not valid. Open the first page of Runs and follow its links.";
+				send(400, { error: message }, () => layout(page, "Bad page cursor", `<p>${escapeHtml(message)} <a href="/">First page</a>.</p>`));
+				return;
+			}
+			const { runs: list, next } = paged;
 			const rows = list.map(withSpend);
 			send(200, { user: user.login, runs: rows, next }, () => renderRuns(page, rows, next));
 			return;
@@ -395,12 +401,18 @@ function cursorOf(run: RunSummary): string {
 
 /**
  * One page of the Runs list: the newest `PAGE_SIZE` Runs after the cursor `before` (none: from the newest Run), and the
- * path of the next page, or `null` when no Runs are left.
+ * path of the next page, or `null` when no Runs are left. `undefined` when `before` is not a cursor that `cursorOf` makes.
  */
-function pageOf(runs: readonly RunSummary[], before: string | null): { runs: RunSummary[]; next: string | null } {
+function pageOf(runs: readonly RunSummary[], before: string | null): { runs: RunSummary[]; next: string | null } | undefined {
 	const sorted = [...runs].sort(newestFirst);
-	const cursor = before === null ? undefined : /^(\d+)~(.+)$/s.exec(before);
-	const after = cursor ? { name: cursor[2]!, startedAt: Number(cursor[1]) } : undefined;
+	let after: { name: string; startedAt: number } | undefined;
+	if (before !== null) {
+		const cursor = /^(\d{1,16})~(.+)$/s.exec(before);
+		const startedAt = Number(cursor?.[1]);
+		// A start time past the safe integers would lose precision and give a wrong page.
+		if (!cursor || !Number.isSafeInteger(startedAt)) return undefined;
+		after = { name: cursor[2]!, startedAt };
+	}
 	const rest = after ? sorted.filter((r) => newestFirst(after, r) < 0) : sorted;
 	const page = rest.slice(0, PAGE_SIZE);
 	const next = rest.length > PAGE_SIZE ? `/?before=${encodeURIComponent(cursorOf(page[page.length - 1]!))}` : null;

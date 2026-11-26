@@ -473,12 +473,13 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 		for (;;) {
 			const pruned = await harness.commit(async (tx) => {
 				const index = await tx.doc(RequestDays);
-				const day = index.days[0];
-				if (day === undefined || day >= cutoff) return false;
+				// The list is in the order the days were added. A clock that moved back adds an older day after a newer one.
+				const day = index.days.filter((d: string) => d < cutoff).sort()[0];
+				if (day === undefined) return false;
 				const handled = await tx.doc(RequestDay, day, null);
 				for (const id of handled.ids) await tx.retireDoc(Requests, id);
 				await tx.retireDoc(RequestDay, day);
-				index.days.shift();
+				index.days.splice(index.days.indexOf(day), 1);
 				return true;
 			}, ctx);
 			if (!pruned) return;
@@ -833,30 +834,45 @@ function runContext(
 	 * subagent before its next model call. The record at the end of the subagent (`finish`) replaces these records.
 	 * Call `stop` when the subagent ended; `cut` then gives the Spend limit that ended its round early, if one did.
 	 */
-	async function followSpend(key: string, request: AgentRequest<unknown>, childId: ConversationId): Promise<{ stop(): void; cut(): SpendStop | undefined }> {
+	async function followSpend(key: string, request: AgentRequest<unknown>, childId: ConversationId): Promise<{ stop(): Promise<void>; cut(): SpendStop | undefined }> {
 		const id = Number(childId);
-		if (!spend) return { stop: () => undefined, cut: () => undefined };
+		if (!spend) return { stop: async () => undefined, cut: () => undefined };
 		const model = models.role(request.role, paidBy);
 		// What the conversation used before (a restart resumes it), plus each response from now on.
 		const usage = (copyJson((await rt.snapshot(UsageDoc, childId, c)) ?? null) ?? { models: {} }) as ConversationUsage;
 		usage.models ??= {};
+		// The hook work in flight. pi-durable awaits each `afterResponse` hook before it commits the response, so the
+		// subagent does not end while a hook runs. If an abort (`agentWithin` at its budget) ends the wait first, `stop`
+		// waits for the hook work, so that `finish` records last and the cut is final.
+		const inFlight = new Set<Promise<void>>();
+		let stopped = false;
+		const record = async (response: ModelResponse): Promise<void> => {
+			const name = `${response.provider}/${response.model}`;
+			const sum = (usage.models[name] ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } });
+			sum.input += response.usage.input;
+			sum.output += response.usage.output;
+			sum.cacheRead += response.usage.cacheRead;
+			sum.cacheWrite += response.usage.cacheWrite;
+			sum.totalTokens += response.usage.totalTokens;
+			sum.cost = { total: sum.cost.total + response.usage.cost.total };
+			await recordSpend(spend, `${runName}/${key}`, runName, model, usage);
+			if (spend.limited && follower.reached === undefined) follower.reached = await spend.check(spend.account);
+		};
 		const follower: Follower = {
-			async response(response) {
-				const name = `${response.provider}/${response.model}`;
-				const sum = (usage.models[name] ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } });
-				sum.input += response.usage.input;
-				sum.output += response.usage.output;
-				sum.cacheRead += response.usage.cacheRead;
-				sum.cacheWrite += response.usage.cacheWrite;
-				sum.totalTokens += response.usage.totalTokens;
-				sum.cost = { total: sum.cost.total + response.usage.cost.total };
-				await recordSpend(spend, `${runName}/${key}`, runName, model, usage);
-				if (spend.limited && follower.reached === undefined) follower.reached = await spend.check(spend.account);
+			response(response) {
+				if (stopped) return Promise.resolve();
+				const work = record(response);
+				inFlight.add(work);
+				return work.finally(() => inFlight.delete(work));
 			},
 		};
 		followers.set(id, follower);
 		return {
-			stop: () => followers.delete(id),
+			async stop() {
+				stopped = true;
+				followers.delete(id);
+				await Promise.allSettled([...inFlight]);
+			},
 			cut: () => (follower.cut ? follower.reached : undefined),
 		};
 	}
@@ -917,7 +933,7 @@ function runContext(
 				const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
 				await submission.wait(c);
 			} finally {
-				follow.stop();
+				await follow.stop();
 			}
 			const value = await finish(key, request, childId);
 			// A subagent that handed back its output ended on its own: only one cut off before that stops the Run.
@@ -976,7 +992,7 @@ function runContext(
 			} finally {
 				disarm?.();
 				clearInterval(poll);
-				follow.stop();
+				await follow.stop();
 			}
 			const value = await finish(key, request, childId);
 			// A Spend limit of the Run, not the budget of this subagent, ended its round: the Run ends.
