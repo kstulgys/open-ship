@@ -7,14 +7,22 @@
 // first looks for what an earlier attempt wrote, so a Run that resumes after a restart writes nothing twice.
 import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../durable/durable.ts";
 import { diffFiles } from "../forge/diff.ts";
-import type { StewardEvent } from "../steward/steward.ts";
+import type { ClassifierWork, StewardEvent } from "../steward/steward.ts";
 import { canWrite, type Forge, openerOf, type Permission, type PullRequestRef, type RepoRef, shortSha, type SubmittedReview } from "../forge/forge.ts";
-import { breaksPolicyResult, type CheckResult, evaluatePolicy, type Person, type PullRequestFacts, unusablePolicyResult } from "./evaluate.ts";
+import { breaksPolicyResult, type CheckResult, classifierText, evaluatePolicy, type Person, type PullRequestFacts, unusablePolicyResult } from "./evaluate.ts";
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
-import { type ClassifierName, type ClassifierValue, CODE_REVIEW, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
+import {
+	type AnswerValue,
+	type ClassifierAnswer,
+	type ClassifierName,
+	type ClassifierValue,
+	CODE_REVIEW,
+	REPO_CLASSIFIER_PREFIX,
+} from "./conditions.ts";
 import { type Policy, parsePolicy, POLICY_PATH, policyClassifiers, rawPolicyMode } from "./policy.ts";
 import {
 	answerOf,
+	type ClassifierDefinition,
 	type ClassifierRequest,
 	type ClassifierResult,
 	classifierOfPath,
@@ -148,6 +156,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 		let result: CheckResult;
 		let wake = false;
+		let blocking: ClassifierWork[] = [];
 		if (!parsed.ok || policyErrors.length > 0) result = unusablePolicyResult(rawPolicyMode(text), policyErrors);
 		else if (headErrors.length > 0) result = breaksPolicyResult(parsed.policy.mode, headErrors);
 		else {
@@ -198,12 +207,48 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				});
 				if (passing.title !== result.title || passing.conclusion !== result.conclusion) wake = true;
 			}
+			if (policy.policy.mode === "enforce" && result.conclusion !== "success") {
+				blocking = await blockingClassifiers(policy.policy, facts, result, loaded, pr.headSha);
+			}
 		}
 
 		await writeApproval(ref, pr.headSha, result.approve, reviews);
 		await writeResults(ref, pr.headSha, result);
 		await writeCheck(repo, ref, pr.headSha, result);
 		if (wake) await wakeSteward(ref, pr.headSha);
+		if (blocking.length > 0) {
+			const requestId = `${ref.repo.owner}/${ref.repo.name}#${ref.number}/approvals-wake/${pr.headSha}/classifiers`;
+			await options.wakeSteward?.(ref, requestId, { type: "look", classifiers: blocking });
+		}
+	}
+
+	/**
+	 * The custom Classifiers whose answer holds the Check: another answer would change the Check result. Each other
+	 * answer is tried with the other Classifier results as they are, so the trial starts no Classifier run.
+	 */
+	async function blockingClassifiers(
+		policy: Policy,
+		facts: PullRequestFacts,
+		result: CheckResult,
+		loaded: ReadonlyMap<string, LoadedClassifier>,
+		headSha: string,
+	): Promise<ClassifierWork[]> {
+		const blocking: ClassifierWork[] = [];
+		for (const [name, value] of result.classifiers) {
+			const found = loaded.get(name);
+			if (!name.startsWith(REPO_CLASSIFIER_PREFIX) || typeof value !== "object" || found?.kind !== "ok") continue;
+			for (const other of otherAnswers(found.definition, value)) {
+				const trial = await evaluatePolicy(policy, {
+					...facts,
+					classifier: async (n) => (n === name ? other : (result.classifiers.get(n) ?? "pending")),
+				});
+				if (trial.title !== result.title || trial.conclusion !== result.conclusion) {
+					blocking.push({ name, question: found.definition.description, answer: classifierText(value), headSha });
+					break;
+				}
+			}
+		}
+		return blocking;
 	}
 
 	async function gatherFacts(
@@ -442,4 +487,21 @@ function prKey(input: { owner: string; repo: string; number: number }): string {
 /** The record that lists the rerun requests for a head commit; the round of its Classifier runs is one more. */
 function roundKey(key: string, headSha: string): string {
 	return `${key}/classifier-reruns/${headSha.toLowerCase()}`;
+}
+
+/** Each answer that differs from `answer` in one output: every other word, or the ends of a numeric range. */
+function otherAnswers(definition: ClassifierDefinition, answer: ClassifierAnswer): ClassifierAnswer[] {
+	const others: ClassifierAnswer[] = [];
+	for (const [output, current] of Object.entries(answer.outputs)) {
+		const def = definition.outputs[output];
+		if (!def) continue;
+		const values: AnswerValue[] =
+			current.type === "numeric"
+				? def.type === "numeric"
+					? [def.min, def.max].filter((v) => v !== current.value).map((v) => ({ type: "numeric", value: v }))
+					: []
+				: current.values.filter((v) => v !== current.value).map((v) => ({ ...current, value: v }));
+		for (const value of values) others.push({ ...answer, outputs: { ...answer.outputs, [output]: value } });
+	}
+	return others;
 }

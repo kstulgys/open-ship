@@ -272,4 +272,35 @@ describe("The Steward acts on Important Findings", () => {
 		expect(instance.steward.calls).toBe(0);
 		expect(instance.forge.pushes).toEqual([]);
 	});
+
+	it("pushes a fix for an Important Finding that is only in the Review body", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 403);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		// README.md is not in the diff, so the Finding goes in the Review body, with no thread.
+		instance.lens.replyWithFindings([
+			{ path: "README.md", line: 1, severity: "important", body: "The README does not say that sum([]) is 0." },
+		]);
+		instance.steward.reply((context) => {
+			const task = userText(context);
+			return task.includes("The README does not say that sum([]) is 0.") && task.includes("README.md line 1")
+				? toolCall("write", { path: "README.md", content: "# app\n\nsum([]) is 0.\n" })
+				: toolCall("finish_steward", { summary: "The task names no Finding." });
+		});
+		instance.steward.replyWithToolCall("push", { message: "Say that the sum of no values is 0" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed the Important Finding." });
+		await instance.sendComment(pr, "@open-ship review");
+		await instance.forge.waitFor((f) => f.pushes.length === 1 && instance!.steward.pending === 0);
+
+		expect(instance.forge.threads(pr.repo, pr.number)).toEqual([]);
+		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(commit!.subject).toBe("Say that the sum of no values is 0");
+		// The Steward works on the Finding once, also when the session looks again.
+		const calls = instance.steward.calls;
+		await instance.sendComment(pr, "@open-ship steward");
+		await pause(500);
+		expect(instance.steward.calls).toBe(calls);
+	});
 });

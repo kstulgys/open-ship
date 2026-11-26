@@ -397,10 +397,11 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						});
 					}
 				}
+				// The Steward reads the record for the Important Findings that have no thread, so it is written first.
+				if (findings !== null) await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
 				if (findings?.some((f) => f.severity === "important")) {
 					await options.onImportantFindings?.(pr, `${run.runName}/important-findings`);
 				}
-				if (findings !== null) await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
 				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy), state.lensErrors);
 				if (findings !== null && state.diffHash !== null) {
