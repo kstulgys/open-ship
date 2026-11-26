@@ -222,6 +222,53 @@ const Requests = defineDocFamily<{ handled: boolean }, null>({
 	checkpointWhen: () => true,
 });
 
+/** The request IDs handled on one UTC day (`YYYY-MM-DD`), so that pruning finds them. */
+const RequestDay = defineDocFamily<{ ids: string[] }, null>({
+	kind: "openship.request-day",
+	version: 1,
+	scope: "session",
+	family: true,
+	initial: () => ({ ids: [] }),
+	// Each handled request adds one ID: store small deltas, and the whole list only now and then.
+	checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 100,
+});
+
+/** The days that have a RequestDay document, oldest first. */
+const RequestDays = defineDoc<{ days: string[] }>({
+	kind: "openship.request-days",
+	version: 1,
+	scope: "session",
+	initial: () => ({ days: [] }),
+	checkpointWhen: () => true,
+});
+
+/**
+ * How long a handled request ID is kept. GitHub redelivers a webhook delivery for a few days only; the margin is wide.
+ * Request IDs handled before pruning existed have no RequestDay and are kept.
+ */
+export const REQUEST_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The UTC day of a time on the Instance clock, as `YYYY-MM-DD`. */
+function dayOf(time: number): string {
+	return new Date(time).toISOString().slice(0, 10);
+}
+
+/** Mark `requestId` handled in this commit: false when it was handled before. */
+async function claim(tx: any, requestId: string, now: number): Promise<boolean> {
+	const request = await tx.doc(Requests, requestId, null);
+	if (request.handled) return false;
+	request.handled = true;
+	const day = dayOf(now);
+	const handled = await tx.doc(RequestDay, day, null);
+	if (handled.ids.length === 0) {
+		const index = await tx.doc(RequestDays);
+		if (!index.days.includes(day)) index.days.push(day);
+	}
+	handled.ids.push(requestId);
+	return true;
+}
+
 /** Subagent conversations of a task, by key. */
 const SubagentIndex = defineDocFamily<{ conversationId: number | null }, null>({
 	kind: "openship.subagent",
@@ -388,6 +435,37 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 	harness.resume();
 	const runs = createRunReader(harness, options.workflows, ctx);
 
+	/** Forget the request IDs of each day that ended more than `REQUEST_RETENTION_MS` ago, one day per commit. */
+	async function pruneRequests(): Promise<void> {
+		const cutoff = dayOf(clock.now() - REQUEST_RETENTION_MS);
+		for (;;) {
+			const pruned = await harness.commit(async (tx) => {
+				const index = await tx.doc(RequestDays);
+				const day = index.days[0];
+				if (day === undefined || day >= cutoff) return false;
+				const handled = await tx.doc(RequestDay, day, null);
+				for (const id of handled.ids) await tx.retireDoc(Requests, id);
+				await tx.retireDoc(RequestDay, day);
+				index.days.shift();
+				return true;
+			}, ctx);
+			if (!pruned) return;
+		}
+	}
+	let closed = false;
+	let disarmPrune: (() => void) | undefined;
+	let pruning: Promise<void> = Promise.resolve();
+	const prune = () => {
+		pruning = pruning
+			.then(pruneRequests)
+			.catch((error) => options.onError?.(error))
+			.finally(() => {
+				if (!closed) disarmPrune = clock.setTimer(prune, DAY_MS, true);
+			});
+	};
+	prune();
+	await pruning;
+
 	return {
 		async startRun(workflow, run) {
 			const task = tasks.get(workflow.name);
@@ -397,9 +475,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			const paidBy = await models.paidBy(run.payer, roles);
 			if (run.spendStopped && models.instanceMayPay(paidBy, roles) && (await run.spendStopped())) return "spend-stopped";
 			return harness.commit(async (tx): Promise<StartRunResult> => {
-				const request = await tx.doc(Requests, run.requestId, null);
-				if (request.handled) return "duplicate-request";
-				request.handled = true;
+				if (!(await claim(tx, run.requestId, clock.now()))) return "duplicate-request";
 				let name = run.name;
 				let index = await tx.doc(RunIndex, run.name, null);
 				let series: { count: number; latest: number | null } | undefined;
@@ -435,9 +511,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 				const tasks = await tx.scanTasks({ conversationId }, 10);
 				const task = tasks.items.find((t) => t.state.status !== "terminal" && t.state.status !== "completing");
 				if (!task) return "no-run";
-				const request = await tx.doc(Requests, `signal:${runName}:${requestId}`, null);
-				if (request.handled) return "duplicate-request";
-				request.handled = true;
+				if (!(await claim(tx, `signal:${runName}:${requestId}`, clock.now()))) return "duplicate-request";
 				const inbox = await tx.doc(Inbox, runName, null);
 				inbox.seq += 1;
 				inbox.events.push({ seq: inbox.seq, event });
@@ -446,12 +520,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			}, ctx);
 		},
 		claimRequest(requestId) {
-			return harness.commit(async (tx) => {
-				const request = await tx.doc(Requests, requestId, null);
-				if (request.handled) return false;
-				request.handled = true;
-				return true;
-			}, ctx);
+			return harness.commit((tx) => claim(tx, requestId, clock.now()), ctx);
 		},
 		async readRecord(key) {
 			return harness.commit(async (tx) => copyJson((await tx.doc(Records, key, null)).value), ctx);
@@ -464,6 +533,9 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 		listRuns: () => runs.listRuns(),
 		watchRun: (name, listener) => runs.watchRun(name, listener),
 		async close() {
+			closed = true;
+			disarmPrune?.();
+			await pruning;
 			await harness.close(ctx);
 			workspaces.closeAll();
 		},
