@@ -143,11 +143,11 @@ export function checkOutput(
 	}
 	const counts = countBySeverity(findings);
 	const commit = shortSha(headSha);
-	const unverified =
-		errors.length === 0
-			? ""
-			: `\n\nA verifier gave no verdict, so Open Ship kept the Candidate finding that it did not verify. The model call failed:\n\n${errors.map((e) => `- ${e}`).join("\n")}`;
+	// With no Findings left, no Candidate finding was kept, so the paragraph says only that a verifier failed.
+	const unverifiedText = (lead: string) =>
+		errors.length === 0 ? "" : `\n\n${lead} The model call failed:\n\n${errors.map((e) => `- ${e}`).join("\n")}`;
 	if (findings.length === 0) {
+		const unverified = unverifiedText("A verifier gave no verdict.");
 		return {
 			title: "No findings",
 			summary: `${withNotes(`Open Ship found no problems in ${commit}.${unverified}`, notes)}${paid}\n\n${severityLine(counts)}`,
@@ -160,6 +160,7 @@ export function checkOutput(
 		const items = group.map((f) => `- \`${f.path}:${f.line}\` ${firstLine(f.body)}`).join("\n");
 		parts.push(`### ${MARKER[severity]} ${LABEL[severity]} (${group.length})\n\n${items}`);
 	}
+	const unverified = unverifiedText("A verifier gave no verdict, so Open Ship kept the Candidate finding that it did not verify.");
 	const text = withNotes(`${parts.join("\n\n")}${unverified}`, notes);
 	const title = plural(findings.length);
 	return { title: `${title[0]!.toUpperCase()}${title.slice(1)}: ${breakdown(counts)}`, summary: `${text}${paid}\n\n${severityLine(counts)}` };

@@ -1,5 +1,6 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { checkOutput } from "../src/review/findings.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 describe("Review on a new pull request", () => {
@@ -148,5 +149,14 @@ describe("A Review whose model fails", () => {
 		expect(check!.output!.title).toBe("1 finding: 1 Important");
 		expect(check!.output!.summary).not.toContain("failed");
 		expect(check!.output!.summary).not.toContain("verdict");
+	});
+});
+
+describe("The Check summary with verifier errors", () => {
+	it("does not say that a Candidate finding was kept when no Findings are left", () => {
+		const { summary } = checkOutput([], "a".repeat(40), [], undefined, ["Authentication error: invalid key"]);
+		expect(summary).toContain("A verifier gave no verdict. The model call failed:");
+		expect(summary).not.toContain("kept the Candidate finding");
+		expect(summary).toContain("- Authentication error: invalid key");
 	});
 });
