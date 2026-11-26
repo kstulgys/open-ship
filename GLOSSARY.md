@@ -17,7 +17,7 @@ A person who signs in to the dashboard of an Instance. Only members of the organ
 _Avoid_: user, account, developer
 
 **Instance config**:
-The settings file of an Instance: Credentials, Model roles, connected Repos and Sandbox choice.
+The settings file of an Instance: the GitHub App, Credentials, Model roles, connected Repos, Sandbox choice, the default Review level, the Instance Spend limit, the dashboard and Personal sign-ins.
 _Avoid_: server settings, env
 
 **Forge**:
@@ -47,11 +47,11 @@ A Subscription sign-in that one Member connects for themselves on the dashboard.
 _Avoid_: user credential, my subscription, account link
 
 **Payer**:
-The Member whose Personal sign-in pays for a Run: the person who commented the Command, the person who started the Steward session, or the person who opened the pull request for an automatic Run. A Run that no Member pays for uses a Credential from the Instance config.
+The Member whose Personal sign-in pays for a Run: the person who commented the Command, the person who started the Steward session, or the person who opened the pull request for an automatic Run. A Run that no Member pays for uses a Credential from the Instance config, or does not start when the Personal sign-in fallback is `none`.
 _Avoid_: owner, billed user, sponsor
 
 **Model role**:
-A named job that a model does, such as lens, verifier, steward or classifier. The Instance config maps each Model role to one model and one Credential.
+A named job that a model does: lens, verifier, deep_verifier, steward or classifier. The Instance config maps each Model role to one model, and to one Credential when the provider is a built-in one.
 _Avoid_: agent model, profile
 
 ## Work
@@ -61,7 +61,7 @@ One of the three parts of Open Ship that act on pull requests: Review, Steward a
 _Avoid_: bot, worker
 
 **Run**:
-One unit of Agent work that is kept in durable storage and continues after a restart. A Review, a Steward session and a Classifier run are each a Run.
+One unit of Agent work that is kept in durable storage and continues after a restart. A Review, a Steward session, a Classifier run, an Approvals evaluation and a Repo config check are each a Run.
 _Avoid_: job, task, execution
 
 **Command**:
@@ -131,7 +131,7 @@ The approvals file in a Repo that says who must approve a change to which paths.
 _Avoid_: CODEOWNERS, approval config
 
 **Rule**:
-One entry in a Policy: a purpose, the paths it matches, an optional condition and a Verdict.
+One entry in a Policy: a purpose, the paths it matches, an optional condition, a Verdict and optional overrides. A Rule that only runs advisory Classifiers has no Verdict.
 _Avoid_: policy entry, clause
 
 **Verdict**:
@@ -147,7 +147,7 @@ The set of people and bots who can fill a Seat.
 _Avoid_: group, team list
 
 **Classifier**:
-A question that a model answers about a pull request, with typed answers that Rules can read.
+A question about a pull request, with typed answers that Rules can read. A model answers a custom Classifier. The built-in Classifier `open-ship/code_review` reads the Review result.
 _Avoid_: check, judge, LLM rule
 
 **Classifier run**:
