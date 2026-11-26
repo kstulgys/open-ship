@@ -632,7 +632,7 @@ With Docker, the tests also run the Steward in the Docker Sandbox. Without Docke
 
 ### Contract tests against real GitHub
 
-`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries, `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, and the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`). `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, and the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`). `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
 
 ```sh
 OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
@@ -645,6 +645,7 @@ OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
 | `OPEN_SHIP_CONTRACT_PRIVATE_KEY` | (required) | The test GitHub App's private key, as PEM or as base64 of the PEM. |
 | `OPEN_SHIP_CONTRACT_APP_ID` | `5941680` | The test GitHub App. |
 | `OPEN_SHIP_CONTRACT_REPO` | `kstulgys/open-ship-contract` | The scratch Repo. The App must be installed on it. |
+| `OPEN_SHIP_CONTRACT_USER_TOKEN` | (unset) | A token of a person with write access to the scratch Repo, for example `"$(gh auth token)"`. With it, the test also checks that a thread that a person starts is not `mine`. Without it, that test is skipped. |
 
 The test opens a pull request on a new branch. When it ends, it deletes its comments, closes the pull request and deletes the branch. GitHub keeps the closed pull request, its review and its check runs.
 
