@@ -235,6 +235,12 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		return path;
 	}
 
+	/** The output of a check run as GitHub keeps it now. */
+	async function currentOutput(octokit: Octokit, repo: RepoRef, checkId: number): Promise<CheckRun["output"]> {
+		const { data } = await octokit.rest.checks.get({ owner: repo.owner, repo: repo.name, check_run_id: checkId });
+		return toCheck(data as CheckRunData).output;
+	}
+
 	function toCheck(data: CheckRunData): CheckRun {
 		return {
 			id: data.id,
@@ -314,6 +320,12 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 
 		async updateCheck(repo: RepoRef, checkId: number, change: UpdateCheck): Promise<CheckRun> {
 			const octokit = await client(repo);
+			// A change of status only can need the output of the run as it is now (see below). The update clears `text`.
+			// A failed read does not stop the update: the new run then gets the output from the answer to the update.
+			const before =
+				change.status && change.status !== "completed" && !change.output
+					? await currentOutput(octokit, repo, checkId).catch(() => undefined)
+					: undefined;
 			const { data } = await octokit.rest.checks.update({
 				owner: repo.owner,
 				repo: repo.name,
@@ -324,15 +336,16 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			});
 			if (!change.status || change.status === "completed" || data.status !== "completed") return toCheck(data as CheckRunData);
 			// GitHub never moves a completed check run back to queued or in_progress: it keeps the status and conclusion.
-			// A new run with the same name and external ID takes its place, as the latest run of that name.
+			// A new run with the same name, external ID and output takes its place, as the latest run of that name.
+			const output = change.output ?? before ?? toCheck(data as CheckRunData).output;
 			const { data: next } = await octokit.rest.checks.create({
 				owner: repo.owner,
 				repo: repo.name,
 				name: data.name,
 				head_sha: data.head_sha,
-				...(data.external_id && { external_id: data.external_id }),
+				...(data.external_id !== null && { external_id: data.external_id }),
 				status: change.status,
-				...(change.output && { output: change.output }),
+				...(output && { output }),
 			});
 			return toCheck(next as CheckRunData);
 		},
