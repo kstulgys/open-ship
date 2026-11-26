@@ -393,7 +393,7 @@ The image has the docker CLI. To use the `docker` backend from the image, give t
 
 The dashboard is a read-only web page set on the same port as the webhooks. It shows:
 
-- the Runs of each Repo and pull request, with their status and Spend;
+- the Runs of each Repo and pull request, with their status and Spend. The Runs list shows the newest 50 Runs on each page, with a link to the older Runs. The JSON answer gives the path of the next page in `next`;
 - the Findings that each Review posted, and the Steward pushes with their commits;
 - a live view of each Run: the model output and the tool calls as they stream, for each Lens, verifier or Steward round;
 - the Spend for each Agent and each Repo in a calendar month (UTC). The totals count only the Repos you can read. Calls on a Subscription sign-in show tokens only;

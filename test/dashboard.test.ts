@@ -128,6 +128,44 @@ describe("Repos a user cannot read", () => {
 	});
 });
 
+describe("Runs list paging", () => {
+	it("shows the newest 50 readable Runs on each page, with a link to the next page", async () => {
+		instance = await TestInstance.start({
+			config: (c) => {
+				withDashboard(c);
+				c.repos = ["acme/app", "acme/secret"];
+			},
+			env: DASHBOARD_ENV,
+		});
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.setPermission("acme/secret", "alice", "none");
+		// 120 Runs that alice can read, and 30 that she cannot read between them.
+		const prs = Array.from({ length: 150 }, (_, i) =>
+			open.forge.addPullRequest({ repo: i % 5 === 4 ? "acme/secret" : "acme/app", number: i + 1 }),
+		);
+		for (let i = 0; i < prs.length; i += 15) await Promise.all(prs.slice(i, i + 15).map((pr) => review(open, pr)));
+		const readable = prs.filter((pr) => pr.repo === "acme/app").map(runOf);
+
+		const { browser } = await signIn(open, "alice");
+		type Page = { runs: { name: string; repo: string; startedAt: number }[]; next: string | null };
+		const first = await browser.json<Page>("/");
+		const second = await browser.json<Page>(first.next!);
+		const third = await browser.json<Page>(second.next!);
+
+		expect([first.runs.length, second.runs.length, third.runs.length]).toEqual([50, 50, 20]);
+		expect(third.next).toBeNull();
+		const all = [...first.runs, ...second.runs, ...third.runs];
+		expect(all.every((r) => r.repo === "acme/app")).toBe(true);
+		expect(all.map((r) => r.name).sort()).toEqual([...readable].sort());
+		const started = all.map((r) => r.startedAt);
+		expect(started).toEqual([...started].sort((a, b) => b - a));
+
+		expect((await browser.page("/")).body).toContain(`<a href="${first.next}">Older Runs</a>`);
+		expect((await browser.page(second.next!)).body).not.toContain("Older Runs");
+	}, 60_000);
+});
+
 const STREAMED =
 	"Reading the diff of src/sum.ts first. The loop now starts the total at 1, so the sum of no values is 1 and not 0. " +
 	"Every caller that sums an empty list gets the wrong answer.";
