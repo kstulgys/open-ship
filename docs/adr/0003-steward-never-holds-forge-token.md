@@ -1,3 +1,5 @@
 # The Steward never holds the Forge token
 
 A Steward session runs in a Sandbox that has no Forge token. When the Steward wants to push, it asks the Instance, and the Instance pushes the Sandbox commits with the app token. The Instance pushes only to the pull request head branch, refuses force-pushes and tags, and has no tool to approve, merge, or change branch protection. Claude Ship puts the same limits in its hosted service. In a self-hosted service we can enforce them only in our own process, so the token must never enter a place where model-driven code runs.
+
+"No tool to approve" limits the tools that the Steward reaches through the Instance: `push` and `reply_to_review_comment`. Approvals approves with the app token in Enforce mode on purpose, when the Policy result lets Open Ship approve (see Verdict and Enforce mode in `GLOSSARY.md`).
