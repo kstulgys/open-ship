@@ -527,7 +527,7 @@ function classifierInstructions(definition: ClassifierDefinition, code: boolean)
 	});
 	return [
 		`You are the Open Ship Classifier repo/${definition.name}: ${definition.description}`,
-		"You answer one question about a pull request. The question is in the user message, before the pull request.",
+		"You answer this question about a pull request. The user message gives your instructions, before the pull request.",
 		code
 			? "Read the diff, and read the code of the head commit with the read, grep, find and ls tools when you need more context."
 			: "Read the diff.",
