@@ -123,7 +123,8 @@ export function severityLine(counts: SeverityCounts): string {
 
 /**
  * The Check title and details. `null` Findings means the Review has no result, so the Severity line is left out.
- * `payerLine` says who paid for the Review; it goes before the Severity line. `errors`: why no Lens gave a result.
+ * `payerLine` says who paid for the Review; it goes before the Severity line. `errors`: with `null` Findings, why no
+ * Lens gave a result; with Findings, why verifiers gave no verdict.
  */
 export function checkOutput(
 	findings: readonly Finding[] | null,
@@ -142,10 +143,14 @@ export function checkOutput(
 	}
 	const counts = countBySeverity(findings);
 	const commit = shortSha(headSha);
+	const unverified =
+		errors.length === 0
+			? ""
+			: `\n\nA verifier gave no verdict, so Open Ship kept the Candidate finding that it did not verify. The model call failed:\n\n${errors.map((e) => `- ${e}`).join("\n")}`;
 	if (findings.length === 0) {
 		return {
 			title: "No findings",
-			summary: `${withNotes(`Open Ship found no problems in ${commit}.`, notes)}${paid}\n\n${severityLine(counts)}`,
+			summary: `${withNotes(`Open Ship found no problems in ${commit}.${unverified}`, notes)}${paid}\n\n${severityLine(counts)}`,
 		};
 	}
 	const parts = [`Open Ship found ${plural(findings.length)} in ${commit}.`];
@@ -155,7 +160,7 @@ export function checkOutput(
 		const items = group.map((f) => `- \`${f.path}:${f.line}\` ${firstLine(f.body)}`).join("\n");
 		parts.push(`### ${MARKER[severity]} ${LABEL[severity]} (${group.length})\n\n${items}`);
 	}
-	const text = withNotes(parts.join("\n\n"), notes);
+	const text = withNotes(`${parts.join("\n\n")}${unverified}`, notes);
 	const title = plural(findings.length);
 	return { title: `${title[0]!.toUpperCase()}${title.slice(1)}: ${breakdown(counts)}`, summary: `${text}${paid}\n\n${severityLine(counts)}` };
 }

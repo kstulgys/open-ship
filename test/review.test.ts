@@ -85,4 +85,68 @@ describe("A Review whose model fails", () => {
 		expect(check!.output!.summary).toContain("invalid x-api-key");
 		expect(check!.output!.summary).not.toContain("FAKEfakeFAKE");
 	});
+
+	it("names the authentication error of a verifier in the Check summary and keeps its Candidate finding", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 10 });
+		instance.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1, so sum([]) returns 1." }]);
+		instance.verifier.reply(
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: '401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key sk-ant-api03-FAKEfakeFAKE0123456789abcdefFAKE"}}',
+			}),
+		);
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.reviewCompleted(pr);
+
+		const [check] = instance.forge.checks("acme/app");
+		expect(check!.output!.title).toBe("1 finding: 1 Important");
+		expect(check!.output!.summary).toContain("src/sum.ts:2");
+		expect(check!.output!.summary).toContain("Authentication error");
+		expect(check!.output!.summary).toContain("invalid x-api-key");
+		expect(check!.output!.summary).not.toContain("FAKEfakeFAKE");
+		const [review] = instance.forge.reviews("acme/app", 10);
+		expect(review!.comments).toEqual([{ path: "src/sum.ts", line: 2, body: expect.stringContaining("returns 1") }]);
+	});
+
+	it("gives one line for several verifiers with the same error", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 11 });
+		instance.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1, so sum([]) returns 1." },
+			{ path: "src/sum.ts", line: 3, body: "The loop skips the last item." },
+		]);
+		instance.verifier.fallback(() =>
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: '401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}',
+			}),
+		);
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.reviewCompleted(pr);
+
+		const [check] = instance.forge.checks("acme/app");
+		expect(check!.output!.title).toBe("2 findings: 2 Important");
+		expect(check!.output!.summary.match(/Authentication error/g)).toHaveLength(1);
+	});
+
+	it("adds no error line when the verifier gives a verdict", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 12 });
+		instance.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1, so sum([]) returns 1." }]);
+		instance.verifier.judge(() => "confirmed");
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.reviewCompleted(pr);
+
+		const [check] = instance.forge.checks("acme/app");
+		expect(check!.output!.title).toBe("1 finding: 1 Important");
+		expect(check!.output!.summary).not.toContain("failed");
+		expect(check!.output!.summary).not.toContain("verdict");
+	});
 });
