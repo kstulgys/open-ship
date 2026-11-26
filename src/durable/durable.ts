@@ -316,7 +316,12 @@ const Inbox = defineDocFamily<{ seq: number; events: { seq: number; event: Json 
 	checkpointWhen: () => true,
 });
 
-/** Wakes a sleeping Run. Its key is `wake-<seq>`: a Run sleeps on the key of the first event it has not taken. */
+/**
+ * Wakes a sleeping Run. Each sleep has a fresh key, `sleep-<n>` for the n-th sleep of the task, because pi-durable
+ * does not let a task sleep again on a key that woke a sleep or that a timed wake marked expired. `signalRun` signals
+ * the key of the sleep that the task is in now. Runs that went to sleep before this scheme sleep on `wake-<seq>`, the
+ * key of the first event they have not taken; they get that key the same way.
+ */
 const Wake = defineSignal({ name: "openship.wake", version: 1, schema: obj({ seq: num() }) });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -407,8 +412,8 @@ export interface OpenDurableOptions {
 
 /** `paidBy`: decided when the Run starts. Runs that started before it existed have none: the Instance pays. */
 type TaskInput = { runName: string; input: Json; paidBy?: PaidBy };
-/** `cursor`: the sequence number of the last event the Run took. */
-type TaskState = { phase: string; state: Json; cursor?: number };
+/** `cursor`: the sequence number of the last event the Run took. `sleeps`: how many times the task went to sleep. */
+type TaskState = { phase: string; state: Json; cursor?: number; sleeps?: number };
 
 export async function openDurableRuntime(options: OpenDurableOptions): Promise<DurableRuntime> {
 	const { models } = options;
@@ -554,8 +559,17 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 				const inbox = await tx.doc(Inbox, runName, null);
 				inbox.seq += 1;
 				inbox.events.push({ seq: inbox.seq, event });
-				const result = await tx.signal(task.id, Wake, `wake-${inbox.seq}`, { seq: inbox.seq });
-				return result === "delivered" || result === "duplicate" ? "delivered" : "no-run";
+				if (task.abortRequested) return "no-run";
+				// The event waits in the Inbox. A Run that sleeps now wakes on the key of its sleep. A Run that does not
+				// sleep takes the event before it can sleep again (see `workflowTask`), so it needs no signal. A sleep
+				// past its deadline answers "closed": its timed wake comes next, and the step after it takes the event.
+				const state = task.state;
+				if (state.status === "sleeping") {
+					for (const key of state.signals ?? []) {
+						if (key.signal === Wake.name) await tx.signal(task.id, Wake, key.key, { seq: inbox.seq });
+					}
+				}
+				return "delivered";
 			}, ctx);
 		},
 		claimRequest(requestId) {
@@ -667,13 +681,17 @@ function workflowTask(
 					doc.events = doc.events.filter((e: { seq: number }) => e.seq > inbox.taken).map((e: any) => copyJson(e));
 				}
 				if ("done" in result) return { status: "terminal", outcome: { status: "completed", result: null } };
-				const next: TaskState = { phase: result.next, state: result.state, cursor: inbox.taken };
+				const sleeps = checkpoint.sleeps ?? 0;
+				const next: TaskState = { phase: result.next, state: result.state, cursor: inbox.taken, sleeps };
 				if (!result.sleep) return { status: "running", checkpoint: next };
+				// An event that came after the step read the Inbox ends the sleep at once: the next step takes it.
+				const pending = (await tx.doc(Inbox, input.runName, null)).events.some((e: { seq: number }) => e.seq > inbox.taken);
+				if (pending) return { status: "running", checkpoint: next };
 				return {
 					status: "sleeping",
 					...(result.sleep.until !== undefined && { until: result.sleep.until }),
-					signals: [Wake.key(`wake-${inbox.taken + 1}`)],
-					checkpoint: next,
+					signals: [Wake.key(`sleep-${sleeps + 1}`)],
+					checkpoint: { ...next, sleeps: sleeps + 1 },
 				};
 			}, c);
 		};

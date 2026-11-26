@@ -243,6 +243,35 @@ describe("A Steward session follows events", () => {
 		expect(instance.steward.calls).toBe(0);
 	});
 
+	it("sleeps again after the clock wakes it with no event, and a later instruction and `@open-ship stop` still reach it", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 126);
+		// The Forge does not know yet whether the pull request conflicts, as after a push: the session asks again later.
+		instance.forge.setMergeable(pr, null);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		// Each recheck wakes the session by the clock, with no event. It asks the Forge again, then sleeps again.
+		for (let check = 0; check < 3; check++) {
+			instance.clock.advance(31_000);
+			await pause(300);
+		}
+
+		instance.steward.replyWithToolCall("write", { path: "CHANGELOG.md", content: "- Fix the sum of no values\n" });
+		instance.steward.replyWithToolCall("push", { message: "Add a changelog entry" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Added the entry." });
+		await instance.sendComment(pr, "@open-ship add a CHANGELOG.md entry for this fix");
+		await instance.forge.waitFor((f) => f.pushes.length === 1 && instance!.steward.pending === 0);
+		await pause(300);
+
+		// After its push the session rechecks again, and it still takes `@open-ship stop`.
+		instance.clock.advance(31_000);
+		await pause(300);
+		await instance.sendComment(pr, "@open-ship stop");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /`@open-ship stop` ended the session/) === 1);
+		expect(commentsMatching(instance, pr, /no Steward session|failed with an error/)).toBe(0);
+	});
+
 	it("ignores an instruction from a user without write access", async () => {
 		instance = await TestInstance.start();
 		instance.forge.setPermission("acme/app", "drive-by", "read");
