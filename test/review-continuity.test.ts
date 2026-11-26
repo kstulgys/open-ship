@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { inlineComment } from "../src/review/findings.ts";
 import { findingsMessage as findingsMessageFor, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
@@ -126,5 +127,29 @@ describe("Review continuity", () => {
 		t.forge.replyToThread(thread.id, "maintainer", "Is that still true after the last push?");
 		await pushAndReview(t, second, "again4", COMMENTED_DIFF);
 		expect(asked).toHaveLength(2);
+	});
+
+	it("does not follow up a thread with the Finding marker that another bot or a person started", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 5 });
+		// Another GitHub App and a person copy the text and the marker of a Finding.
+		const copied = (body: string) => inlineComment({ path: "src/sum.ts", line: 2, severity: "important", body });
+		t.forge.addReviewComment(pr, { author: "copycat[bot]", authorType: "Bot", path: "src/sum.ts", line: 2, body: copied("A bot copied this Finding.") });
+		t.forge.addReviewComment(pr, { author: "octocat", path: "src/sum.ts", line: 2, body: copied("A person copied this Finding.") });
+		const asked = t.verifier.followUps(() => "fixed");
+		const lensTasks: string[] = [];
+		t.lens.fallback((context) => {
+			lensTasks.push(userText(context));
+			return findingsMessageFor([]);
+		});
+
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(asked).toEqual([]);
+		expect(t.forge.threads("acme/app", 5)).toMatchObject([{ resolved: false }, { resolved: false }]);
+		expect(lensTasks.length).toBeGreaterThan(0);
+		expect(lensTasks.some((task) => task.includes("copied this Finding"))).toBe(false);
 	});
 });

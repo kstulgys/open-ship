@@ -443,7 +443,10 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					}
 				}
 				// The Steward reads the record for the Important Findings that have no thread, so it is written first.
-				if (findings !== null) await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
+				if (findings !== null) {
+					await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
+					await run.writeRecord(newestReviewKey(repo, input.number, input.headSha), run.runName);
+				}
 				if (findings?.some((f) => f.severity === "important")) {
 					await options.onImportantFindings?.(pr, `${run.runName}/important-findings`);
 				}
@@ -493,6 +496,14 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 /** The record that holds the Findings a Review posted, for the dashboard. */
 export function reviewFindingsKey(runName: string): string {
 	return `${runName}/findings`;
+}
+
+/**
+ * The record that names the newest Review of a head commit that wrote its Findings. A second Review of the same head
+ * commit has the Run name `<name>/2`, and so on.
+ */
+export function newestReviewKey(repo: RepoRef, number: number, headSha: string): string {
+	return `${reviewRunName(repo, number, headSha)}/newest`;
 }
 
 /** A Finding thread that a follow-up disproved, with the number of comments the thread had then. */

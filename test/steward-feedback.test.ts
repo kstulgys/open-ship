@@ -303,4 +303,36 @@ describe("The Steward acts on Important Findings", () => {
 		await pause(500);
 		expect(instance.steward.calls).toBe(calls);
 	});
+
+	it("takes a new Important Finding from a second Review of the same head commit, and not the one it worked on", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 404);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		// Neither file is in the diff, so each Finding goes in the Review body, with no thread.
+		const readme = { path: "README.md", line: 1, severity: "important" as const, body: "The README does not say that sum([]) is 0." };
+		const license = { path: "LICENSE", line: 1, severity: "important" as const, body: "The repo has no LICENSE file." };
+		instance.lens.replyWithFindings([readme]);
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Left the README as it is." });
+		await instance.sendComment(pr, "@open-ship review");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /pushed no change/) === 1 && instance!.steward.pending === 0);
+		await instance.reviewCompleted(pr);
+
+		// `@open-ship review` again reviews the same head commit in a second Run.
+		instance.lens.replyWithFindings([readme, license]);
+		instance.steward.reply((context) => {
+			const task = userText(context);
+			return task.includes("The repo has no LICENSE file.") && !task.includes("The README does not say")
+				? toolCall("write", { path: "LICENSE", content: "MIT\n" })
+				: toolCall("finish_steward", { summary: "The task does not have only the new Finding." });
+		});
+		instance.steward.replyWithToolCall("push", { message: "Add a LICENSE file" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed the new Important Finding." });
+		await instance.sendComment(pr, "@open-ship review");
+		await instance.forge.waitFor((f) => f.pushes.length === 1 && instance!.steward.pending === 0);
+
+		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(commit!.subject).toBe("Add a LICENSE file");
+	});
 });
