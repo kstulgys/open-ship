@@ -36,7 +36,7 @@ import {
 } from "../forge/forge.ts";
 import { earlierFinding } from "../review/continuity.ts";
 import { type Finding, isImportantFindingComment } from "../review/findings.ts";
-import { reviewFindingsKey, reviewRunName } from "../review/review.ts";
+import { newestReviewKey, reviewFindingsKey, reviewRunName } from "../review/review.ts";
 import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
@@ -488,7 +488,10 @@ export function createStewardEngine(options: {
 						const { path, line, body, replies } = earlierFinding(t);
 						return { threadId: t.id, path, line, body, replies };
 					});
-				const inBody = bodyFindings(await run.readRecord(reviewFindingsKey(reviewRunName(repoOf(input), input.number, pull.headSha))));
+				// A Review from before the newest-Review record has its Findings only under the first Run name.
+				const newest = await run.readRecord(newestReviewKey(repoOf(input), input.number, pull.headSha));
+				const reviewName = typeof newest === "string" ? newest : reviewRunName(repoOf(input), input.number, pull.headSha);
+				const inBody = bodyFindings(await run.readRecord(reviewFindingsKey(reviewName)));
 				const findings = [...threaded, ...inBody].filter((f) => !state.attempted.includes(findingKey(f.threadId)));
 				// An answer for an earlier head commit is out of date: the Approvals Check of the new one sends its own.
 				const classifiers = (state.classifiers ?? []).filter((c) => c.headSha === pull.headSha && !state.attempted.includes(classifierKey(c)));
