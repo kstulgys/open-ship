@@ -646,6 +646,12 @@ function workflowTask(
 			if (workflow.spend && name !== workflow.start && paidBy.type === "none") return stopRun(notPaidStop(paidBy, mySignInUrl));
 			const limit = spend && account && limited ? await spend.check(account) : undefined;
 			if (limit) return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: limit.message });
+			const failRun = async (state: Json, error: unknown): Promise<void> => {
+				onError(error);
+				await workflow.fail!(input.input, state, run, error);
+				const message = error instanceof Error ? error.message : String(error);
+				return rt.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message } } }), c);
+			};
 			let result: StepResult<Json>;
 			for (let attempt = 1; ; attempt++) {
 				try {
@@ -669,31 +675,35 @@ function workflowTask(
 						});
 						continue;
 					}
-					onError(error);
-					await workflow.fail(input.input, checkpoint.state, run, error);
-					const message = error instanceof Error ? error.message : String(error);
-					return rt.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message } } }), c);
+					return failRun(checkpoint.state, error);
 				}
 			}
-			await rt.commit(async (tx: any) => {
-				if (inbox.taken > inbox.cursor) {
-					const doc = await tx.doc(Inbox, input.runName, null);
-					doc.events = doc.events.filter((e: { seq: number }) => e.seq > inbox.taken).map((e: any) => copyJson(e));
-				}
-				if ("done" in result) return { status: "terminal", outcome: { status: "completed", result: null } };
-				const sleeps = checkpoint.sleeps ?? 0;
-				const next: TaskState = { phase: result.next, state: result.state, cursor: inbox.taken, sleeps };
-				if (!result.sleep) return { status: "running", checkpoint: next };
-				// An event that came after the step read the Inbox ends the sleep at once: the next step takes it.
-				const pending = (await tx.doc(Inbox, input.runName, null)).events.some((e: { seq: number }) => e.seq > inbox.taken);
-				if (pending) return { status: "running", checkpoint: next };
-				return {
-					status: "sleeping",
-					...(result.sleep.until !== undefined && { until: result.sleep.until }),
-					signals: [Wake.key(`sleep-${sleeps + 1}`)],
-					checkpoint: { ...next, sleeps: sleeps + 1 },
-				};
-			}, c);
+			try {
+				await rt.commit(async (tx: any) => {
+					if (inbox.taken > inbox.cursor) {
+						const doc = await tx.doc(Inbox, input.runName, null);
+						doc.events = doc.events.filter((e: { seq: number }) => e.seq > inbox.taken).map((e: any) => copyJson(e));
+					}
+					if ("done" in result) return { status: "terminal", outcome: { status: "completed", result: null } };
+					const sleeps = checkpoint.sleeps ?? 0;
+					const next: TaskState = { phase: result.next, state: result.state, cursor: inbox.taken, sleeps };
+					if (!result.sleep) return { status: "running", checkpoint: next };
+					// An event that came after the step read the Inbox ends the sleep at once: the next step takes it.
+					const pending = (await tx.doc(Inbox, input.runName, null)).events.some((e: { seq: number }) => e.seq > inbox.taken);
+					if (pending) return { status: "running", checkpoint: next };
+					return {
+						status: "sleeping",
+						...(result.sleep.until !== undefined && { until: result.sleep.until }),
+						signals: [Wake.key(`sleep-${sleeps + 1}`)],
+						checkpoint: { ...next, sleeps: sleeps + 1 },
+					};
+				}, c);
+			} catch (error) {
+				// As for a step: an Instance stop cuts the commit off, and the step runs again after the restart.
+				if (!workflow.fail || c.abortSignal?.aborted) throw error;
+				// The commit did not save the step's state, so the fail hook gets the state from before the step.
+				return failRun(checkpoint.state, error);
+			}
 		};
 	}
 	return defineTask<TaskInput, TaskState, null>({

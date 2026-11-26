@@ -117,3 +117,50 @@ describe("A Run that sleeps", () => {
 		expect(reports).toEqual([]);
 	});
 });
+
+describe("A Run whose commit after a step fails", () => {
+	let folder: string | undefined;
+	let runtime: DurableRuntime | undefined;
+	afterEach(async () => {
+		await runtime?.close();
+		runtime = undefined;
+		if (folder) await rm(folder, { recursive: true, force: true });
+		folder = undefined;
+	});
+
+	it("runs the fail hook and ends the Run", async () => {
+		const failed: string[] = [];
+		const reports: unknown[] = [];
+		const workflow = defineWorkflow<Json, Json>({
+			name: "test.bad-commit",
+			version: 1,
+			start: "work",
+			initial: () => null,
+			steps: {
+				async work() {
+					// The commit cannot save this state: JSON has no BigInt.
+					return { next: "work", state: { count: 1n } as unknown as Json, sleep: {} };
+				},
+			},
+			async fail(_input, _state, _run, error) {
+				failed.push(error instanceof Error ? error.message : String(error));
+			},
+		});
+		folder = await mkdtemp(join(tmpdir(), "open-ship-durable-"));
+		runtime = await openDurableRuntime({
+			dataDir: folder,
+			models: { paidBy: async () => INSTANCE_PAYS, instanceMayPay: () => true } as unknown as InstanceModels,
+			workflows: [workflow],
+			outputs: [],
+			clock: new TestClock(),
+			onError: (report) => reports.push(report),
+		});
+		await runtime.startRun(workflow, { name: "bad", requestId: "start", input: null });
+		await until(() => failed.length === 1);
+		expect(failed[0]).toMatch(/bigint/i);
+		// The Run ended as failed: it takes no more events.
+		await until(() => reports.length > 0);
+		await pause(100);
+		expect(await runtime.signalRun("bad", "event-1", { text: "late" })).toBe("no-run");
+	});
+});
