@@ -36,7 +36,7 @@ import {
 } from "../forge/forge.ts";
 import { earlierFinding } from "../review/continuity.ts";
 import { isImportantFindingComment } from "../review/findings.ts";
-import { payerLine } from "../models/models.ts";
+import { payerLine, withoutSecrets } from "../models/models.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 import { mappedRole, type ModelRoleName } from "../instance-config/instance-config.ts";
@@ -545,7 +545,9 @@ export function createStewardEngine(options: {
 					!pushed &&
 					(await forge.listReviewThreads(pr)).some((t) => t.comments.some((c) => c.body.includes(`<!-- ${MARKER}: ${roundName} reply `)));
 				if (!pushed && !replied) {
-					const why = result?.summary ?? "The Steward ended without a summary.";
+					const error = result === undefined ? await run.agentError(key) : undefined;
+					const why =
+						result?.summary ?? (error === undefined ? "The Steward ended without a summary." : `The model call failed: ${error}`);
 					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}\n\n${payerLine(run.paidBy)}`);
 				}
 				await disposeWorkspace(run, sandboxId);
@@ -683,7 +685,7 @@ export function createStewardEngine(options: {
 /** The text of a thrown value for a comment, on one or more lines with no Markdown fence in it. */
 function errorText(error: unknown): string {
 	const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-	return text.replaceAll("```", "'''");
+	return withoutSecrets(text).replaceAll("```", "'''");
 }
 
 function asObject(value: Json): Record<string, Json> {

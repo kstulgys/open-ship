@@ -24,6 +24,11 @@ function failCheck(instance: TestInstance, pr: FakePullRequest): Promise<{ statu
 	return instance.sendCheckRun(pr, { name: "test", conclusion: "failure" });
 }
 
+/** Make the \`test\` check fail on the head commit, with no webhook: a session that starts finds it. */
+async function failCheckBeforeStart(instance: TestInstance, pr: FakePullRequest): Promise<void> {
+	instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
+}
+
 /** Script one fix round: edit the file, push, finish. */
 function scriptFix(instance: TestInstance, message = "Start the sum at 0"): void {
 	instance.steward.replyWithToolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
@@ -323,6 +328,32 @@ describe("A Steward session that fails", () => {
 		expect(replies).toHaveLength(1);
 		expect(replies[0]!.body).toContain("`@open-ship steward`");
 		expect(instance.steward.calls).toBe(0);
+	});
+});
+
+describe("A Steward round whose model fails", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("names the authentication error in its comment, with no key in it", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 141);
+		await failCheckBeforeStart(instance, pr);
+		instance.steward.reply(
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 Unauthorized: invalid api key Bearer sk-ant-api03-FAKEfakeFAKE0123456789abcdefFAKE" }),
+		);
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /pushed no change/) === 1);
+
+		const [comment] = instance.forge.comments(pr.repo, pr.number).filter((c) => /pushed no change/.test(c.body));
+		expect(comment!.body).toContain("Authentication error");
+		expect(comment!.body).toContain("invalid api key");
+		expect(comment!.body).not.toContain("FAKEfakeFAKE");
+		expect(comment!.body).not.toContain("without a summary");
 	});
 });
 

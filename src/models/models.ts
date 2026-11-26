@@ -59,6 +59,45 @@ export type PaidBy =
 
 export const INSTANCE_PAYS: PaidBy = { type: "instance" };
 
+/** The longest model error text that a Check or a comment shows. */
+const MODEL_ERROR_CHARS = 500;
+
+/**
+ * A model error as a Check or a comment shows it: its class, then the provider message with anything that looks like
+ * a key or a token removed. The provider message can echo a Credential, and the text goes to the pull request.
+ */
+export function modelErrorText(message: string): string {
+	const text = withoutSecrets(message.trim()).slice(0, MODEL_ERROR_CHARS);
+	return `${modelErrorClass(message)}: ${text}`;
+}
+
+function modelErrorClass(message: string): string {
+	if (/\b(401|403)\b|authenticat|unauthori[sz]ed|permission|invalid[ _-]?(x-)?api[ _-]?key/i.test(message)) return "Authentication error";
+	if (/\b429\b|rate[ _-]?limit|usage limit|quota/i.test(message)) return "Rate limit error";
+	if (/\b(500|502|503|504|529)\b|overloaded/i.test(message)) return "Provider error";
+	if (/\b(400|404|422)\b|invalid_request|not[ _]found/i.test(message)) return "Request error";
+	return "Model error";
+}
+
+/** `text` with each value that looks like a key, a token or a password replaced by `[redacted]`. */
+export function withoutSecrets(text: string): string {
+	return (
+		text
+			// An Authorization header value.
+			.replace(/\b(Bearer|Basic)\s+[^\s"',;]+/gi, "$1 [redacted]")
+			// A value after a name such as api_key, token or password.
+			.replace(
+				/\b((?:x-)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization)["']?\s*[:=]\s*["']?)[^\s"',;}]+/gi,
+				"$1[redacted]",
+			)
+			// Keys with a known prefix: sk-…, sk-ant-…, GitHub, Slack, Google and AWS keys.
+			.replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, "[redacted]")
+			.replace(/\b(?:gh[pousr]_|github_pat_|xox[abprs]-|AIza|AKIA)[A-Za-z0-9_-]{8,}/g, "[redacted]")
+			// Any other long run of letters and digits, such as a key with no known prefix.
+			.replace(/\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}/g, "[redacted]")
+	);
+}
+
 /** The payer line of the Check details and the Run page: who paid for the model calls of a Run. */
 export function payerLine(paidBy: PaidBy): string {
 	if (paidBy.type === "none") {

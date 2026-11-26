@@ -175,6 +175,8 @@ To fix this, the Member opens "My sign-in" and connects the subscription again. 
 
 A usage limit of the plan, and any other refresh error (for example a bare HTTP 400 or 403, or a timeout), does not change the state. The Run reports the provider error as it reports other model errors, and the Review Check says that the Review did not finish.
 
+When a model call fails, the Review Check and the Steward comment name the error: its class (for example `Authentication error` or `Rate limit error`) and the provider message. Open Ship removes anything that looks like a key, a token or a password from the message before it posts it. Run `check-config` to test each Credential.
+
 #### List and remove Personal sign-ins
 
 Use these commands in a shell on the Instance host. They need the sign-in key variable.

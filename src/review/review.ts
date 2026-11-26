@@ -124,6 +124,8 @@ type ReviewState = {
 	instructions?: ReviewInstructions | null;
 	/** The Findings of earlier Reviews whose threads were open, with their follow-up status. */
 	earlier?: EarlierFinding[] | null;
+	/** Why the Lenses gave no result, such as a model error, when no Lens gave one. */
+	lensErrors?: string[];
 };
 
 export interface ReviewRequest {
@@ -309,7 +311,11 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					}),
 				);
 				const answered = reports.filter((r) => r !== undefined);
-				if (answered.length === 0) return { next: "post", state: { ...state, diffHash, candidates: null, findings: null } };
+				if (answered.length === 0) {
+					const errors = await Promise.all(LEVEL_LENSES[input.level].map((lens) => run.agentError(`lens/${lens}`)));
+					const lensErrors = [...new Set(errors.filter((e) => e !== undefined))];
+					return { next: "post", state: { ...state, diffHash, candidates: null, findings: null, lensErrors } };
+				}
 				const candidates = mergeDuplicates(answered);
 				// With no Candidate finding, there is nothing to verify: go to post without a Spend check.
 				if (candidates.length === 0) return { next: "post", state: { ...state, diffHash, candidates, findings: [] } };
@@ -396,7 +402,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				}
 				if (findings !== null) await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
-				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy));
+				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy), state.lensErrors);
 				if (findings !== null && state.diffHash !== null) {
 					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
 					await run.writeRecord(lastReviewKey(pr), last);

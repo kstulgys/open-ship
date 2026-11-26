@@ -17,6 +17,7 @@ import {
 	defineTask,
 	defineTool,
 	Harness,
+	LiveDoc,
 	UsageDoc,
 	type ConversationId,
 	type ToolRegistration,
@@ -24,7 +25,7 @@ import {
 import { num, obj } from "@earendil-works/pi-schema";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
-import { INSTANCE_PAYS, type InstanceModels, type PaidBy, type RoleModel } from "../models/models.ts";
+import { INSTANCE_PAYS, type InstanceModels, modelErrorText, type PaidBy, type RoleModel } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
 import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
 import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
@@ -143,6 +144,11 @@ export interface RunContext {
 	 * time the run started.
 	 */
 	agentWithin<T>(key: string, request: AgentRequest<T>, budget: AgentBudget): Promise<BudgetedResult<T>>;
+	/**
+	 * Why the subagent of `key` ended without an output: the model error (its class and the provider message, with
+	 * no secret in it), the missing model, or the turn limit. `undefined` when it gave an output or no failure is known.
+	 */
+	agentError(key: string): Promise<string | undefined>;
 }
 
 /** The time and the cost that one subagent may spend. */
@@ -716,6 +722,20 @@ function runContext(
 			const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
 			await submission.wait(c);
 			return finish(key, request, childId);
+		},
+		async agentError(key) {
+			let childId: ConversationId | null = null;
+			await rt.commit(async (tx: any) => {
+				childId = (await tx.doc(SubagentIndex, `${rt.taskId}/${key}`, null)).conversationId as ConversationId | null;
+				return undefined;
+			}, c);
+			if (childId === null) return undefined;
+			const failure = ((await rt.snapshot(LiveDoc, childId, c)) as { runFailure?: { reason: string; detail?: string } } | undefined)
+				?.runFailure;
+			if (failure?.reason === "model_error") return modelErrorText(failure.detail ?? "no message");
+			if (failure?.reason === "no_model") return `No model: ${failure.detail ?? "the model is missing"}`;
+			if (failure?.reason === "turn_limit") return `The model reached its turn limit after ${failure.detail ?? "its last turn"}`;
+			return undefined;
 		},
 		async agentWithin<T>(key: string, request: AgentRequest<T>, budget: AgentBudget): Promise<BudgetedResult<T>> {
 			const childId = await subagent(key, request);

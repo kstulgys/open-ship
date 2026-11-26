@@ -123,19 +123,21 @@ export function severityLine(counts: SeverityCounts): string {
 
 /**
  * The Check title and details. `null` Findings means the Review has no result, so the Severity line is left out.
- * `payerLine` says who paid for the Review; it goes before the Severity line.
+ * `payerLine` says who paid for the Review; it goes before the Severity line. `errors`: why no Lens gave a result.
  */
 export function checkOutput(
 	findings: readonly Finding[] | null,
 	headSha: string,
 	notes: readonly string[] = [],
 	payerLine?: string,
+	errors: readonly string[] = [],
 ): { title: string; summary: string } {
 	const paid = payerLine === undefined ? "" : `\n\n${payerLine}`;
 	if (findings === null) {
+		const why = errors.length === 0 ? "" : `\n\nThe model call failed:\n\n${errors.map((e) => `- ${e}`).join("\n")}`;
 		return {
 			title: "Review did not finish",
-			summary: `${withNotes("No Lens gave a result, so Open Ship posted no Findings for this commit.", notes)}${paid}`,
+			summary: `${withNotes(`No Lens gave a result, so Open Ship posted no Findings for this commit.${why}`, notes)}${paid}`,
 		};
 	}
 	const counts = countBySeverity(findings);
