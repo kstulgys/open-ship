@@ -72,6 +72,7 @@ export const TITLES = {
 	waitingOnClassifier: (name: string) => `Waiting on ${name}`,
 	waitingOnVouch: () => "Waiting on a maintainer to vouch for this commit",
 	classifierNoResult: () => "A classifier had no result",
+	didNotFinish: (error: string) => `Approvals did not finish: ${error}`,
 } as const;
 
 /** Files that a pull request cannot change without a person, whatever the Policy says. */
@@ -247,6 +248,19 @@ export function unusablePolicyResult(mode: PolicyMode, errors: readonly string[]
 		summary: [`\`${POLICY_PATH}\` on the default branch has errors, so Open Ship cannot evaluate it:`, "", ...errors.map((e) => `- ${e}`)].join(
 			"\n",
 		),
+		approve: false,
+		classifiers: new Map(),
+		advisory: new Map(),
+	});
+}
+
+/** The result when an error ended the evaluation: the Check fails, so that nothing passes without the Policy. */
+export function unfinishedResult(mode: PolicyMode, error: string): CheckResult {
+	return inMode(mode, {
+		status: "completed",
+		conclusion: "failure",
+		title: TITLES.didNotFinish(error),
+		summary: `Open Ship could not finish the evaluation of the Policy: ${error}\n\nPush a commit, or comment \`@open-ship approvals rerun\`, to evaluate it again.`,
 		approve: false,
 		classifiers: new Map(),
 		advisory: new Map(),

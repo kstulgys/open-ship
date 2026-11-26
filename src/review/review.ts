@@ -18,6 +18,7 @@ import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forg
 import type { PullRequestInfo } from "../forge/webhooks.ts";
 import type { ModelRoleName, ReviewLevel } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
+import { errorText } from "../shared/errors.ts";
 import { exists } from "../shared/files.ts";
 import { commentableLines, fileDiff } from "./diff.ts";
 import {
@@ -218,6 +219,31 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				}
 				await options.onDone?.(pr, input.headSha, run.runName);
 			},
+		},
+		// The Review Check never fails, so a Review that a Forge error ends completes it neutral and says why.
+		async fail(input, state, run, error) {
+			const repo = { owner: input.owner, name: input.repo };
+			if (state.checkout !== null) {
+				await rm(state.checkout, { recursive: true, force: true });
+				await rm(`${state.checkout}.ready`, { force: true });
+			}
+			const output = {
+				title: `Review did not finish: ${errorText(error)}`,
+				summary: `Open Ship could not finish this Review: ${errorText(error)}\n\nComment \`@open-ship review\` to start it again.\n\n${payerLine(run.paidBy)}`,
+			};
+			const checkId = state.checkId ?? (await forge.findCheck(repo, input.headSha, run.runName))?.id;
+			if (checkId !== undefined) await forge.updateCheck(repo, checkId, { status: "completed", conclusion: "neutral", output });
+			else {
+				await forge.createCheck(repo, {
+					name: REVIEW_CHECK_NAME,
+					headSha: input.headSha,
+					externalId: run.runName,
+					status: "completed",
+					conclusion: "neutral",
+					output,
+				});
+			}
+			await options.onDone?.({ repo, number: input.number }, input.headSha, run.runName);
 		},
 		steps: {
 			async start(input, state, run) {
