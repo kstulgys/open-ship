@@ -60,6 +60,9 @@ export type HeldOperation =
 	| "postApproval"
 	| "dismissReview";
 
+/** The operations that `failNext` can make fail: each write that `holdNext` can hold, and the download of a commit. */
+export type FailingOperation = HeldOperation | "downloadCommit";
+
 /** The login the fake Forge gives everything the Instance writes. */
 export const OPEN_SHIP_LOGIN = "open-ship[bot]";
 
@@ -180,7 +183,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	#nextId = 1;
 	#waiters: (() => void)[] = [];
 	#holds = new Map<HeldOperation, { reached: () => void; released: Promise<void> }>();
-	#writeErrors = new Map<HeldOperation, Error[]>();
+	#writeErrors = new Map<FailingOperation, Error[]>();
 
 	readonly #readFailures = new Map<string, string>();
 
@@ -578,11 +581,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 	 * The next `times` calls of `operation` throw `error` and write nothing, as a Forge that answers with an error
 	 * does. Make the error with `forgeHttpError`.
 	 */
-	failNext(operation: HeldOperation, error: Error, times = 1): void {
+	failNext(operation: FailingOperation, error: Error, times = 1): void {
 		this.#writeErrors.set(operation, [...(this.#writeErrors.get(operation) ?? []), ...Array.from({ length: times }, () => error)]);
 	}
 
-	#beforeWrite(operation: HeldOperation): void {
+	#beforeWrite(operation: FailingOperation): void {
 		const error = this.#writeErrors.get(operation)?.shift();
 		if (error) throw error;
 	}
@@ -612,6 +615,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async downloadCommit(repo: RepoRef, sha: string, destination: string): Promise<void> {
+		this.#beforeWrite("downloadCommit");
 		const pull = [...this.#pulls.values()].find((p) => p.repo === repoFullName(repo) && p.headSha === sha);
 		if (!pull) throw new Error(`FakeForge: no commit ${sha} in ${repoFullName(repo)}`);
 		for (const [path, content] of Object.entries(pull.files)) {

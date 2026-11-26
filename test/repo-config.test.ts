@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const CONFIG_DIFF = `diff --git a/.open-ship/config.yml b/.open-ship/config.yml
@@ -100,6 +100,40 @@ describe("A pull request that changes the Repo config", () => {
 		await t.settle();
 
 		expect(t.forge.comments("acme/app", 6)).toHaveLength(1);
+	});
+
+	it("says in its comment that the check did not finish when a Forge write fails", async () => {
+		const t = (instance = await TestInstance.start());
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 8, diff: CONFIG_DIFF });
+		t.forge.setFile("acme/app", pr.headSha, ".open-ship/config.yml", "review:\n  trigger: always\n");
+		t.forge.failNext("postComment", forgeHttpError(422, "Unprocessable Entity"));
+
+		await t.sendPullRequest("opened", pr);
+		await t.forge.waitFor((f) => f.comments("acme/app", 8).length > 0);
+		await t.settle();
+
+		const comments = t.forge.comments("acme/app", 8);
+		expect(comments).toHaveLength(1);
+		expect(comments[0]!.body).toContain("Repo config check did not finish: 422 Unprocessable Entity");
+	});
+
+	it("retries a transient Forge error and posts the error comment", async () => {
+		const t = (instance = await TestInstance.start());
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 9, diff: CONFIG_DIFF });
+		t.forge.setFile("acme/app", pr.headSha, ".open-ship/config.yml", "review:\n  trigger: always\n");
+		t.forge.failNext("postComment", forgeHttpError(502, "Server Error"));
+
+		await t.sendPullRequest("opened", pr);
+		// The retry waits on the Instance clock.
+		const ticking = setInterval(() => t.clock.advance(60_000), 20);
+		try {
+			await t.forge.waitFor((f) => f.comments("acme/app", 9).some((c) => c.body.includes("review.trigger")));
+		} finally {
+			clearInterval(ticking);
+		}
+
+		expect(t.forge.comments("acme/app", 9)).toHaveLength(1);
+		expect(t.forge.comments("acme/app", 9)[0]!.body).not.toMatch(/did not finish/);
 	});
 
 	it("does not use the invalid base branch config: no automatic Review starts", async () => {
