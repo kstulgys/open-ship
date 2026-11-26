@@ -131,6 +131,8 @@ type ReviewState = {
 	earlier?: EarlierFinding[] | null;
 	/** Why the Lenses gave no result, such as a model error, when no Lens gave one. */
 	lensErrors?: string[];
+	/** Why verifiers gave no verdict, such as a model error; the Candidate findings they did not verify stay. */
+	verifierErrors?: string[];
 };
 
 export interface ReviewRequest {
@@ -387,7 +389,12 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 								}),
 					),
 				);
-				// A verifier that gives no verdict did not disprove the Candidate finding, so it stays.
+				// A verifier that gives no verdict did not disprove the Candidate finding, so it stays. Its error goes in the Check.
+				const errors = await Promise.all(
+					// A Candidate finding that Quick does not verify has no subagent, so it has no error.
+					verdicts.map((verdict, index) => (verdict === undefined ? run.agentError(`verify/${index}`) : undefined)),
+				);
+				const verifierErrors = [...new Set(errors.filter((e) => e !== undefined))];
 				const lines = commentableLines(diff);
 				const kept: Finding[] = [];
 				candidates.forEach((candidate, index) => {
@@ -405,7 +412,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						...(earlier !== undefined && { earlierThread: earlier.threadId }),
 					});
 				});
-				return { next: "post", state: { ...state, findings: sortFindings(kept) } };
+				return { next: "post", state: { ...state, findings: sortFindings(kept), verifierErrors } };
 			},
 
 			async post(input, state, run) {
@@ -451,7 +458,8 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await options.onImportantFindings?.(pr, `${run.runName}/important-findings`);
 				}
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
-				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy), state.lensErrors);
+				const errors = findings === null ? state.lensErrors : state.verifierErrors;
+				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy), errors);
 				if (findings !== null && state.diffHash !== null) {
 					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
 					await run.writeRecord(lastReviewKey(pr), last);
