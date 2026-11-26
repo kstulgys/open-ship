@@ -16,7 +16,7 @@ import {
 } from "../durable/durable.ts";
 import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
-import type { ModelRoleName, ReviewLevel } from "../instance-config/instance-config.ts";
+import { mappedRole, type ModelRoleName, type ReviewLevel } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
 import { exists } from "../shared/files.ts";
 import { commentableLines, fileDiff } from "./diff.ts";
@@ -171,8 +171,7 @@ export function reviewRunName(repo: RepoRef, number: number, headSha: string): s
 
 export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): ReviewEngine {
 	function verifierRole(level: ReviewLevel): ModelRoleName {
-		if (level === "deep" && options.roles.has("deep_verifier")) return "deep_verifier";
-		return options.roles.has("verifier") ? "verifier" : "lens";
+		return mappedRole(options.roles, level === "deep" ? "deep_verifier" : "verifier");
 	}
 
 	const review = defineWorkflow<ReviewInput, ReviewState>({

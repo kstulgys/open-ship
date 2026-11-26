@@ -73,6 +73,33 @@ describe("check-config", () => {
 		]);
 	});
 
+	it("says which Model role each Agent uses, with the fallback of a role that is not mapped", async () => {
+		instance = await TestInstance.start({
+			boot: false,
+			config: (c) => {
+				for (const role of ["verifier", "steward", "classifier"]) delete c.model_roles[role];
+			},
+		});
+		instance.lens.reply(fauxAssistantMessage("OK"));
+
+		const output = await instance.checkConfigOutput();
+
+		expect(output.stdout).toContain("Review Lenses use Model role lens\n");
+		expect(output.stdout).toContain("Review verification uses Model role lens (no verifier role)\n");
+		expect(output.stdout).toContain("Deep Review verification uses Model role lens (no deep_verifier role)\n");
+		expect(output.stdout).toContain("Steward uses Model role lens (no steward role)\n");
+	});
+
+	it("says that the Steward uses the steward role when the Instance config maps it", async () => {
+		instance = await TestInstance.start({ boot: false });
+		instance.lens.reply(fauxAssistantMessage("OK"));
+
+		const output = await instance.checkConfigOutput();
+
+		expect(output.stdout).toContain("Review verification uses Model role verifier\n");
+		expect(output.stdout).toContain("Steward uses Model role steward\n");
+	});
+
 	it("reports a Credential that no Model role names as unused, without a call", async () => {
 		instance = await TestInstance.start({
 			boot: false,

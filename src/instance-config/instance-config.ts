@@ -9,6 +9,23 @@ import { parse } from "yaml";
 export const MODEL_ROLE_NAMES = ["lens", "verifier", "deep_verifier", "steward", "classifier"] as const;
 export type ModelRoleName = (typeof MODEL_ROLE_NAMES)[number];
 
+/** The role whose model an unmapped role uses: `verifier` and `steward` fall back to `lens`, `deep_verifier` to `verifier`. */
+const ROLE_FALLBACKS: Partial<Record<ModelRoleName, ModelRoleName>> = { verifier: "lens", deep_verifier: "verifier", steward: "lens" };
+
+/**
+ * The Model role that does the job of `role`: `role` itself when the Instance config maps it, else the first mapped
+ * role in its fallback chain. A role with no fallback (`classifier`) is returned as it is.
+ */
+export function mappedRole(roles: ReadonlySet<ModelRoleName>, role: ModelRoleName): ModelRoleName {
+	let current = role;
+	while (!roles.has(current)) {
+		const next = ROLE_FALLBACKS[current];
+		if (next === undefined) return role;
+		current = next;
+	}
+	return current;
+}
+
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 

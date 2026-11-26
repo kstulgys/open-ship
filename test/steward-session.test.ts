@@ -215,6 +215,24 @@ describe("A Steward session follows events", () => {
 		expect(await instance.forge.fileAt("acme/app", commit!.sha, "CHANGELOG.md")).toContain("Fix the sum");
 	});
 
+	it("calls the lens model when the Instance config maps no steward role", async () => {
+		instance = await TestInstance.start({ config: (c) => delete c.model_roles.steward });
+		const pr = await gitPullRequest(instance, 125);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		instance.lens.replyWithToolCall("write", { path: "CHANGELOG.md", content: "- Fix the sum of no values\n" });
+		instance.lens.replyWithToolCall("push", { message: "Add a changelog entry" });
+		instance.lens.replyWithToolCall("finish_steward", { summary: "Added the entry." });
+		await instance.sendComment(pr, "@open-ship add a CHANGELOG.md entry for this fix");
+		await instance.forge.waitFor((f) => f.pushes.length === 1);
+
+		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(commit!.subject).toBe("Add a changelog entry");
+		expect(instance.lens.calls).toBe(3);
+		expect(instance.steward.calls).toBe(0);
+	});
+
 	it("ignores an instruction from a user without write access", async () => {
 		instance = await TestInstance.start();
 		instance.forge.setPermission("acme/app", "drive-by", "read");

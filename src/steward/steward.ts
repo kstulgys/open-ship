@@ -39,6 +39,7 @@ import { isImportantFindingComment } from "../review/findings.ts";
 import { payerLine } from "../models/models.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
+import { mappedRole, type ModelRoleName } from "../instance-config/instance-config.ts";
 
 /** The label that starts a Steward session when added and ends it when removed. */
 export const STEWARD_LABEL = "open-ship-steward";
@@ -240,8 +241,11 @@ export function createStewardEngine(options: {
 	readonly sandboxes: SandboxBackend;
 	readonly dataDir: string;
 	readonly triggerPhrase: string;
+	/** The Model roles the Instance config maps. The steward role falls back to lens. */
+	readonly roles: ReadonlySet<ModelRoleName>;
 }): StewardEngine {
 	const { forge, sandboxes, triggerPhrase } = options;
+	const role = mappedRole(options.roles, "steward");
 	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
 
 	/** The Sandbox and the host mirror for a round, made again when a restart or a crash lost them. */
@@ -397,7 +401,7 @@ export function createStewardEngine(options: {
 				pullRequest: input.number,
 				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
 			}),
-			roles: () => ["steward"],
+			roles: () => [role],
 			// Only a round makes model calls.
 			free: ["start", "look", "wait", "wake", "end"],
 			async stop(input, state, run, stop) {
@@ -511,7 +515,7 @@ export function createStewardEngine(options: {
 				};
 				const key = `steward/round-${state.round}`;
 				const result = await run.agent(key, {
-					role: "steward",
+					role,
 					instructions: STEWARD_INSTRUCTIONS + (await projectInstructions(repo, pull.baseRef)),
 					prompt: roundPrompt(pull, head, state.failures, state.instructions, triggerPhrase, {
 						conflict: conflict && { ...conflict, files: conflictFiles },

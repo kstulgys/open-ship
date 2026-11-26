@@ -156,7 +156,13 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		);
 	}
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
-	const steward = createStewardEngine({ forge, sandboxes, dataDir: config.dataDir, triggerPhrase: config.triggerPhrase });
+	const steward = createStewardEngine({
+		forge,
+		sandboxes,
+		dataDir: config.dataDir,
+		triggerPhrase: config.triggerPhrase,
+		roles: new Set(config.modelRoles.keys()),
+	});
 	const ledger = SpendLedger.open(config.dataDir, options.now);
 	const spendGuard = createSpendGuard({
 		ledger,
