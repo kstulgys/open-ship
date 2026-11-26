@@ -623,6 +623,24 @@ SKIP_IMAGE=1 npm run ci     # with no Docker: install, typecheck and tests only
 
 With Docker, the tests also run the Steward in the Docker Sandbox. Without Docker, that test is skipped.
 
+### Contract tests against real GitHub
+
+`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries, `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, and the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`). `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+
+```sh
+OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
+  OPEN_SHIP_GITHUB_CONTRACT=1 npx vitest run test/github-contract.test.ts
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OPEN_SHIP_GITHUB_CONTRACT` | (unset) | `1` runs the file. Without it, the file is skipped. |
+| `OPEN_SHIP_CONTRACT_PRIVATE_KEY` | (required) | The test GitHub App's private key, as PEM or as base64 of the PEM. |
+| `OPEN_SHIP_CONTRACT_APP_ID` | `5941680` | The test GitHub App. |
+| `OPEN_SHIP_CONTRACT_REPO` | `kstulgys/open-ship-contract` | The scratch Repo. The App must be installed on it. |
+
+The test opens a pull request on a new branch. When it ends, it deletes its comments, closes the pull request and deletes the branch. GitHub keeps the closed pull request, its review and its check runs.
+
 ## License
 
 MIT
