@@ -7,4 +7,4 @@ review:
   level: standard
 
 steward:
-  mode: manual
+  mode: on
