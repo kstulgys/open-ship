@@ -1,6 +1,6 @@
 // The text that the Operator commands print: `check-config` and `personal-sign-ins`. The command line prints it, and
 // tests read it through the TestInstance, so both see the same lines.
-import { InstanceConfigError, type InstanceConfig } from "./instance-config/instance-config.ts";
+import { InstanceConfigError, type InstanceConfig, mappedRole, type ModelRoleName } from "./instance-config/instance-config.ts";
 import {
 	checkCredentials,
 	type CreateModelsOptions,
@@ -39,8 +39,25 @@ export async function checkConfigCommand(
 		else if (check.status === "working") lines.push(`${name} on ${check.model}: working`);
 		else lines.push(`${name} on ${check.model}: failing: ${check.error}`);
 	}
+	lines.push(...agentRoleLines(config));
 	lines.push(...personalSignInLines(config));
 	return { code: report.some((c) => c.status === "failing") ? 1 : 0, stdout: text(lines), stderr: "" };
+}
+
+/** The Model role that each Agent uses for each of its jobs, and the role a job falls back to when its own is not mapped. */
+function agentRoleLines(config: InstanceConfig): string[] {
+	const roles = new Set(config.modelRoles.keys());
+	const uses = (role: ModelRoleName) => {
+		const used = mappedRole(roles, role);
+		return used === role ? `Model role ${role}` : `Model role ${used} (no ${role} role)`;
+	};
+	return [
+		`Review Lenses use ${uses("lens")}`,
+		`Review verification uses ${uses("verifier")}`,
+		`Deep Review verification uses ${uses("deep_verifier")}`,
+		`Steward uses ${uses("steward")}`,
+		"Approvals Classifiers use the Model role that each Classifier names",
+	];
 }
 
 /** The Personal sign-in settings, and the model that each Model role calls on a Personal sign-in of each provider. */

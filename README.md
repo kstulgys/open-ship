@@ -54,7 +54,7 @@ Before the first pull request, check the config:
 open-ship check-config --config open-ship.yml
 ```
 
-`check-config` validates the Instance config and makes one small test call for each Credential. It prints each Credential as `working` or `failing`, with the provider error, and exits with code 1 when one fails. Then it prints the Personal sign-in settings (see "Personal sign-ins"): `off`, or the fallback and, for each Model role, the model for each provider in its `personal` map. It makes no test call on a Personal sign-in. With Docker Compose, run `docker compose run --rm open-ship check-config`.
+`check-config` validates the Instance config and makes one small test call for each Credential. It prints each Credential as `working` or `failing`, with the provider error, and exits with code 1 when one fails. Then it prints the Model role that each Agent uses. Only the `lens` role is required. A role that is not mapped uses the model of another role: `verifier` and `steward` use `lens`, and `deep_verifier` uses `verifier`. For example, `Steward uses Model role lens (no steward role)`. Then it prints the Personal sign-in settings (see "Personal sign-ins"): `off`, or the fallback and, for each Model role, the model for each provider in its `personal` map. It makes no test call on a Personal sign-in. With Docker Compose, run `docker compose run --rm open-ship check-config`.
 
 ## Credentials
 
@@ -175,6 +175,8 @@ To fix this, the Member opens "My sign-in" and connects the subscription again. 
 
 A usage limit of the plan, and any other refresh error (for example a bare HTTP 400 or 403, or a timeout), does not change the state. The Run reports the provider error as it reports other model errors, and the Review Check says that the Review did not finish.
 
+When a model call fails, the Review Check and the Steward comment name the error: its class (for example `Authentication error` or `Rate limit error`) and the provider message. Open Ship removes anything that looks like a key, a token or a password from the message before it posts it. Run `check-config` to test each Credential.
+
 #### List and remove Personal sign-ins
 
 Use these commands in a shell on the Instance host. They need the sign-in key variable.
@@ -277,7 +279,7 @@ A condition is `true`, `false` or a text. It compares a fact with `=`, `!=`, `<`
 
 Parts that read only facts are evaluated first, so a fact that settles a condition starts no Review. While the Review runs, the Check waits with the title "Waiting on open-ship/code_review", and Open Ship does not approve. An override that reads a Review that is still running, or that ended with no result, stops the reading of the overrides: the Rule's own Verdict holds. A Rule whose own `if` needs a Review that ended with no result fails the Check with the title "A classifier had no result".
 
-When a Rule reads a Classifier, Open Ship posts one comment on the pull request that lists each Classifier result and the Policy state, and it edits that comment at each evaluation. When the Check waits on an open Important Finding, and a Steward session runs on the pull request, Open Ship wakes the session to look at the open Important Findings, once per head commit. A Check that waits only on people does not wake the Steward.
+When a Rule reads a Classifier, Open Ship posts one comment on the pull request that lists each Classifier result and the Policy state, and it edits that comment at each evaluation. When the Check waits on an open Important Finding, and a Steward session runs on the pull request, Open Ship wakes the session to look at the open Important Findings, once per head commit. In the same way, when another answer of a custom Classifier would change the Check result, Open Ship gives the session the Classifier's question and answer, once per head commit. Only enforce mode wakes the Steward. A Check that waits only on people does not wake the Steward.
 
 ### Custom Classifiers
 
@@ -362,17 +364,18 @@ A session wakes on a failing check, a push, a Command, a push to the base branch
 
 - A failing check of the head commit: it fixes the cause when it is in code that the pull request touches.
 - A merge conflict with the base branch: it merges the base branch into the head branch, resolves the conflicts and pushes the merge commit. It refuses to push a file that still has a conflict marker.
-- An open Important Finding of Open Ship's Review: it pushes a fix, and the next Review resolves the thread. Nit and Pre-existing Findings do not wake it.
+- An open Important Finding of Open Ship's Review: it pushes a fix, and the next Review resolves the thread. An Important Finding that is only in the Review body ("Findings outside the diff") counts too. Nit and Pre-existing Findings do not wake it.
+- A custom Classifier whose answer holds the Approvals Check in enforce mode (see "Custom Classifiers"): it pushes a change when a commit can change the answer, for example a missing test.
 - A review comment from a person with write access: for a small, specific change, it pushes the change and replies in the thread. For a large or design change, it replies and pushes nothing. Review comments from bots and from users without write access do not wake it.
 
 A GitHub App made before the Steward handled merge conflicts must also subscribe to the `push` event (app settings, Permissions & events), so that a push to a base branch reaches the session.
 
 People with write access can steer it:
 
-- `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`.
+- `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`. On a pull request with no running session, Open Ship replies that no session took the instruction and says how to start one.
 - `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused.
 
-A session also ends when the pull request closes, after 7 days with no activity, and at a Spend limit (see Spend limits). It posts a comment that says why, except on a closed pull request. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
+A session also ends when the pull request closes, after 7 days with no activity, at a Spend limit (see Spend limits), and when a round fails with an error. It posts a comment that says why, except on a closed pull request. After an error, the comment gives the error message, and the session removes its Sandbox. Comment `@open-ship steward` to start a new session. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
 
 ## Sandbox backend
 

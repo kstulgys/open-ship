@@ -18,6 +18,7 @@ import type {
 	RepoRef,
 	ReviewComment,
 	ReviewThread,
+	ReviewThreadComment,
 	SubmittedReview,
 	SubmittedReviewState,
 	UpdateCheck,
@@ -98,9 +99,11 @@ export interface FakeCheck extends CheckRun {
 	readonly repo: string;
 }
 
-export interface FakeThread extends ReviewThread {
+export interface FakeThread extends Omit<ReviewThread, "comments"> {
 	readonly repo: string;
 	readonly pullNumber: number;
+	/** The first comment, then the replies in order. The Forge view adds `mine` from the author. */
+	readonly comments: readonly Omit<ReviewThreadComment, "mine">[];
 }
 
 /** A review comment that a person or another app left on a line of a pull request. */
@@ -178,6 +181,13 @@ export class FakeForge implements Forge, ForgeSignIn {
 	#waiters: (() => void)[] = [];
 	#holds = new Map<HeldOperation, { reached: () => void; released: Promise<void> }>();
 	#writeErrors = new Map<HeldOperation, Error[]>();
+
+	readonly #readFailures = new Map<string, string>();
+
+	/** Each read of `path`, in any Repo and at any ref, throws an error with `message`, as a Forge outage would. */
+	failReads(path: string, message: string): void {
+		this.#readFailures.set(path, message);
+	}
 
 	addPullRequest(pr: Partial<FakePullRequest> & { repo: string; number: number }): FakePullRequest {
 		const full: FakePullRequest = {
@@ -821,7 +831,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 			path,
 			line,
 			resolved,
-			comments: [...comments],
+			comments: comments.map((c) => ({ ...c, mine: c.author === OPEN_SHIP_LOGIN })),
 		}));
 	}
 
@@ -843,6 +853,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
+		const failure = this.#readFailures.get(path);
+		if (failure !== undefined) throw new Error(failure);
 		return this.#files.get(`${repoFullName(repo)}@${ref}:${path}`);
 	}
 

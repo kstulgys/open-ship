@@ -48,7 +48,8 @@ credentials:
 # is required. Optional: thinking (off, minimal, low, medium, high, xhigh, max).
 # Roles: lens (finds problems), verifier (tries to disprove each one; falls
 # back to lens), deep_verifier (verifies Deep Reviews; falls back to verifier),
-# steward and classifier.
+# steward (fixes pull requests; falls back to lens) and classifier.
+# "open-ship check-config" prints the role that each Agent uses.
 model_roles:
   lens:
     provider: anthropic

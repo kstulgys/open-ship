@@ -127,6 +127,6 @@ describe("open-ship check-config", () => {
 
 		expect(run.code).toBe(0);
 		expect(run.stdout).toContain("Personal sign-ins: off\n");
-		expect(run.stdout).not.toContain("Model role lens");
+		expect(run.stdout).not.toContain("Model role lens on a Personal sign-in");
 	});
 });

@@ -118,4 +118,69 @@ describe("The Steward and the Approvals Check", () => {
 
 		expect(t.steward.calls).toBe(0);
 	});
+
+	/** A Classifier that asks whether the change adds tests. */
+	const HAS_TESTS = {
+		version: 1,
+		description: "Does the change add tests?",
+		model: "classifier",
+		prompt: "Answer yes when the change adds or updates a test for the code it changes.",
+		outputs: { has_tests: { type: "criteria", values: ["yes", "no"] } },
+	};
+
+	/** A Policy that blocks a change with no tests. */
+	function blockWithoutTests(mode: "enforce" | "observe") {
+		return {
+			version: 1,
+			mode,
+			rules: [
+				{
+					purpose: "Code changes need tests",
+					paths: ["**"],
+					verdict: { open_ship: "comments", seats: 1 },
+					override: [{ if: "repo/has_tests = no", verdict: { open_ship: "blocks" } }],
+				},
+			],
+		};
+	}
+
+	it("wakes a running Steward session once per head commit when a custom Classifier blocks the Check", async () => {
+		const { t, pr } = await waitingSession(4);
+		t.forge.setClassifier(REPO, "has_tests", HAS_TESTS);
+		t.forge.setPolicy(REPO, blockWithoutTests("enforce"));
+		t.classifier.replyWithClassification({ has_tests: "no" });
+		// The scripted model adds a test only when its task names the Classifier, its question and its answer.
+		t.steward.reply((context) => {
+			const task = userText(context);
+			return task.includes("repo/has_tests") && task.includes("Does the change add tests?") && task.includes("has_tests = no")
+				? toolCall("write", { path: "test/sum.test.ts", content: "// sum([]) is 0\n" })
+				: toolCall("finish_steward", { summary: "The task names no Classifier." });
+		});
+		t.steward.replyWithToolCall("push", { message: "Add a test for sum" });
+		t.steward.replyWithToolCall("finish_steward", { summary: "Added a test." });
+		await t.sendPullRequest("opened", pr);
+		await t.approvalsCheck(pr, "Held by a policy rule");
+
+		await t.forge.waitFor(() => t.forge.pushes.length === 1 && t.steward.pending === 0);
+		const [commit] = await t.forge.commitsSince(REPO, pr.headRef, pr.headSha);
+		expect(commit!.subject).toBe("Add a test for sum");
+		const calls = t.steward.calls;
+		await t.sendReview(pr, { author: "reviewer", state: "commented" });
+		await t.settle();
+		await pause(300);
+		expect(t.steward.calls).toBe(calls);
+	});
+
+	it("does not wake the Steward session for a custom Classifier in observe mode", async () => {
+		const { t, pr } = await waitingSession(5);
+		t.forge.setClassifier(REPO, "has_tests", HAS_TESTS);
+		t.forge.setPolicy(REPO, blockWithoutTests("observe"));
+		t.classifier.replyWithClassification({ has_tests: "no" });
+		await t.sendPullRequest("opened", pr);
+		await t.approvalsCheck(pr, /observe mode/);
+		await t.settle();
+		await pause(300);
+
+		expect(t.steward.calls).toBe(0);
+	});
 });

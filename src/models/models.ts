@@ -43,6 +43,7 @@ import {
 } from "../instance-config/instance-config.ts";
 import { PersonalSignInFiles, type PersonalSignInInfo } from "./personal-sign-ins.ts";
 import { SignInStore, SignInStoreError } from "./sign-in-store.ts";
+import { withoutSecrets } from "../shared/errors.ts";
 
 export type { PersonalSignInInfo, PersonalSignInState } from "./personal-sign-ins.ts";
 
@@ -58,6 +59,26 @@ export type PaidBy =
 	| { readonly type: "none"; readonly payer?: string; readonly role?: ModelRoleName; readonly provider?: string };
 
 export const INSTANCE_PAYS: PaidBy = { type: "instance" };
+
+/** The longest model error text that a Check or a comment shows. */
+const MODEL_ERROR_CHARS = 500;
+
+/**
+ * A model error as a Check or a comment shows it: its class, then the provider message with anything that looks like
+ * a key or a token removed. The provider message can echo a Credential, and the text goes to the pull request.
+ */
+export function modelErrorText(message: string): string {
+	const text = withoutSecrets(message.trim()).slice(0, MODEL_ERROR_CHARS);
+	return `${modelErrorClass(message)}: ${text}`;
+}
+
+function modelErrorClass(message: string): string {
+	if (/\b(401|403)\b|authenticat|unauthori[sz]ed|permission|invalid[ _-]?(x-)?api[ _-]?key/i.test(message)) return "Authentication error";
+	if (/\b429\b|rate[ _-]?limit|usage limit|quota/i.test(message)) return "Rate limit error";
+	if (/\b(500|502|503|504|529)\b|overloaded/i.test(message)) return "Provider error";
+	if (/\b(400|404|422)\b|invalid_request|not[ _]found/i.test(message)) return "Request error";
+	return "Model error";
+}
 
 /** The payer line of the Check details and the Run page: who paid for the model calls of a Run. */
 export function payerLine(paidBy: PaidBy): string {

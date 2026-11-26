@@ -1,3 +1,4 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { TestInstance } from "./harness/test-instance.ts";
 
@@ -54,5 +55,34 @@ describe("Review on a new pull request", () => {
 		expect(reviews).toHaveLength(1);
 		expect(reviews[0]!.body).toMatch(/no findings/i);
 		expect(reviews[0]!.comments).toEqual([]);
+	});
+});
+
+describe("A Review whose model fails", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("names the authentication error of a Lens in the Check summary, with no key in it", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 9 });
+		instance.lens.reply(
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: '401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key sk-ant-api03-FAKEfakeFAKE0123456789abcdefFAKE"}}',
+			}),
+		);
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.reviewCompleted(pr);
+
+		const [check] = instance.forge.checks("acme/app");
+		expect(check!.output!.title).toBe("Review did not finish");
+		expect(check!.output!.summary).toContain("Authentication error");
+		expect(check!.output!.summary).toContain("invalid x-api-key");
+		expect(check!.output!.summary).not.toContain("FAKEfakeFAKE");
 	});
 });

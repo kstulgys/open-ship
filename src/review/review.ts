@@ -16,7 +16,7 @@ import {
 } from "../durable/durable.ts";
 import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
-import type { ModelRoleName, ReviewLevel } from "../instance-config/instance-config.ts";
+import { mappedRole, type ModelRoleName, type ReviewLevel } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
 import { exists } from "../shared/files.ts";
@@ -129,6 +129,8 @@ type ReviewState = {
 	instructions?: ReviewInstructions | null;
 	/** The Findings of earlier Reviews whose threads were open, with their follow-up status. */
 	earlier?: EarlierFinding[] | null;
+	/** Why the Lenses gave no result, such as a model error, when no Lens gave one. */
+	lensErrors?: string[];
 };
 
 export interface ReviewRequest {
@@ -176,8 +178,7 @@ export function reviewRunName(repo: RepoRef, number: number, headSha: string): s
 
 export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): ReviewEngine {
 	function verifierRole(level: ReviewLevel): ModelRoleName {
-		if (level === "deep" && options.roles.has("deep_verifier")) return "deep_verifier";
-		return options.roles.has("verifier") ? "verifier" : "lens";
+		return mappedRole(options.roles, level === "deep" ? "deep_verifier" : "verifier");
 	}
 
 	/** The checkout folder of a Review, from its Run state; `undefined` when it has none. */
@@ -355,7 +356,11 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					}),
 				);
 				const answered = reports.filter((r) => r !== undefined);
-				if (answered.length === 0) return { next: "post", state: { ...state, diffHash, candidates: null, findings: null } };
+				if (answered.length === 0) {
+					const errors = await Promise.all(LEVEL_LENSES[input.level].map((lens) => run.agentError(`lens/${lens}`)));
+					const lensErrors = [...new Set(errors.filter((e) => e !== undefined))];
+					return { next: "post", state: { ...state, diffHash, candidates: null, findings: null, lensErrors } };
+				}
 				const candidates = mergeDuplicates(answered);
 				// With no Candidate finding, there is nothing to verify: go to post without a Spend check.
 				if (candidates.length === 0) return { next: "post", state: { ...state, diffHash, candidates, findings: [] } };
@@ -437,12 +442,13 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						});
 					}
 				}
+				// The Steward reads the record for the Important Findings that have no thread, so it is written first.
+				if (findings !== null) await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
 				if (findings?.some((f) => f.severity === "important")) {
 					await options.onImportantFindings?.(pr, `${run.runName}/important-findings`);
 				}
-				if (findings !== null) await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
-				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy));
+				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy), state.lensErrors);
 				if (findings !== null && state.diffHash !== null) {
 					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
 					await run.writeRecord(lastReviewKey(pr), last);

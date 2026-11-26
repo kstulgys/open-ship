@@ -35,10 +35,13 @@ import {
 	shortSha,
 } from "../forge/forge.ts";
 import { earlierFinding } from "../review/continuity.ts";
-import { isImportantFindingComment } from "../review/findings.ts";
+import { type Finding, isImportantFindingComment } from "../review/findings.ts";
+import { reviewFindingsKey, reviewRunName } from "../review/review.ts";
 import { payerLine } from "../models/models.ts";
+import { errorText } from "../shared/errors.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
+import { mappedRole, type ModelRoleName } from "../instance-config/instance-config.ts";
 
 /** The label that starts a Steward session when added and ends it when removed. */
 export const STEWARD_LABEL = "open-ship-steward";
@@ -65,7 +68,7 @@ export type StewardStop = "command" | "label" | "closed";
 export type StewardEvent =
 	| { readonly type: "check-failed"; readonly name: string }
 	| { readonly type: "push" }
-	| { readonly type: "look" }
+	| { readonly type: "look"; readonly classifiers?: readonly ClassifierWork[] }
 	| { readonly type: "instruction"; readonly text: string; readonly author: string }
 	| ({ readonly type: "review-comment" } & ReviewCommentWork)
 	| { readonly type: "stop"; readonly reason: StewardStop };
@@ -117,7 +120,21 @@ type ReviewCommentWork = {
 	readonly line: number | null;
 };
 
-/** An open thread of an Important Finding that a Review posted, which the next round fixes. */
+/** A custom Classifier whose answer holds the Approvals Check of a head commit, which the next round may change. */
+export type ClassifierWork = {
+	/** As a Rule reads it, such as `repo/has_tests`. */
+	readonly name: string;
+	/** The description of the Classifier. */
+	readonly question: string;
+	/** The answer, such as `has_tests = no`. */
+	readonly answer: string;
+	readonly headSha: string;
+};
+
+/**
+ * An Important Finding that a Review posted, which the next round fixes: an open thread, or a Finding in the Review
+ * body with no thread (its `threadId` starts with `body:`).
+ */
 type FindingWork = {
 	readonly threadId: string;
 	readonly path: string;
@@ -164,6 +181,8 @@ type StewardState = {
 	reviewComments?: ReviewCommentWork[];
 	/** The Important Findings that the round that runs fixes. */
 	findings?: FindingWork[];
+	/** The custom Classifiers that hold the Approvals Check, for the next round. */
+	classifiers?: ClassifierWork[];
 };
 
 /** What the push tool reads and updates: the pull request and the head commit that the next push builds on. */
@@ -223,12 +242,27 @@ function findingKey(threadId: string): string {
 }
 
 /**
- * An open thread that Open Ship's Review started for an Important Finding. A person cannot start one: the first
- * comment must come from an app.
+ * An open thread that Open Ship's Review started for an Important Finding. Neither a person nor another bot can start
+ * one: the first comment must come from this Instance's GitHub App.
  */
 function isOpenImportantFinding(thread: ReviewThread): boolean {
 	const first = thread.comments[0];
-	return !thread.resolved && first !== undefined && first.author.endsWith("[bot]") && isImportantFindingComment(first.body);
+	return !thread.resolved && first !== undefined && first.mine && isImportantFindingComment(first.body);
+}
+
+/** The Important Findings of the Review of `headSha` that are only in the Review body, with no thread. */
+function bodyFindings(findings: Json): FindingWork[] {
+	if (!Array.isArray(findings)) return [];
+	return (findings as unknown as Finding[])
+		.filter((f) => f.severity === "important" && !f.inline && f.earlierThread === undefined)
+		.map((f) => {
+			const hash = createHash("sha256").update(`${f.path}\n${f.line}\n${f.body}`).digest("hex").slice(0, 16);
+			return { threadId: `body:${hash}`, path: f.path, line: f.line, body: f.body, replies: [] };
+		});
+}
+
+function classifierKey(work: ClassifierWork): string {
+	return `classifier:${work.headSha}:${work.name}`;
 }
 
 function mergeKey(conflict: Conflict): string {
@@ -240,8 +274,11 @@ export function createStewardEngine(options: {
 	readonly sandboxes: SandboxBackend;
 	readonly dataDir: string;
 	readonly triggerPhrase: string;
+	/** The Model roles the Instance config maps. The steward role falls back to lens. */
+	readonly roles: ReadonlySet<ModelRoleName>;
 }): StewardEngine {
 	const { forge, sandboxes, triggerPhrase } = options;
+	const role = mappedRole(options.roles, "steward");
 	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
 
 	/** The Sandbox and the host mirror for a round, made again when a restart or a crash lost them. */
@@ -397,7 +434,7 @@ export function createStewardEngine(options: {
 				pullRequest: input.number,
 				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
 			}),
-			roles: () => ["steward"],
+			roles: () => [role],
 			// Only a round makes model calls.
 			free: ["start", "look", "wait", "wake", "end"],
 			async stop(input, state, run, stop) {
@@ -405,6 +442,16 @@ export function createStewardEngine(options: {
 				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			},
+		},
+		async fail(input, state, run, error) {
+			await unregister(run, input);
+			await postOnce(
+				run,
+				input,
+				"end error",
+				`**Open Ship Steward** stopped: round ${state.round} failed with an error, so the session ended.\n\n\`\`\`\n${errorText(error).replaceAll("\`\`\`", "'''")}\n\`\`\`\n\nComment \`${triggerPhrase} steward\` to start a new session.`,
+			);
+			await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 		},
 		steps: {
 			async start(input, state, run) {
@@ -435,19 +482,22 @@ export function createStewardEngine(options: {
 				const recheck = pull.mergeable === null && checks < MERGE_CHECKS;
 				const mergeChecks = recheck ? checks + 1 : 0;
 				const comments = state.reviewComments ?? [];
-				const findings = (await forge.listReviewThreads(prOf(input)))
+				const threaded = (await forge.listReviewThreads(prOf(input)))
 					.filter(isOpenImportantFinding)
-					.filter((t) => !state.attempted.includes(findingKey(t.id)))
 					.map((t): FindingWork => {
 						const { path, line, body, replies } = earlierFinding(t);
 						return { threadId: t.id, path, line, body, replies };
 					});
-				const work = failures.length + findings.length + comments.length + state.instructions.length;
+				const inBody = bodyFindings(await run.readRecord(reviewFindingsKey(reviewRunName(repoOf(input), input.number, pull.headSha))));
+				const findings = [...threaded, ...inBody].filter((f) => !state.attempted.includes(findingKey(f.threadId)));
+				// An answer for an earlier head commit is out of date: the Approvals Check of the new one sends its own.
+				const classifiers = (state.classifiers ?? []).filter((c) => c.headSha === pull.headSha && !state.attempted.includes(classifierKey(c)));
+				const work = failures.length + findings.length + comments.length + state.instructions.length + classifiers.length;
 				if (work > 0 || conflict !== null) {
 					// A session that starts with work says what it did after the round, not that it waits.
 					return {
 						next: "fix",
-						state: { ...state, head, failures, conflict, findings, announced: true, recheckAt: null, mergeChecks },
+						state: { ...state, head, failures, conflict, findings, classifiers, announced: true, recheckAt: null, mergeChecks },
 					};
 				}
 				if (!state.announced) {
@@ -459,7 +509,7 @@ export function createStewardEngine(options: {
 					);
 				}
 				const recheckAt = recheck ? run.now() + MERGE_CHECK_MS : null;
-				return { next: "wait", state: { ...state, announced: true, idleUntil: run.now() + STEWARD_IDLE_MS, recheckAt, mergeChecks } };
+				return { next: "wait", state: { ...state, classifiers, announced: true, idleUntil: run.now() + STEWARD_IDLE_MS, recheckAt, mergeChecks } };
 			},
 
 			async wait(_input, state) {
@@ -476,7 +526,11 @@ export function createStewardEngine(options: {
 				}
 				const instructions = [...state.instructions];
 				const reviewComments = [...(state.reviewComments ?? [])];
+				const classifiers = [...(state.classifiers ?? [])];
 				for (const event of events) {
+					if (event.type === "look") {
+						for (const c of event.classifiers ?? []) if (!classifiers.some((k) => classifierKey(k) === classifierKey(c))) classifiers.push(c);
+					}
 					if (event.type === "stop") return { next: "end", state: { ...state, end: { reason: event.reason, detail: null } } };
 					if (event.type === "instruction") instructions.push({ text: event.text, author: event.author });
 					if (event.type === "review-comment") {
@@ -484,7 +538,7 @@ export function createStewardEngine(options: {
 						reviewComments.push(comment);
 					}
 				}
-				return { next: "look", state: { ...state, instructions, reviewComments } };
+				return { next: "look", state: { ...state, instructions, reviewComments, classifiers } };
 			},
 
 			async fix(input, state, run) {
@@ -511,12 +565,13 @@ export function createStewardEngine(options: {
 				};
 				const key = `steward/round-${state.round}`;
 				const result = await run.agent(key, {
-					role: "steward",
+					role,
 					instructions: STEWARD_INSTRUCTIONS + (await projectInstructions(repo, pull.baseRef)),
 					prompt: roundPrompt(pull, head, state.failures, state.instructions, triggerPhrase, {
 						conflict: conflict && { ...conflict, files: conflictFiles },
 						reviewComments: state.reviewComments ?? [],
 						findings: state.findings ?? [],
+						classifiers: state.classifiers ?? [],
 					}),
 					output: StewardDone,
 					workspace: { sandboxId, scope: scope as unknown as Json },
@@ -531,7 +586,9 @@ export function createStewardEngine(options: {
 					!pushed &&
 					(await forge.listReviewThreads(pr)).some((t) => t.comments.some((c) => c.body.includes(`<!-- ${MARKER}: ${roundName} reply `)));
 				if (!pushed && !replied) {
-					const why = result?.summary ?? "The Steward ended without a summary.";
+					const error = result === undefined ? await run.agentError(key) : undefined;
+					const why =
+						result?.summary ?? (error === undefined ? "The Steward ended without a summary." : `The model call failed: ${error}`);
 					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}\n\n${payerLine(run.paidBy)}`);
 				}
 				await disposeWorkspace(run, sandboxId);
@@ -544,6 +601,7 @@ export function createStewardEngine(options: {
 						...state.failures.map((f) => `${head.sha}:${f.name}`),
 						...(conflict ? [mergeKey(conflict)] : []),
 						...(state.findings ?? []).map((f) => findingKey(f.threadId)),
+						...(state.classifiers ?? []).map(classifierKey),
 					],
 					instructions: [],
 					head: null,
@@ -551,6 +609,7 @@ export function createStewardEngine(options: {
 					conflict: null,
 					reviewComments: [],
 					findings: [],
+					classifiers: [],
 				};
 				return { next: "look", state: next };
 			},
@@ -646,7 +705,15 @@ export function createStewardEngine(options: {
 				const key = stopsKey(pr.repo, pr.number);
 				await runtime.writeRecord(key, Number((await runtime.readRecord(key)) ?? 0) + 1);
 			}
-			return runtime.signalRun(stewardRunName(pr.repo, pr.number), deliveryId, event as unknown as Json);
+			const result = await runtime.signalRun(stewardRunName(pr.repo, pr.number), deliveryId, event as unknown as Json);
+			// An instruction reaches only a running session; without one, the person learns that nothing took it.
+			if (event.type === "instruction" && result === "no-run" && (await runtime.claimRequest(`${deliveryId}/no-steward-session`))) {
+				await forge.postComment(
+					pr,
+					`**Open Ship Steward** did not take this instruction: there is no Steward session on this pull request. Comment \`${triggerPhrase} steward\` or add the \`${STEWARD_LABEL}\` label to start one, then give the instruction again.`,
+				);
+			}
+			return result;
 		},
 		async baseMoved(runtime, repo, branch, deliveryId) {
 			const sessions = asObject(await runtime.readRecord(sessionsKey(repo)));
@@ -705,9 +772,10 @@ function roundPrompt(
 		readonly conflict: (Conflict & { files: readonly string[] }) | null;
 		readonly reviewComments: readonly ReviewCommentWork[];
 		readonly findings: readonly FindingWork[];
+		readonly classifiers: readonly ClassifierWork[];
 	},
 ): string {
-	const { conflict, reviewComments, findings } = work;
+	const { conflict, reviewComments, findings, classifiers } = work;
 	const parts = [`Pull request #${pull.number}: ${pull.title}`, `Head branch: ${head.ref} at ${head.sha}`];
 	if (failures.length > 0) {
 		parts.push(`\n${failures.length === 1 ? "This check fails" : "These checks fail"}:`);
@@ -736,6 +804,12 @@ function roundPrompt(
 			parts.push(`\n### ${f.path} line ${f.line}\n${quote(f.body)}`);
 			for (const r of f.replies) parts.push(`\nReply from @${r.author}:\n${quote(r.body)}`);
 		}
+	}
+	if (classifiers.length > 0) {
+		parts.push(
+			`\n## Approvals Check\nThe Approvals Check of this pull request does not pass because of ${classifiers.length === 1 ? "the answer of this Classifier" : "the answers of these Classifiers"}. A Classifier is a question that a model answers about the pull request. When a small, specific change answers the question better (for example, a missing test), make it and call push. When only a person can decide, or the answer is right, change nothing for it.`,
+		);
+		for (const c of classifiers) parts.push(`\n### ${c.name}\nQuestion: ${c.question}\nAnswer: ${c.answer}`);
 	}
 	if (reviewComments.length > 0) {
 		parts.push(

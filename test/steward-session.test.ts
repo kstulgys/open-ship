@@ -1,3 +1,5 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
@@ -20,6 +22,11 @@ function gitPullRequest(instance: TestInstance, number: number, extra: Partial<F
 function failCheck(instance: TestInstance, pr: FakePullRequest): Promise<{ status: number }> {
 	instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "FAIL test/sum.test.ts > sum of no values\nexpected 1 to be 0" });
 	return instance.sendCheckRun(pr, { name: "test", conclusion: "failure" });
+}
+
+/** Make the \`test\` check fail on the head commit, with no webhook: a session that starts finds it. */
+async function failCheckBeforeStart(instance: TestInstance, pr: FakePullRequest): Promise<void> {
+	instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
 }
 
 /** Script one fix round: edit the file, push, finish. */
@@ -218,6 +225,24 @@ describe("A Steward session follows events", () => {
 		expect(await instance.forge.fileAt("acme/app", commit!.sha, "CHANGELOG.md")).toContain("Fix the sum");
 	});
 
+	it("calls the lens model when the Instance config maps no steward role", async () => {
+		instance = await TestInstance.start({ config: (c) => delete c.model_roles.steward });
+		const pr = await gitPullRequest(instance, 125);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		instance.lens.replyWithToolCall("write", { path: "CHANGELOG.md", content: "- Fix the sum of no values\n" });
+		instance.lens.replyWithToolCall("push", { message: "Add a changelog entry" });
+		instance.lens.replyWithToolCall("finish_steward", { summary: "Added the entry." });
+		await instance.sendComment(pr, "@open-ship add a CHANGELOG.md entry for this fix");
+		await instance.forge.waitFor((f) => f.pushes.length === 1);
+
+		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(commit!.subject).toBe("Add a changelog entry");
+		expect(instance.lens.calls).toBe(3);
+		expect(instance.steward.calls).toBe(0);
+	});
+
 	it("ignores an instruction from a user without write access", async () => {
 		instance = await TestInstance.start();
 		instance.forge.setPermission("acme/app", "drive-by", "read");
@@ -260,6 +285,78 @@ describe("A Steward session follows events", () => {
 		await instance.forge.waitFor((f) => f.pushes.length === 1);
 		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
 		expect(commit!.subject).toBe("[steward] Start the sum at 0");
+	});
+});
+
+describe("A Steward session that fails", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("posts a comment that names the error, removes its Sandbox and ends, when a round throws", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 131);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		// The round creates its Sandbox, then fails to read the project instructions from the base branch.
+		instance.forge.failReads("AGENTS.md", "Forge answered 502 Bad Gateway");
+		await instance.sendComment(pr, "@open-ship add a CHANGELOG.md entry for this fix");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /502 Bad Gateway/) === 1);
+		await pause(300);
+
+		const [failed] = instance.forge.comments(pr.repo, pr.number).filter((c) => /502 Bad Gateway/.test(c.body));
+		expect(failed!.body).toContain("@open-ship steward");
+		expect(await readdir(join(instance.dataDir, "sandboxes")).catch(() => [])).toEqual([]);
+		expect(instance.steward.calls).toBe(0);
+
+		// The session has ended: the next instruction gets a reply, not a silent drop.
+		await instance.sendComment(pr, "@open-ship try again");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /no Steward session/) === 1);
+	});
+
+	it("replies to an instruction on a pull request with no running session, and says how to start one", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 132);
+
+		// GitHub can deliver the same comment twice.
+		await instance.sendComment(pr, "@open-ship add a CHANGELOG.md entry", { deliveryId: "instruction-132" });
+		await instance.sendComment(pr, "@open-ship add a CHANGELOG.md entry", { deliveryId: "instruction-132" });
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /no Steward session/) === 1);
+		await pause(300);
+
+		const replies = instance.forge.comments(pr.repo, pr.number).filter((c) => /no Steward session/.test(c.body));
+		expect(replies).toHaveLength(1);
+		expect(replies[0]!.body).toContain("`@open-ship steward`");
+		expect(instance.steward.calls).toBe(0);
+	});
+});
+
+describe("A Steward round whose model fails", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("names the authentication error in its comment, with no key in it", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 141);
+		await failCheckBeforeStart(instance, pr);
+		instance.steward.reply(
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 Unauthorized: invalid api key Bearer sk-ant-api03-FAKEfakeFAKE0123456789abcdefFAKE" }),
+		);
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /pushed no change/) === 1);
+
+		const [comment] = instance.forge.comments(pr.repo, pr.number).filter((c) => /pushed no change/.test(c.body));
+		expect(comment!.body).toContain("Authentication error");
+		expect(comment!.body).toContain("invalid api key");
+		expect(comment!.body).not.toContain("FAKEfakeFAKE");
+		expect(comment!.body).not.toContain("without a summary");
 	});
 });
 

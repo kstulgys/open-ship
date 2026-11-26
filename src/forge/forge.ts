@@ -146,6 +146,8 @@ export interface ReviewThreadComment {
 	readonly id?: number;
 	readonly author: string;
 	readonly body: string;
+	/** This Instance's GitHub App wrote the comment. */
+	readonly mine: boolean;
 }
 
 /** An inline review comment and its replies. */
