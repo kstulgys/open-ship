@@ -13,7 +13,7 @@ services:
     # The data volume: a host folder owned by uid 1000. It holds the Instance config (open-ship.yml) and all state.
     volumes:
       - ./data:/data
-      # The docker Sandbox backend starts one container for each Steward session through the host Docker daemon.
+      # The docker Sandbox backend starts one container for each round of a Steward session through the host Docker daemon.
       # RISK: the Docker socket gives root on the host to anything that can write to it. Only the Instance process
       # uses it; model commands run inside the Sandbox containers and never see it. Remove this line and the
       # group_add below only when you run the Steward on the local backend, which is for development only.

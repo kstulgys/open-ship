@@ -7,7 +7,7 @@ This README is the hosting guide for an Operator. An Instance is one Docker imag
 ## What an Instance needs
 
 - One container of the image in this repository (`Dockerfile`). It runs Node 22 as the non-root user `node` (uid 1000).
-- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`). The image can run with a read-only root file system. The SQLite storage keeps the ID of each handled webhook delivery for 30 days, so that a GitHub redelivery starts nothing twice. Then the Instance deletes the ID, at boot and once a day.
+- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`), the encrypted Personal sign-ins (`personal-sign-ins/`), and work folders such as `checkouts/`. The image can run with a read-only root file system. The SQLite storage keeps the ID of each handled webhook delivery for 30 days, so that a GitHub redelivery starts nothing twice. Then the Instance deletes the ID, at boot and once a day.
 - A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
 - The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
 - The environment variables that the Instance config names, such as the model API keys. `open-ship.example.env` lists the ones that the example config needs.
@@ -29,7 +29,7 @@ The `setup` command creates the GitHub App from a manifest, so you do not set pe
 - adds `<public URL>/auth/callback` as the OAuth callback URL of the app, for the dashboard sign-in;
 - prints the link that installs the app on your Repos.
 
-The app gets these permissions: contents write, pull requests write, checks write, issues write, statuses read, members read (organization) and metadata read. It subscribes to these events: `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `issue_comment`, `check_run`, `check_suite` and `status`.
+The app gets these permissions: contents write, pull requests write, checks write, issues write, statuses read, members read (organization) and metadata read. It subscribes to these events: `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `issue_comment`, `check_run`, `check_suite`, `status` and `push`.
 
 Options:
 
@@ -40,6 +40,7 @@ Options:
 | `--name <name>` | The app name. GitHub lets you change it on its page before you create the app. |
 | `--config <path>` | The Instance config to update. The default is `$OPEN_SHIP_CONFIG`, then `./open-ship.yml`. |
 | `--github-url <URL>` | The web URL of GitHub Enterprise Server. `setup` then also sets `github.base_url`. |
+| `--api-url <URL>` | The REST API URL. The default is `https://api.github.com`, or `<github-url>/api/v3` with `--github-url`. With `--github-url`, `setup` writes this URL to `github.base_url`. |
 | `--host`, `--port` | Where the local page listens. The defaults are `127.0.0.1` and `3000`. In a container, use `--host 0.0.0.0`. |
 
 The browser must reach the local page at `http://localhost:<port>`, because GitHub sends the browser back to that address. When `setup` runs on a remote host, open an SSH tunnel first: `ssh -L 3000:localhost:3000 <host>`.
@@ -54,7 +55,7 @@ Before the first pull request, check the config:
 open-ship check-config --config open-ship.yml
 ```
 
-`check-config` validates the Instance config and makes one small test call for each Credential. It prints each Credential as `working` or `failing`, with the provider error, and exits with code 1 when one fails. Then it prints the Model role that each Agent uses. Only the `lens` role is required. A role that is not mapped uses the model of another role: `verifier` and `steward` use `lens`, and `deep_verifier` uses `verifier`. For example, `Steward uses Model role lens (no steward role)`. Then it prints the Personal sign-in settings (see "Personal sign-ins"): `off`, or the fallback and, for each Model role, the model for each provider in its `personal` map. It makes no test call on a Personal sign-in. With Docker Compose, run `docker compose run --rm open-ship check-config`.
+`check-config` validates the Instance config and makes one small test call for each Credential that a Model role names. It prints each Credential as `working` or `failing`, with the provider error, or as `unused` when no Model role names it. It exits with code 1 when one fails. Then it prints the Model role that each Agent uses. Only the `lens` role is required. A role that is not mapped uses the model of another role: `verifier` and `steward` use `lens`, and `deep_verifier` uses `verifier`. For example, `Steward uses Model role lens (no steward role)`. Then it prints the Personal sign-in settings (see "Personal sign-ins"): `off`, or the fallback and, for each Model role, the model for each provider in its `personal` map. It makes no test call on a Personal sign-in. With Docker Compose, run `docker compose run --rm open-ship check-config`.
 
 ## Credentials
 
@@ -151,7 +152,7 @@ When the sign-in is complete, the page shows the provider, the time of connectio
 
 Each Member's sign-in is in its own file, `<data_dir>/personal-sign-ins/<login>.enc`, named by the lower-case GitHub login. The format and the lock are the same as for `sign-ins.enc`, so a refresh for one Member never blocks the sign-in of another. The Operator holds the key and can decrypt every Personal sign-in. A Member whose GitHub login changes must connect again. Model calls stay in the Instance process, so the Sandbox never gets a Personal sign-in.
 
-Each Run shows who paid for its model calls, in a payer line: "Paid by @<login> (<provider> subscription)" when a Personal sign-in paid, or "Instance Credential". The line is in the Check details of a Review, in the comments of a Steward session, beside each Classifier answer in the Approvals Check, and on the Run page of the dashboard. On the Spend page, "My Spend" shows the tokens that your own Personal sign-in paid for in the month, by Agent and Repo.
+Each Run shows who paid for its model calls, in a payer line: "Paid by @<login> (<provider> subscription)" when a Personal sign-in paid, "Instance Credential" when the Instance Credential paid, or "Not paid: …" when the fallback is `none` and the Run did not start. The line is in the Check details of a Review, in the comments of a Steward session, beside each Classifier answer in the Approvals Check, and on the Run page of the dashboard. On the Spend page, "My Spend" shows the tokens that your own Personal sign-in paid for in the month, by Agent and Repo.
 
 #### Fallback
 
@@ -169,7 +170,7 @@ The link in the comment is `<public_url>/me/sign-in`. Set `dashboard.public_url`
 
 #### When the provider rejects a sign-in
 
-The provider can reject a Personal sign-in, for example when the Member signed out of all sessions, or when another program used the same refresh token. Open Ship counts a refresh as rejected only when the provider answers with the OAuth error `invalid_grant`, `refresh_token_reused`, `invalid_token` or `unauthorized_client`, or with HTTP 401. Then the Run ends: Open Ship posts one comment that names the Member and links to "My sign-in", and the Check ends neutral. "My sign-in" shows the state `needs reconnect`. Until the Member connects again, the Runs of that Member use the fallback.
+The provider can reject a Personal sign-in, for example when the Member signed out of all sessions, or when another program used the same refresh token. Open Ship counts a refresh as rejected only when the provider answers with the OAuth error `invalid_grant`, `refresh_token_reused`, `invalid_token` or `unauthorized_client`, or with HTTP 401. Then the Run ends: Open Ship posts one comment that names the Member and links to "My sign-in", and the Check of a Review ends neutral. "My sign-in" shows the state `needs reconnect`. Until the Member connects again, the Runs of that Member use the fallback.
 
 To fix this, the Member opens "My sign-in" and connects the subscription again. Do not use the same sign-in in a second program, such as a local agent: Codex refresh tokens change at each refresh, so one of the two programs loses its sign-in.
 
@@ -206,7 +207,7 @@ Automatic Reviews skip draft pull requests and pull requests from forks. Open Sh
 
 People with write access can comment these Commands on a pull request, also in a Repo without a Repo config:
 
-- `@open-ship review`: start one Review of the head commit. While a Review of that commit runs, a second request starts nothing.
+- `@open-ship review` (or `review once`): start one Review of the head commit. While a Review of that commit runs, a second request starts nothing.
 - `@open-ship review always`: start a Review now and on each push.
 - `@open-ship review stop` (or `off`, `pause`): end the Reviews on each push.
 
@@ -246,7 +247,7 @@ rules:
 ```
 
 - `mode`: start with `observe`. In Observe mode the Check ends neutral, its title starts with "(observe mode)", and Open Ship never approves. In `enforce` mode the Check passes, fails or waits.
-- `paths`: glob patterns from the Repo root. `*` matches inside one folder, `**` matches any number of folders, and a pattern that ends in `/` matches the whole folder. A pattern that starts with `!` excludes. The last pattern that matches a path decides.
+- `paths`: glob patterns from the Repo root. `*` matches inside one folder, `**` matches any number of folders, `?` matches one character, and a pattern that ends in `/` matches the whole folder. A pattern that starts with `!` excludes. The last pattern that matches a path decides.
 - `verdict.open_ship`: `approves` (Open Ship may approve), `comments` (Open Ship never approves) or `blocks` (the Check fails). The strictest Verdict of the Rules that apply wins.
 - `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, a login, `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`. A bot's approval fills only a Seat whose People list names bots with `bots` or `bot:<name>`; `everyone` does not let a bot fill a Seat.
 
@@ -300,8 +301,9 @@ budget: { time: 300, cost: 2 }   # seconds and US dollars; default 600 and 10
 tools: [code]                    # optional: read the head commit with read, grep, find and ls
 ```
 
-- `prompt`: the question. Write it in `def.yml` or in `prompt.md` beside it, not in both.
-- `outputs`: one or more typed answers. `criteria` is one word of `values` with no order (compare with `=` and `!=`). `ordinal` is one word of `values`, least first (all six operators compare the places on the scale). `numeric` is a whole number from `min` to `max`. The words `true`, `false`, `error`, `incomplete` and `complete` cannot name an output or be an answer.
+- `description`: the question, in one line of at most 1000 characters. The model receives the question with its instructions. In Enforce mode, when the Approvals Check does not pass and another answer would change the Check result, a running Steward session also receives the question.
+- `prompt`: the instructions that tell the model how to answer. Write it in `def.yml` or in `prompt.md` beside it, not in both.
+- `outputs`: one or more typed answers. `criteria` is one word of `values` with no order (compare with `=` and `!=`). `ordinal` is one word of `values`, least first (all six operators compare the places on the scale). `numeric` is a whole number from `min` to `max`. An output can also have a `description` for the model. The words `true`, `false`, `error`, `incomplete` and `complete` cannot name an output or be an answer. The word `severity` cannot name an output.
 - `budget`: a run that takes longer than `time` stops with the result `error`. A run that costs more than `cost` stops with the result `incomplete`, and so does a run that ends with no valid answer.
 
 A Rule reads the answer as `repo/<name>` (a Classifier with one output) or `repo/<name>.<output>`, for example `"repo/change_risk <= medium"`. `repo/<name> = error` and `repo/<name> = incomplete` are true when the run ended with that result. The Policy cannot be used when it reads a Classifier that has no definition, an output that does not exist, or a word that the output never answers. A Policy reads at most 16 custom Classifiers.
@@ -346,7 +348,7 @@ Two kinds of limit apply, both in US dollars:
 - `spend_limit` in the Instance config: the most Spend for the whole Instance in one calendar month. When it is reached, all Agents stop.
 - `spend_limits` in the Repo config: the most Spend for each Agent in the Repo in one calendar month (`review`, `steward`, `approvals`), and the most Steward Spend for one pull request over all of its Steward sessions (`steward_per_pull_request`).
 
-A limit is reached when the Spend is at the limit or above it, so a limit of 0 turns the Agent off. Open Ship records the Spend after each model response, and checks the limits before a Run starts, between the steps of a Run and after each model response. A model response that reaches a limit is the last one: the agent does not make its next model call. A Run at a limit stops and posts a short comment on the pull request that names the limit. A Review that stops completes its Check as neutral, with the title "Stopped: Spend limit reached". The monthly totals start again at 0 on the first day of each month (UTC). A model call that is in progress when a limit is reached ends before the Run stops, so the Spend can go a little above the limit.
+A limit is reached when the Spend is at the limit or above it, so a limit of 0 turns the Agent off. Open Ship records the Spend after each model response, and checks the limits before a Run starts, between the steps of a Run and after each model response. A model response that reaches a limit is the last one: the agent does not make its next model call. A Run at a limit stops and posts a short comment on the pull request that names the limit. A Classifier run posts no comment of its own. The Classifier has the result `error`, and the Approvals results comment shows it. When the limit stopped a Classifier run that had started, the results comment also names the limit. A Review that stops completes its Check as neutral, with the title "Stopped: Spend limit reached". The monthly totals start again at 0 on the first day of each month (UTC). A model call that is in progress when a limit is reached ends before the Run stops, so the Spend can go a little above the limit.
 ## Turn on the Steward in a Repo
 
 The Steward keeps a pull request green and mergeable. It fixes failing checks, resolves merge conflicts, fixes Important Findings and answers review comments in a Sandbox, and pushes new commits to the head branch. One Steward session runs for each pull request. Between events it sleeps and makes no model calls.
@@ -360,7 +362,7 @@ The Steward keeps a pull request green and mergeable. It fixes failing checks, r
 
 `steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. In a Repo without a Repo config, the label and the Command still start a session.
 
-A session wakes on a failing check, a push, a Command, a push to the base branch, a review comment and a Review with an Important Finding. It works on each item once:
+A session wakes on a failing check, a push, a Command, a push to the base branch, a review comment, a Review with an Important Finding, and an Approvals Check that a custom Classifier holds. It works on each item once:
 
 - A failing check of the head commit: it fixes the cause when it is in code that the pull request touches.
 - A merge conflict with the base branch: it merges the base branch into the head branch, resolves the conflicts and pushes the merge commit. It refuses to push a file that still has a conflict marker.
@@ -381,7 +383,7 @@ A session also ends when the pull request closes, after 7 days with no activity,
 
 A Steward session runs model-written commands in a Sandbox. `sandbox.backend` in the Instance config selects where the Sandbox runs:
 
-- `docker` (default): one container for each Steward session, from `sandbox.image` (it needs git). `sandbox.memory` and `sandbox.cpus` set its limits. The container gets the code as a git bundle and has no Forge token and no Instance secret. The network is on, so the Steward can install dependencies.
+- `docker` (default): one container for each round of a Steward session, from `sandbox.image` (it needs git). `sandbox.memory` and `sandbox.cpus` set its limits. The container gets the code as a git bundle and has no Forge token and no Instance secret. The network is on, so the Steward can install dependencies.
 - `local`: a folder in `<data_dir>/sandboxes` on the Instance host. It does not isolate anything. Model commands run as the Instance user, so they can read the data folder, the GitHub App private key and the Instance environment. Use it only for development and tests.
 
 `serve` and `check-config` refuse the `local` backend unless the Instance config opts in:
@@ -398,7 +400,7 @@ The image has the docker CLI. To use the `docker` backend from the image, give t
 
 ## Dashboard
 
-The dashboard is a read-only web page set on the same port as the webhooks. It shows:
+The dashboard is a web page on the same port as the webhooks. It only reads, except for "My sign-in" (see "Personal sign-ins"). It shows:
 
 - the Runs of each Repo and pull request, with their status and Spend. The Runs list shows the newest 50 Runs on each page, with a link to the older Runs. The JSON answer gives the path of the next page in `next`;
 - the Findings that each Review posted, and the Steward pushes with their commits;
@@ -422,7 +424,7 @@ The GitHub App must be installed on `organization`, because GitHub lets the app 
 
 GitHub sends people back to `<public_url>/auth/callback`. `setup` adds this callback URL to the GitHub App. For an app that you made before, add the callback URL in the app settings on GitHub.
 
-The dashboard cannot change settings or start Runs: it answers only GET requests (ADR 0002). The live view uses a WebSocket at `/live`. After a reconnect or a restart of the Instance, the page connects again and shows the current state of the Run. Streamed text reaches storage within about 1 second, so a crash can lose the last second of streamed text from the view.
+The dashboard cannot change settings or start Runs: it answers only GET and HEAD requests (ADR 0002). The one exception: with Personal sign-ins on, "My sign-in" takes POST requests to connect or disconnect the Member's own Personal sign-in (ADR 0004). The live view uses a WebSocket at `/live`. After a reconnect or a restart of the Instance, the page connects again and shows the current state of the Run. Streamed text reaches storage within about 1 second, so a crash can lose the last second of streamed text from the view.
 
 ## VPS with Docker Compose
 
@@ -624,7 +626,7 @@ bash test/image/smoke.sh open-ship    # needs Docker and an image built as open-
 CI runs on your machine, not on GitHub Actions. Run it before you push:
 
 ```sh
-npm run ci                  # npm ci, typecheck, tests, then the image build and the image smoke test (needs Docker)
+npm run ci                  # npm ci, typecheck, tests, then the compose.yaml check, the image build and the image smoke test (needs Docker)
 SKIP_IMAGE=1 npm run ci     # with no Docker: install, typecheck and tests only
 ```
 
