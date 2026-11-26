@@ -16,7 +16,10 @@ import {
 	defineSignal,
 	defineTask,
 	defineTool,
+	GenerationTask,
 	Harness,
+	hook,
+	hookTask,
 	UsageDoc,
 	type ConversationId,
 	type ToolRegistration,
@@ -173,7 +176,8 @@ export interface Workflow<I extends Json, S extends Json> {
 
 /**
  * Before each step that is not `free`, the Durable runtime asks whether the Run may continue. At a Spend limit it runs
- * `stop` instead of the step, and the Run ends; only a Run whose model calls can go to the Instance Credential has a
+ * `stop` instead of the step, and the Run ends. It also asks after each model response in such a step: a response that
+ * reaches a Spend limit ends the subagent before its next model call, and then the Run ends with `stop`; only a Run whose model calls can go to the Instance Credential has a
  * Spend limit. A Run that nothing pays for (`PaidBy` `none`) runs `stop` after its `start` step. The runtime also
  * runs `stop` when the provider rejects the Personal sign-in that pays for the Run. `stop` may run again after a
  * restart, so its writes must be idempotent.
@@ -397,8 +401,11 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 	const { models } = options;
 	const workspaces = workspaceEnvs(options.workspaces ?? (async () => undefined));
 	const clock = options.clock ?? SYSTEM_CLOCK;
+	const followers: Followers = new Map();
 	const tasks = new Map(
-		options.workflows.map((w) => [w.name, workflowTask(w, models, workspaces, options.spend, clock, options.mySignInUrl ?? "/me/sign-in")] as const),
+		options.workflows.map(
+			(w) => [w.name, workflowTask(w, models, workspaces, options.spend, clock, options.mySignInUrl ?? "/me/sign-in", followers)] as const,
+		),
 	);
 	const registry = createRegistry();
 	registry.install(
@@ -410,7 +417,20 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 				...(options.tools ?? []).map((t) => t.tool),
 				...SANDBOX_TOOLS,
 			],
-			tasks: [...tasks.values()],
+			tasks: [...tasks.values(), SpendStopTask],
+			hooks: [
+				hook(GenerationTask, {
+					// Each model response of a subagent goes to the `agent` call that waits for the subagent, if one does.
+					afterResponse: (message, api) => followers.get(Number(api.conversationId))?.response(message),
+					// A response reached a Spend limit: the round ends before the next model call.
+					afterTools: (_assistant, _results, api) => {
+						const follower = followers.get(Number(api.conversationId));
+						if (follower?.reached === undefined) return undefined;
+						follower.cut = true;
+						return { tasks: [hookTask(SpendStopTask, null)] };
+					},
+				}),
+			],
 		}),
 	);
 	await mkdir(options.dataDir, { recursive: true });
@@ -563,6 +583,7 @@ function workflowTask(
 	spend: DurableSpend | undefined,
 	clock: Clock,
 	mySignInUrl: string,
+	followers: Followers,
 ) {
 	const phases: Record<string, (task: any, runtime: any, context: Context) => Promise<void>> = {};
 	for (const [name, step] of Object.entries(workflow.steps)) {
@@ -572,22 +593,27 @@ function workflowTask(
 			const account = workflow.spend?.account(input.input);
 			const inbox = { cursor: checkpoint.cursor ?? 0, taken: checkpoint.cursor ?? 0 };
 			const paidBy = input.paidBy ?? INSTANCE_PAYS;
-			const run = runContext(input.runName, paidBy, rt, c, models, workspaces, spend && account && { ...spend, account }, inbox, clock);
+			// The Spend limits count only what the Instance pays: they apply when a model call can go to the Instance Credential.
+			const limited = Boolean(
+				workflow.spend && !workflow.spend.free?.includes(name) && models.instanceMayPay(paidBy, workflow.spend.roles(input.input)),
+			);
+			const runSpend = spend && account && { ...spend, account, limited };
+			const run = runContext(input.runName, paidBy, rt, c, models, workspaces, runSpend, inbox, clock, followers);
 			const stopRun = async (stop: RunStop): Promise<void> => {
 				await workflow.spend?.stop(input.input, checkpoint.state, run, stop);
 				await rt.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), c);
 			};
 			// A Run that nothing pays for does only its first step (the Review creates its Check there), then ends.
 			if (workflow.spend && name !== workflow.start && paidBy.type === "none") return stopRun(notPaidStop(paidBy, mySignInUrl));
-			// The Spend limits count only what the Instance pays: they apply when a model call can go to the Instance Credential.
-			const limited =
-				workflow.spend && !workflow.spend.free?.includes(name) && models.instanceMayPay(paidBy, workflow.spend.roles(input.input));
 			const limit = spend && account && limited ? await spend.check(account) : undefined;
 			if (limit) return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: limit.message });
 			let result: StepResult<Json>;
 			try {
 				result = await step(input.input, checkpoint.state, run);
 			} catch (error) {
+				if (error instanceof SpendLimitReached && workflow.spend) {
+					return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: error.stop.message });
+				}
 				if (!(error instanceof PersonalSignInRejected) || !workflow.spend) throw error;
 				return stopRun(rejectedStop(error.paidBy, mySignInUrl));
 			}
@@ -642,6 +668,43 @@ export class PersonalSignInRejected extends Error {
 	}
 }
 
+/**
+ * A model response of a subagent reached a Spend limit of its Run, so the subagent was stopped before its next model
+ * call. `agent` and `agentWithin` throw it; a step that catches errors must throw it on, so that the runtime ends the
+ * Run with the Spend limit comment.
+ */
+export class SpendLimitReached extends Error {
+	readonly stop: SpendStop;
+	constructor(stop: SpendStop) {
+		super(`Spend limit reached: ${stop.message}`);
+		this.stop = stop;
+	}
+}
+
+/** A model response as the `afterResponse` hook gets it: the model and the usage of this one response. */
+type ModelResponse = { readonly provider: string; readonly model: string; readonly usage: ResponseUsage };
+type ResponseUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: { total: number } };
+type ConversationUsage = { models: Record<string, ResponseUsage> };
+
+/**
+ * An `agent` call that waits for a subagent: it takes each model response of the subagent. `reached`: a response
+ * reached a Spend limit of the Run. `cut`: the hooks then ended the round of the subagent before its next model call.
+ */
+type Follower = { response(response: ModelResponse): Promise<void>; reached?: SpendStop; cut?: boolean };
+/** The followers of the subagents that `agent` calls wait for now, by conversation. */
+type Followers = Map<number, Follower>;
+
+/** Ends the round of a subagent after its tools ran, as a round whose tool calls all asked to terminate. */
+const SpendStopTask = defineTask<null, { phase: string }, { terminate: true }>({
+	name: "openship.spend-stop",
+	version: 1,
+	initial: () => ({ phase: "stop" }),
+	phases: {
+		stop: (_task: unknown, rt: any, c: Context) => rt.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { terminate: true } } }), c),
+	} as never,
+	abort: (_task, rt, c) => rt.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), c),
+});
+
 /** How a Run that `stop` ended says so: a Run that nothing pays for did not start; the others stopped. */
 export function stopVerb(stop: RunStop): string {
 	return stop.reason === "not-paid" ? "did not start" : "stopped";
@@ -675,9 +738,10 @@ function runContext(
 	c: Context,
 	models: InstanceModels,
 	workspaces: Workspaces,
-	spend: (DurableSpend & { readonly account: SpendAccount }) | undefined,
+	spend: (DurableSpend & { readonly account: SpendAccount; readonly limited: boolean }) | undefined,
 	inbox: { readonly cursor: number; taken: number },
 	clock: Clock,
+	followers: Followers,
 ): RunContext {
 	/** The estimated cost in US dollars of a subagent conversation. */
 	async function costOf(childId: ConversationId): Promise<number> {
@@ -723,6 +787,40 @@ function runContext(
 			return undefined;
 		}, c);
 		return childId!;
+	}
+
+	/**
+	 * Record the Spend of a subagent after each of its model responses, so that the ledger and other Runs see it before
+	 * the subagent ends. When the Run has a Spend limit and a response reaches it, the hooks end the round of the
+	 * subagent before its next model call. The record at the end of the subagent (`finish`) replaces these records.
+	 * Call `stop` when the subagent ended; `cut` then gives the Spend limit that ended its round early, if one did.
+	 */
+	async function followSpend(key: string, request: AgentRequest<unknown>, childId: ConversationId): Promise<{ stop(): void; cut(): SpendStop | undefined }> {
+		const id = Number(childId);
+		if (!spend) return { stop: () => undefined, cut: () => undefined };
+		const model = models.role(request.role, paidBy);
+		// What the conversation used before (a restart resumes it), plus each response from now on.
+		const usage = (copyJson((await rt.snapshot(UsageDoc, childId, c)) ?? null) ?? { models: {} }) as ConversationUsage;
+		usage.models ??= {};
+		const follower: Follower = {
+			async response(response) {
+				const name = `${response.provider}/${response.model}`;
+				const sum = (usage.models[name] ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } });
+				sum.input += response.usage.input;
+				sum.output += response.usage.output;
+				sum.cacheRead += response.usage.cacheRead;
+				sum.cacheWrite += response.usage.cacheWrite;
+				sum.totalTokens += response.usage.totalTokens;
+				sum.cost = { total: sum.cost.total + response.usage.cost.total };
+				await recordSpend(spend, `${runName}/${key}`, runName, model, usage);
+				if (spend.limited && follower.reached === undefined) follower.reached = await spend.check(spend.account);
+			},
+		};
+		followers.set(id, follower);
+		return {
+			stop: () => followers.delete(id),
+			cut: () => (follower.cut ? follower.reached : undefined),
+		};
 	}
 
 	async function finish<T>(key: string, request: AgentRequest<T>, childId: ConversationId): Promise<T | undefined> {
@@ -776,9 +874,18 @@ function runContext(
 		async agent<T>(key: string, request: AgentRequest<T>): Promise<T | undefined> {
 			const childId = await subagent(key, request);
 			const child = await rt.conversation(childId, c);
-			const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
-			await submission.wait(c);
-			return finish(key, request, childId);
+			const follow = await followSpend(key, request, childId);
+			try {
+				const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
+				await submission.wait(c);
+			} finally {
+				follow.stop();
+			}
+			const value = await finish(key, request, childId);
+			// A subagent that handed back its output ended on its own: only one cut off before that stops the Run.
+			const cut = follow.cut();
+			if (cut && value === undefined) throw new SpendLimitReached(cut);
+			return value;
 		},
 		async agentWithin<T>(key: string, request: AgentRequest<T>, budget: AgentBudget): Promise<BudgetedResult<T>> {
 			const childId = await subagent(key, request);
@@ -799,6 +906,7 @@ function runContext(
 					resolve("limit");
 				};
 			});
+			const follow = await followSpend(key, request, childId);
 			const remaining = deadline - clock.now();
 			const disarm = remaining <= 0 ? undefined : clock.setTimer(() => stop("time"), remaining, false);
 			if (remaining <= 0) stop("time");
@@ -830,8 +938,12 @@ function runContext(
 			} finally {
 				disarm?.();
 				clearInterval(poll);
+				follow.stop();
 			}
 			const value = await finish(key, request, childId);
+			// A Spend limit of the Run, not the budget of this subagent, ended its round: the Run ends.
+			const cut = follow.cut();
+			if (cut && value === undefined) throw new SpendLimitReached(cut);
 			const costUsd = await costOf(childId);
 			if (stopped === undefined && costUsd > budget.costUsd) stopped = "cost";
 			return { value: stopped ? undefined : value, ...(stopped && { stopped }), costUsd };
