@@ -107,4 +107,24 @@ describe("Review continuity", () => {
 		const check = t.forge.checks("acme/app").find((c) => c.headSha === pushed.headSha)!;
 		expect(check.output!.summary).toContain('"important":0');
 	});
+
+	it("does not ask again about a disproved Finding until its thread gets a new reply", async () => {
+		const { t, pr, thread } = await reviewedOnce(4);
+		t.forge.replyToThread(thread.id, "octocat", REPLY);
+		const asked = t.verifier.followUps((_earlier, text) => (text.includes("intended") ? "disproved" : "open"));
+		t.lens.fallback(() => findingsMessageFor([FINDING]));
+
+		const first = await pushAndReview(t, pr, "reply4", COMMENTED_DIFF);
+		expect(asked).toHaveLength(1);
+
+		const second = await pushAndReview(t, first, "quiet4", FIXED_DIFF);
+		expect(asked).toHaveLength(1);
+		expect(t.forge.reviews("acme/app", 4)[2]!.comments).toEqual([]);
+		const check = t.forge.checks("acme/app").find((c) => c.headSha === second.headSha)!;
+		expect(check.output!.summary).toContain('"important":0');
+
+		t.forge.replyToThread(thread.id, "maintainer", "Is that still true after the last push?");
+		await pushAndReview(t, second, "again4", COMMENTED_DIFF);
+		expect(asked).toHaveLength(2);
+	});
 });

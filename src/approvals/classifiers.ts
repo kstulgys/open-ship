@@ -4,7 +4,7 @@
 // that head commit. Rules read the answer as `repo/<name>` or `repo/<name>.<output>`.
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { arr, obj, str } from "@earendil-works/pi-schema";
 import { parse } from "yaml";
 import {
@@ -324,6 +324,7 @@ type ClassifierInput = {
 	resultKey: string;
 };
 
+/** `checkout`: relative to the checkout folder of the Instance (absolute in Runs that started before), as for a Review. */
 type ClassifierState = { checkout: string | null; result: ClassifierResult | null };
 
 export interface ClassifierRequest {
@@ -360,6 +361,7 @@ export function classifierResultKey(runName: string): string {
 }
 
 export function createClassifierEngine(forge: Forge, options: ClassifierEngineOptions) {
+	const checkoutOf = (state: ClassifierState) => (state.checkout === null ? null : resolve(options.checkoutDir, state.checkout));
 	const workflow = defineWorkflow<ClassifierInput, ClassifierState>({
 		name: "openship.classifier",
 		version: 1,
@@ -370,7 +372,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 			roles: (input) => [(input.definition as ClassifierDefinition).model],
 			free: ["start", "done"],
 			async stop(input, state, run, stop) {
-				if (state.checkout !== null) await removeCheckout(state.checkout);
+				if (state.checkout !== null) await removeCheckout(checkoutOf(state)!);
 				const reason = stop.reason === "spend" ? `Spend limit: ${stop.message}` : stop.message;
 				if (stop.reason !== "spend") {
 					// The Approvals Check shows only "error", so say why on the pull request: once for each head commit.
@@ -391,7 +393,8 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					return { next: "done", state: { ...state, result } };
 				}
 				if (!definition.tools.includes("code")) return { next: "classify", state };
-				const folder = join(options.checkoutDir, createHash("sha256").update(run.runName).digest("hex").slice(0, 24));
+				const name = createHash("sha256").update(run.runName).digest("hex").slice(0, 24);
+				const folder = join(options.checkoutDir, name);
 				const ready = `${folder}.ready`;
 				if (!(await exists(ready))) {
 					await rm(folder, { recursive: true, force: true });
@@ -399,7 +402,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					await forge.downloadCommit({ owner: input.owner, name: input.repo }, input.headSha, folder);
 					await writeFile(ready, input.headSha);
 				}
-				return { next: "classify", state: { ...state, checkout: folder } };
+				return { next: "classify", state: { ...state, checkout: name } };
 			},
 
 			async classify(input, state, run) {
@@ -414,7 +417,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 							instructions: classifierInstructions(definition, state.checkout !== null),
 							prompt: classifierPrompt(input, definition, diff),
 							output: ClassificationOutput,
-							...(state.checkout !== null && { checkout: state.checkout }),
+							...(state.checkout !== null && { checkout: checkoutOf(state)! }),
 							maxTurns: 40,
 						},
 						{ timeMs: definition.budget.timeSeconds * 1000, costUsd: definition.budget.costUsd },
@@ -431,7 +434,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 			},
 
 			async done(input, state, run) {
-				if (state.checkout !== null) await removeCheckout(state.checkout);
+				if (state.checkout !== null) await removeCheckout(checkoutOf(state)!);
 				await run.writeRecord(input.resultKey, (state.result ?? { status: "error", reason: "no result" }) as Json);
 				await options.onDone?.(prOf(input), input.headSha, run.runName);
 				return { done: true };
