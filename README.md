@@ -409,7 +409,9 @@ dashboard:
   public_url: https://open-ship.example.com
 ```
 
-People sign in with GitHub, through the OAuth flow of the GitHub App. A person can sign in only when they are a member of `organization`. Each person sees only the Runs of connected Repos where they have read access. Open Ship asks GitHub for the permission again after one minute. A sign-in lasts 12 hours, and the next sign-in checks the membership again. The session cookie is signed with a key in `<data_dir>/dashboard/session-key`, so a restart does not sign people out.
+People sign in with GitHub, through the OAuth flow of the GitHub App. A person can sign in only when they are a member of `organization`.
+
+The GitHub App must be installed on `organization`, because GitHub lets the app check the membership only in an organization where the app is installed. Create the app with `setup --org <organization>`, then install it on that organization. Without `--org`, `setup` makes a private app of your personal account, and GitHub does not let a private app be installed on an organization. Without the installation, each person sees "Membership not confirmed", members and owners too. Each person sees only the Runs of connected Repos where they have read access. Open Ship asks GitHub for the permission again after one minute. A sign-in lasts 12 hours, and the next sign-in checks the membership again. The session cookie is signed with a key in `<data_dir>/dashboard/session-key`, so a restart does not sign people out.
 
 GitHub sends people back to `<public_url>/auth/callback`. `setup` adds this callback URL to the GitHub App. For an app that you made before, add the callback URL in the app settings on GitHub.
 

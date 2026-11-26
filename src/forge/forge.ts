@@ -187,8 +187,11 @@ export class PushRejected extends Error {
 /** A person who signed in through the Forge's OAuth flow. */
 export interface SignedInUser {
 	readonly login: string;
-	/** The user is a member of the organization that the sign-in asked about. */
-	readonly member: boolean;
+	/**
+	 * The answer about the organization that the sign-in asked about. `unconfirmed`: the Forge refused the question, as
+	 * GitHub does when the GitHub App is not installed on the organization, and also for some people who are not members.
+	 */
+	readonly membership: "member" | "not-member" | "unconfirmed";
 }
 
 /** Dashboard sign-in through the Forge's OAuth flow (GitHub OAuth through the GitHub App). */

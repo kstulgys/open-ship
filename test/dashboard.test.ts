@@ -37,6 +37,19 @@ describe("dashboard sign-in", () => {
 		expect(home.body).toContain("alice");
 	});
 
+	it("says that the app may not be installed on the organization when GitHub refuses the membership check", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.refuseMembershipCheck("acme");
+
+		const refused = await signIn(open, "alice");
+		expect(refused.status).toBe(403);
+		expect(refused.body).toContain("GitHub did not confirm");
+		expect(refused.body).toContain("not installed on the acme organization");
+		expect(refused.body).not.toContain("Not a member");
+		expect((await refused.browser.page("/")).status).toBe(302);
+	});
+
 	it("sends a visitor who is not signed in to GitHub sign-in", async () => {
 		const open = await startDashboard();
 		const response = await fetch(new URL("/", open.url), { redirect: "manual" });
