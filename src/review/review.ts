@@ -131,6 +131,8 @@ type ReviewState = {
 	earlier?: EarlierFinding[] | null;
 	/** Why the Lenses gave no result, such as a model error, when no Lens gave one. */
 	lensErrors?: string[];
+	/** Why verifiers gave no verdict, such as a model error; the Candidate findings they did not verify stay. */
+	verifierErrors?: string[];
 };
 
 export interface ReviewRequest {
@@ -387,7 +389,12 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 								}),
 					),
 				);
-				// A verifier that gives no verdict did not disprove the Candidate finding, so it stays.
+				// A verifier that gives no verdict did not disprove the Candidate finding, so it stays. Its error goes in the Check.
+				const errors = await Promise.all(
+					// A Candidate finding that Quick does not verify has no subagent, so it has no error.
+					verdicts.map((verdict, index) => (verdict === undefined ? run.agentError(`verify/${index}`) : undefined)),
+				);
+				const verifierErrors = [...new Set(errors.filter((e) => e !== undefined))];
 				const lines = commentableLines(diff);
 				const kept: Finding[] = [];
 				candidates.forEach((candidate, index) => {
@@ -405,7 +412,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						...(earlier !== undefined && { earlierThread: earlier.threadId }),
 					});
 				});
-				return { next: "post", state: { ...state, findings: sortFindings(kept) } };
+				return { next: "post", state: { ...state, findings: sortFindings(kept), verifierErrors } };
 			},
 
 			async post(input, state, run) {
@@ -443,12 +450,16 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					}
 				}
 				// The Steward reads the record for the Important Findings that have no thread, so it is written first.
-				if (findings !== null) await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
+				if (findings !== null) {
+					await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
+					await run.writeRecord(newestReviewKey(repo, input.number, input.headSha), run.runName);
+				}
 				if (findings?.some((f) => f.severity === "important")) {
 					await options.onImportantFindings?.(pr, `${run.runName}/important-findings`);
 				}
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
-				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy), state.lensErrors);
+				const errors = findings === null ? state.lensErrors : state.verifierErrors;
+				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy), errors);
 				if (findings !== null && state.diffHash !== null) {
 					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
 					await run.writeRecord(lastReviewKey(pr), last);
@@ -493,6 +504,14 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 /** The record that holds the Findings a Review posted, for the dashboard. */
 export function reviewFindingsKey(runName: string): string {
 	return `${runName}/findings`;
+}
+
+/**
+ * The record that names the newest Review of a head commit that wrote its Findings. A second Review of the same head
+ * commit has the Run name `<name>/2`, and so on.
+ */
+export function newestReviewKey(repo: RepoRef, number: number, headSha: string): string {
+	return `${reviewRunName(repo, number, headSha)}/newest`;
 }
 
 /** A Finding thread that a follow-up disproved, with the number of comments the thread had then. */

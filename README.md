@@ -210,7 +210,7 @@ People with write access can comment these Commands on a pull request, also in a
 - `@open-ship review always`: start a Review now and on each push.
 - `@open-ship review stop` (or `off`, `pause`): end the Reviews on each push.
 
-Open Ship reads the Repo config from the base branch, so a pull request cannot change how it is itself reviewed. When a pull request changes `.open-ship/config.yml`, Open Ship posts a comment that lists each error in the new file.
+Open Ship reads the Repo config from the base branch, so a pull request cannot change how it is itself reviewed. When a pull request changes `.open-ship/config.yml`, Open Ship posts a comment that lists each error in the new file. When GitHub errors stop this check, after the same retries as a Review, the comment says "Repo config check did not finish: <error>". A push checks the file again.
 
 When GitHub answers with a server error (5xx), a rate limit (429) or a network error, Open Ship runs that step of the Review again, up to three times in all. When the step still fails, or GitHub refuses the call, the Review Check ends neutral with the title "Review did not finish: <error>". Comment `@open-ship review` to start the Review again.
 
@@ -308,7 +308,7 @@ A Rule reads the answer as `repo/<name>` (a Classifier with one output) or `repo
 
 A missing answer works as for `open-ship/code_review`: an override that needs it stops the reading of the overrides, unless an override above it reads `= error` or `= incomplete`, and a Rule whose own `if` needs it fails the Check with the title "A classifier had no result". An override on `= error` or `= incomplete` must not ask for less than the Rule's own Verdict: a run with too much to read can end with no answer.
 
-Open Ship runs a Classifier when a condition needs its answer, and it keeps the answer for the head commit. A changed definition runs it again. While it runs, the Check waits with the title "Waiting on repo/<name>". Classifier runs count against the Approvals Spend limit. At the limit, a Classifier has the result `error`.
+Open Ship runs a Classifier when a condition needs its answer, and it keeps the answer for the head commit. A changed definition runs it again. While it runs, the Check waits with the title "Waiting on repo/<name>". Classifier runs count against the Approvals Spend limit. At the limit, a Classifier has the result `error`. A run that GitHub errors stop, after the same retries as a Review, also has the result `error`. For a run with the result `error` or `incomplete`, the Check summary and the results comment show why the run ended, for example "no result (error): the run did not finish: <error>".
 
 `advisory` on a Rule lists Classifiers that run where the Rule's paths match and decide nothing. Their answers show in the results comment and in the Check summary. A Rule with `advisory` can leave out `verdict` (and then has no `if` and no `override`): it covers no file and asks nobody.
 

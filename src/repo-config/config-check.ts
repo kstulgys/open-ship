@@ -2,6 +2,7 @@
 // one comment, which later pushes edit in place.
 import { defineWorkflow, type DurableRuntime, type StartRunResult } from "../durable/durable.ts";
 import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
+import { errorText } from "../shared/errors.ts";
 import { parseRepoConfig, REPO_CONFIG_PATH } from "./repo-config.ts";
 
 const MARKER = "<!-- open-ship-repo-config-check -->";
@@ -21,6 +22,15 @@ export function createRepoConfigCheck(forge: Forge) {
 		version: 1,
 		start: "check",
 		initial: () => null,
+		// The check owns one comment, not a Check: a Forge error ends the Run with that comment, which says why.
+		async fail(input, _state, _run, error) {
+			const repo = { owner: input.owner, name: input.repo };
+			const pr: PullRequestRef = { repo, number: input.number };
+			const body = failedComment(errorText(error), input.headSha);
+			const existing = (await forge.listComments(pr)).find((c) => c.body.includes(MARKER));
+			if (!existing) await forge.postComment(pr, body);
+			else if (existing.body !== body) await forge.editComment(repo, existing.id, body);
+		},
 		steps: {
 			async check(input) {
 				const repo = { owner: input.owner, name: input.repo };
@@ -61,6 +71,16 @@ function errorComment(errors: readonly string[], headSha: string): string {
 		`**Open Ship**: \`${REPO_CONFIG_PATH}\` in this pull request has ${count} (at ${shortSha(headSha)}). Open Ship keeps using the Repo config on the base branch until a valid one is merged.`,
 		"",
 		...errors.map((e) => `- ${e}`),
+		"",
+		MARKER,
+	].join("\n");
+}
+
+function failedComment(error: string, headSha: string): string {
+	return [
+		`**Open Ship**: Repo config check did not finish: ${error}`,
+		"",
+		`Open Ship could not check \`${REPO_CONFIG_PATH}\` in this pull request (at ${shortSha(headSha)}). Push a commit to check it again. Open Ship keeps using the Repo config on the base branch until a valid one is merged.`,
 		"",
 		MARKER,
 	].join("\n");

@@ -40,6 +40,8 @@ export interface PullRequestFacts {
 	readonly approvedBy: readonly Person[];
 	/** A Classifier result for the head commit. The caller asks each Classifier once per evaluation. */
 	classifier(name: ClassifierName): Promise<ClassifierValue>;
+	/** Why a Classifier read by `classifier` has no result, when its run says why. The summary shows it. */
+	reason?(name: ClassifierName): string | undefined;
 	/** Lower-case logins of a team's members. The caller reads each team once per evaluation. */
 	members(org: string, team: string): Promise<ReadonlySet<string>>;
 }
@@ -187,7 +189,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	const uncovered = facts.files.map((f) => f.path).filter((p) => !covered.has(p) && !protectedFiles.includes(p));
 	const coveredNotApplied = [...covered].filter((p) => !applied.has(p));
 
-	const summary = summaryText(policy.mode, requirements, seatStates, uncovered, classifiers, advisory);
+	const summary = summaryText(policy.mode, requirements, seatStates, uncovered, classifiers, advisory, (name) => facts.reason?.(name));
 	const result = (status: CheckStatus, conclusion: CheckConclusion | undefined, title: string, approve = false): CheckResult => ({
 		status,
 		conclusion,
@@ -386,8 +388,13 @@ function summaryText(
 	uncovered: readonly string[],
 	classifiers: ReadonlyMap<ClassifierName, ClassifierValue>,
 	advisory: ReadonlyMap<ClassifierName, ClassifierValue>,
+	reason: (name: ClassifierName) => string | undefined,
 ): string {
 	const lines = [`Policy mode: ${mode}.`, ""];
+	const line = (name: ClassifierName, value: ClassifierValue) => {
+		const why = value === "error" || value === "incomplete" ? reason(name) : undefined;
+		return `- \`${name}\`: ${classifierText(value)}${why === undefined ? "" : `: ${why}`}`;
+	};
 	requirements.forEach((req, i) => {
 		const states = seats[i]!;
 		const filled = sum(states.map((s) => s.filled));
@@ -398,13 +405,13 @@ function summaryText(
 		);
 	});
 	if (classifiers.size > 0) {
-		lines.push("", "Classifiers:", ...[...classifiers].map(([name, value]) => `- \`${name}\`: ${classifierText(value)}`));
+		lines.push("", "Classifiers:", ...[...classifiers].map(([name, value]) => line(name, value)));
 	}
 	if (advisory.size > 0) {
 		lines.push(
 			"",
 			"Advisory Classifiers (shown only; they change no Verdict):",
-			...[...advisory].map(([name, value]) => `- \`${name}\`: ${classifierText(value)}`),
+			...[...advisory].map(([name, value]) => line(name, value)),
 		);
 	}
 	if (uncovered.length > 0) {

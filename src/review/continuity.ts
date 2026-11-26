@@ -22,9 +22,15 @@ export type EarlierFinding = {
 const MAX_REPLIES = 20;
 const MAX_REPLY_CHARS = 4_000;
 
-/** The open threads that Open Ship started for its Findings. */
+/**
+ * The open threads that Open Ship started for its Findings. The first comment must come from this Instance: another bot
+ * or a person can copy the Finding marker.
+ */
 export function openFindingThreads(threads: readonly ReviewThread[]): ReviewThread[] {
-	return threads.filter((t) => !t.resolved && (t.comments[0]?.body.includes(FINDING_MARKER) ?? false));
+	return threads.filter((t) => {
+		const first = t.comments[0];
+		return !t.resolved && first !== undefined && first.mine && first.body.includes(FINDING_MARKER);
+	});
 }
 
 /** The earlier Finding in a thread that Open Ship started, with its replies. Its status is `open` until a follow-up. */
