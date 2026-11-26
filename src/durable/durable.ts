@@ -5,7 +5,7 @@
 // again from its start after a restart, so a step must make its side effects idempotent (Forge writes look for what
 // an earlier attempt wrote before they write).
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import {
 	configure,
@@ -29,6 +29,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import { INSTANCE_PAYS, type InstanceModels, type PaidBy, type RoleModel } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
+import { isTransientError } from "../shared/errors.ts";
 import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
 import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
 import { createRunReader, type RunSummary, type RunView, type RunWatch, SubagentKeyDoc } from "./runs.ts";
@@ -172,6 +173,12 @@ export interface Workflow<I extends Json, S extends Json> {
 	readonly steps: Readonly<Record<string, Step<I, S>>>;
 	/** The Agent, Repo and pull request that the model calls of this workflow spend on. */
 	readonly spend?: WorkflowSpend<I, S>;
+	/**
+	 * A step that throws a transient error (see `isTransientError`) runs again, up to `STEP_ATTEMPTS` times in all. When
+	 * it still throws, or throws another error, `fail` completes what the Run owns on the Forge (its Check) and says
+	 * why, and the Run ends as failed. Without `fail`, the error faults the Run. `fail` may run again after a restart.
+	 */
+	fail?(input: I, state: S, run: RunContext, error: unknown): Promise<void>;
 }
 
 /**
@@ -404,7 +411,11 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 	const followers: Followers = new Map();
 	const tasks = new Map(
 		options.workflows.map(
-			(w) => [w.name, workflowTask(w, models, workspaces, options.spend, clock, options.mySignInUrl ?? "/me/sign-in", followers)] as const,
+			(w) =>
+				[
+					w.name,
+					workflowTask(w, models, workspaces, options.spend, clock, options.mySignInUrl ?? "/me/sign-in", followers, options.onError ?? (() => {}), options.dataDir),
+				] as const,
 		),
 	);
 	const registry = createRegistry();
@@ -442,7 +453,8 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			registry,
 			identity: { attribution: null },
 			// An agent with a checkout sees that folder and nothing else; an agent with a workspace works in its Sandbox.
-			env: async (target, c) => (target.cwd ? checkoutEnv(target.cwd) : workspaces.env(target, c)),
+			// A subagent keeps its checkout relative to the data folder, so a data folder restored to another path works.
+			env: async (target, c) => (target.cwd ? checkoutEnv(resolve(options.dataDir, target.cwd)) : workspaces.env(target, c)),
 			onReport: (report) => options.onError?.(report),
 			...(options.clock && {
 				now: () => options.clock!.now(),
@@ -573,6 +585,10 @@ export const SYSTEM_CLOCK: Clock = {
 	},
 };
 
+/** How many times a step runs before its transient error fails the Run, and the wait before each retry. */
+export const STEP_ATTEMPTS = 3;
+const STEP_RETRY_DELAYS_MS = [1_000, 5_000];
+
 /** How often a budgeted subagent's cost is read while it runs, in real milliseconds. */
 const COST_POLL_MS = 50;
 
@@ -584,6 +600,8 @@ function workflowTask(
 	clock: Clock,
 	mySignInUrl: string,
 	followers: Followers,
+	onError: (error: unknown) => void,
+	dataDir: string,
 ) {
 	const phases: Record<string, (task: any, runtime: any, context: Context) => Promise<void>> = {};
 	for (const [name, step] of Object.entries(workflow.steps)) {
@@ -598,7 +616,7 @@ function workflowTask(
 				workflow.spend && !workflow.spend.free?.includes(name) && models.instanceMayPay(paidBy, workflow.spend.roles(input.input)),
 			);
 			const runSpend = spend && account && { ...spend, account, limited };
-			const run = runContext(input.runName, paidBy, rt, c, models, workspaces, runSpend, inbox, clock, followers);
+			const run = runContext(input.runName, paidBy, rt, c, models, workspaces, runSpend, inbox, clock, followers, dataDir);
 			const stopRun = async (stop: RunStop): Promise<void> => {
 				await workflow.spend?.stop(input.input, checkpoint.state, run, stop);
 				await rt.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), c);
@@ -608,14 +626,33 @@ function workflowTask(
 			const limit = spend && account && limited ? await spend.check(account) : undefined;
 			if (limit) return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: limit.message });
 			let result: StepResult<Json>;
-			try {
-				result = await step(input.input, checkpoint.state, run);
-			} catch (error) {
-				if (error instanceof SpendLimitReached && workflow.spend) {
-					return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: error.stop.message });
+			for (let attempt = 1; ; attempt++) {
+				try {
+					result = await step(input.input, checkpoint.state, run);
+					break;
+				} catch (error) {
+					if (error instanceof SpendLimitReached && workflow.spend) {
+						return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: error.stop.message });
+					}
+					if (error instanceof PersonalSignInRejected) {
+						if (!workflow.spend) throw error;
+						return stopRun(rejectedStop(error.paidBy, mySignInUrl));
+					}
+					// A step cut off by an Instance stop runs again after the restart; it did not fail.
+					if (!workflow.fail || c.abortSignal?.aborted) throw error;
+					if (attempt < STEP_ATTEMPTS && isTransientError(error)) {
+						onError(error);
+						await new Promise<void>((resolve) => {
+							const disarm = clock.setTimer(resolve, STEP_RETRY_DELAYS_MS[attempt - 1]!, false);
+							c.abortSignal?.addEventListener("abort", () => (disarm?.(), resolve()), { once: true });
+						});
+						continue;
+					}
+					onError(error);
+					await workflow.fail(input.input, checkpoint.state, run, error);
+					const message = error instanceof Error ? error.message : String(error);
+					return rt.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message } } }), c);
 				}
-				if (!(error instanceof PersonalSignInRejected) || !workflow.spend) throw error;
-				return stopRun(rejectedStop(error.paidBy, mySignInUrl));
 			}
 			await rt.commit(async (tx: any) => {
 				if (inbox.taken > inbox.cursor) {
@@ -742,6 +779,7 @@ function runContext(
 	inbox: { readonly cursor: number; taken: number },
 	clock: Clock,
 	followers: Followers,
+	dataDir: string,
 ): RunContext {
 	/** The estimated cost in US dollars of a subagent conversation. */
 	async function costOf(childId: ConversationId): Promise<number> {
@@ -772,7 +810,7 @@ function runContext(
 						...(request.workspace ? CODING_TOOLS : []),
 						...(request.tools ?? []).map((t) => t.tool),
 					],
-					...(request.checkout !== undefined && { cwd: request.checkout }),
+					...(request.checkout !== undefined && { cwd: relative(dataDir, resolve(request.checkout)) }),
 					maxTurns: request.maxTurns ?? 20,
 				});
 				if (request.workspace) {

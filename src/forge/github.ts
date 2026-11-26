@@ -292,7 +292,8 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				filter: "all",
 				per_page: 100,
 			});
-			const found = runs.find((r) => r.external_id === externalId);
+			// updateCheck can add a run with the same external ID; the newest (highest ID) is the one in use.
+			const found = runs.filter((r) => r.external_id === externalId).sort((a, b) => b.id - a.id)[0];
 			return found ? toCheck(found as CheckRunData) : undefined;
 		},
 
@@ -321,7 +322,19 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				...(change.conclusion && { conclusion: change.conclusion }),
 				...(change.output && { output: change.output }),
 			});
-			return toCheck(data as CheckRunData);
+			if (!change.status || change.status === "completed" || data.status !== "completed") return toCheck(data as CheckRunData);
+			// GitHub never moves a completed check run back to queued or in_progress: it keeps the status and conclusion.
+			// A new run with the same name and external ID takes its place, as the latest run of that name.
+			const { data: next } = await octokit.rest.checks.create({
+				owner: repo.owner,
+				repo: repo.name,
+				name: data.name,
+				head_sha: data.head_sha,
+				...(data.external_id && { external_id: data.external_id }),
+				status: change.status,
+				...(change.output && { output: change.output }),
+			});
+			return toCheck(next as CheckRunData);
 		},
 
 		async listReviews(pr: PullRequestRef): Promise<readonly PostedReview[]> {
