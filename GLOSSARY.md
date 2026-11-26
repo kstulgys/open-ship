@@ -47,7 +47,7 @@ A Subscription sign-in that one Member connects for themselves on the dashboard.
 _Avoid_: user credential, my subscription, account link
 
 **Payer**:
-The Member whose Personal sign-in pays for a Run: the person who commented the Command that started the Run or turned it on, the person who started the Steward session, or, for other automatic Runs, the person who opened the pull request. For example, the person who commented the Command `review always` pays for the Reviews on later pushes. A Run that no Member pays for uses a Credential from the Instance config, or does not start when the Personal sign-in fallback is `none`.
+The Member whose Personal sign-in pays for a Run. A Command can start a Run, or turn on Runs that start later. The person who commented the Command pays for those Runs. The person who started a Steward session pays for that session. For other automatic Runs, the person who opened the pull request pays. For example, the person who commented the Command `review always` pays for the Reviews on later pushes. A Run that no Member pays for uses a Credential from the Instance config, or does not start when the Personal sign-in fallback is `none`.
 _Avoid_: owner, billed user, sponsor
 
 **Model role**:
