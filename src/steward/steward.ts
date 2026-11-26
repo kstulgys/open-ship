@@ -410,6 +410,16 @@ export function createStewardEngine(options: {
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			},
 		},
+		async fault(input, state, run, error) {
+			await unregister(run, input);
+			await postOnce(
+				run,
+				input,
+				"end fault",
+				`**Open Ship Steward** stopped: round ${state.round} failed with an error, so the session ended.\n\n\`\`\`\n${errorText(error)}\n\`\`\`\n\nComment \`${triggerPhrase} steward\` to start a new session.`,
+			);
+			await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+		},
 		steps: {
 			async start(input, state, run) {
 				const stopsAtStart = Number((await run.readRecord(stopsKey(repoOf(input), input.number))) ?? 0);
@@ -650,7 +660,15 @@ export function createStewardEngine(options: {
 				const key = stopsKey(pr.repo, pr.number);
 				await runtime.writeRecord(key, Number((await runtime.readRecord(key)) ?? 0) + 1);
 			}
-			return runtime.signalRun(stewardRunName(pr.repo, pr.number), deliveryId, event as unknown as Json);
+			const result = await runtime.signalRun(stewardRunName(pr.repo, pr.number), deliveryId, event as unknown as Json);
+			// An instruction reaches only a running session; without one, the person learns that nothing took it.
+			if (event.type === "instruction" && result === "no-run" && (await runtime.claimRequest(`${deliveryId}/no-steward-session`))) {
+				await forge.postComment(
+					pr,
+					`**Open Ship Steward** did not take this instruction: there is no Steward session on this pull request. Comment \`${triggerPhrase} steward\` or add the \`${STEWARD_LABEL}\` label to start one, then give the instruction again.`,
+				);
+			}
+			return result;
 		},
 		async baseMoved(runtime, repo, branch, deliveryId) {
 			const sessions = asObject(await runtime.readRecord(sessionsKey(repo)));
@@ -660,6 +678,12 @@ export function createStewardEngine(options: {
 			}
 		},
 	};
+}
+
+/** The text of a thrown value for a comment, on one or more lines with no Markdown fence in it. */
+function errorText(error: unknown): string {
+	const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+	return text.replaceAll("```", "'''");
 }
 
 function asObject(value: Json): Record<string, Json> {

@@ -365,10 +365,10 @@ A GitHub App made before the Steward handled merge conflicts must also subscribe
 
 People with write access can steer it:
 
-- `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`.
+- `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`. On a pull request with no running session, Open Ship replies that no session took the instruction and says how to start one.
 - `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused.
 
-A session also ends when the pull request closes, after 7 days with no activity, and at a Spend limit (see Spend limits). It posts a comment that says why, except on a closed pull request. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
+A session also ends when the pull request closes, after 7 days with no activity, at a Spend limit (see Spend limits), and when a round fails with an error. It posts a comment that says why, except on a closed pull request. After an error, the comment gives the error message, and the session removes its Sandbox. Comment `@open-ship steward` to start a new session. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
 
 ## Sandbox backend
 

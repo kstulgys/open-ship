@@ -178,6 +178,13 @@ export class FakeForge implements Forge, ForgeSignIn {
 	#waiters: (() => void)[] = [];
 	#holds = new Map<HeldOperation, { reached: () => void; released: Promise<void> }>();
 
+	readonly #readFailures = new Map<string, string>();
+
+	/** Each read of `path`, in any Repo and at any ref, throws an error with `message`, as a Forge outage would. */
+	failReads(path: string, message: string): void {
+		this.#readFailures.set(path, message);
+	}
+
 	addPullRequest(pr: Partial<FakePullRequest> & { repo: string; number: number }): FakePullRequest {
 		const full: FakePullRequest = {
 			title: `Pull request ${pr.number}`,
@@ -822,6 +829,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
+		const failure = this.#readFailures.get(path);
+		if (failure !== undefined) throw new Error(failure);
 		return this.#files.get(`${repoFullName(repo)}@${ref}:${path}`);
 	}
 

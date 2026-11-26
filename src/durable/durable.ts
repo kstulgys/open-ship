@@ -169,6 +169,12 @@ export interface Workflow<I extends Json, S extends Json> {
 	readonly steps: Readonly<Record<string, Step<I, S>>>;
 	/** The Agent, Repo and pull request that the model calls of this workflow spend on. */
 	readonly spend?: WorkflowSpend<I, S>;
+	/**
+	 * A step threw: clean up and tell the pull request, then the Run ends. Without it, the Run faults and says nothing.
+	 * A step that the Instance cut off as it stopped does not count, and `fault` may run again after a restart, so its
+	 * writes must be idempotent. When `fault` throws, the Run faults.
+	 */
+	fault?(input: I, state: S, run: RunContext, error: unknown): Promise<void>;
 }
 
 /**
@@ -516,8 +522,11 @@ function workflowTask(
 			try {
 				result = await step(input.input, checkpoint.state, run);
 			} catch (error) {
-				if (!(error instanceof PersonalSignInRejected) || !workflow.spend) throw error;
-				return stopRun(rejectedStop(error.paidBy, mySignInUrl));
+				if (error instanceof PersonalSignInRejected && workflow.spend) return stopRun(rejectedStop(error.paidBy, mySignInUrl));
+				// A step that the Instance cut off as it stopped runs again after the restart.
+				if (!workflow.fault || rt.signal.aborted) throw error;
+				await workflow.fault(input.input, checkpoint.state, run, error);
+				return void (await rt.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), c));
 			}
 			await rt.commit(async (tx: any) => {
 				if (inbox.taken > inbox.cursor) {

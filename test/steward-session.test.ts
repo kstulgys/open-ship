@@ -1,3 +1,5 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
@@ -275,6 +277,52 @@ describe("A Steward session follows events", () => {
 		await instance.forge.waitFor((f) => f.pushes.length === 1);
 		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
 		expect(commit!.subject).toBe("[steward] Start the sum at 0");
+	});
+});
+
+describe("A Steward session that fails", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("posts a comment that names the error, removes its Sandbox and ends, when a round throws", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 131);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		// The round creates its Sandbox, then fails to read the project instructions from the base branch.
+		instance.forge.failReads("AGENTS.md", "Forge answered 502 Bad Gateway");
+		await instance.sendComment(pr, "@open-ship add a CHANGELOG.md entry for this fix");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /502 Bad Gateway/) === 1);
+		await pause(300);
+
+		const [failed] = instance.forge.comments(pr.repo, pr.number).filter((c) => /502 Bad Gateway/.test(c.body));
+		expect(failed!.body).toContain("@open-ship steward");
+		expect(await readdir(join(instance.dataDir, "sandboxes")).catch(() => [])).toEqual([]);
+		expect(instance.steward.calls).toBe(0);
+
+		// The session has ended: the next instruction gets a reply, not a silent drop.
+		await instance.sendComment(pr, "@open-ship try again");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /no Steward session/) === 1);
+	});
+
+	it("replies to an instruction on a pull request with no running session, and says how to start one", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 132);
+
+		// GitHub can deliver the same comment twice.
+		await instance.sendComment(pr, "@open-ship add a CHANGELOG.md entry", { deliveryId: "instruction-132" });
+		await instance.sendComment(pr, "@open-ship add a CHANGELOG.md entry", { deliveryId: "instruction-132" });
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /no Steward session/) === 1);
+		await pause(300);
+
+		const replies = instance.forge.comments(pr.repo, pr.number).filter((c) => /no Steward session/.test(c.body));
+		expect(replies).toHaveLength(1);
+		expect(replies[0]!.body).toContain("`@open-ship steward`");
+		expect(instance.steward.calls).toBe(0);
 	});
 });
 
