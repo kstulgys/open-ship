@@ -18,6 +18,7 @@ import type {
 	RepoRef,
 	ReviewComment,
 	ReviewThread,
+	ReviewThreadComment,
 	SubmittedReview,
 	SubmittedReviewState,
 	UpdateCheck,
@@ -98,9 +99,11 @@ export interface FakeCheck extends CheckRun {
 	readonly repo: string;
 }
 
-export interface FakeThread extends ReviewThread {
+export interface FakeThread extends Omit<ReviewThread, "comments"> {
 	readonly repo: string;
 	readonly pullNumber: number;
+	/** The first comment, then the replies in order. The Forge view adds `mine` from the author. */
+	readonly comments: readonly Omit<ReviewThreadComment, "mine">[];
 }
 
 /** A review comment that a person or another app left on a line of a pull request. */
@@ -807,7 +810,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 			path,
 			line,
 			resolved,
-			comments: [...comments],
+			comments: comments.map((c) => ({ ...c, mine: c.author === OPEN_SHIP_LOGIN })),
 		}));
 	}
 

@@ -58,7 +58,7 @@ const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: In
 					path
 					line
 					originalLine
-					comments(first: 100) { nodes { body author { login } } }
+					comments(first: 100) { nodes { body author { __typename login } } }
 				}
 			}
 		}
@@ -80,7 +80,7 @@ type ReviewThreadsData = {
 					path: string;
 					line: number | null;
 					originalLine: number | null;
-					comments: { nodes: { body: string; author: { login: string } | null }[] };
+					comments: { nodes: { body: string; author: { __typename?: string; login: string } | null }[] };
 				}[];
 			};
 		} | null;
@@ -491,6 +491,10 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 
 		async listReviewThreads(pr: PullRequestRef): Promise<readonly ReviewThread[]> {
 			const octokit = await client(pr.repo);
+			const own = (await ownLogin()).toLowerCase();
+			// GraphQL gives the login of a GitHub App without the `[bot]` suffix that REST adds.
+			const isOwn = (author: { __typename?: string; login: string } | null) =>
+				author?.__typename === "Bot" && [author.login.toLowerCase(), `${author.login.toLowerCase()}[bot]`].includes(own);
 			const threads: ReviewThread[] = [];
 			let cursor: string | null = null;
 			do {
@@ -508,7 +512,7 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 						path: node.path,
 						line: node.line ?? node.originalLine ?? 0,
 						resolved: node.isResolved,
-						comments: node.comments.nodes.map((c) => ({ author: c.author?.login ?? "", body: c.body })),
+						comments: node.comments.nodes.map((c) => ({ author: c.author?.login ?? "", body: c.body, mine: isOwn(c.author) })),
 					});
 				}
 				cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;

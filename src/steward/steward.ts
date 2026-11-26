@@ -224,12 +224,12 @@ function findingKey(threadId: string): string {
 }
 
 /**
- * An open thread that Open Ship's Review started for an Important Finding. A person cannot start one: the first
- * comment must come from an app.
+ * An open thread that Open Ship's Review started for an Important Finding. Neither a person nor another bot can start
+ * one: the first comment must come from this Instance's GitHub App.
  */
 function isOpenImportantFinding(thread: ReviewThread): boolean {
 	const first = thread.comments[0];
-	return !thread.resolved && first !== undefined && first.author.endsWith("[bot]") && isImportantFindingComment(first.body);
+	return !thread.resolved && first !== undefined && first.mine && isImportantFindingComment(first.body);
 }
 
 function mergeKey(conflict: Conflict): string {
