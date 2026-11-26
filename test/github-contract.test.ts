@@ -18,6 +18,8 @@ const REPO_NAME = process.env.OPEN_SHIP_CONTRACT_REPO ?? "kstulgys/open-ship-con
 /** The scratch Repo's App sends its webhooks to no receiver, so the test signs each delivered payload with its own secret. */
 const WEBHOOK_SECRET = "open-ship-contract";
 const SLOW = 120_000;
+/** Optional: a user token (not the App). With it, the test checks that a thread that a person starts is not `mine`. */
+const USER_TOKEN = process.env.OPEN_SHIP_CONTRACT_USER_TOKEN ?? "";
 
 /** The private key as PEM. The variable holds the PEM or a base64 copy of it. */
 function privateKey(): string {
@@ -120,6 +122,8 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		const [thread] = await forge.listReviewThreads(pr);
 		expect(thread).toMatchObject({ path, line: 2, resolved: false });
 		expect(thread!.comments.map((c) => c.body)).toEqual(["A finding on line 2"]);
+		// A Review follows up only a thread whose first comment is `mine` (src/review/continuity.ts).
+		expect(thread!.comments.map((c) => c.mine)).toEqual([true]);
 
 		// The Steward gets the first comment's ID from the pull_request_review_comment webhook.
 		const [first] = await octokit.paginate(octokit.rest.pulls.listReviewComments, {
@@ -132,11 +136,34 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		const [replied] = await forge.listReviewThreads(pr);
 		expect(replied!.id).toBe(thread!.id);
 		expect(replied!.comments.map((c) => c.body)).toEqual(["A finding on line 2", "A reply from the Steward"]);
+		expect(replied!.comments.map((c) => c.mine)).toEqual([true, true]);
 
 		await forge.resolveReviewThread(pr, thread!.id);
 		await forge.resolveReviewThread(pr, thread!.id);
 		const [resolved] = await forge.listReviewThreads(pr);
 		expect(resolved!.resolved).toBe(true);
+	}, SLOW);
+
+	it.skipIf(!USER_TOKEN)("does not mark a thread that a person starts as mine", async () => {
+		const user = new Octokit({ auth: USER_TOKEN });
+		const { data: comment } = await user.rest.pulls.createReviewComment({
+			owner,
+			repo: name,
+			pull_number: pr.number,
+			commit_id: headSha,
+			path,
+			line: 3,
+			body: "A comment from a person on line 3",
+		});
+		try {
+			const threads = await forge.listReviewThreads(pr);
+			const thread = threads.find((t) => t.comments[0]?.body === "A comment from a person on line 3");
+			expect(thread).toMatchObject({ path, line: 3 });
+			expect(thread!.comments.map((c) => c.mine)).toEqual([false]);
+			expect(thread!.comments[0]!.author.toLowerCase()).toBe(comment.user.login.toLowerCase());
+		} finally {
+			await user.rest.pulls.deleteReviewComment({ owner, repo: name, comment_id: comment.id }).catch(() => undefined);
+		}
 	}, SLOW);
 
 	it("moves a completed Check back to in_progress", async () => {
