@@ -171,10 +171,17 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 				res.writeHead(400, { ...htmlHeaders(), "set-cookie": clearState }).end(simplePage("Sign-in failed", "<p>GitHub refused the sign-in code. <a href=\"/auth/login\">Sign in again</a>.</p>"));
 				return;
 			}
-			if (!user.member) {
-				res
-					.writeHead(403, { ...htmlHeaders(), "set-cookie": clearState })
-					.end(simplePage("Not a member", `<p>${escapeHtml(user.login)} is not a member of the ${escapeHtml(settings.organization)} organization, so this dashboard does not let you in.</p>`));
+			if (user.membership !== "member") {
+				const login = escapeHtml(user.login);
+				const organization = escapeHtml(settings.organization);
+				const page =
+					user.membership === "not-member"
+						? simplePage("Not a member", `<p>${login} is not a member of the ${organization} organization, so this dashboard does not let you in.</p>`)
+						: simplePage(
+								"Membership not confirmed",
+								`<p>GitHub did not confirm that ${login} is a member of the ${organization} organization, so this dashboard does not let you in.</p><p>Either ${login} is not a member, or the GitHub App of this Instance is not installed on the ${organization} organization. An organization owner can install the app on ${organization}.</p>`,
+							);
+				res.writeHead(403, { ...htmlHeaders(), "set-cookie": clearState }).end(page);
 				return;
 			}
 			res

@@ -155,6 +155,7 @@ index 1111111..2222222 100644
 export class FakeForge implements Forge, ForgeSignIn {
 	readonly #orgMembers = new Set<string>();
 	readonly #signInCodes = new Map<string, string>();
+	readonly #refusedMembershipOrgs = new Set<string>();
 
 	readonly #pulls = new Map<string, FakePullRequest>();
 	readonly #checks: FakeCheck[] = [];
@@ -366,6 +367,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 		this.#orgMembers.add(`${org.toLowerCase()}:${login.toLowerCase()}`);
 	}
 
+	/** Make GitHub refuse the membership check for an organization, as it does when the app is not installed there. */
+	refuseMembershipCheck(org: string): void {
+		this.#refusedMembershipOrgs.add(org.toLowerCase());
+	}
+
 	/** An OAuth code that signs `login` in once, as GitHub hands it to the dashboard callback. */
 	signInCode(login: string): string {
 		const code = `oauth-code-${this.#nextId++}`;
@@ -382,7 +388,9 @@ export class FakeForge implements Forge, ForgeSignIn {
 		const login = this.#signInCodes.get(request.code);
 		this.#signInCodes.delete(request.code);
 		if (login === undefined) return undefined;
-		return { login, member: this.#orgMembers.has(`${request.organization.toLowerCase()}:${login.toLowerCase()}`) };
+		const org = request.organization.toLowerCase();
+		if (this.#refusedMembershipOrgs.has(org)) return { login, membership: "unconfirmed" };
+		return { login, membership: this.#orgMembers.has(`${org}:${login.toLowerCase()}`) ? "member" : "not-member" };
 	}
 
 	/** Set a user's permission on a Repo. Users without one have write access. */

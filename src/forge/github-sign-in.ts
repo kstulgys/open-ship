@@ -24,15 +24,16 @@ export function createGitHubSignIn(github: Pick<GitHubSettings, "baseUrl">): For
 			if (!data.access_token) return undefined;
 			const octokit = new Octokit({ auth: data.access_token, baseUrl: apiUrl });
 			const { data: user } = await octokit.rest.users.getAuthenticated();
-			let member = false;
+			// The user token of a GitHub App reads only the organizations where the app is installed. Elsewhere GitHub answers
+			// 403 or 404, the same as for a person who is not a member, so Open Ship cannot tell the two apart.
 			try {
 				const { data: membership } = await octokit.rest.orgs.getMembershipForAuthenticatedUser({ org: organization });
-				member = membership.state === "active";
+				return { login: user.login, membership: membership.state === "active" ? "member" : "not-member" };
 			} catch (error) {
 				const status = (error as { status?: number }).status;
 				if (status !== 403 && status !== 404) throw error;
+				return { login: user.login, membership: "unconfirmed" };
 			}
-			return { login: user.login, member };
 		},
 	};
 }
