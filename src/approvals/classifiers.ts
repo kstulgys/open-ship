@@ -13,6 +13,7 @@ import {
 	type DurableRuntime,
 	type Json,
 	PersonalSignInRejected,
+	SpendLimitReached,
 	type StartRunResult,
 	stopVerb,
 } from "../durable/durable.ts";
@@ -427,7 +428,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					else if (!answer.value) result = { status: "incomplete", reason: "the run ended with no answer" };
 					else result = checkAnswer(definition, answer.value, payerLine(run.paidBy));
 				} catch (error) {
-					if (error instanceof PersonalSignInRejected) throw error;
+					if (error instanceof PersonalSignInRejected || error instanceof SpendLimitReached) throw error;
 					result = { status: "error", reason: `the run failed: ${(error as Error).message}` };
 				}
 				return { next: "done", state: { ...state, result } };

@@ -55,6 +55,9 @@ const SIGN_IN_WRITES = new Set(["/me/sign-in/connect", "/me/sign-in/answer", "/m
 /** The largest form body that a write route reads. */
 const FORM_LIMIT = 16_384;
 
+/** The most Runs on one page of the Runs list. */
+const PAGE_SIZE = 50;
+
 /** How long a Repo permission answer from the Forge is reused. */
 const PERMISSION_TTL_MS = 60_000;
 const STATE_SECONDS = 600;
@@ -209,8 +212,16 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		const notFound = () => send(404, { error: "not found" }, () => layout(page, "Not found", "<p>There is nothing here, or you cannot read the Repo it belongs to.</p>"));
 
 		if (path === "/") {
-			const list = (await visibleRuns(user)).map(withSpend);
-			send(200, { user: user.login, runs: list }, () => renderRuns(page, list));
+			// Paging comes after the permission filter, so a page is full while more readable Runs exist.
+			const paged = pageOf(await visibleRuns(user), url.searchParams.get("before"));
+			if (!paged) {
+				const message = "The page cursor (before) is not valid. Open the first page of Runs and follow its links.";
+				send(400, { error: message }, () => layout(page, "Bad page cursor", `<p>${escapeHtml(message)} <a href="/">First page</a>.</p>`));
+				return;
+			}
+			const { runs: list, next } = paged;
+			const rows = list.map(withSpend);
+			send(200, { user: user.login, runs: rows, next }, () => renderRuns(page, rows, next));
 			return;
 		}
 		const pull = /^\/pulls\/([\w.-]+)\/([\w.-]+)\/(\d+)$/.exec(path);
@@ -373,6 +384,39 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			await Promise.all(entries.map((e) => e.watch?.stop()));
 		},
 	};
+}
+
+/**
+ * Runs, newest first: by start time, then by name, so that a cursor marks one place in the list even when two Runs
+ * started in the same millisecond.
+ */
+function newestFirst(a: Pick<RunSummary, "startedAt" | "name">, b: Pick<RunSummary, "startedAt" | "name">): number {
+	return (b.startedAt ?? 0) - (a.startedAt ?? 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+
+/** The cursor after `run`: its start time and its name. */
+function cursorOf(run: RunSummary): string {
+	return `${run.startedAt ?? 0}~${run.name}`;
+}
+
+/**
+ * One page of the Runs list: the newest `PAGE_SIZE` Runs after the cursor `before` (none: from the newest Run), and the
+ * path of the next page, or `null` when no Runs are left. `undefined` when `before` is not a cursor that `cursorOf` makes.
+ */
+function pageOf(runs: readonly RunSummary[], before: string | null): { runs: RunSummary[]; next: string | null } | undefined {
+	const sorted = [...runs].sort(newestFirst);
+	let after: { name: string; startedAt: number } | undefined;
+	if (before !== null) {
+		const cursor = /^(\d{1,16})~(.+)$/s.exec(before);
+		const startedAt = Number(cursor?.[1]);
+		// A start time past the safe integers would lose precision and give a wrong page.
+		if (!cursor || !Number.isSafeInteger(startedAt)) return undefined;
+		after = { name: cursor[2]!, startedAt };
+	}
+	const rest = after ? sorted.filter((r) => newestFirst(after, r) < 0) : sorted;
+	const page = rest.slice(0, PAGE_SIZE);
+	const next = rest.length > PAGE_SIZE ? `/?before=${encodeURIComponent(cursorOf(page[page.length - 1]!))}` : null;
+	return { runs: page, next };
 }
 
 /** The fields of a form body; `undefined` when the body is larger than `FORM_LIMIT`. */

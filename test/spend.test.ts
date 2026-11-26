@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { Usage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, type Usage } from "@earendil-works/pi-ai";
+import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
@@ -11,6 +12,16 @@ function lensOnSubscription(c: ConfigObject): void {
 }
 
 const PRICES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
+
+/** A pull request on a real git repository, with a failing check: a Steward session starts a round at once. */
+async function stewardPullRequest(instance: TestInstance, number: number): Promise<FakePullRequest> {
+	const pr = await instance.forge.addGitPullRequest(
+		{ repo: "acme/app", number },
+		{ base: { "src/sum.ts": "export const sum = 0;\n" }, head: { "src/sum.ts": "export const sum = 1;\n" } },
+	);
+	instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
+	return pr;
+}
 
 /** The Spend that a list of model replies reported: the sum of their tokens and costs. */
 function reported(usages: readonly Usage[]) {
@@ -164,6 +175,46 @@ describe("Spend limits", () => {
 		expect(instance.forge.comments("acme/app", 8)).toEqual([]);
 		expect(instance.forge.reviews("acme/app", 8)).toHaveLength(1);
 		expect(instance.spend.total({ month: "2026-12" })).toEqual(instance.spend.run(instance.reviewRunName(december)));
+	});
+
+	it("stops a Steward round before its next model call when its model calls pass the limit of the pull request", async () => {
+		instance = await TestInstance.start();
+		// Less than one model call costs: the session starts, and its first model call passes the limit.
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0.000001 } });
+		instance.steward.prices = PRICES;
+		const pr = await stewardPullRequest(instance, 10);
+		for (let i = 0; i < 5; i++) instance.steward.replyWithToolCall("read", { path: "src/sum.ts" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Read the file five times." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor((f) => f.comments("acme/app", 10).some((c) => c.body.includes("Spend limit")));
+
+		expect(instance.steward.calls).toBe(1);
+		const stopped = instance.forge.comments("acme/app", 10).find((c) => c.body.includes("Spend limit"));
+		expect(stopped!.body).toContain("the Steward Spend limit of this pull request is reached");
+		expect(instance.spend.total({ agent: "steward" })).toMatchObject({ totalTokens: reported(instance.steward.usages).totalTokens });
+	});
+
+	it("shows the Spend of a running Steward round in the ledger before the round ends", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
+		instance.steward.prices = PRICES;
+		const pr = await stewardPullRequest(instance, 11);
+		instance.steward.replyWithToolCall("read", { path: "src/sum.ts" });
+		let during: ReturnType<TestInstance["spend"]["total"]> | undefined;
+		instance.steward.reply(() => {
+			during = instance!.spend.total({ agent: "steward" });
+			return fauxAssistantMessage([fauxToolCall("finish_steward", { summary: "Read the file." })], { stopReason: "toolUse" });
+		});
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => instance!.steward.pending === 0 && during !== undefined);
+
+		const first = reported(instance.steward.usages.slice(0, 1));
+		expect(first.totalTokens).toBeGreaterThan(0);
+		expect(during!.totalTokens).toBe(first.totalTokens);
+		expect(first.cost).toBeGreaterThan(0);
+		expect(during!.cost).toBeCloseTo(first.cost, 10);
 	});
 
 	it("starts no Steward session when the Steward Spend limit of the pull request is reached", async () => {
