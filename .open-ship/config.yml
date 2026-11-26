@@ -1,0 +1,10 @@
+# Repo config for Open Ship. The production Instance reviews this Repo.
+# See repo-config.example.yml for each key.
+version: 1
+
+review:
+  trigger: once
+  level: standard
+
+steward:
+  mode: manual
