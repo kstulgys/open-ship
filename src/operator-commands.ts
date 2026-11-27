@@ -42,6 +42,7 @@ export async function checkConfigCommand(
 		else lines.push(`${name} on ${check.model}: failing: ${check.error}`);
 	}
 	lines.push(...agentRoleLines(config));
+	lines.push(...sandboxEnvironmentLines(config));
 	lines.push(...personalSignInLines(config));
 	return { code: report.some((c) => c.status === "failing") ? 1 : 0, stdout: text(lines), stderr: "" };
 }
@@ -60,6 +61,18 @@ function agentRoleLines(config: InstanceConfig): string[] {
 		`Steward uses ${uses("steward")}`,
 		"Approvals Classifiers use the Model role that each Classifier names",
 	];
+}
+
+/** Each Sandbox environment, with the names of its variables. A value never appears. */
+function sandboxEnvironmentLines(config: InstanceConfig): string[] {
+	const { environments, defaultEnvironment } = config.sandbox;
+	return [...environments.values()].map((e) => {
+		const names = Object.keys(e.env);
+		const variables = names.length === 0 ? "no variables" : `variables ${names.join(", ")}`;
+		const setup = e.setup === undefined ? "no setup script" : "a setup script";
+		const name = e.name === defaultEnvironment ? `${e.name} (the default)` : e.name;
+		return `Sandbox environment ${name}: image ${e.image}, network ${e.network}, ${variables}, ${setup}`;
+	});
 }
 
 /** The Personal sign-in settings, and the model that each Model role calls on a Personal sign-in of each provider. */

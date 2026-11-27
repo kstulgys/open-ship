@@ -153,3 +153,79 @@ describe("A Repo config that selects a Sandbox environment", () => {
 		expect(instance.forge.comments("acme/app", 6)).toEqual([]);
 	});
 });
+
+describe("Sandbox environments in the Instance config", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it.each([
+		["GITHUB_APP_PRIVATE_KEY", "the GitHub App private key"],
+		["GITHUB_WEBHOOK_SECRET", "the webhook secret"],
+		["OPEN_SHIP_SIGN_IN_KEY", "the sign-in key"],
+		["SCRIPTED_API_KEY", "the API key of Credential scripted"],
+	])("is refused by serve and check-config when an environment names %s", async (name, what) => {
+		const options: TestInstanceOptions = {
+			config: withEnvironments({ ci: { env: ["NPM_TOKEN", name] } }),
+			env: { NPM_TOKEN: "t", OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" },
+		};
+		await expect(TestInstance.start(options)).rejects.toThrow(
+			`sandbox.environments.ci.env[1]: ${name} holds ${what}; an Instance secret never enters a Sandbox`,
+		);
+		instance = await TestInstance.start({ ...options, boot: false });
+		await expect(instance.checkConfigOutput()).rejects.toThrow(`sandbox.environments.ci.env[1]: ${name} holds ${what}`);
+	});
+
+	it("refuses an environment that names the dashboard client secret", async () => {
+		await expect(
+			TestInstance.start({
+				config: (c) => {
+					c.dashboard = { organization: "acme", client_id: "Iv1.x", client_secret_env: "DASHBOARD_SECRET" };
+					c.sandbox = { backend: "local", allow_unsafe_local: true, environments: { ci: { env: ["DASHBOARD_SECRET"] } } };
+				},
+				env: { DASHBOARD_SECRET: "s" },
+			}),
+		).rejects.toThrow("sandbox.environments.ci.env[0]: DASHBOARD_SECRET holds the dashboard client secret");
+	});
+
+	it("refuses an unknown default environment, a variable that is not set and a network other than on or off", async () => {
+		const error = await TestInstance.start({
+			config: withEnvironments({ ci: { env: ["NOT_SET_ANYWHERE"], network: "sometimes" } }, { default_environment: "cii" }),
+		}).catch((e: unknown) => e as Error);
+
+		for (const issue of [
+			"sandbox.default_environment: names no Sandbox environment (defined: default, ci)",
+			"sandbox.environments.ci.env[0]: the environment variable NOT_SET_ANYWHERE is not set",
+			"sandbox.environments.ci.network: must be one of: on, off",
+		]) {
+			expect((error as Error).message).toContain(issue);
+		}
+	});
+
+	it("boots with only the old sandbox.image, memory and cpus keys, as the environment default", async () => {
+		instance = await TestInstance.start({
+			config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: true, image: "acme/builder:1", memory: "2g", cpus: 1 }),
+		});
+		const output = await instance.checkConfigOutput();
+
+		expect(output.stdout).toContain("Sandbox environment default (the default): image acme/builder:1, network on, no variables, no setup script");
+	});
+
+	it("check-config lists each environment with the names of its variables, never their values", async () => {
+		instance = await TestInstance.start({
+			boot: false,
+			config: withEnvironments(
+				{ ci: { image: "acme/ci:2", env: ["NPM_TOKEN"], setup: "npm ci", network: "off" } },
+				{ default_environment: "ci" },
+			),
+			env: { NPM_TOKEN: "canary-npm-token-9" },
+		});
+		const output = await instance.checkConfigOutput();
+
+		expect(output.stdout).toContain("Sandbox environment default: image node:22-bookworm, network on, no variables, no setup script");
+		expect(output.stdout).toContain("Sandbox environment ci (the default): image acme/ci:2, network off, variables NPM_TOKEN, a setup script");
+		expect(output.stdout).not.toContain("canary-npm-token-9");
+	});
+});
