@@ -3,7 +3,8 @@
 // and Classifier results, with =, !=, <, <=, > and >=, joined with AND or OR (one kind on each level, parentheses to
 // mix). ANY or ALL stands before the facts that hold several people. A condition is true, false, or has no answer yet
 // because a Classifier it reads is still running (`pending`) or ended with no result (`error` or `incomplete`).
-// Custom Classifiers are read as `repo/<name>` or `repo/<name>.<output>`, and `repo/<name> = error` or
+// The built-in Classifiers are `open-ship/code_review` (pass or fail) and `open-ship/diff` (trivial, same_intent or
+// different). Custom Classifiers are read as `repo/<name>` or `repo/<name>.<output>`, and `repo/<name> = error` or
 // `= incomplete` asks how a run ended with no result.
 import { compilePaths, type PathMatcher } from "./paths.ts";
 import { type PeopleEntry, type PeopleList, parsePeopleEntry } from "./policy.ts";
@@ -25,7 +26,15 @@ export type CountFact = (typeof COUNT_FACTS)[number];
 
 /** The built-in Classifier: `pass` when no Important Finding of the Review is open, otherwise `fail`. */
 export const CODE_REVIEW = "open-ship/code_review";
-/** A Classifier: `open-ship/code_review` or a custom one, `repo/<name>`. */
+/**
+ * The built-in Diff Classifier: how the diff of the head commit differs from the diff of the last head commit that
+ * Approvals evaluated. Ordinal, least first: `trivial` (the same lines added and removed), `same_intent` or
+ * `different`.
+ */
+export const DIFF = "open-ship/diff";
+export const DIFF_VALUES = ["trivial", "same_intent", "different"] as const;
+export type DiffValue = (typeof DIFF_VALUES)[number];
+/** A Classifier: `open-ship/code_review`, `open-ship/diff` or a custom one, `repo/<name>`. */
 export type ClassifierName = string;
 /** The prefix of a custom Classifier's name in a condition. */
 export const REPO_CLASSIFIER_PREFIX = "repo/";
@@ -72,11 +81,12 @@ export type Condition =
 	| { readonly kind: "opener"; readonly op: "=" | "!="; readonly list: PeopleList }
 	| { readonly kind: "base"; readonly op: "=" | "!="; readonly patterns: readonly string[]; readonly matcher: PathMatcher }
 	| { readonly kind: "classifier"; readonly name: ClassifierName; readonly op: "=" | "!="; readonly value: "pass" | "fail" }
+	| { readonly kind: "diff"; readonly name: typeof DIFF; readonly op: CompareOp; readonly value: DiffValue }
 	| { readonly kind: "repo"; readonly name: ClassifierName; readonly output?: string; readonly op: CompareOp; readonly value: string }
 	| { readonly kind: "no-result"; readonly name: ClassifierName; readonly value: "error" | "incomplete" };
 
 /** A part of a condition that reads a Classifier. */
-export type ClassifierRead = Extract<Condition, { kind: "classifier" | "repo" | "no-result" }>;
+export type ClassifierRead = Extract<Condition, { kind: "classifier" | "diff" | "repo" | "no-result" }>;
 
 export type ConditionResult = { readonly ok: true; readonly condition: Condition } | { readonly ok: false; readonly error: string };
 
@@ -124,7 +134,7 @@ export function readsClassifier(condition: Condition): boolean {
 
 /** Every part of a condition that reads a Classifier, in order. */
 export function classifierReads(condition: Condition): ClassifierRead[] {
-	if (condition.kind === "classifier" || condition.kind === "repo" || condition.kind === "no-result") return [condition];
+	if (condition.kind === "classifier" || condition.kind === "diff" || condition.kind === "repo" || condition.kind === "no-result") return [condition];
 	if (condition.kind === "and" || condition.kind === "or") return condition.parts.flatMap(classifierReads);
 	return [];
 }
@@ -178,12 +188,13 @@ export async function evaluateCondition(condition: Condition, facts: ConditionFa
 			if (missing) return missing;
 			return truth((value === condition.value) === (condition.op === "="));
 		}
+		case "diff":
 		case "repo": {
 			const value = await facts.classifier(condition.name);
 			const missing = noAnswer(value);
 			if (missing) return missing;
 			if (typeof value !== "object") return "error";
-			return compareAnswer(value, condition.output, condition.op, condition.value);
+			return compareAnswer(value, condition.kind === "repo" ? condition.output : undefined, condition.op, condition.value);
 		}
 		case "no-result": {
 			const value = await facts.classifier(condition.name);
@@ -191,6 +202,11 @@ export async function evaluateCondition(condition: Condition, facts: ConditionFa
 			return truth(value === condition.value);
 		}
 	}
+}
+
+/** The answer of `open-ship/diff`, as a condition reads it: one ordinal output, `diff`. */
+export function diffAnswer(value: DiffValue, payerLine?: string): ClassifierAnswer {
+	return { outputs: { diff: { type: "ordinal", value, values: DIFF_VALUES } }, ...(payerLine !== undefined && { payerLine }) };
 }
 
 /** What a comparison gives when the Classifier has no answer that counts: wait for it, or no result. */
@@ -420,6 +436,15 @@ class Parser {
 			}
 			return { kind: "classifier", name: CODE_REVIEW, op: eq, value: text };
 		}
+		if (fact === DIFF) {
+			noQuantifier();
+			const valueToken = this.#next();
+			const text = valueToken?.type === "word" || valueToken?.type === "quoted" ? valueToken.text.trim() : undefined;
+			if (!(DIFF_VALUES as readonly (string | undefined)[]).includes(text)) {
+				throw new ConditionError(`${DIFF} is ${DIFF_VALUES.join(", ")} (least first), not ${describe(valueToken)}`);
+			}
+			return { kind: "diff", name: DIFF, op, value: text as DiffValue };
+		}
 		if (fact.startsWith(REPO_CLASSIFIER_PREFIX)) {
 			noQuantifier();
 			const ref = fact.slice(REPO_CLASSIFIER_PREFIX.length);
@@ -442,7 +467,7 @@ class Parser {
 			return { kind: "repo", name: full, ...(output !== undefined && { output }), op, value: text };
 		}
 		throw new ConditionError(
-			`${fact} is an unknown fact (known: ${[...COUNT_FACTS, "pr/authors", "pr/approved_by", "pr/opened_by", "pr/base", CODE_REVIEW, "repo/<name>"].join(", ")})`,
+			`${fact} is an unknown fact (known: ${[...COUNT_FACTS, "pr/authors", "pr/approved_by", "pr/opened_by", "pr/base", CODE_REVIEW, DIFF, "repo/<name>"].join(", ")})`,
 		);
 	}
 

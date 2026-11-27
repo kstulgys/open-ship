@@ -3,7 +3,7 @@
 // Rule must be filled. Check titles come from the fixed list in this file; they are a public contract.
 import { type CheckConclusion, type CheckRun, type CheckStatus, shortSha } from "../forge/forge.ts";
 import type { DiffFile } from "../forge/diff.ts";
-import { type ClassifierName, type ClassifierValue, type ConditionFacts, type CountFact, evaluateCondition, type Truth } from "./conditions.ts";
+import { type ClassifierName, type ClassifierValue, type ConditionFacts, type CountFact, DIFF, evaluateCondition, type Truth } from "./conditions.ts";
 import { compilePaths } from "./paths.ts";
 import {
 	ANY_PERSON,
@@ -14,6 +14,8 @@ import {
 	type Policy,
 	POLICY_PATHS,
 	type PolicyMode,
+	type Reuse,
+	reuseCondition,
 	type Rule,
 	type SeatGroup,
 	type Verdict,
@@ -46,6 +48,29 @@ export interface PullRequestFacts {
 	reason?(name: ClassifierName): string | undefined;
 	/** Lower-case logins of a team's members. The caller reads each team once per evaluation. */
 	members(org: string, team: string): Promise<ReadonlySet<string>>;
+	/** What held on the earlier head commit, for `reuse`. None on the first head commit that Approvals evaluates. */
+	readonly earlier?: EarlierHead;
+}
+
+/** The earlier head commit of a pull request: what a Rule's `reuse` can keep after a push. */
+export interface EarlierHead {
+	readonly sha: string;
+	/** Approvals that counted on the earlier head commit, still stand, and are not approvals of the head commit. */
+	readonly approvers: readonly Person[];
+	/** The answer that a condition read on the earlier head commit; `undefined` when it has none to keep. */
+	classifier(name: ClassifierName): ClassifierValue | undefined;
+}
+
+/** What a push kept from the earlier head commit. */
+export interface Kept {
+	/** The earlier head commit. */
+	readonly sha: string;
+	/** Approvals were kept for no applicable Rule, for some, or for all of them. */
+	readonly seats: "none" | "some" | "all";
+	/** A Rule's `reuse` condition for Seats waits on a Classifier: what the push keeps is not known yet. */
+	readonly waiting: boolean;
+	/** Each Classifier answer that a Rule kept. */
+	readonly classifiers: ReadonlyMap<ClassifierName, ClassifierValue>;
 }
 
 export interface CheckResult {
@@ -59,6 +84,8 @@ export interface CheckResult {
 	readonly classifiers: ReadonlyMap<ClassifierName, ClassifierValue>;
 	/** Each advisory Classifier of a Rule whose paths matched, with its result. It decides nothing. */
 	readonly advisory: ReadonlyMap<ClassifierName, ClassifierValue>;
+	/** What `reuse` kept from the earlier head commit; none when nothing was evaluated before. */
+	readonly kept?: Kept;
 }
 
 /** A pull request with this many changed files or more is not evaluated. */
@@ -172,7 +199,15 @@ const PROTECTED_SEAT: SeatGroup = {
 	],
 };
 
-type Requirement = { readonly purpose: string; readonly openShip: OpenShipAction; readonly seats: readonly SeatGroup[]; readonly files: readonly string[] };
+type Requirement = {
+	readonly purpose: string;
+	readonly openShip: OpenShipAction;
+	readonly seats: readonly SeatGroup[];
+	readonly files: readonly string[];
+	/** Whose approvals fill the Seats: the approvers of the head commit, and the kept ones when `reuse` keeps Seats. */
+	readonly approvers: readonly Person[];
+	readonly keepsSeats: boolean;
+};
 
 export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): Promise<CheckResult> {
 	const paths = (f: DiffFile) => (f.oldPath === f.path ? [f.path] : [f.path, f.oldPath]);
@@ -189,7 +224,10 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	}));
 
 	const covered = new Set<string>();
-	const applicable: { rule: Rule; files: string[]; verdict: Verdict }[] = [];
+	const applicable: { rule: Rule; files: string[]; verdict: Verdict; keepsSeats: boolean }[] = [];
+	let keepWaits = false;
+	const earlier = facts.earlier;
+	const kept = new Map<ClassifierName, ClassifierValue>();
 	/** The Classifiers that a Rule waits on: a condition could not be read yet. */
 	const pending = new Set<ClassifierName>();
 	const advisory = new Map<ClassifierName, ClassifierValue>();
@@ -203,7 +241,8 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 		const verdictOfRule = rule.verdict;
 		if (verdictOfRule === undefined) continue;
 		for (const f of matched) covered.add(f.path);
-		const conditionFacts: ConditionFacts = {
+		// A `reuse` condition reads the answers of the head commit; the Rule's own conditions can read kept ones.
+		const headFacts: ConditionFacts = {
 			count: (fact) => countFact(fact, facts.files, matched),
 			authors,
 			approvedBy: facts.approvedBy,
@@ -216,38 +255,84 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 			if (value !== "pending") return;
 			for (const [name, result] of classifiers) if (result === "pending" || result === "unvouched") pending.add(name);
 		};
+		const conditionFacts: ConditionFacts = {
+			...headFacts,
+			async classifier(name) {
+				const condition = earlier && name !== DIFF ? reuseCondition(rule.reuse, name) : undefined;
+				if (condition) {
+					const keep = await evaluateCondition(condition, headFacts);
+					// Wait for the answer that decides the keep, so that no new run starts that it would make useless.
+					if (keep === "pending") return "pending";
+					const value = keep === "true" ? earlier!.classifier(name) : undefined;
+					if (value !== undefined) {
+						kept.set(name, value);
+						return value;
+					}
+				}
+				return classifier(name);
+			},
+		};
 		const own: Truth = rule.if ? await evaluateCondition(rule.if, conditionFacts) : "true";
 		if (own === "false") continue;
 		if (own === "error") noResult = true;
 		waitOn(own);
 		let verdict: Verdict = verdictOfRule;
+		let reuse: Reuse | null | undefined = rule.reuse;
 		// The first true override is chosen. An override that cannot be read yet stops the reading: the Rule's own
 		// Verdict holds until its Classifier answers.
 		if (own === "true") {
 			for (const override of rule.overrides) {
 				const value = await evaluateCondition(override.if, conditionFacts);
 				if (value === "false") continue;
-				if (value === "true") verdict = { openShip: override.openShip ?? verdict.openShip, seats: override.seats ?? verdict.seats };
+				if (value === "true") {
+					verdict = { openShip: override.openShip ?? verdict.openShip, seats: override.seats ?? verdict.seats };
+					if (override.reuse !== undefined) reuse = override.reuse;
+				}
 				waitOn(value);
 				break;
 			}
 		}
-		applicable.push({ rule, files: matched.map((f) => f.path), verdict });
+		// Approvals of the earlier head commit fill Seats only when the `reuse` condition is true; no answer keeps nothing.
+		let keepsSeats = false;
+		if (earlier && reuse?.seats) {
+			const keep = await evaluateCondition(reuse.seats, headFacts);
+			waitOn(keep);
+			keepsSeats = keep === "true";
+			if (keep === "pending") keepWaits = true;
+		}
+		applicable.push({ rule, files: matched.map((f) => f.path), verdict, keepsSeats });
 	}
 
 	const applied = new Set(applicable.flatMap((r) => r.files));
 	const protectedFiles = facts.files.filter(isProtected).map((f) => f.path);
-	const requirements: Requirement[] = applicable.map(({ rule, files, verdict }) => ({
+	const withKept = earlier ? [...facts.approvers, ...earlier.approvers.filter((e) => !facts.approvers.some((a) => sameLogin(a, e)))] : facts.approvers;
+	const requirements: Requirement[] = applicable.map(({ rule, files, verdict, keepsSeats }) => ({
 		purpose: rule.purpose,
 		openShip: verdict.openShip,
 		seats: verdict.seats,
 		files,
+		approvers: keepsSeats ? withKept : facts.approvers,
+		keepsSeats,
 	}));
 	if (protectedFiles.length > 0) {
-		requirements.push({ purpose: "Protected files need a person", openShip: "comments", seats: [PROTECTED_SEAT], files: protectedFiles });
+		requirements.push({
+			purpose: "Protected files need a person",
+			openShip: "comments",
+			seats: [PROTECTED_SEAT],
+			files: protectedFiles,
+			approvers: facts.approvers,
+			keepsSeats: false,
+		});
 	}
+	const keeping = applicable.filter((r) => r.keepsSeats).length;
+	const keptResult: Kept | undefined = earlier && {
+		sha: earlier.sha,
+		seats: keeping === 0 ? "none" : keeping === applicable.length ? "all" : "some",
+		waiting: keepWaits,
+		classifiers: kept,
+	};
 
-	const seatStates = await Promise.all(requirements.map((req) => fillSeats(req.seats, facts)));
+	const seatStates = await Promise.all(requirements.map((req) => fillSeats(req.seats, req.approvers, facts)));
 	const needed = sum(seatStates.flat().map((s) => s.count));
 	const filled = sum(seatStates.flat().map((s) => s.filled));
 	const firstOpen = seatStates.flat().find((s) => s.filled < s.count);
@@ -258,7 +343,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	const uncovered = facts.files.map((f) => f.path).filter((p) => !covered.has(p) && !protectedFiles.includes(p));
 	const coveredNotApplied = [...covered].filter((p) => !applied.has(p));
 
-	const summary = summaryText(policy.mode, requirements, seatStates, uncovered, classifiers, advisory, (name) => facts.reason?.(name));
+	const summary = summaryText(policy.mode, requirements, seatStates, uncovered, classifiers, advisory, (name) => facts.reason?.(name), keptResult);
 	const result = (status: CheckStatus, conclusion: CheckConclusion | undefined, title: string, approve = false): CheckResult => ({
 		status,
 		conclusion,
@@ -267,6 +352,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 		approve,
 		classifiers,
 		advisory,
+		...(keptResult && { kept: keptResult }),
 	});
 	let outcome: CheckResult;
 	const changes = facts.changesRequestedBy[0];
@@ -386,19 +472,24 @@ function inMode(mode: PolicyMode, result: CheckResult): CheckResult {
 		approve: false,
 		classifiers: result.classifiers,
 		advisory: result.advisory,
+		...(result.kept && { kept: result.kept }),
 	};
+}
+
+function sameLogin(a: Person, b: Person): boolean {
+	return a.login.toLowerCase() === b.login.toLowerCase();
 }
 
 type SeatState = { readonly count: number; readonly filled: number; readonly from: PeopleList; readonly by: readonly string[] };
 
 /** Fill Seats with approvers so that the most Seats are filled. One approver fills at most one Seat of a Rule. */
-async function fillSeats(groups: readonly SeatGroup[], facts: PullRequestFacts): Promise<SeatState[]> {
+async function fillSeats(groups: readonly SeatGroup[], approvers: readonly Person[], facts: PullRequestFacts): Promise<SeatState[]> {
 	const eligible = await Promise.all(
 		groups.map(async (g) => {
 			const ok: number[] = [];
 			// A bot fills only a Seat whose People list names bots (`bots` or `bot:<name>`); `everyone` means people here.
 			const takesBots = g.from.some((e) => !e.exclude && (e.kind === "bots" || e.kind === "bot"));
-			for (const [i, a] of facts.approvers.entries()) {
+			for (const [i, a] of approvers.entries()) {
 				if (a.isBot && !takesBots) continue;
 				if (await inPeopleList(a, g.from, facts)) ok.push(i);
 			}
@@ -421,7 +512,7 @@ async function fillSeats(groups: readonly SeatGroup[], facts: PullRequestFacts):
 	};
 	seats.forEach((_, seat) => tryFill(seat, new Set()));
 	const byGroup = groups.map(() => [] as string[]);
-	for (const [a, seat] of owner) byGroup[seats[seat]!]!.push(facts.approvers[a]!.login);
+	for (const [a, seat] of owner) byGroup[seats[seat]!]!.push(approvers[a]!.login);
 	return groups.map((g, gi) => ({ count: g.count, filled: byGroup[gi]!.length, from: g.from, by: byGroup[gi]! }));
 }
 
@@ -499,6 +590,7 @@ function summaryText(
 	classifiers: ReadonlyMap<ClassifierName, ClassifierValue>,
 	advisory: ReadonlyMap<ClassifierName, ClassifierValue>,
 	reason: (name: ClassifierName) => string | undefined,
+	kept: Kept | undefined,
 ): string {
 	const lines = [`Policy mode: ${mode}.`, ""];
 	const line = (name: ClassifierName, value: ClassifierValue) => {
@@ -510,12 +602,19 @@ function summaryText(
 		const filled = sum(states.map((s) => s.filled));
 		const needed = sum(states.map((s) => s.count));
 		const by = states.flatMap((s) => s.by);
+		const keeps = req.keepsSeats && kept ? `; approvals of ${shortSha(kept.sha)} kept` : "";
 		lines.push(
-			`- **${req.purpose}**: Open Ship ${req.openShip}; Seats ${filled}/${needed}${by.length ? ` (filled by ${by.map((b) => `@${b}`).join(", ")})` : ""}; files: ${req.files.map((f) => `\`${f}\``).join(", ")}`,
+			`- **${req.purpose}**: Open Ship ${req.openShip}; Seats ${filled}/${needed}${by.length ? ` (filled by ${by.map((b) => `@${b}`).join(", ")})` : ""}${keeps}; files: ${req.files.map((f) => `\`${f}\``).join(", ")}`,
 		);
 	});
-	if (classifiers.size > 0) {
-		lines.push("", "Classifiers:", ...[...classifiers].map(([name, value]) => line(name, value)));
+	const keptAnswers = [...(kept?.classifiers ?? [])].filter(([name]) => !classifiers.has(name));
+	if (classifiers.size > 0 || keptAnswers.length > 0) {
+		lines.push(
+			"",
+			"Classifiers:",
+			...[...classifiers].map(([name, value]) => line(name, value)),
+			...keptAnswers.map(([name, value]) => `${line(name, value)} (kept from ${shortSha(kept!.sha)})`),
+		);
 	}
 	if (advisory.size > 0) {
 		lines.push(

@@ -30,7 +30,7 @@ import {
 	OUTPUT_WORD,
 	REPO_CLASSIFIER_PREFIX,
 } from "./conditions.ts";
-import type { Policy } from "./policy.ts";
+import { type Policy, ruleConditions } from "./policy.ts";
 
 export const CLASSIFIERS_DIR = ".open-ship/classifiers";
 
@@ -245,12 +245,9 @@ export function classifierReadErrors(policy: Policy, classifiers: ReadonlyMap<st
 	const missing = (path: string, name: string) =>
 		errors.push(`\`${path}\`: reads ${name}, but no Classifier definition \`${classifierFiles(name.slice(REPO_CLASSIFIER_PREFIX.length)).def}\` exists`);
 	policy.rules.forEach((rule, i) => {
-		const conditions: [string, NonNullable<typeof rule.if>][] = [];
-		if (rule.if) conditions.push([`rules[${i}].if`, rule.if]);
-		rule.overrides.forEach((o, j) => conditions.push([`rules[${i}].override[${j}].if`, o.if]));
-		for (const [path, condition] of conditions) {
+		for (const [path, condition] of ruleConditions(rule, `rules[${i}]`)) {
 			for (const read of classifierReads(condition)) {
-				if (read.kind === "classifier") continue;
+				if (read.kind === "classifier" || read.kind === "diff") continue;
 				const loaded = classifiers.get(read.name);
 				if (!loaded || loaded.kind === "missing") {
 					missing(path, read.name);
@@ -526,7 +523,7 @@ function classifierInstructions(definition: ClassifierDefinition, code: boolean)
 		return `- ${name}: ${scale}${out.description ? `. ${out.description}` : ""}`;
 	});
 	return [
-		`You are the Open Ship Classifier repo/${definition.name}: ${definition.description}`,
+		`You are the Open Ship Classifier ${definition.name.includes("/") ? definition.name : `${REPO_CLASSIFIER_PREFIX}${definition.name}`}: ${definition.description}`,
 		"You answer this question about a pull request. The user message gives your instructions, before the pull request.",
 		code
 			? "Read the diff, and read the code of the head commit with the read, grep, find and ls tools when you need more context."

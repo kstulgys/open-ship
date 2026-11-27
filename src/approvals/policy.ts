@@ -2,7 +2,7 @@
 // does not exist), version 1. Open Ship reads the Policy only from the default branch, so a pull request cannot change
 // the rules it is judged by. Unknown keys are refused.
 import { parse } from "yaml";
-import { CLASSIFIER_NAME, type Condition, classifierReads, parseCondition, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
+import { CLASSIFIER_NAME, CODE_REVIEW, type Condition, classifierReads, DIFF, parseCondition, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
 import { patternError } from "./paths.ts";
 import { oneOf } from "../shared/validation.ts";
 
@@ -40,11 +40,23 @@ export interface Verdict {
 	readonly seats: readonly SeatGroup[];
 }
 
+/**
+ * What a Rule keeps from the earlier head commit after a push, when the condition is true: `seats` keeps approvals,
+ * `classifiers` keeps the answer of each Classifier it names, and `all` keeps the answer of every other Classifier.
+ */
+export interface Reuse {
+	readonly seats?: Condition;
+	readonly all?: Condition;
+	readonly classifiers: Readonly<Record<string, Condition>>;
+}
+
 /** An override of a Rule: when its condition is true, each Verdict field it writes replaces the Rule's. */
 export interface Override {
 	readonly if: Condition;
 	readonly openShip?: OpenShipAction;
 	readonly seats?: readonly SeatGroup[];
+	/** Replaces the Rule's `reuse` for its Seats; `null`: `unset`, nothing is kept. */
+	readonly reuse?: Reuse | null;
 }
 
 export interface Rule {
@@ -58,6 +70,31 @@ export interface Rule {
 	readonly overrides: readonly Override[];
 	/** Custom Classifiers (`repo/<name>`) that run where the Rule's paths match, and decide nothing. */
 	readonly advisory: readonly string[];
+	/** What the Rule keeps from the earlier head commit after a push. */
+	readonly reuse?: Reuse;
+}
+
+/** The condition that keeps a Classifier's answer under a `reuse`, if any. */
+export function reuseCondition(reuse: Reuse | undefined, name: string): Condition | undefined {
+	return reuse?.classifiers[name] ?? reuse?.all;
+}
+
+/** Every condition of a Rule with its key path: `if`, each override's `if`, and each `reuse` condition. */
+export function ruleConditions(rule: Rule, path: string): [string, Condition][] {
+	const conditions: [string, Condition][] = [];
+	const reuse = (at: string, value: Reuse | null | undefined) => {
+		if (!value) return;
+		if (value.seats) conditions.push([value.seats === value.all ? at : `${at}.seats`, value.seats]);
+		if (value.all && value.all !== value.seats) conditions.push([at, value.all]);
+		for (const [name, condition] of Object.entries(value.classifiers)) conditions.push([`${at}.${name}`, condition]);
+	};
+	if (rule.if) conditions.push([`${path}.if`, rule.if]);
+	reuse(`${path}.reuse`, rule.reuse);
+	rule.overrides.forEach((o, j) => {
+		conditions.push([`${path}.override[${j}].if`, o.if]);
+		reuse(`${path}.override[${j}].reuse`, o.reuse);
+	});
+	return conditions;
 }
 
 /** The most overrides in one Rule and in one Policy. */
@@ -143,7 +180,7 @@ export function parsePolicy(text: string): PolicyResult {
 export function policyClassifiers(policy: Policy): string[] {
 	const names = new Set<string>();
 	for (const rule of policy.rules) {
-		const conditions = [rule.if, ...rule.overrides.map((o) => o.if)].filter((c) => c !== undefined);
+		const conditions = ruleConditions(rule, "").map(([, c]) => c);
 		for (const read of conditions.flatMap(classifierReads)) if (read.name.startsWith(REPO_CLASSIFIER_PREFIX)) names.add(read.name);
 		for (const name of rule.advisory) names.add(name);
 	}
@@ -161,7 +198,7 @@ export function rawPolicyMode(text: string): PolicyMode {
 }
 
 function parseRule(errors: string[], path: string, value: unknown): Rule | undefined {
-	const raw = mapping(errors, path, value, ["purpose", "paths", "if", "verdict", "override", "advisory"]);
+	const raw = mapping(errors, path, value, ["purpose", "paths", "if", "verdict", "override", "advisory", "reuse"]);
 	if (!raw) return undefined;
 	const before = errors.length;
 	if (typeof raw.purpose !== "string" || raw.purpose.trim() === "") errors.push(`\`${path}.purpose\`: must be a short text`);
@@ -185,13 +222,14 @@ function parseRule(errors: string[], path: string, value: unknown): Rule | undef
 	const advisory = parseAdvisory(errors, `${path}.advisory`, raw.advisory);
 	// A Rule with advisory Classifiers may leave out the Verdict: it then only runs them.
 	const advisoryOnly = raw.verdict === undefined && advisory.length > 0;
-	if (advisoryOnly && (raw.if !== undefined || raw.override !== undefined)) {
-		errors.push(`\`${path}\`: a Rule with no verdict only runs its advisory Classifiers; it takes no if and no override`);
+	if (advisoryOnly && (raw.if !== undefined || raw.override !== undefined || raw.reuse !== undefined)) {
+		errors.push(`\`${path}\`: a Rule with no verdict only runs its advisory Classifiers; it takes no if, no override and no reuse`);
 	}
+	const reuse = raw.reuse === undefined ? undefined : parseReuse(errors, `${path}.reuse`, raw.reuse, false);
 	const verdict = advisoryOnly ? undefined : parseVerdict(errors, `${path}.verdict`, raw.verdict);
 	const overrides = parseOverrides(errors, `${path}.override`, raw.override);
 	if (errors.length > before || (!verdict && !advisoryOnly)) return undefined;
-	return { purpose: (raw.purpose as string).trim(), paths, ...(condition && { if: condition }), verdict, overrides, advisory };
+	return { purpose: (raw.purpose as string).trim(), paths, ...(condition && { if: condition }), verdict, overrides, advisory, ...(reuse && { reuse }) };
 }
 
 /** The advisory Classifiers of a Rule: a list of `repo/<name>`. */
@@ -231,12 +269,15 @@ function parseOverrides(errors: string[], path: string, value: unknown): Overrid
 	const overrides: Override[] = [];
 	value.forEach((item: unknown, i: number) => {
 		const at = `${path}[${i}]`;
-		const raw = mapping(errors, at, item, ["if", "verdict"]);
+		const raw = mapping(errors, at, item, ["if", "verdict", "reuse"]);
 		if (!raw) return;
 		if (raw.if === undefined) errors.push(`\`${at}.if\`: is required`);
 		const condition = raw.if === undefined ? undefined : parseIf(errors, `${at}.if`, raw.if);
+		const reuse = raw.reuse === undefined ? undefined : parseReuse(errors, `${at}.reuse`, raw.reuse, true);
 		if (raw.verdict === undefined) {
-			errors.push(`\`${at}.verdict\`: is required`);
+			// An override may change only what a push keeps.
+			if (raw.reuse === undefined) errors.push(`\`${at}.verdict\`: is required (or reuse)`);
+			else if (condition && reuse !== undefined) overrides.push({ if: condition, reuse });
 			return;
 		}
 		const verdict = mapping(errors, `${at}.verdict`, raw.verdict, ["open_ship", "seats"]);
@@ -247,9 +288,62 @@ function parseOverrides(errors: string[], path: string, value: unknown): Overrid
 		}
 		const openShip = verdict.open_ship === undefined ? undefined : oneOf(errors, `\`${at}.verdict.open_ship\``, verdict.open_ship, OPEN_SHIP_ACTIONS, "blocks");
 		const seats = verdict.seats === undefined ? undefined : parseSeats(errors, `${at}.verdict.seats`, verdict.seats);
-		if (condition) overrides.push({ if: condition, ...(openShip && { openShip }), ...(seats && { seats }) });
+		if (condition) overrides.push({ if: condition, ...(openShip && { openShip }), ...(seats && { seats }), ...(reuse !== undefined && { reuse }) });
 	});
 	return overrides;
+}
+
+/** No reuse: `reuse: false`. */
+const KEEP_NOTHING: Reuse = { classifiers: {} };
+
+/**
+ * A `reuse` value: a condition (keeps approvals and Classifier answers), `false`, or a mapping from `seats` and
+ * Classifier names to conditions. In an override it keeps only approvals, because the override is chosen after the
+ * Classifier answers are read, and `unset` removes the Rule's `reuse`.
+ */
+function parseReuse(errors: string[], path: string, value: unknown, override: boolean): Reuse | null | undefined {
+	if (value === false) return KEEP_NOTHING;
+	if (value === "unset") {
+		if (override) return null;
+		errors.push(`\`${path}\`: unset only removes the Rule's reuse in an override; write false here`);
+		return undefined;
+	}
+	if (value === true || typeof value === "string") {
+		const condition = parseIf(errors, path, value);
+		if (!condition) return undefined;
+		return override ? { seats: condition, classifiers: {} } : { seats: condition, all: condition, classifiers: {} };
+	}
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		errors.push(`\`${path}\`: must be a condition, false, or a mapping such as {seats: "open-ship/diff <= same_intent"}`);
+		return undefined;
+	}
+	const before = errors.length;
+	let seats: Condition | undefined;
+	const classifiers: Record<string, Condition> = {};
+	for (const [key, raw] of Object.entries(value)) {
+		const at = `${path}.${key}`;
+		if (key === "seats") {
+			seats = parseIf(errors, at, raw);
+			continue;
+		}
+		if (override) {
+			errors.push(`\`${at}\`: an override keeps only seats; keep Classifier answers in the Rule's own reuse`);
+			continue;
+		}
+		if (key === DIFF) {
+			errors.push(`\`${at}\`: ${DIFF} answers for each push and is never kept`);
+			continue;
+		}
+		const custom = key.startsWith(REPO_CLASSIFIER_PREFIX) && CLASSIFIER_NAME.test(key.slice(REPO_CLASSIFIER_PREFIX.length));
+		if (key !== CODE_REVIEW && !custom) {
+			errors.push(`\`${at}\`: unknown key (known keys here: seats, ${CODE_REVIEW}, repo/<name>)`);
+			continue;
+		}
+		const condition = parseIf(errors, at, raw);
+		if (condition) classifiers[key] = condition;
+	}
+	if (errors.length > before) return undefined;
+	return { ...(seats && { seats }), classifiers };
 }
 
 function parseVerdict(errors: string[], path: string, value: unknown): Verdict | undefined {
