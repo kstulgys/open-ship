@@ -5,6 +5,7 @@
 //
 // Runs of one pull request evaluate one at a time, so the last evaluation reads the latest Forge state. Every write
 // first looks for what an earlier attempt wrote, so a Run that resumes after a restart writes nothing twice.
+import { createHash } from "node:crypto";
 import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../durable/durable.ts";
 import { diffFiles } from "../forge/diff.ts";
 import type { ClassifierWork, StewardEvent } from "../steward/steward.ts";
@@ -23,6 +24,7 @@ import {
 	breaksPolicyResult,
 	type CheckResult,
 	classifierText,
+	type EarlierHead,
 	evaluatePolicy,
 	MAX_CHANGED_FILES,
 	mergeQueueStampResult,
@@ -42,6 +44,9 @@ import {
 	type ClassifierName,
 	type ClassifierValue,
 	CODE_REVIEW,
+	DIFF,
+	diffAnswer,
+	type DiffValue,
 	REPO_CLASSIFIER_PREFIX,
 } from "./conditions.ts";
 import { type Policy, parsePolicy, POLICY_PATHS, policyClassifiers, rawPolicyMode } from "./policy.ts";
@@ -98,6 +103,30 @@ type StampInput = { owner: string; repo: string; headSha: string; headRef: strin
 type CommentApprovals = Record<string, { author: string; sha: string }>;
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/** The last head commit that Approvals evaluated on a pull request, as `open-ship/diff` compares it. */
+type HeadRecord = {
+	sha: string;
+	/** A hash of the lines that the diff adds and removes. */
+	lines: string;
+	/** The diff, for the Diff Classifier; `null` past `MAX_KEPT_DIFF` characters. */
+	diff: string | null;
+};
+
+/**
+ * What counted on a head commit, for `reuse` after the next push: the IDs of the approving reviews (Open Ship's own
+ * too) and of the `@open-ship approve` comments, and the Classifier answers that conditions read.
+ */
+type HeldRecord = {
+	reviews: number[];
+	comments: string[];
+	answers: Record<string, { value: ClassifierValue & Json; hash?: string }>;
+};
+
+/** The longest diff that Open Ship keeps to compare with the next push. A longer one is `different` from any other. */
+const MAX_KEPT_DIFF = 200_000;
+/** The budget of one Diff Classifier run: seconds and US dollars. */
+const DIFF_BUDGET = { timeSeconds: 600, costUsd: 2 };
 
 export interface ApprovalsEngineOptions {
 	/** Start a Review of a head commit, for a Policy that reads `open-ship/code_review`. */
@@ -254,13 +283,16 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			await writeCheck(repo, ref, pr.headSha, result);
 			return;
 		}
-		const files = diffFiles(await forge.getPullRequestDiff(ref));
+		const diff = await forge.getPullRequestDiff(ref);
+		const files = diffFiles(diff);
 
 		const headErrors = await checkChangedPolicyFiles(ref, pr.headSha, files);
 
 		// The rules that apply are the ones on the default branch, never the pull request's own.
 		const found = await readPolicy(forge, repo, defaultBranch);
 		if (found === undefined) return;
+		const lines = changedLines(diff);
+		const previous = await trackHead(key, pr.headSha, lines, diff, run);
 		const text = found.text;
 		const parsed = parsePolicy(text);
 		const loaded = parsed.ok ? await loadClassifiers(repo, parsed.policy, defaultBranch) : new Map<string, LoadedClassifier>();
@@ -268,6 +300,9 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 		let result: CheckResult;
 		let wake = false;
+		/** Open Ship's own earlier approvals that `reuse` keeps, and what counts on this head commit. */
+		let keepOwn = new Set<number>();
+		let heldNow: HeldRecord | undefined;
 		let blocking: ClassifierWork[] = [];
 		if (!parsed.ok || policyErrors.length > 0) result = unusablePolicyResult(rawPolicyMode(text), found.path, policyErrors);
 		else if (headErrors.length > 0) result = breaksPolicyResult(parsed.policy.mode, headErrors);
@@ -280,15 +315,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			let codeReview: Promise<CodeReviewResult> | undefined;
 			/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
 			const reasons = new Map<ClassifierName, string>();
-			const classifier = async (name: ClassifierName): Promise<ClassifierValue> => {
-				if (!vouched) return "unvouched";
-				if (name === CODE_REVIEW) {
-					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
-					return (await codeReview).value;
-				}
-				const found = loaded.get(name);
-				if (found?.kind !== "ok") return "error";
-				const definition = found.definition;
+			/** Read a Classifier run's stored result, or start the run. */
+			const runClassifier = async (name: ClassifierName, definition: ClassifierDefinition): Promise<ClassifierValue> => {
 				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round);
 				const stored = (await run.readRecord(classifierResultKey(runName))) as ClassifierResult | null;
 				if (stored) {
@@ -307,6 +335,19 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				}) ?? Promise.resolve(false));
 				return started ? "pending" : "error";
 			};
+			let diffValue: Promise<ClassifierValue> | undefined;
+			const classifier = async (name: ClassifierName): Promise<ClassifierValue> => {
+				if (!vouched) return "unvouched";
+				if (name === CODE_REVIEW) {
+					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
+					return (await codeReview).value;
+				}
+				if (name === DIFF) return (diffValue ??= readDiff(previous, lines, (definition) => runClassifier(name, definition)));
+				const found = loaded.get(name);
+				if (found?.kind !== "ok") return "error";
+				return runClassifier(name, found.definition);
+			};
+			const held = previous === null ? null : ((await run.readRecord(heldKey(key, previous.sha))) as HeldRecord | null);
 			const gathered = await gatherFacts(
 				ref,
 				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef, commits: pr.commits },
@@ -314,9 +355,33 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				reviews,
 				classifier,
 				((await run.readRecord(`${key}/comment-approvals`)) ?? {}) as CommentApprovals,
+				held,
 			);
-			const facts: PullRequestFacts = { ...gathered, reason: (name) => reasons.get(name) };
+			const earlier: EarlierHead | undefined =
+				previous === null
+					? undefined
+					: {
+							sha: previous.sha,
+							approvers: gathered.earlier.approvers,
+							classifier(name) {
+								const answer = vouched ? held?.answers[name] : undefined;
+								if (!answer) return undefined;
+								// A changed Classifier definition keeps no earlier answer.
+								if (name.startsWith(REPO_CLASSIFIER_PREFIX)) {
+									const found = loaded.get(name);
+									if (found?.kind !== "ok" || found.definition.hash !== answer.hash) return undefined;
+								}
+								return answer.value;
+							},
+						};
+			const facts: PullRequestFacts = { ...gathered.facts, reason: (name) => reasons.get(name), ...(earlier && { earlier }) };
 			result = await evaluatePolicy(policy.policy, facts);
+			keepOwn = result.approve && result.kept?.seats === "all" ? new Set(held?.reviews ?? []) : new Set();
+			heldNow = {
+				reviews: [...gathered.head.reviews, ...(result.kept && result.kept.seats !== "none" ? gathered.earlier.reviews : [])],
+				comments: [...gathered.head.comments, ...(result.kept && result.kept.seats !== "none" ? gathered.earlier.comments : [])],
+				answers: heldAnswers(result, loaded),
+			};
 			if (policy.policy.mode === "enforce" && codeReview && result.classifiers.get(CODE_REVIEW) === "fail" && result.conclusion !== "success") {
 				// The Check waits on an open Important Finding when a passing Review would change its result.
 				const passing = await evaluatePolicy(policy.policy, {
@@ -330,7 +395,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			}
 		}
 
-		await writeApproval(ref, pr.headSha, result.approve, reviews);
+		const standing = await writeApproval(ref, pr.headSha, result.approve, reviews, keepOwn);
+		if (heldNow) await run.writeRecord(heldKey(key, pr.headSha), { ...heldNow, reviews: [...heldNow.reviews, ...standing] } as Json);
 		await writeResults(ref, pr.headSha, result);
 		await writeCheck(repo, ref, pr.headSha, result);
 		if (wake) await wakeSteward(ref, pr.headSha);
@@ -376,7 +442,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		reviews: readonly SubmittedReview[],
 		classifier: PullRequestFacts["classifier"],
 		commentApprovals: CommentApprovals,
-	): Promise<PullRequestFacts> {
+		held: HeldRecord | null,
+	): Promise<{ facts: PullRequestFacts; head: Approvals; earlier: Approvals & { approvers: Person[] } }> {
 		const permissions = new Map<string, Promise<Permission>>();
 		const permission = (login: string) => {
 			const key = login.toLowerCase();
@@ -406,20 +473,39 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		}
 		const approvers: Person[] = [];
 		const changesRequestedBy: string[] = [];
+		const head: Approvals = { reviews: [], comments: [] };
+		// Approvals that counted on the earlier head commit. A dismissed one, or one that a later review replaced, is
+		// never kept: only the latest review of each person can be.
+		const earlier: Approvals & { approvers: Person[] } = { reviews: [], comments: [], approvers: [] };
+		const keptReviews = new Set(held?.reviews ?? []);
 		for (const review of latest.values()) {
 			const counts = review.authorIsBot || canWrite(await permission(review.author));
 			if (!counts) continue;
 			if (review.state === "approved" && review.commitId === pr.headSha) {
 				approvers.push({ login: review.author, isBot: review.authorIsBot });
+				head.reviews.push(review.id);
+			} else if (review.state === "approved" && keptReviews.has(review.id)) {
+				earlier.approvers.push({ login: review.author, isBot: review.authorIsBot });
+				earlier.reviews.push(review.id);
 			} else if (review.state === "changes_requested") changesRequestedBy.push(review.author);
 		}
 		// `@open-ship approve` fills a Seat for its author on the commit it names, while the comment stands unchanged.
-		for (const approval of Object.values(commentApprovals)) {
-			if (!pr.headSha.toLowerCase().startsWith(approval.sha)) continue;
-			if (approvers.some((a) => a.login.toLowerCase() === approval.author.toLowerCase())) continue;
-			if (changesRequestedBy.some((l) => l.toLowerCase() === approval.author.toLowerCase())) continue;
-			if (canWrite(await permission(approval.author))) approvers.push({ login: approval.author, isBot: false });
+		const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+		const keptComments = new Set(held?.comments ?? []);
+		for (const [id, approval] of Object.entries(commentApprovals)) {
+			const onHead = pr.headSha.toLowerCase().startsWith(approval.sha);
+			if (!onHead && !keptComments.has(id)) continue;
+			if (changesRequestedBy.some((l) => same(l, approval.author))) continue;
+			if (!canWrite(await permission(approval.author))) continue;
+			if (onHead) {
+				head.comments.push(id);
+				if (!approvers.some((a) => same(a.login, approval.author))) approvers.push({ login: approval.author, isBot: false });
+			} else {
+				earlier.comments.push(id);
+				if (!earlier.approvers.some((a) => same(a.login, approval.author))) earlier.approvers.push({ login: approval.author, isBot: false });
+			}
 		}
+		earlier.approvers = earlier.approvers.filter((e) => !approvers.some((a) => same(a.login, e.login)));
 		// `pr/approved_by` holds the people who approved; an author or a bot never counts there.
 		const approvedBy = approvers.filter((a) => !a.isBot && !authors.has(a.login.toLowerCase()));
 		// A person with write access who opens a pull request fills one Seat, unless a People list excludes the authors.
@@ -431,36 +517,68 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			approvers.push(opener);
 		}
 		return {
-			files,
-			opener,
-			authors,
-			approvers,
-			changesRequestedBy,
-			members,
-			baseRef: pr.baseRef,
-			commits: pr.commits,
-			approvedBy,
-			classifier,
+			facts: {
+				files,
+				opener,
+				authors,
+				approvers,
+				changesRequestedBy,
+				members,
+				baseRef: pr.baseRef,
+				commits: pr.commits,
+				approvedBy,
+				classifier,
+			},
+			head,
+			earlier,
 		};
 	}
 
-	/** Keep exactly one approval of Open Ship, on the head commit, when the result approves; dismiss every other one. */
-	async function writeApproval(ref: PullRequestRef, headSha: string, approve: boolean, reviews: readonly SubmittedReview[]): Promise<void> {
+	/**
+	 * Keep exactly one approval of Open Ship when the result approves: the one on the head commit, or an earlier one that
+	 * `reuse` keeps (`keep`, by review ID). Dismiss every other one. Returns the IDs of the approvals that stand.
+	 */
+	async function writeApproval(
+		ref: PullRequestRef,
+		headSha: string,
+		approve: boolean,
+		reviews: readonly SubmittedReview[],
+		keep: ReadonlySet<number> = new Set(),
+	): Promise<number[]> {
 		const active = reviews.filter((r) => r.mine && r.state === "approved");
+		const standing: number[] = [];
 		for (const review of active) {
-			if (approve && review.commitId === headSha) continue;
+			if (approve && (review.commitId === headSha || keep.has(review.id))) {
+				standing.push(review.id);
+				continue;
+			}
 			const message =
 				review.commitId === headSha
 					? "The Policy no longer lets Open Ship approve this pull request."
 					: `A new commit was pushed. Open Ship approved ${shortSha(review.commitId)} only.`;
 			await forge.dismissReview(ref, review.id, message);
 		}
-		if (approve && !active.some((r) => r.commitId === headSha)) {
-			await forge.postApproval(ref, {
+		if (approve && standing.length === 0) {
+			const posted = await forge.postApproval(ref, {
 				commitId: headSha,
 				body: `Open Ship approves ${shortSha(headSha)}: every Rule of the Policy that applies lets Open Ship approve, and every Seat is filled.\n\n${APPROVAL_MARKER}`,
 			});
+			standing.push(posted.id);
 		}
+		return standing;
+	}
+
+	/**
+	 * Record the head commit as the last one evaluated, and return the head commit evaluated before it: what
+	 * `open-ship/diff` compares with and `reuse` keeps from. `null` on the first head commit.
+	 */
+	async function trackHead(key: string, headSha: string, lines: string, diff: string, run: RunContext): Promise<HeadRecord | null> {
+		const last = (await run.readRecord(`${key}/evaluated`)) as HeadRecord | null;
+		if (last?.sha !== headSha) {
+			if (last) await run.writeRecord(`${key}/previous/${headSha}`, last);
+			await run.writeRecord(`${key}/evaluated`, { sha: headSha, lines, diff: diff.length <= MAX_KEPT_DIFF ? diff : null });
+		}
+		return (await run.readRecord(`${key}/previous/${headSha}`)) as HeadRecord | null;
 	}
 
 	/**
@@ -644,6 +762,83 @@ function approvalsExternalId(ref: PullRequestRef, headSha: string): string {
 /** The external ID of the Merge queue stamp on a merge group commit. */
 function stampExternalId(repo: RepoRef, headSha: string): string {
 	return `${repo.owner}/${repo.name}/merge-queue/${headSha}`;
+}
+
+/** The IDs of the approving reviews and `@open-ship approve` comments that count on a head commit. */
+type Approvals = { reviews: number[]; comments: string[] };
+
+/** The record of what counted on a head commit, for `reuse` after the next push. */
+function heldKey(key: string, headSha: string): string {
+	return `${key}/held/${headSha.toLowerCase()}`;
+}
+
+/**
+ * The answer of `open-ship/diff` for the head commit: `trivial` when the same lines are added and removed as on the
+ * earlier head commit, with no model call; otherwise the Diff Classifier run's answer. With no earlier head commit, or
+ * an earlier diff too long to keep, the change is `different`.
+ */
+async function readDiff(
+	previous: HeadRecord | null,
+	lines: string,
+	run: (definition: ClassifierDefinition) => Promise<ClassifierValue>,
+): Promise<ClassifierValue> {
+	if (previous === null) return diffAnswer("different");
+	if (previous.lines === lines) return diffAnswer("trivial");
+	if (previous.diff === null) return diffAnswer("different");
+	const value = await run(diffDefinition(previous as HeadRecord & { diff: string }));
+	if (typeof value !== "object") return value;
+	const answer = value.outputs.diff;
+	return answer?.type === "criteria" ? diffAnswer(answer.value as DiffValue, value.payerLine) : "incomplete";
+}
+
+/** The Diff Classifier as a Classifier definition: the `classifier` Model role compares the earlier diff with the new one. */
+function diffDefinition(previous: HeadRecord & { diff: string }): ClassifierDefinition {
+	const prompt = [
+		"Compare two diffs of the same pull request: the diff of the head commit that was evaluated before (below), and the diff of the new head commit (after it).",
+		"same_intent: the new diff makes the same change as the earlier one. Examples: a rebase or a merge of the base branch, a resolved conflict, a rename, or a change to comments or formatting that does not change what the code does.",
+		"different: the new diff changes what the code does, adds or removes a change, or you cannot tell.",
+		"",
+		`Earlier diff (head commit ${previous.sha}):`,
+		"```diff",
+		previous.diff,
+		"```",
+	].join("\n");
+	return {
+		name: DIFF,
+		description: "Does the new head commit make the same change as the earlier one?",
+		model: "classifier",
+		prompt,
+		outputs: { diff: { type: "criteria", values: ["same_intent", "different"] } },
+		budget: DIFF_BUDGET,
+		tools: [],
+		hash: createHash("sha256").update(previous.sha).update("\0").update(previous.diff).digest("hex").slice(0, 12),
+	};
+}
+
+/**
+ * A hash of the lines that a diff adds and removes, per file. Index lines, hunk line numbers and context lines are left
+ * out, so a clean rebase gives the same hash. A binary file has no lines, so its new blob counts instead.
+ */
+function changedLines(diff: string): string {
+	const kept: string[] = [];
+	let blob = "";
+	for (const line of diff.split("\n")) {
+		if (line.startsWith("index ")) blob = line.split(" ")[1]?.split("..")[1] ?? "";
+		else if (line.startsWith("Binary files ")) kept.push(`${line} ${blob}`);
+		else if (/^(diff --git |old mode |new mode |new file mode |deleted file mode |rename from |rename to |[-+\\])/.test(line)) kept.push(line);
+	}
+	return createHash("sha256").update(kept.join("\n")).digest("hex");
+}
+
+/** The Classifier answers that conditions read on a head commit, the kept ones too, for the next push to keep. */
+function heldAnswers(result: CheckResult, loaded: ReadonlyMap<string, LoadedClassifier>): HeldRecord["answers"] {
+	const answers: HeldRecord["answers"] = {};
+	for (const [name, value] of [...result.classifiers, ...(result.kept?.classifiers ?? [])]) {
+		if (name === DIFF || (typeof value !== "object" && value !== "pass" && value !== "fail")) continue;
+		const found = loaded.get(name);
+		answers[name] = { value: value as ClassifierValue & Json, ...(found?.kind === "ok" && { hash: found.definition.hash }) };
+	}
+	return answers;
 }
 
 function prKey(input: { owner: string; repo: string; number: number }): string {
