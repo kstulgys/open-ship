@@ -221,6 +221,13 @@ A Review follows `REVIEW.md` and the agent instruction files `AGENTS.md` and `CL
 
 Open Ship reads at most 20,000 characters from one file and 60,000 characters from all files together, from the root down. It also reads only the 30 folders nearest the root. When a limit cuts text, the review summary and the Check details say which file was cut.
 
+To keep the instructions in several files, write a line that holds only `@<path>` in the root `REVIEW.md`, for example `@docs/review/security.md`. Open Ship then reads the file at that path from the Repo root. It reads the file from the base branch too, so a pull request cannot change an included file for its own Review. The rules for includes are:
+
+- The root `REVIEW.md` includes at most 8 files. An `@` line in another `REVIEW.md` or in an included file is plain text.
+- Included files count toward the limits of 20,000 characters for one file and 60,000 characters for all files. Open Ship reads an included file whole or not at all.
+- Open Ship leaves out a file that is missing on the base branch, a file past a limit, and each `@` line after the eighth. The Check details name each file that it left out.
+- Included files are not protected files. Approvals treats a change to one like a change to any other file.
+
 ### Earlier Findings
 
 Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again. The thread stays open, but later Reviews do not read it again until it gets a new reply.
