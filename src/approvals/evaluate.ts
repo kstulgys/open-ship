@@ -3,7 +3,16 @@
 // Rule must be filled. Check titles come from the fixed list in this file; they are a public contract.
 import { type CheckConclusion, type CheckRun, type CheckStatus, shortSha } from "../forge/forge.ts";
 import type { DiffFile } from "../forge/diff.ts";
-import { type ClassifierName, type ClassifierValue, type ConditionFacts, type CountFact, evaluateCondition, type Truth } from "./conditions.ts";
+import {
+	type ClassifierName,
+	classifierReads,
+	type ClassifierValue,
+	type ConditionFacts,
+	type CountFact,
+	evaluateCondition,
+	REPO_CLASSIFIER_PREFIX,
+	type Truth,
+} from "./conditions.ts";
 import { compilePaths } from "./paths.ts";
 import {
 	ANY_PERSON,
@@ -350,6 +359,22 @@ async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcom
 	else outcome = result("completed", "success", TITLES.passedWithoutApproval());
 	const ages = applicable.map((a) => a.verdict.maxAge).filter((age) => age !== undefined);
 	return { outcome, maxAge: ages.length > 0 ? Math.min(...ages) : undefined };
+}
+
+/**
+ * The custom Classifiers (`repo/<name>`) of the Rules whose paths match a changed file: in their conditions and as
+ * advisory. `run: parallel` starts them all at once.
+ */
+export function matchedClassifiers(policy: Policy, files: readonly DiffFile[]): ClassifierName[] {
+	const names = new Set<ClassifierName>();
+	for (const rule of policy.rules) {
+		const matcher = compilePaths(rule.paths);
+		if (!files.some((f) => matcher.matches(f.path) || matcher.matches(f.oldPath))) continue;
+		const conditions = [rule.if, ...rule.overrides.map((o) => o.if)].filter((c) => c !== undefined);
+		for (const read of conditions.flatMap(classifierReads)) if (read.name.startsWith(REPO_CLASSIFIER_PREFIX)) names.add(read.name);
+		for (const name of rule.advisory) names.add(name);
+	}
+	return [...names];
 }
 
 /** A count fact: of the whole pull request (`pr/`) or of the files that the Rule's paths match (`rule/`). */

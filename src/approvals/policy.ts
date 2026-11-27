@@ -14,6 +14,10 @@ export const POLICY_PATHS = [POLICY_PATH, POLICY_YAML_PATH] as const;
 export const POLICY_MODES = ["observe", "enforce"] as const;
 export type PolicyMode = (typeof POLICY_MODES)[number];
 
+/** How the custom Classifiers of one evaluation run: one after another (the default), or all at the same time. */
+export const RUN_MODES = ["sequential", "parallel"] as const;
+export type RunMode = (typeof RUN_MODES)[number];
+
 /** What Open Ship may do for a Rule, from the least strict to the strictest. */
 export const OPEN_SHIP_ACTIONS = ["approves", "comments", "blocks"] as const;
 export type OpenShipAction = (typeof OPEN_SHIP_ACTIONS)[number];
@@ -96,6 +100,7 @@ export const POLICY_LIMITS = {
 export interface Policy {
 	readonly version: 1;
 	readonly mode: PolicyMode;
+	readonly run: RunMode;
 	readonly rules: readonly Rule[];
 }
 
@@ -121,9 +126,10 @@ export function parsePolicy(text: string): PolicyResult {
 		return { ok: false, errors: [`The file is not valid YAML: ${(error as Error).message.split("\n")[0]}`] };
 	}
 	const errors: string[] = [];
-	const top = mapping(errors, "", raw ?? {}, ["version", "mode", "locals", "rules"]) ?? {};
+	const top = mapping(errors, "", raw ?? {}, ["version", "mode", "run", "locals", "rules"]) ?? {};
 	if (top.version !== 1) errors.push("`version`: must be 1");
 	const mode = oneOf(errors, "`mode`", top.mode, POLICY_MODES, "observe");
+	const run = oneOf(errors, "`run`", top.run, RUN_MODES, "sequential");
 	const locals = parseLocals(errors, top.locals);
 	const rules: Rule[] = [];
 	if (top.rules !== undefined && !Array.isArray(top.rules)) errors.push("`rules`: must be a list");
@@ -135,7 +141,7 @@ export function parsePolicy(text: string): PolicyResult {
 	});
 	const overrides = rules.reduce((n, rule) => n + rule.overrides.length, 0);
 	if (overrides > MAX_POLICY_OVERRIDES) errors.push(`\`rules\`: ${overrides} overrides in all; a Policy may have at most ${MAX_POLICY_OVERRIDES}`);
-	const policy: Policy = { version: 1, mode, rules };
+	const policy: Policy = { version: 1, mode, run, rules };
 	const classifiers = policyClassifiers(policy);
 	if (classifiers.length > MAX_POLICY_CLASSIFIERS) {
 		errors.push(`\`rules\`: reads ${classifiers.length} custom Classifiers; a Policy may read at most ${MAX_POLICY_CLASSIFIERS}`);

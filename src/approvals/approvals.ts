@@ -24,6 +24,7 @@ import {
 	type CheckResult,
 	classifierText,
 	evaluatePolicy,
+	matchedClassifiers,
 	MAX_CHANGED_FILES,
 	mergeQueueStampResult,
 	type Person,
@@ -284,7 +285,22 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			let codeReview: Promise<CodeReviewResult> | undefined;
 			/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
 			const reasons = new Map<ClassifierName, string>();
-			const classifier = async (name: ClassifierName): Promise<ClassifierValue> => {
+			/** The custom Classifier runs started on this head commit; with `run: sequential`, one runs at a time. */
+			const startedKey = `${key}/classifier-runs/${pr.headSha.toLowerCase()}`;
+			const oneRuns = async () => {
+				for (const name of ((await run.readRecord(startedKey)) ?? []) as string[]) {
+					if ((await run.readRecord(classifierResultKey(name))) === null) return true;
+				}
+				return false;
+			};
+			const asked = new Map<ClassifierName, Promise<ClassifierValue>>();
+			// Each Classifier is asked once per evaluation, however often a condition or a trial reads it.
+			const classifier = (name: ClassifierName): Promise<ClassifierValue> => {
+				let value = asked.get(name);
+				if (!value) asked.set(name, (value = ask(name)));
+				return value;
+			};
+			const ask = async (name: ClassifierName): Promise<ClassifierValue> => {
 				if (!vouched) return "unvouched";
 				if (name === CODE_REVIEW) {
 					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
@@ -299,6 +315,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					if (stored.status !== "answered") reasons.set(name, withoutSecrets(stored.reason.split("\n")[0]!.trim()));
 					return answerOf(definition, stored);
 				}
+				// The next Classifier starts when the one that runs stored its result, which evaluates the Policy again.
+				if (policy.policy.run === "sequential" && (await oneRuns())) return "pending";
 				const started = await (options.startClassifier?.({
 					pr: ref,
 					headSha: pr.headSha,
@@ -309,8 +327,14 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					round,
 					payer: openerOf(pr),
 				}) ?? Promise.resolve(false));
-				return started ? "pending" : "error";
+				if (!started) return "error";
+				await run.updateRecord(startedKey, (value) => {
+					const names = (value ?? []) as string[];
+					return names.includes(runName) ? names : [...names, runName];
+				});
+				return "pending";
 			};
+			if (policy.policy.run === "parallel") for (const name of matchedClassifiers(policy.policy, files)) await classifier(name);
 			const gathered = await gatherFacts(
 				ref,
 				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef, commits: pr.commits },

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { diffOf, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { classificationMessage } from "./harness/scripted-models.ts";
+import { classificationMessage, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const REPO = "acme/app";
@@ -260,4 +260,86 @@ describe("max_age", () => {
 			expect(t.forge.comments(REPO, index + 1)[0]!.body).toMatch(/`rules\[0\]\.verdict\.max_age`: must be a whole number and one unit \(s, m, h or d\), from 1m to 83d/);
 		});
 	}
+});
+
+describe("run: sequential or parallel", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	const classifier = (prompt: string) => ({ ...CHANGE_RISK, prompt });
+	const relaxOn = (name: string) => ({ if: `repo/${name} = low`, verdict: { open_ship: "approves" } });
+
+	/**
+	 * Start an Instance whose scripted Classifier answers high after a wait: until a second run is in progress, or
+	 * 500 ms. Returns the most runs that were in progress at one time, and which Classifiers ran, in order.
+	 */
+	async function start(policy: Record<string, unknown>) {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, policy);
+		t.forge.setClassifier(REPO, "risk_a", classifier("Rate the risk (question A)."));
+		t.forge.setClassifier(REPO, "risk_b", classifier("Rate the risk (question B)."));
+		const seen = { inProgress: 0, most: 0, order: [] as string[] };
+		let second: () => void = () => {};
+		const twoRun = new Promise<void>((resolve) => {
+			second = resolve;
+		});
+		t.classifier.fallback(async (context) => {
+			seen.order.push(userText(context).includes("question A") ? "risk_a" : "risk_b");
+			seen.inProgress++;
+			seen.most = Math.max(seen.most, seen.inProgress);
+			if (seen.inProgress === 2) second();
+			await Promise.race([twoRun, new Promise((resolve) => setTimeout(resolve, 500))]);
+			seen.inProgress--;
+			return classificationMessage({ risk: "high" });
+		});
+		return { t, seen };
+	}
+
+	it("runs the Classifiers of one evaluation at the same time with run: parallel", async () => {
+		const { t, seen } = await start({
+			version: 1,
+			mode: "enforce",
+			run: "parallel",
+			rules: [{ purpose: "Code", paths: ["**"], verdict: { open_ship: "comments", seats: 1 }, override: [relaxOn("risk_a"), relaxOn("risk_b")] }],
+		});
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
+		await t.sendPullRequest("opened", pr);
+
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		expect(seen.most).toBe(2);
+		expect(t.classifier.calls).toBe(2);
+	});
+
+	it("runs them one after another with run: sequential, the default", async () => {
+		const rules = ["risk_a", "risk_b"].map((name) => ({
+			purpose: `Code (${name})`,
+			paths: ["**"],
+			verdict: { open_ship: "comments", seats: 1 },
+			override: [relaxOn(name)],
+		}));
+		for (const [number, run] of [[1, undefined], [2, "sequential"]] as const) {
+			const { t, seen } = await start({ version: 1, mode: "enforce", ...(run && { run }), rules });
+			const pr = t.forge.addPullRequest({ repo: REPO, number });
+			await t.sendPullRequest("opened", pr);
+
+			await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+			expect(seen.most).toBe(1);
+			expect(seen.order).toEqual(["risk_a", "risk_b"]);
+			await instance?.close();
+			instance = undefined;
+		}
+	});
+
+	it("refuses another run value", async () => {
+		const t = (instance = await TestInstance.start());
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf(POLICY) });
+		t.forge.setFile(REPO, pr.headSha, POLICY, stringify({ version: 1, run: "fast", rules: [rule("All", ["**"], "approves")] }));
+		await t.sendPullRequest("opened", pr);
+		await t.forge.waitFor((f) => f.comments(REPO, 1).length > 0);
+
+		expect(t.forge.comments(REPO, 1)[0]!.body).toMatch(/`run`/);
+	});
 });
