@@ -6,13 +6,17 @@
 set -euo pipefail
 
 image=${1:-open-ship}
-port=3999
-volume=open-ship-smoke-data
-restored=open-ship-smoke-restored
+# Each run has its own container and volume names and a free host port, so two runs at the same time do not collide.
+run_id=$$-$RANDOM
+first=open-ship-smoke-$run_id
+second=open-ship-smoke-restored-$run_id
+volume=open-ship-smoke-data-$run_id
+restored=open-ship-smoke-restored-data-$run_id
+port=""
 backup_dir=""
 
 cleanup() {
-	docker rm -f open-ship-smoke open-ship-smoke-restored >/dev/null 2>&1 || true
+	docker rm -f "$first" "$second" >/dev/null 2>&1 || true
 	docker volume rm -f "$volume" "$restored" >/dev/null 2>&1 || true
 	rm -rf "$backup_dir"
 }
@@ -41,8 +45,10 @@ wait_for_instance() {
 
 start() {
 	local name=$1 vol=$2
-	docker run -d --name "$name" --read-only -p "127.0.0.1:$port:3000" \
+	docker run -d --name "$name" --read-only -p "127.0.0.1::3000" \
 		--env-file open-ship.example.env -v "$vol:/data" "$image" >/dev/null
+	port=$(docker port "$name" 3000/tcp | head -n 1)
+	port=${port##*:}
 	wait_for_instance "$name"
 }
 
@@ -51,23 +57,23 @@ docker volume create "$volume" >/dev/null
 docker run --rm -v "$volume:/data" --entrypoint cp "$image" /app/open-ship.example.yml /data/open-ship.yml
 
 echo "--- Start the image with the example config and environment, with a read-only root file system"
-start open-ship-smoke "$volume"
-uid=$(docker exec open-ship-smoke id -u)
+start "$first" "$volume"
+uid=$(docker exec "$first" id -u)
 [ "$uid" != 0 ] || fail "the Instance runs as root"
 echo "runs as uid $uid"
-docker exec open-ship-smoke test -s /data/state.sqlite || fail "no /data/state.sqlite"
-[ -z "$(docker diff open-ship-smoke)" ] || fail "the container wrote outside /data: $(docker diff open-ship-smoke)"
+docker exec "$first" test -s /data/state.sqlite || fail "no /data/state.sqlite"
+[ -z "$(docker diff "$first")" ] || fail "the container wrote outside /data: $(docker diff "$first")"
 
 echo "--- Back up the data volume (offline) and restore it to a new volume"
-docker stop open-ship-smoke >/dev/null
+docker stop "$first" >/dev/null
 docker run --rm -v "$volume:/data:ro" -v "$backup_dir:/backup" alpine \
 	tar czf /backup/open-ship-data.tgz -C /data .
-docker rm open-ship-smoke >/dev/null
+docker rm "$first" >/dev/null
 docker volume create "$restored" >/dev/null
 docker run --rm -v "$restored:/data" -v "$backup_dir:/backup:ro" alpine \
 	tar xzpf /backup/open-ship-data.tgz -C /data
 
 echo "--- Start a new container on the restored volume"
-start open-ship-smoke-restored "$restored"
-docker exec open-ship-smoke-restored test -s /data/state.sqlite || fail "the restored volume has no state.sqlite"
+start "$second" "$restored"
+docker exec "$second" test -s /data/state.sqlite || fail "the restored volume has no state.sqlite"
 echo "OK"
