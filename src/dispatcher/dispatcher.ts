@@ -391,7 +391,6 @@ export function createDispatcher(options: {
 		await targets.evaluateApprovals({ ...request, action: { type: "rerun", ...(second !== undefined && { sha: second.toLowerCase() }) } });
 	}
 
-	/** Editing or deleting an `@open-ship approve` comment takes the approval back. */
 	/**
 	 * `@open-ship approvals resolve <id> [<id>...]`: 1 to 8 Finding IDs of this pull request. A Command that names too
 	 * many IDs, or an ID that is no Finding here, resolves nothing and gets one reply that says why.
@@ -423,6 +422,7 @@ export function createDispatcher(options: {
 		await forge.postComment(ref, `**Open Ship** did not resolve any Finding: ${why}\n\n${marker}`);
 	}
 
+	/** Editing or deleting an `@open-ship approve` comment takes the approval back. */
 	async function dispatchCommentChange(event: CommentChangeEvent): Promise<void> {
 		if (!on("approvals")) return;
 		if (!event.isPullRequest || event.comment.authorIsBot) return;

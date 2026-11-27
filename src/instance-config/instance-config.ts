@@ -262,9 +262,15 @@ class Validator {
 		return undefined;
 	}
 
-	object(path: string, value: unknown, allowed: readonly string[]): Raw | undefined {
+	/** A mapping whose keys are names that the caller checks, such as the Sandbox environments. */
+	mapping(path: string, value: unknown): Raw | undefined {
 		if (typeof value !== "object" || value === null || Array.isArray(value)) return this.fail(path, "must be a mapping");
-		for (const key of Object.keys(value)) {
+		return value as Raw;
+	}
+
+	object(path: string, value: unknown, allowed: readonly string[]): Raw | undefined {
+		if (this.mapping(path, value) === undefined) return undefined;
+		for (const key of Object.keys(value as Raw)) {
 			if (!allowed.includes(key)) this.fail(join(path, key), `unknown key (allowed: ${allowed.join(", ")})`);
 		}
 		return value as Raw;
@@ -369,8 +375,8 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers);
 	const repos = readRepos(v, top.repos);
 	const switches = v.object("agents", top.agents ?? {}, AGENT_NAMES) ?? {};
-	const agents = Object.fromEntries(AGENT_NAMES.map((name) => [name, readSwitch(v, `agents.${name}`, switches[name])])) as Record<AgentName, boolean>;
-	const tips = readSwitch(v, "tips", top.tips);
+	const agents = Object.fromEntries(AGENT_NAMES.map((name) => [name, readOnOff(v, `agents.${name}`, switches[name])])) as Record<AgentName, boolean>;
+	const tips = readOnOff(v, "tips", top.tips);
 	const review = readReview(v, top.review ?? {});
 	const sandbox = readSandbox(v, top.sandbox ?? {}, instanceSecretNames(top, credentials, signIns));
 	const repoDefaults = readRepoDefaults(v, top.repo_defaults, [...sandbox.environments.keys()]);
@@ -473,7 +479,8 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
  */
 function readEnvironments(v: Validator, sandbox: Raw, secrets: ReadonlyMap<string, string>): Map<string, SandboxEnvironment> {
 	const result = new Map<string, SandboxEnvironment>();
-	const all = sandbox.environments === undefined ? {} : (v.object("sandbox.environments", sandbox.environments, Object.keys(sandbox.environments ?? {})) ?? {});
+	// The keys are the environment names, which have no fixed list: each name is checked below.
+	const all = sandbox.environments === undefined ? {} : (v.mapping("sandbox.environments", sandbox.environments) ?? {});
 	if (sandbox.image !== undefined && all[DEFAULT_SANDBOX_ENVIRONMENT] !== undefined) {
 		v.fail("sandbox.image", `set sandbox.image or sandbox.environments.${DEFAULT_SANDBOX_ENVIRONMENT}, not both`);
 	}
@@ -524,11 +531,9 @@ function readEnvironmentVariables(v: Validator, path: string, raw: unknown, secr
 	return result;
 }
 
-/** `on` or `off`. A YAML 1.1 reader turns them into true and false, so those count too. */
+/** The network of a Sandbox environment: `on` (the default) or `off`. */
 function readNetwork(v: Validator, path: string, raw: unknown): SandboxNetwork {
-	if (raw === undefined || raw === true) return "on";
-	if (raw === false) return "off";
-	return v.oneOf(path, raw, SANDBOX_NETWORKS) ?? "on";
+	return readOnOff(v, path, raw) ? "on" : "off";
 }
 
 /**
@@ -716,8 +721,11 @@ function readRepos(v: Validator, raw: unknown): string[] {
 	return repos;
 }
 
-/** A switch: `on` (the default) or `off`. YAML 1.1 readers turn those words into booleans, so true and false work too. */
-function readSwitch(v: Validator, path: string, raw: unknown): boolean {
+/**
+ * `on` (the default, true) or `off` (false). A YAML 1.1 reader turns those words into booleans, so true and false
+ * work too.
+ */
+function readOnOff(v: Validator, path: string, raw: unknown): boolean {
 	if (raw === undefined || raw === true) return true;
 	if (raw === false) return false;
 	return (v.oneOf(path, raw, ["on", "off"]) ?? "on") === "on";

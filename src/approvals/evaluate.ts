@@ -34,7 +34,6 @@ import {
 	type Reuse,
 	reuseCondition,
 	ruleConditions,
-	type PeopleList as Resolvers,
 	type Rule,
 	type SeatGroup,
 	type Verdict,
@@ -583,7 +582,7 @@ async function resolutionCounts(
 ): Promise<boolean> {
 	const resolution = rule.findings?.resolution;
 	if (!resolution) return false;
-	let from: Resolvers | undefined;
+	let from: PeopleList | undefined;
 	if (resolution.kind === "people") from = resolution.from;
 	else if (resolution.kind === "by-classifier") from = resolution.from[classifier];
 	else {

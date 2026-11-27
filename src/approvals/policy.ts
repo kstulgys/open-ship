@@ -150,11 +150,8 @@ export interface ResolutionSet {
 	readonly from: PeopleList;
 }
 
-/** The most overrides in one Rule and in one Policy. */
+/** The most overrides in one Rule. */
 export const MAX_RULE_OVERRIDES = 16;
-export const MAX_POLICY_OVERRIDES = 128;
-/** The most custom Classifiers that one Policy may read. */
-export const MAX_POLICY_CLASSIFIERS = 16;
 
 /**
  * The Claude Ship size limits of a Policy. Open Ship refuses a Policy past one of them, with an error that names it.
@@ -177,6 +174,10 @@ export const POLICY_LIMITS = {
 	teamsPerList: 10,
 	namesPerUse: 8,
 	classifierRuns: 32,
+	/** Overrides in all the Rules of one Policy. */
+	overrides: 128,
+	/** Custom Classifiers that one Policy may read. */
+	classifiers: 16,
 	policyFiles: 1024,
 	/** Bytes in all the Policy files of a Repo: 8 MiB. */
 	policyFilesBytes: 8 * 1024 * 1024,
@@ -213,7 +214,7 @@ export const ANY_PERSON: PeopleList = [{ kind: "humans", exclude: false }];
 export function parsePolicy(text: string, inherited: PolicyLocals = new Map()): PolicyResult {
 	const bytes = Buffer.byteLength(text, "utf8");
 	if (bytes > POLICY_LIMITS.fileBytes) {
-		return { ok: false, errors: [`The file: is ${count(bytes)} bytes; a Policy file may be at most 448 KiB (${count(POLICY_LIMITS.fileBytes)} bytes)`] };
+		return { ok: false, errors: [`The file: is ${count(bytes)} bytes; a Policy file may be at most ${binarySize(POLICY_LIMITS.fileBytes)} (${count(POLICY_LIMITS.fileBytes)} bytes)`] };
 	}
 	let raw: unknown;
 	try {
@@ -237,11 +238,11 @@ export function parsePolicy(text: string, inherited: PolicyLocals = new Map()): 
 		if (rule) rules.push(rule);
 	});
 	const overrides = rules.reduce((n, rule) => n + rule.overrides.length, 0);
-	if (overrides > MAX_POLICY_OVERRIDES) errors.push(`\`rules\`: ${overrides} overrides in all; a Policy may have at most ${MAX_POLICY_OVERRIDES}`);
+	if (overrides > POLICY_LIMITS.overrides) errors.push(`\`rules\`: ${overrides} overrides in all; a Policy may have at most ${POLICY_LIMITS.overrides}`);
 	const policy: Policy = { version: 1, mode, run, rules };
 	const classifiers = policyClassifiers(policy);
-	if (classifiers.length > MAX_POLICY_CLASSIFIERS) {
-		errors.push(`\`rules\`: reads ${classifiers.length} custom Classifiers; a Policy may read at most ${MAX_POLICY_CLASSIFIERS}`);
+	if (classifiers.length > POLICY_LIMITS.classifiers) {
+		errors.push(`\`rules\`: reads ${classifiers.length} custom Classifiers; a Policy may read at most ${POLICY_LIMITS.classifiers}`);
 	}
 	// A local that two Rules use gives its errors once.
 	return errors.length === 0 ? { ok: true, policy, locals } : { ok: false, errors: [...new Set(errors)] };
@@ -306,7 +307,7 @@ export function parsePolicies(files: readonly PolicyFile[]): PoliciesResult {
 		return {
 			ok: false,
 			path: root,
-			errors: [`Policy files: the Policy files are ${count(bytes)} bytes in all; the Policy files of a Repo may be at most 8 MiB (${count(POLICY_LIMITS.policyFilesBytes)} bytes)`],
+			errors: [`Policy files: the Policy files are ${count(bytes)} bytes in all; the Policy files of a Repo may be at most ${binarySize(POLICY_LIMITS.policyFilesBytes)} (${count(POLICY_LIMITS.policyFilesBytes)} bytes)`],
 		};
 	}
 	const locals = new Map<string, PolicyLocals>();
@@ -784,6 +785,13 @@ export function parsePeopleEntry(text: string): PeopleEntry | undefined {
 /** A number as people write it, such as 1,024. */
 function count(n: number): string {
 	return n.toLocaleString("en-US");
+}
+
+/** A size in bytes as people read it: `448 KiB` or `8 MiB`, in the largest unit that divides it. */
+function binarySize(bytes: number): string {
+	if (bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`;
+	if (bytes % 1024 === 0) return `${bytes / 1024} KiB`;
+	return `${count(bytes)} bytes`;
 }
 
 type Raw = Record<string, any>;
