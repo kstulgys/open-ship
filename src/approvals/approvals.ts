@@ -501,7 +501,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				const runInputs = name === DIFF ? {} : resolveCall(definition, calls.get(name) ?? [], inputs);
 				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round, runInputs);
 				let read = runs.get(runName);
-				if (!read) runs.set(runName, (read = readRun(definition, runName, runInputs, parallel.all || startsAtOnce.has(name))));
+				// The built-in Diff Classifier never waits in the queue of `run: sequential`.
+				if (!read) runs.set(runName, (read = readRun(definition, runName, runInputs, parallel.all || startsAtOnce.has(name) || name === DIFF)));
 				const { value, reason } = await read;
 				if (reason !== undefined) reasons.set(callText(name, inputs), reason);
 				return value;

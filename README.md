@@ -378,7 +378,7 @@ Open Ship runs a Classifier when a condition needs its answer, and it keeps the 
 
 A pull request that changes a Classifier definition gets a comment that lists its errors, and its Check fails with the title "This change breaks a policy file" until the errors are fixed.
 
-`run` at the top of the Policy sets how the custom Classifiers of one evaluation run. With `sequential` (the default), one Classifier runs at a time: the next one starts when the one that runs has its answer. With `parallel`, Open Ship starts every custom Classifier of each Rule whose paths match a changed file at the same time, also the ones that a condition would not read, so the Check finishes sooner and can cost more.
+`run` at the top of the Policy sets how the custom Classifiers of one evaluation run. With `sequential` (the default), one Classifier runs at a time: the next one starts when the one that runs has its answer. The built-in Diff Classifier `open-ship/diff` does not wait for them: it runs at once. With `parallel`, Open Ship starts every custom Classifier of each Rule whose paths match a changed file at the same time, also the ones that a condition would not read, so the Check finishes sooner and can cost more.
 
 ```yaml
 version: 1

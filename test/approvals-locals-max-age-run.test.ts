@@ -390,6 +390,51 @@ describe("run: sequential or parallel", () => {
 		}
 	});
 
+	it("runs open-ship/diff at once with run: sequential, while a custom Classifier still runs", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, {
+			version: 1,
+			mode: "enforce",
+			rules: [
+				{
+					purpose: "Code",
+					paths: ["**"],
+					verdict: { open_ship: "comments", seats: 2 },
+					reuse: { seats: "open-ship/diff <= same_intent" },
+					override: [relaxOn("risk_a")],
+				},
+			],
+		});
+		t.forge.setClassifier(REPO, "risk_a", classifier("Rate the risk (question A)."));
+		let releaseRisk: () => void = () => {};
+		const riskHeld = new Promise<void>((resolve) => {
+			releaseRisk = resolve;
+		});
+		let riskRuns = 0;
+		let diffAsked = false;
+		t.classifier.fallback(async (context) => {
+			if (userText(context).includes("Compare two diffs")) {
+				diffAsked = true;
+				return classificationMessage({ diff: "same_intent" });
+			}
+			// The second run of risk_a, on the pushed commit, holds until the test lets it answer.
+			if (++riskRuns > 1) await riskHeld;
+			return classificationMessage({ risk: "high" });
+		});
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: SUM_DIFF });
+		await t.sendPullRequest("opened", pr);
+		await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+
+		const renamed = t.forge.push(pr, { headSha: "renamed1".padEnd(40, "0"), diff: SUM_DIFF.replaceAll("total", "count") });
+		await t.sendPullRequest("synchronize", renamed);
+		try {
+			await t.forge.waitFor(() => diffAsked);
+		} finally {
+			releaseRisk();
+		}
+		await t.approvalsCheck(renamed, "Waiting on human review from any person (1/2)");
+	});
+
 	it("refuses another run value", async () => {
 		const t = (instance = await TestInstance.start());
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf(POLICY) });
