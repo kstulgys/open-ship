@@ -18,7 +18,7 @@ import type {
 } from "../forge/webhooks.ts";
 import { type AgentName, type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
-import { type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
+import { botLogin, type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
 import type { ReviewRequest } from "../review/review.ts";
 import type { RepoSpendLimits, SpendAccount, SpendGuard } from "../spend/spend.ts";
 import { STEWARD_LABEL, type StewardEvent, type StewardRequest } from "../steward/steward.ts";
@@ -201,11 +201,33 @@ export function createDispatcher(options: {
 		await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.sender.login }, baseRef, headSha, limits);
 	}
 
-	/** A submitted or dismissed review can fill or empty a Seat, so the Policy is evaluated again. */
+	/**
+	 * A submitted or dismissed review can fill or empty a Seat, so the Policy is evaluated again. The text of a review
+	 * from a bot that `steward.bots` lists also goes to the Steward session of the pull request.
+	 */
 	async function dispatchReview(event: ReviewEvent): Promise<void> {
-		if (!on("approvals")) return;
-		const pr = event.pullRequest;
-		await targets.evaluateApprovals({ repo: event.repo, number: pr.number, headSha: pr.headSha, deliveryId: event.deliveryId });
+		const { pullRequest: pr, review } = event;
+		if (on("approvals")) {
+			await targets.evaluateApprovals({ repo: event.repo, number: pr.number, headSha: pr.headSha, deliveryId: event.deliveryId });
+		}
+		if (event.kind !== "pull_request_review.submitted" || !review.authorIsBot || review.body.trim() === "") return;
+		if (!(await listedBot(event.repo, pr.baseRef, review.author))) return;
+		await targets.signalSteward({ repo: event.repo, number: pr.number }, event.deliveryId, {
+			type: "review-comment",
+			id: review.id,
+			replyTo: review.id,
+			author: review.author,
+			body: review.body,
+			path: "",
+			line: null,
+			bot: true,
+		});
+	}
+
+	/** Whether the Repo config on `baseRef` lists the bot `login` in `steward.bots`. */
+	async function listedBot(repo: RepoRef, baseRef: string, login: string): Promise<boolean> {
+		const config = await repoConfig(repo, baseRef);
+		return config.kind === "ok" && config.config.steward.bots.includes(botLogin(login));
 	}
 
 	async function dispatchComment(event: CommentEvent): Promise<void> {
@@ -305,15 +327,19 @@ export function createDispatcher(options: {
 	}
 
 	/**
-	 * A person's review comment goes to the Steward session of the pull request, when one runs. Comments from bots
-	 * (Open Ship's own Review wakes the session in the Instance) and from users without write access are ignored, so
-	 * outside text cannot steer a session that pushes code.
+	 * A person's review comment goes to the Steward session of the pull request, when one runs. Comments from users
+	 * without write access are ignored, so outside text cannot steer a session that pushes code. Comments from bots are
+	 * ignored too (Open Ship's own Review wakes the session in the Instance), except from the bots that `steward.bots`
+	 * lists in the Repo config on the base branch.
 	 */
 	async function dispatchReviewComment(event: ReviewCommentEvent): Promise<void> {
 		const { comment } = event;
-		if (comment.authorIsBot || comment.body.trim() === "") return;
-		if (!canWrite(await forge.getPermission(event.repo, comment.author))) return;
-		await targets.signalSteward({ repo: event.repo, number: event.number }, event.deliveryId, {
+		if (comment.body.trim() === "") return;
+		const ref: PullRequestRef = { repo: event.repo, number: event.number };
+		if (comment.authorIsBot) {
+			if (!(await listedBot(event.repo, (await forge.getPullRequest(ref)).baseRef, comment.author))) return;
+		} else if (!canWrite(await forge.getPermission(event.repo, comment.author))) return;
+		await targets.signalSteward(ref, event.deliveryId, {
 			type: "review-comment",
 			id: comment.id,
 			replyTo: comment.inReplyTo ?? comment.id,
@@ -321,6 +347,7 @@ export function createDispatcher(options: {
 			body: comment.body,
 			path: comment.path,
 			line: comment.line,
+			...(comment.authorIsBot && { bot: true }),
 		});
 	}
 

@@ -26,6 +26,11 @@ export interface RepoConfig {
 		readonly mode: StewardMode;
 		/** Author filters, as GitHub logins in lower case. An empty `include` list lets every author in. */
 		readonly authors: { readonly include: readonly string[]; readonly exclude: readonly string[] };
+		/**
+		 * Bot logins in lower case, without the `[bot]` suffix. A review comment or a review from one of these bots
+		 * wakes the Steward session, which pushes a fix when one fits and never replies to the bot.
+		 */
+		readonly bots: readonly string[];
 	};
 	/**
 	 * Spend limits in US dollars: per calendar month (UTC), except `stewardPerPullRequest`. `undefined` means no limit
@@ -86,7 +91,7 @@ export function readRepoConfig(raw: unknown): RepoConfigResult {
 	if (top.version !== undefined && top.version !== 1) errors.push("`version`: must be 1");
 
 	const review = object(errors, "review", top.review ?? {}, ["trigger", "level"]) ?? {};
-	const steward = object(errors, "steward", top.steward ?? {}, ["mode", "authors"]) ?? {};
+	const steward = object(errors, "steward", top.steward ?? {}, ["mode", "authors", "bots"]) ?? {};
 	const authors = object(errors, "steward.authors", steward.authors ?? {}, ["include", "exclude"]) ?? {};
 	const limits =
 		object(errors, "spend_limits", top.spend_limits ?? {}, ["review", "steward", "steward_per_pull_request", "approvals"]) ??
@@ -103,6 +108,7 @@ export function readRepoConfig(raw: unknown): RepoConfigResult {
 				include: logins(errors, "steward.authors.include", authors.include),
 				exclude: logins(errors, "steward.authors.exclude", authors.exclude),
 			},
+			bots: botLogins(errors, "steward.bots", steward.bots),
 		},
 		spendLimits: {
 			review: amount(errors, "spend_limits.review", limits.review),
@@ -142,6 +148,22 @@ function logins(errors: string[], path: string, value: unknown): string[] {
 		return [];
 	}
 	return value.map((v: string) => v.trim().toLowerCase());
+}
+
+/** Bot logins as GitHub shows them without the `[bot]` suffix, such as `dependabot` for `dependabot[bot]`. */
+function botLogins(errors: string[], path: string, value: unknown): string[] {
+	const list = logins(errors, path, value);
+	const suffixed = list.filter((login) => login.endsWith("[bot]"));
+	if (suffixed.length > 0) {
+		errors.push(`${label(path)}: list each bot login without the \`[bot]\` suffix: \`${suffixed[0]!.slice(0, -5)}\`, not \`${suffixed[0]}\``);
+		return [];
+	}
+	return list;
+}
+
+/** The login of a bot as `steward.bots` lists it: lower case, without the `[bot]` suffix. */
+export function botLogin(login: string): string {
+	return login.toLowerCase().replace(/\[bot\]$/, "");
 }
 
 function amount(errors: string[], path: string, value: unknown): number | undefined {

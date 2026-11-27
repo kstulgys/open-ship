@@ -327,7 +327,7 @@ export class TestInstance {
 	/** A person (or bot) submits a review on the head commit: the fake Forge records it and the Instance gets the webhook. */
 	async sendReview(
 		pr: FakePullRequest,
-		review: { author: string; state: SubmittedReviewState; authorType?: "User" | "Bot" },
+		review: { author: string; state: SubmittedReviewState; authorType?: "User" | "Bot"; body?: string },
 		options: SendOptions = {},
 	): Promise<{ status: number }> {
 		const added = this.forge.addSubmittedReview(pr, review);
@@ -339,6 +339,7 @@ export class TestInstance {
 			authorType,
 			state,
 			commitId: added.commitId,
+			...(review.body !== undefined && { body: review.body }),
 		});
 		return this.sendWebhook("pull_request_review", payload, options);
 	}
