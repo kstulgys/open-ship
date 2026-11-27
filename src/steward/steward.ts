@@ -43,8 +43,25 @@ import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 import { mappedRole, type ModelRoleName } from "../instance-config/instance-config.ts";
 
-/** The label that starts a Steward session when added and ends it when removed. */
+/**
+ * The label that starts a Steward session when a person adds it and ends it when a person removes it. Open Ship adds it
+ * when a session starts by any trigger and removes it when the session ends.
+ */
 export const STEWARD_LABEL = "open-ship-steward";
+
+/**
+ * `<!-- open-ship-steward-disable -->`: the marker in a pull request description that stops the Repo config from starting a Steward session on it. The
+ * label and `@open-ship steward` still start one.
+ */
+const OPT_OUT = /<!--\s*open-ship-steward-disable\s*-->/i;
+
+/** Whether a pull request description holds the opt-out marker. Spaces and letter case in the marker do not count. */
+export function stewardOptedOut(body: string): boolean {
+	return OPT_OUT.test(body);
+}
+
+/** The label that is on the pull request while a Steward round runs. */
+export const STEWARD_WORKING_LABEL = "open-ship-steward-working";
 
 export interface StewardRequest {
 	readonly pr: PullRequestRef;
@@ -95,8 +112,8 @@ const MARKER = "open-ship-steward";
 const LOG_TAIL_CHARS = 20_000;
 /** A session with no activity for this long ends. */
 export const STEWARD_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
-/** Base-branch files whose text the Steward follows as project instructions. */
-const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
+/** Base-branch files whose text the Steward follows as project instructions, in prompt order. The Steward instructions file comes first. */
+const INSTRUCTION_FILES = [".open-ship/steward.md", "AGENTS.md", "CLAUDE.md"];
 const INSTRUCTION_FILE_CHARS = 20_000;
 
 type StewardInput = {
@@ -107,9 +124,10 @@ type StewardInput = {
 	baseRef?: string;
 };
 
-type Failure = { name: string; summary: string; log: string };
+/** `jobId`: the GitHub Actions job that ran the check, which `rerun_failed_job` can run again. */
+type Failure = { name: string; summary: string; log: string; jobId?: number };
 
-/** A person's review comment that the next round answers. */
+/** A person's review comment that the next round answers, or a comment or review from a bot that `steward.bots` lists. */
 type ReviewCommentWork = {
 	readonly id: number;
 	/** The first comment of its thread: the Forge takes replies to that one. */
@@ -118,6 +136,8 @@ type ReviewCommentWork = {
 	readonly body: string;
 	readonly path: string;
 	readonly line: number | null;
+	/** From a bot that `steward.bots` lists: the round pushes a fix when one fits and never replies. A review has the path "". */
+	readonly bot?: boolean;
 };
 
 /** A custom Classifier whose answer holds the Approvals Check of a head commit, which the next round may change. */
@@ -158,7 +178,10 @@ type EndReason = StewardStop | "idle";
 type StewardState = {
 	/** The number of the next round. */
 	round: number;
-	/** `<head sha>:<check name>` of each failure a round worked on, so a round does not repeat. */
+	/**
+	 * `<head sha>:<check name>` of each failure a round worked on, so a round does not repeat; `<head sha>:<check name>@<job>`
+	 * when the round ran the job again.
+	 */
 	attempted: string[];
 	/** Instructions that the next round follows. */
 	instructions: { text: string; author: string }[];
@@ -218,7 +241,9 @@ Your working folder is a git checkout of the pull request head branch. Use read,
 
 When your change is ready, call push with a short commit message. The push tool commits your changes and pushes them to the pull request head branch. It is the only way to push: the checkout has no Forge credentials. It pushes only to the head branch, and it refuses force-pushes, tag pushes and pushes to any other branch. You cannot approve or merge the pull request.
 
-When a review comment from a person asks for a large change, a design change, or a decision that the author should make, do not change code for it: reply in its thread with reply_to_review_comment and leave the decision to the people on the pull request.
+When the log of a failing GitHub Actions check shows a flaky failure (a timeout, a network error, a lost runner) and not a fault in the code, call rerun_failed_job with the check name instead of changing code. The Instance runs the failed job again with its own credentials. Each job runs again at most once for each head commit.
+
+When a review comment from a person asks for a large change, a design change, or a decision that the author should make, do not change code for it: reply in its thread with reply_to_review_comment and leave the decision to the people on the pull request. Never reply to a review comment from a bot.
 
 At the end, call finish_steward once with a short summary.`;
 
@@ -265,6 +290,16 @@ function classifierKey(work: ClassifierWork): string {
 	return `classifier:${work.headSha}:${work.name}`;
 }
 
+/** A failing check that a round worked on. `jobId`: the round ran that job again, so a later failed run is new work. */
+function failureKey(headSha: string, checkName: string, jobId?: number): string {
+	return jobId === undefined ? `${headSha}:${checkName}` : `${headSha}:${checkName}@${jobId}`;
+}
+
+/** The job that the Steward re-ran for a check on a head commit. It re-runs each job once per head commit. */
+function rerunKey(repo: RepoRef, headSha: string, checkName: string): string {
+	return `${repoFullName(repo)}@${headSha}/steward-rerun/${checkName}`;
+}
+
 function mergeKey(conflict: Conflict): string {
 	return `merge:${conflict.headSha}:${conflict.baseSha}`;
 }
@@ -276,8 +311,11 @@ export function createStewardEngine(options: {
 	readonly triggerPhrase: string;
 	/** The Model roles the Instance config maps. The steward role falls back to lens. */
 	readonly roles: ReadonlySet<ModelRoleName>;
+	/** Where a label change that the Forge refused is written. */
+	readonly log?: (message: string, error?: unknown) => void;
 }): StewardEngine {
 	const { forge, sandboxes, triggerPhrase } = options;
+	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
 	const role = mappedRole(options.roles, "steward");
 	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
 
@@ -412,6 +450,52 @@ export function createStewardEngine(options: {
 		},
 	});
 
+	const rerun = defineHostTool<{ check_name: string }>({
+		name: "rerun_failed_job",
+		description:
+			"Run the failed GitHub Actions job of a failing check on the head commit again, when its log shows a flaky failure (a timeout, a network error, a lost runner) and not a fault in the code. The Instance runs it again; you have no credentials. Each job runs again at most once for each head commit, and only GitHub Actions jobs can run again.",
+		parameters: obj({
+			check_name: str({ description: "The name of the failing check, as the prompt gives it" }),
+		}),
+		async execute(args, call) {
+			const scope = call.scope as StewardScope;
+			const repo = { owner: scope.owner, name: scope.repo };
+			const pr = { repo, number: scope.number };
+			const stops = Number((await call.readRecord(stopsKey(repo, scope.number))) ?? 0);
+			const pull = await forge.getPullRequest(pr);
+			if (stops > (scope.stopsAtStart ?? 0) || !pull.open) {
+				throw new Error("Refused: the Steward session has ended. Nothing ran again. Call finish_steward.");
+			}
+			const name = args.check_name?.trim() ?? "";
+			const key = rerunKey(repo, pull.headSha, name);
+			if ((await call.readRecord(key)) !== null) {
+				throw new Error(
+					`Refused: the job of \`${name}\` ran again once on ${shortSha(pull.headSha)} already. A job runs again only once for each head commit. Fix the cause, or call finish_steward.`,
+				);
+			}
+			const failure = (await forge.listCheckFailures(repo, pull.headSha)).find((f) => f.name === name);
+			if (!failure) throw new Error(`Refused: no check named \`${name}\` fails on the head commit ${shortSha(pull.headSha)}.`);
+			if (failure.jobId === undefined) {
+				throw new Error(`Refused: \`${name}\` is not a GitHub Actions job. Only GitHub Actions jobs can run again.`);
+			}
+			// The record comes first: a call that a restart cut off never runs the job a second time.
+			const jobId = failure.jobId;
+			let earlier: Json = null;
+			await call.updateRecord(key, (value) => {
+				earlier = value;
+				return value ?? jobId;
+			});
+			if (earlier !== null) throw new Error(`Refused: the job of \`${name}\` ran again once on ${shortSha(pull.headSha)} already.`);
+			try {
+				await forge.rerunJob(repo, jobId);
+			} catch (error) {
+				await call.updateRecord(key, () => null);
+				throw new Error(`The Forge did not run the job again: ${errorText(error)}`);
+			}
+			return `The failed job of \`${name}\` runs again on ${shortSha(pull.headSha)}. It cannot run again a second time on this head commit.`;
+		},
+	});
+
 	const session = defineWorkflow<StewardInput, StewardState>({
 		name: "openship.steward",
 		version: 2,
@@ -439,12 +523,14 @@ export function createStewardEngine(options: {
 			free: ["start", "look", "wait", "wake", "end"],
 			async stop(input, state, run, stop) {
 				await unregister(run, input);
+				await clearLabels(input);
 				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			},
 		},
 		async fail(input, state, run, error) {
 			await unregister(run, input);
+			await clearLabels(input);
 			await postOnce(
 				run,
 				input,
@@ -458,6 +544,7 @@ export function createStewardEngine(options: {
 				const stopsAtStart = Number((await run.readRecord(stopsKey(repoOf(input), input.number))) ?? 0);
 				const baseRef = input.baseRef ?? (await forge.getPullRequest(prOf(input))).baseRef;
 				await run.updateRecord(sessionsKey(repoOf(input)), (value) => ({ ...asObject(value), [String(input.number)]: baseRef }));
+				await setLabel(input, STEWARD_LABEL, true);
 				return { next: "look", state: { ...state, stopsAtStart } };
 			},
 
@@ -469,7 +556,9 @@ export function createStewardEngine(options: {
 				const pull = await forge.getPullRequest(prOf(input));
 				if (!pull.open) return { next: "end", state: { ...state, end: { reason: "closed", detail: null } } };
 				const failures = (await forge.listCheckFailures(repoOf(input), pull.headSha))
-					.filter((f) => !state.attempted.includes(`${pull.headSha}:${f.name}`))
+					.filter((f) => !state.attempted.includes(failureKey(pull.headSha, f.name)))
+					// A job that a round ran again and that failed again is new work; the same job, still listed, is not.
+					.filter((f) => f.jobId === undefined || !state.attempted.includes(failureKey(pull.headSha, f.name, f.jobId)))
 					.map(tail);
 				const head = { ref: pull.headRef, sha: pull.headSha };
 				let conflict: Conflict | null = null;
@@ -550,6 +639,8 @@ export function createStewardEngine(options: {
 				const head = state.head ?? { ref: pull.headRef, sha: pull.headSha };
 				const roundName = `${run.runName} round ${state.round}`;
 				const sandboxId = sandboxIdOf(roundName);
+				// People see that a round runs, so they do not push at the same time. The error end removes it too.
+				await setLabel(input, STEWARD_WORKING_LABEL, true);
 				await ensureWorkspace(repo, head, sandboxId);
 				const conflict = state.conflict ?? null;
 				const conflictFiles = conflict ? await startMerge(repo, head, sandboxId, conflict) : [];
@@ -563,7 +654,8 @@ export function createStewardEngine(options: {
 					runName: roundName,
 					stopsAtStart: state.stopsAtStart,
 					conflictFiles,
-					replyTo: Object.fromEntries((state.reviewComments ?? []).map((c) => [String(c.id), c.replyTo])),
+					// The Steward never replies to a bot.
+					replyTo: Object.fromEntries((state.reviewComments ?? []).filter((c) => !c.bot).map((c) => [String(c.id), c.replyTo])),
 					payerLine: payerLine(run.paidBy),
 				};
 				const key = `steward/round-${state.round}`;
@@ -578,7 +670,7 @@ export function createStewardEngine(options: {
 					}),
 					output: StewardDone,
 					workspace: { sandboxId, scope: scope as unknown as Json },
-					tools: [push, reply],
+					tools: [push, reply, rerun],
 					maxTurns: 60,
 				});
 
@@ -595,13 +687,21 @@ export function createStewardEngine(options: {
 					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}\n\n${payerLine(run.paidBy)}`);
 				}
 				await disposeWorkspace(run, sandboxId);
+				await setLabel(input, STEWARD_WORKING_LABEL, false);
 
+				// A failure whose job the round ran again is done only for that job: when the new run fails too, a round looks.
+				const attemptedFailures: string[] = [];
+				for (const f of state.failures) {
+					const reran = await run.readRecord(rerunKey(repo, head.sha, f.name));
+					const again = f.jobId !== undefined && reran === f.jobId;
+					attemptedFailures.push(again ? failureKey(head.sha, f.name, f.jobId) : failureKey(head.sha, f.name));
+				}
 				const next: StewardState = {
 					...state,
 					round: state.round + 1,
 					attempted: [
 						...state.attempted,
-						...state.failures.map((f) => `${head.sha}:${f.name}`),
+						...attemptedFailures,
 						...(conflict ? [mergeKey(conflict)] : []),
 						...(state.findings ?? []).map((f) => findingKey(f.threadId)),
 						...(state.classifiers ?? []).map(classifierKey),
@@ -619,6 +719,7 @@ export function createStewardEngine(options: {
 
 			async end(input, state, run) {
 				await unregister(run, input);
+				await clearLabels(input);
 				const reason = state.end?.reason ?? "idle";
 				const text: Record<EndReason, string | undefined> = {
 					command: `**Open Ship Steward** stopped: \`${triggerPhrase} stop\` ended the session. It pushes nothing more. Comment \`${triggerPhrase} steward\` to start a new session.`,
@@ -659,6 +760,26 @@ export function createStewardEngine(options: {
 		});
 	}
 
+	/**
+	 * Add or remove a label on the pull request of a session. The labels only show the session to people, so a label
+	 * change that the Forge refuses is logged and the session goes on.
+	 */
+	async function setLabel(input: StewardInput, label: string, on: boolean): Promise<void> {
+		const pr = prOf(input);
+		try {
+			if (on) await forge.addLabel(pr, label);
+			else await forge.removeLabel(pr, label);
+		} catch (error) {
+			log(`Steward: could not ${on ? "add" : "remove"} the ${label} label on ${repoFullName(pr.repo)}#${pr.number}`, error);
+		}
+	}
+
+	/** Remove both Steward labels: the session has ended. */
+	async function clearLabels(input: StewardInput): Promise<void> {
+		await setLabel(input, STEWARD_WORKING_LABEL, false);
+		await setLabel(input, STEWARD_LABEL, false);
+	}
+
 	async function postOnce(run: RunContext, input: StewardInput, key: string, body: string): Promise<void> {
 		const pr = prOf(input);
 		const marker = `<!-- ${MARKER}: ${run.runName} ${key} -->`;
@@ -680,7 +801,7 @@ export function createStewardEngine(options: {
 	return {
 		workflows: [session],
 		outputs: [StewardDone],
-		tools: [push, reply],
+		tools: [push, reply, rerun],
 		async request(runtime, request, spendStopped) {
 			const pull = await forge.getPullRequest(request.pr);
 			if (!pull.open) return "refused";
@@ -760,9 +881,9 @@ function sandboxIdOf(runName: string): string {
 	return `steward-${createHash("sha256").update(runName).digest("hex").slice(0, 24)}`;
 }
 
-function tail(failure: CheckFailure): { name: string; summary: string; log: string } {
+function tail(failure: CheckFailure): Failure {
 	const log = failure.log.length > LOG_TAIL_CHARS ? failure.log.slice(-LOG_TAIL_CHARS) : failure.log;
-	return { name: failure.name, summary: failure.summary, log };
+	return { name: failure.name, summary: failure.summary, log, ...(failure.jobId !== undefined && { jobId: failure.jobId }) };
 }
 
 function roundPrompt(
@@ -782,7 +903,10 @@ function roundPrompt(
 	const parts = [`Pull request #${pull.number}: ${pull.title}`, `Head branch: ${head.ref} at ${head.sha}`];
 	if (failures.length > 0) {
 		parts.push(`\n${failures.length === 1 ? "This check fails" : "These checks fail"}:`);
-		for (const f of failures) parts.push(`\n## ${f.name}\n${f.summary}\n\nEnd of the log:\n\`\`\`\n${f.log}\n\`\`\``);
+		for (const f of failures) {
+			const actions = f.jobId === undefined ? "" : "\n\nGitHub Actions ran this check: rerun_failed_job can run its failed job again once.";
+			parts.push(`\n## ${f.name}\n${f.summary}${actions}\n\nEnd of the log:\n\`\`\`\n${f.log}\n\`\`\``);
+		}
 	} else {
 		parts.push("\nNo check that you have not looked at fails now.");
 	}
@@ -814,14 +938,25 @@ function roundPrompt(
 		);
 		for (const c of classifiers) parts.push(`\n### ${c.name}\nQuestion: ${c.question}\nAnswer: ${c.answer}`);
 	}
-	if (reviewComments.length > 0) {
+	const fromPeople = reviewComments.filter((c) => !c.bot);
+	const fromBots = reviewComments.filter((c) => c.bot);
+	if (fromPeople.length > 0) {
 		parts.push(
-			`\n## Review comments\nPeople with write access left ${reviewComments.length === 1 ? "this review comment" : "these review comments"}. Answer each one with reply_to_review_comment and its comment ID:\n- When it asks for a small, specific change, make the change and call push, then reply with what you changed.\n- When it asks for a large change, a design change, or a decision that the author should make, change nothing for it. Reply with your view and what the author could decide.\n- When it asks a question, answer it in the reply.`,
+			`\n## Review comments\nPeople with write access left ${fromPeople.length === 1 ? "this review comment" : "these review comments"}. Answer each one with reply_to_review_comment and its comment ID:\n- When it asks for a small, specific change, make the change and call push, then reply with what you changed.\n- When it asks for a large change, a design change, or a decision that the author should make, change nothing for it. Reply with your view and what the author could decide.\n- When it asks a question, answer it in the reply.`,
 		);
-		for (const c of reviewComments) {
+		for (const c of fromPeople) {
 			const where = c.line === null ? c.path : `${c.path} line ${c.line}`;
 			const text = c.body.length > REVIEW_COMMENT_CHARS ? `${c.body.slice(0, REVIEW_COMMENT_CHARS)} [cut]` : c.body;
 			parts.push(`\n### Comment ${c.id} by @${c.author} on ${where}\n${text.split("\n").map((l) => `> ${l}`).join("\n")}`);
+		}
+	}
+	if (fromBots.length > 0) {
+		parts.push(
+			`\n## Bot review comments\nBots that this repository lists in \`steward.bots\` left ${fromBots.length === 1 ? "this review comment" : "these review comments"}. When one points to a real problem in code that this pull request touches, fix it with a small, specific change and call push. When it is wrong, or the fix is a large or design change, change nothing for it. Do not reply to these comments: reply_to_review_comment refuses them.`,
+		);
+		for (const c of fromBots) {
+			const what = c.path === "" ? `Review ${c.id} by @${c.author}` : `Comment ${c.id} by @${c.author} on ${c.line === null ? c.path : `${c.path} line ${c.line}`}`;
+			parts.push(`\n### ${what}\n${quote(c.body)}`);
 		}
 	}
 	if (instructions.length > 0) {

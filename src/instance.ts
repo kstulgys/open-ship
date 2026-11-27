@@ -163,6 +163,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		dataDir: config.dataDir,
 		triggerPhrase: config.triggerPhrase,
 		roles: new Set(config.modelRoles.keys()),
+		log,
 	});
 	const ledger = SpendLedger.open(config.dataDir, options.now);
 	const spendGuard = createSpendGuard({
@@ -197,6 +198,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			startReview: (request, spendStopped) => review.start(runtime, request, spendStopped),
 			checkRepoConfig: (request) => configCheck.start(runtime, request),
 			evaluateApprovals: (request) => approvals.start(runtime, request),
+			stampMergeGroup: (request) => approvals.stampMergeGroup(runtime, request),
 			async reviewSubscription(pr) {
 				// The record holds the login of the commenter; `true` is a subscription from before the Payer existed.
 				const value = await runtime.readRecord(subscriptionKey(pr));

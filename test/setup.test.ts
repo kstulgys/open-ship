@@ -74,12 +74,14 @@ describe("open-ship setup", () => {
 			callback_urls: [`${PUBLIC_URL}/auth/callback`],
 			public: false,
 			default_permissions: {
+				actions: "write",
 				contents: "write",
 				pull_requests: "write",
 				checks: "write",
 				issues: "write",
 				members: "read",
 				metadata: "read",
+				merge_queues: "read",
 			},
 		});
 		expect(manifest.default_events).toEqual(
@@ -91,6 +93,7 @@ describe("open-ship setup", () => {
 				"issue_comment",
 				"check_run",
 				"check_suite",
+				"merge_group",
 			]),
 		);
 	});

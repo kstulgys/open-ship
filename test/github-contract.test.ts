@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Forge, PullRequestRef, RepoRef } from "../src/forge/forge.ts";
 import { createGitHubForge } from "../src/forge/github.ts";
 import { readWebhook, type ForgeEvent } from "../src/forge/webhooks.ts";
+import { STEWARD_WORKING_LABEL } from "../src/steward/steward.ts";
 
 const ENABLED = process.env.OPEN_SHIP_GITHUB_CONTRACT === "1";
 const APP_ID = process.env.OPEN_SHIP_CONTRACT_APP_ID ?? "5941680";
@@ -20,6 +21,11 @@ const WEBHOOK_SECRET = "open-ship-contract";
 const SLOW = 120_000;
 /** Optional: a user token (not the App). With it, the test checks that a thread that a person starts is not `mine`. */
 const USER_TOKEN = process.env.OPEN_SHIP_CONTRACT_USER_TOKEN ?? "";
+/**
+ * Optional: the ID of a failed GitHub Actions job in the scratch Repo, from a workflow job that always fails. With it, the
+ * test runs that job again, which starts a GitHub Actions run in the scratch Repo.
+ */
+const ACTIONS_JOB = Number(process.env.OPEN_SHIP_CONTRACT_ACTIONS_JOB ?? "0");
 
 /** The private key as PEM. The variable holds the PEM or a base64 copy of it. */
 function privateKey(): string {
@@ -202,6 +208,35 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		await forge.updateCheck(repo, moved.id, { status: "completed", conclusion: "neutral" });
 	}, SLOW);
 
+	it("gives no job to run again for a failed check that GitHub Actions did not run", async () => {
+		await forge.createCheck(repo, {
+			name: "Open Ship contract not Actions",
+			headSha,
+			externalId: `contract/${stamp}/not-actions`,
+			status: "completed",
+			conclusion: "failure",
+			output: { title: "Failed", summary: "The contract test failed this Check." },
+		});
+		const failure = await eventually("the failed check in the list", async () =>
+			(await forge.listCheckFailures(repo, headSha)).find((f) => f.name === "Open Ship contract not Actions"),
+		);
+		expect(failure.jobId).toBeUndefined();
+	}, SLOW);
+
+	it.skipIf(!ACTIONS_JOB)("runs a failed GitHub Actions job again", async () => {
+		const { data: job } = await octokit.rest.actions.getJobForWorkflowRun({ owner, repo: name, job_id: ACTIONS_JOB });
+		const failure = (await forge.listCheckFailures(repo, job.head_sha)).find((f) => f.name === job.name);
+		expect(failure?.jobId).toEqual(expect.any(Number));
+		const { data: before } = await octokit.rest.actions.getWorkflowRun({ owner, repo: name, run_id: job.run_id });
+
+		await forge.rerunJob(repo, failure!.jobId!);
+
+		await eventually("a new attempt of the workflow run", async () => {
+			const { data: run } = await octokit.rest.actions.getWorkflowRun({ owner, repo: name, run_id: job.run_id });
+			return (run.run_attempt ?? 1) > (before.run_attempt ?? 1) ? run : undefined;
+		});
+	}, SLOW);
+
 	it("keeps the output and the external ID when only the status of a completed Check changes", async () => {
 		const externalId = `contract/${stamp}/status-only`;
 		const check = await forge.createCheck(repo, {
@@ -223,6 +258,42 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		expect(found).toMatchObject({ output: { title: "Held", text: "Details" } });
 
 		await forge.updateCheck(repo, moved.id, { status: "completed", conclusion: "neutral" });
+	}, SLOW);
+
+	it("adds and removes a label, each twice, and GitHub sends the App's label change with a Bot sender", async () => {
+		const label = STEWARD_WORKING_LABEL;
+		const onPullRequest = async () =>
+			(await octokit.rest.issues.listLabelsOnIssue({ owner, repo: name, issue_number: pr.number })).data.map((l) => l.name);
+
+		// GitHub makes the label in the Repo when it is missing; adding it again does nothing.
+		await forge.addLabel(pr, label);
+		await forge.addLabel(pr, label);
+		expect(await onPullRequest()).toEqual([label]);
+
+		// The Steward ignores label changes with a Bot sender, so its own label does not start a session.
+		const labeled = await eventually("the pull_request.labeled delivery", async () => {
+			const { data: list } = await app.octokit.request("GET /app/hook/deliveries", { per_page: 50 });
+			for (const d of list.filter((d) => d.event === "pull_request" && d.action === "labeled")) {
+				const { data: one } = await app.octokit.request("GET /app/hook/deliveries/{delivery_id}", { delivery_id: d.id as number });
+				const payload = one.request.payload as { pull_request?: { number?: number }; label?: { name?: string } } | null;
+				if (payload?.pull_request?.number !== pr.number || payload.label?.name !== label) continue;
+				const raw = JSON.stringify(payload);
+				const result = await readWebhook(
+					WEBHOOK_SECRET,
+					{ "x-hub-signature-256": await sign(WEBHOOK_SECRET, raw), "x-github-delivery": d.guid, "x-github-event": d.event },
+					raw,
+				);
+				if (!result.ok) throw new Error(result.reason);
+				return result.event;
+			}
+			return undefined;
+		});
+		expect(labeled).toMatchObject({ kind: "pull_request.labeled", label, sender: { isBot: true } });
+
+		// GitHub answers 404 when the label is not on the pull request; the Forge takes that as done.
+		await forge.removeLabel(pr, label);
+		await forge.removeLabel(pr, label);
+		expect(await onPullRequest()).toEqual([]);
 	}, SLOW);
 
 	it("parses the issue_comment.edited and .deleted deliveries that GitHub sends", async () => {
@@ -270,4 +341,11 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 			previousBody: "Second text",
 		});
 	}, SLOW);
+
+	// Not covered against real GitHub: the merge_group delivery and the merge queue read of
+	// `listMergeGroupPullRequests`. GitHub offers merge queues only on Repos that an organization owns, and the
+	// scratch Repo (`kstulgys/open-ship-contract`) belongs to a personal account. The Instance tests send a
+	// merge_group payload in the shape of GitHub's webhook documentation (test/harness/webhooks.ts). Move the scratch
+	// Repo to an organization, turn on a merge queue for its default branch, and write this case.
+	it.todo("parses the merge_group.checks_requested delivery and lists the pull requests of the merge group");
 });

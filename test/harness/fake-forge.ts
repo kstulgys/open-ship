@@ -8,6 +8,7 @@ import type {
 	CreateCheck,
 	Forge,
 	IssueComment,
+	MergeGroupRef,
 	Permission,
 	PostApproval,
 	PostedReview,
@@ -63,7 +64,9 @@ export type HeldOperation =
 	| "postComment"
 	| "editComment"
 	| "postApproval"
-	| "dismissReview";
+	| "dismissReview"
+	| "addLabel"
+	| "removeLabel";
 
 /** The operations that `failNext` can make fail: each write that `holdNext` can hold, and the download of a commit. */
 export type FailingOperation = HeldOperation | "downloadCommit";
@@ -102,6 +105,18 @@ const GIT_IDENTITY = {
 	GIT_CONFIG_NOSYSTEM: "1",
 	GIT_CONFIG_GLOBAL: "/dev/null",
 };
+
+/** A merge queue commit that GitHub built: the base branch with the changes of each pull request in the group. */
+export interface FakeMergeGroup {
+	readonly repo: string;
+	readonly headSha: string;
+	/** The temporary branch, `gh-readonly-queue/<base>/pr-<n>-<base sha>`, named after the last pull request. */
+	readonly headRef: string;
+	readonly baseRef: string;
+	readonly baseSha: string;
+	/** The pull requests in the group, first in the queue first. */
+	readonly pullRequests: readonly number[];
+}
 
 export interface FakeCheck extends CheckRun {
 	readonly repo: string;
@@ -181,6 +196,9 @@ export class FakeForge implements Forge, ForgeSignIn {
 	readonly #defaultBranches = new Map<string, string>();
 	readonly #teams = new Map<string, readonly string[]>();
 	readonly #commitAuthors = new Map<string, readonly string[]>();
+	readonly #mergeGroups: FakeMergeGroup[] = [];
+	/** The labels of each pull request (`owner/repo#n`), in the order they were added. */
+	readonly #labels = new Map<string, string[]>();
 	/** How many times the Instance read the members of each team (`org/team`). */
 	readonly teamReads = new Map<string, number>();
 	#gitRoot: Promise<string> | undefined;
@@ -218,7 +236,31 @@ export class FakeForge implements Forge, ForgeSignIn {
 		return full;
 	}
 
-	/** Every check the Instance created, in creation order. */
+	/**
+	 * Put pull requests in a merge queue: GitHub builds one merge group commit with each of them, first in the queue
+	 * first. The head ref names the last pull request, as GitHub does.
+	 */
+	addMergeGroup(
+		pulls: readonly FakePullRequest[],
+		fields: Partial<Pick<FakeMergeGroup, "headSha" | "baseRef" | "baseSha">> = {},
+	): FakeMergeGroup {
+		const first = pulls[0];
+		const last = pulls.at(-1);
+		if (!first || !last) throw new Error("FakeForge: a merge group needs a pull request");
+		const baseRef = fields.baseRef ?? first.baseRef;
+		const baseSha = fields.baseSha ?? `queue-base-${this.#mergeGroups.length + 1}`.padEnd(40, "0");
+		const group: FakeMergeGroup = {
+			repo: first.repo,
+			headSha: fields.headSha ?? `queue-${this.#mergeGroups.length + 1}`.padEnd(40, "0"),
+			headRef: `gh-readonly-queue/${baseRef}/pr-${last.number}-${baseSha}`,
+			baseRef,
+			baseSha,
+			pullRequests: pulls.map((p) => p.number),
+		};
+		this.#mergeGroups.push(group);
+		return group;
+	}
+
 	/** A new head commit on a pull request, as a push does. The diff stays the same unless `diff` is given. */
 	push(pr: FakePullRequest, change: { headSha: string; diff?: string; baseSha?: string }): FakePullRequest {
 		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), ...change });
@@ -312,6 +354,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 	/** Every top-level comment the Instance posted on a pull request, in posting order. */
 	comments(repo: string, pullNumber: number): readonly FakeComment[] {
 		return this.#comments.filter((c) => c.repo === repo && c.pullNumber === pullNumber);
+	}
+
+	/** The labels on a pull request now, in the order they were added. */
+	labels(repo: string, pullNumber: number): readonly string[] {
+		return [...(this.#labels.get(`${repo}#${pullNumber}`) ?? [])];
 	}
 
 	/** Every review thread on a pull request, in posting order. */
@@ -417,13 +464,22 @@ export class FakeForge implements Forge, ForgeSignIn {
 		this.#permissions.set(`${repo}:${login.toLowerCase()}`, permission);
 	}
 
-	/** Make a check on a head commit fail, with this log. */
-	addCheckFailure(repo: string, headSha: string, failure: { name: string; log: string; summary?: string }): void {
+	/** Make a check on a head commit fail, with this log. `actions`: a GitHub Actions job ran it, so it can be re-run. */
+	addCheckFailure(repo: string, headSha: string, failure: { name: string; log: string; summary?: string; actions?: boolean }): void {
 		const key = `${repo}@${headSha}`;
 		const list = this.#failures.get(key) ?? [];
-		list.push({ name: failure.name, log: failure.log, summary: failure.summary ?? `${failure.name} failed` });
+		list.push({
+			name: failure.name,
+			log: failure.log,
+			summary: failure.summary ?? `${failure.name} failed`,
+			...(failure.actions && { jobId: this.#nextId++ }),
+		});
 		this.#failures.set(key, list);
+		this.#changed();
 	}
+
+	/** Every job re-run the Instance asked for, in order: the check and the head commit of the job. */
+	readonly reruns: { readonly repo: string; readonly headSha: string; readonly name: string }[] = [];
 
 	/**
 	 * Create a real bare git repository for `pr.repo` with a base branch and a head branch, and a pull request between
@@ -619,6 +675,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 		return this.#pull(pr).diff;
 	}
 
+	async listMergeGroupPullRequests(repo: RepoRef, group: MergeGroupRef): Promise<readonly number[]> {
+		const found = this.#mergeGroups.find((g) => g.repo === repoFullName(repo) && g.headSha === group.headSha);
+		return found?.pullRequests ?? [];
+	}
+
 	async downloadCommit(repo: RepoRef, sha: string, destination: string): Promise<void> {
 		this.#beforeWrite("downloadCommit");
 		const pull = [...this.#pulls.values()].find((p) => p.repo === repoFullName(repo) && p.headSha === sha);
@@ -746,6 +807,19 @@ export class FakeForge implements Forge, ForgeSignIn {
 		return [...(this.#failures.get(`${repoFullName(repo)}@${headSha}`) ?? [])];
 	}
 
+	async rerunJob(repo: RepoRef, jobId: number): Promise<void> {
+		for (const [key, list] of this.#failures) {
+			const index = list.findIndex((f) => f.jobId === jobId);
+			if (!key.startsWith(`${repoFullName(repo)}@`) || index < 0) continue;
+			this.reruns.push({ repo: repoFullName(repo), headSha: key.slice(key.indexOf("@") + 1), name: list[index]!.name });
+			// The job runs again, so the check no longer fails. A test adds the failure again to make the new run fail.
+			list.splice(index, 1);
+			this.#changed();
+			return;
+		}
+		throw forgeHttpError(404, `FakeForge: no failed job ${jobId}`);
+	}
+
 	async listComments(pr: PullRequestRef): Promise<readonly IssueComment[]> {
 		return this.comments(repoFullName(pr.repo), pr.number).map((c) => ({ id: c.id, body: c.body, author: c.author }));
 	}
@@ -865,6 +939,23 @@ export class FakeForge implements Forge, ForgeSignIn {
 		if (index < 0) throw new Error(`FakeForge: no thread ${threadId}`);
 		this.#threads[index] = { ...this.#threads[index]!, resolved: true };
 		this.#changed();
+	}
+
+	async addLabel(pr: PullRequestRef, label: string): Promise<void> {
+		this.#beforeWrite("addLabel");
+		const key = `${this.#pull(pr).repo}#${pr.number}`;
+		const labels = this.#labels.get(key) ?? [];
+		if (!labels.includes(label)) this.#labels.set(key, [...labels, label]);
+		this.#changed();
+		await this.#afterWrite("addLabel");
+	}
+
+	async removeLabel(pr: PullRequestRef, label: string): Promise<void> {
+		this.#beforeWrite("removeLabel");
+		const key = `${this.#pull(pr).repo}#${pr.number}`;
+		this.#labels.set(key, (this.#labels.get(key) ?? []).filter((l) => l !== label));
+		this.#changed();
+		await this.#afterWrite("removeLabel");
 	}
 
 	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {

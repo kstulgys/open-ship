@@ -1,5 +1,5 @@
 import { sign } from "@octokit/webhooks-methods";
-import type { FakePullRequest, FakeReviewComment } from "./fake-forge.ts";
+import type { FakeMergeGroup, FakePullRequest, FakeReviewComment } from "./fake-forge.ts";
 
 /** A GitHub-shaped `pull_request` webhook payload for a pull request held by the fake Forge. */
 export function pullRequestPayload(action: string, pr: FakePullRequest): Record<string, unknown> {
@@ -124,13 +124,20 @@ export function reviewCommentPayload(pr: FakePullRequest, comment: FakeReviewCom
 export function pullRequestReviewPayload(
 	action: "submitted" | "dismissed",
 	pr: FakePullRequest,
-	review: { readonly id: number; readonly author: string; readonly authorType: "User" | "Bot"; readonly state: string; readonly commitId: string },
+	review: {
+		readonly id: number;
+		readonly author: string;
+		readonly authorType: "User" | "Bot";
+		readonly state: string;
+		readonly commitId: string;
+		readonly body?: string;
+	},
 ): Record<string, unknown> {
 	const { pull_request, repository } = pullRequestPayload("opened", pr) as { pull_request: unknown; repository: unknown };
 	const user = { login: review.author, type: review.authorType };
 	return {
 		action,
-		review: { id: review.id, user, state: review.state, commit_id: review.commitId, body: "" },
+		review: { id: review.id, user, state: review.state, commit_id: review.commitId, body: review.body ?? "" },
 		pull_request,
 		repository,
 		installation: { id: 42 },
@@ -153,6 +160,34 @@ export function pushPayload(repo: string, branch: string, before: string, after:
 		installation: { id: 42 },
 		pusher: { name: "developer" },
 		sender: { login: "developer", type: "User" },
+	};
+}
+
+/** A GitHub-shaped `merge_group` webhook payload: GitHub asks for the checks of a merge queue commit. */
+export function mergeGroupPayload(group: FakeMergeGroup, action = "checks_requested"): Record<string, unknown> {
+	const [owner, name] = group.repo.split("/") as [string, string];
+	const repository = { id: 1000, name, full_name: group.repo, owner: { login: owner, type: "Organization" }, private: true };
+	const merger = { name: "Merge Queue", email: "merge-queue@example.com" };
+	return {
+		action,
+		merge_group: {
+			head_sha: group.headSha,
+			head_ref: `refs/heads/${group.headRef}`,
+			base_sha: group.baseSha,
+			base_ref: `refs/heads/${group.baseRef}`,
+			head_commit: {
+				id: group.headSha,
+				tree_id: "f".repeat(40),
+				message: group.pullRequests.map((n) => `Merge pull request #${n}`).join("\n"),
+				timestamp: "2026-11-27T12:00:00Z",
+				author: merger,
+				committer: merger,
+			},
+		},
+		repository,
+		organization: { login: owner },
+		installation: { id: 42 },
+		sender: { login: "maintainer", type: "User" },
 	};
 }
 

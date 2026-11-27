@@ -15,6 +15,7 @@ import type {
 	CreateCheck,
 	Forge,
 	IssueComment,
+	MergeGroupRef,
 	Permission,
 	PostApproval,
 	PostedReview,
@@ -69,6 +70,36 @@ const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: In
 		}
 	}
 }`;
+
+// Each entry of a merge queue builds on the entries ahead of it, so the merge group of an entry holds its pull request
+// and every pull request ahead of it. Reading the queue needs the `merge_queues: read` permission.
+const MERGE_QUEUE_QUERY = `query($owner: String!, $name: String!, $branch: String!, $cursor: String) {
+	repository(owner: $owner, name: $name) {
+		mergeQueue(branch: $branch) {
+			entries(first: 100, after: $cursor) {
+				pageInfo { hasNextPage endCursor }
+				nodes { position headCommit { oid } pullRequest { number } }
+			}
+		}
+	}
+}`;
+
+type MergeQueueData = {
+	repository: {
+		mergeQueue: {
+			entries: {
+				pageInfo: { hasNextPage: boolean; endCursor: string | null };
+				nodes: { position: number; headCommit: { oid: string } | null; pullRequest: { number: number } | null }[];
+			};
+		} | null;
+	} | null;
+};
+
+/** The pull request that a merge group branch names: `gh-readonly-queue/main/pr-12-<sha>` names #12. */
+function queuedPullRequest(headRef: string): number | undefined {
+	const match = /(?:^|\/)pr-(\d+)-[0-9a-f]+$/i.exec(headRef);
+	return match ? Number(match[1]) : undefined;
+}
 
 const RESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
 	resolveReviewThread(input: { threadId: $threadId }) { thread { id } }
@@ -448,9 +479,16 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 					name: run.name,
 					summary: run.output.title ?? run.output.summary ?? `${run.name} failed`,
 					log: log.length > LOG_TAIL_CHARS ? log.slice(-LOG_TAIL_CHARS) : log,
+					// A GitHub Actions check run has the ID of its job.
+					...(run.app?.slug === "github-actions" && { jobId: run.id }),
 				});
 			}
 			return failures;
+		},
+
+		async rerunJob(repo: RepoRef, jobId: number): Promise<void> {
+			const octokit = await client(repo);
+			await octokit.rest.actions.reRunJobForWorkflowRun({ owner: repo.owner, repo: repo.name, job_id: jobId });
 		},
 
 		async listComments(pr: PullRequestRef): Promise<readonly IssueComment[]> {
@@ -571,6 +609,53 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		async resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void> {
 			const octokit = await client(pr.repo);
 			await octokit.graphql(RESOLVE_THREAD_MUTATION, { threadId });
+		},
+
+		async listMergeGroupPullRequests(repo: RepoRef, group: MergeGroupRef): Promise<readonly number[]> {
+			const octokit = await client(repo);
+			const entries: { position: number; headSha: string | undefined; number: number }[] = [];
+			let cursor: string | null = null;
+			do {
+				const data: MergeQueueData = await octokit.graphql<MergeQueueData>(MERGE_QUEUE_QUERY, {
+					owner: repo.owner,
+					name: repo.name,
+					branch: group.baseRef,
+					cursor,
+				});
+				const page = data.repository?.mergeQueue?.entries;
+				if (!page) break;
+				for (const node of page.nodes) {
+					if (node.pullRequest) entries.push({ position: node.position, headSha: node.headCommit?.oid, number: node.pullRequest.number });
+				}
+				cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+			} while (cursor);
+			const named = queuedPullRequest(group.headRef);
+			const own = entries.find((e) => e.headSha === group.headSha) ?? entries.find((e) => e.number === named);
+			// An entry that already left the queue: only its branch name says which pull request it held.
+			if (!own) return named === undefined ? [] : [named];
+			return entries
+				.filter((e) => e.position <= own.position)
+				.sort((a, b) => a.position - b.position)
+				.map((e) => e.number);
+		},
+
+		async addLabel(pr: PullRequestRef, label: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			// GitHub makes a label that the Repo does not have yet.
+			await octokit.rest.issues.addLabels({ owner: pr.repo.owner, repo: pr.repo.name, issue_number: pr.number, labels: [label] });
+		},
+
+		async removeLabel(pr: PullRequestRef, label: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			try {
+				await notFoundExpected(() =>
+					octokit.rest.issues.removeLabel({ owner: pr.repo.owner, repo: pr.repo.name, issue_number: pr.number, name: label }),
+				);
+			} catch (error) {
+				// GitHub answers 404 when the label is not on the pull request: it is gone, as asked.
+				if ((error as { status?: number }).status === 404) return;
+				throw error;
+			}
 		},
 
 		async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {

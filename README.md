@@ -29,7 +29,7 @@ The `setup` command creates the GitHub App from a manifest, so you do not set pe
 - adds `<public URL>/auth/callback` as the OAuth callback URL of the app, for the dashboard sign-in;
 - prints the link that installs the app on your Repos.
 
-The app gets these permissions: contents write, pull requests write, checks write, issues write, statuses read, members read (organization) and metadata read. It subscribes to these events: `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `issue_comment`, `check_run`, `check_suite`, `status` and `push`.
+The app gets these permissions: actions write, contents write, pull requests write, checks write, issues write, statuses read, merge queues read, members read (organization) and metadata read. It subscribes to these events: `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `issue_comment`, `check_run`, `check_suite`, `status`, `push` and `merge_group`.
 
 Options:
 
@@ -221,6 +221,13 @@ A Review follows `REVIEW.md` and the agent instruction files `AGENTS.md` and `CL
 
 Open Ship reads at most 20,000 characters from one file and 60,000 characters from all files together, from the root down. It also reads only the 30 folders nearest the root. When a limit cuts text, the review summary and the Check details say which file was cut.
 
+To keep the instructions in several files, write a line that holds only `@<path>` in the root `REVIEW.md`, for example `@docs/review/security.md`. Open Ship then reads the file at that path from the Repo root. It reads the file from the base branch too, so a pull request cannot change an included file for its own Review. The rules for includes are:
+
+- The root `REVIEW.md` includes at most 8 files. An `@` line in another `REVIEW.md` or in an included file is plain text.
+- Included files count toward the limits of 20,000 characters for one file and 60,000 characters for all files. Open Ship reads an included file whole or not at all.
+- Open Ship leaves out a file that is missing on the base branch, a file past a limit, and each `@` line after the eighth. The Check details name each file that it left out.
+- Included files are not protected files. Approvals treats a change to one like a change to any other file.
+
 ### Earlier Findings
 
 Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again. The thread stays open, but later Reviews do not read it again until it gets a new reply.
@@ -333,7 +340,7 @@ People with write access can comment these Commands on a pull request:
 
 ### Protected files
 
-A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy (both file names), the Classifier definitions in `.open-ship/classifiers/`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
+A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy (both file names), the Classifier definitions in `.open-ship/classifiers/`, the Steward instructions file `.open-ship/steward.md`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
 
 GitHub counts Open Ship's approving review as one approval. In branch protection, require the "Open Ship Approvals" Check, require at most one approval, and turn on "Dismiss stale pull request approvals when new commits are pushed". Put larger Seat counts in the Policy.
 
@@ -362,6 +369,18 @@ Open Ship refuses a Policy past one of these limits, with an error that names th
 
 In Observe mode the first two titles start with "(observe mode)" and the Check ends neutral.
 
+### Merge queues
+
+A branch with a merge queue tests a merge group commit before it merges: the base branch with the changes of one or more queued pull requests. When branch protection requires the "Open Ship Approvals" Check, the merge group commit needs that Check too. Open Ship posts it there as the Merge queue stamp:
+
+- "Stamped for merge queue" (success) when the Approvals Check of each pull request in the merge group passes.
+- "Not stamped: the Approvals Check of #<n> does not pass" (failure) when one or more of them waits, fails or has no Approvals Check. The Check summary lists each pull request with the title of its Approvals Check.
+- "(observe mode) Stamped for merge queue" (neutral) when the Policy is in Observe mode.
+
+A merge group holds the pull request it names and each pull request ahead of it in the queue. Open Ship reads the queue to find them, so the app needs the merge queues read permission. A Repo with no Policy gets no stamp.
+
+A GitHub App made before Open Ship posted the Merge queue stamp must get two changes in the app settings (Permissions & events): set **Merge queues** to read, and subscribe to the **Merge group** event. Then accept the new permission on each installation. Without them, Open Ship gets no `merge_group` event, and a merge queue waits for the "Open Ship Approvals" Check on each merge group commit until it times out.
+
 ## Spend limits
 
 Open Ship records the Spend of each model call in `<data_dir>/spend.sqlite`: the tokens and the estimated cost in US dollars, against the Run, the Agent, the Repo and the calendar month (UTC). The cost comes from the price list of the model in pi-ai. A call on a Subscription sign-in records tokens and no cost, so it never counts toward a Spend limit. A call on a Personal sign-in also records tokens and no cost, and the login of the Payer. The Spend limits do not stop a Run that a Personal sign-in pays for, unless one of its Model roles has no model for the provider of that sign-in: with `fallback: instance`, that role's calls use the Instance Credential, so the Spend limits apply to the Run.
@@ -379,11 +398,11 @@ The Steward keeps a pull request green and mergeable. It fixes failing checks, r
 `steward.mode` in the Repo config sets when a session starts:
 
 - `off` (default): never. A person who asks gets one comment that says the Steward is off.
-- `manual`: when a person with write access adds the `open-ship-steward` label or comments `@open-ship steward`.
+- `manual`: when a person with write access adds the `open-ship-steward` label or comments `@open-ship steward` (or its alias `@open-ship watch`).
 - `on`: as `manual`, and also when a pull request opens, reopens or is marked ready for review.
 - `on-drafts`: as `on`, and also on draft pull requests.
 
-`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. In a Repo without a Repo config, the label and the Command still start a session.
+`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. An author can opt one pull request out: with `<!-- open-ship-steward-disable -->` in the pull request description, `on` and `on-drafts` start no session on it. The label and the Command still start one. In a Repo without a Repo config, the label and the Command still start a session.
 
 A session wakes on a failing check, a push, a Command, a push to the base branch, a review comment, a Review with an Important Finding, and an Approvals Check that a custom Classifier holds. It works on each item once:
 
@@ -391,16 +410,40 @@ A session wakes on a failing check, a push, a Command, a push to the base branch
 - A merge conflict with the base branch: it merges the base branch into the head branch, resolves the conflicts and pushes the merge commit. It refuses to push a file that still has a conflict marker.
 - An open Important Finding of Open Ship's Review: it pushes a fix, and the next Review resolves the thread. An Important Finding that is only in the Review body ("Findings outside the diff") counts too. Nit and Pre-existing Findings do not wake it.
 - A custom Classifier whose answer holds the Approvals Check in enforce mode (see "Custom Classifiers"): it pushes a change when a commit can change the answer, for example a missing test.
-- A review comment from a person with write access: for a small, specific change, it pushes the change and replies in the thread. For a large or design change, it replies and pushes nothing. Review comments from bots and from users without write access do not wake it.
+- A review comment from a person with write access: for a small, specific change, it pushes the change and replies in the thread. For a large or design change, it replies and pushes nothing. Review comments from users without write access do not wake it.
+- A review comment or the text of a review from a bot that `steward.bots` lists: it pushes a fix when one fits, and it never replies in the bot's thread. Comments from other bots do not wake it.
+
+`steward.bots` lists bot logins without the `[bot]` suffix, for example for a lint bot and a security bot:
+
+```yaml
+steward:
+  mode: manual
+  bots: [lintbot, securitybot]
+```
+
+A listed bot can steer what the session pushes, so list only bots that you trust.
 
 A GitHub App made before the Steward handled merge conflicts must also subscribe to the `push` event (app settings, Permissions & events), so that a push to a base branch reaches the session.
+
+The Steward can run a failed GitHub Actions job again when the log shows a flaky failure, such as a timeout or a network error. It calls the Instance tool `rerun_failed_job` with the check name, and the Instance runs the failed job again with the app token. The Sandbox gets no token. The Instance runs each job again at most once for each head commit, and refuses a check that GitHub Actions did not run. When the job fails again, the next round looks at the failure, and it cannot run the job again. A GitHub App made before this feature must also get the `actions` write permission (app settings, Permissions & events, Repository permissions, Actions: Read and write). After you save the change, accept the new permission on each installation. Without it, GitHub refuses the re-run and the round reads the error.
 
 People with write access can steer it:
 
 - `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`. On a pull request with no running session, Open Ship replies that no session took the instruction and says how to start one.
-- `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused.
+- `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused. `@open-ship steward stop`, `@open-ship unwatch` and `@open-ship watch stop` are aliases of `@open-ship stop`.
 
-A session also ends when the pull request closes, after 7 days with no activity, at a Spend limit (see Spend limits), and when a round fails with an error. It posts a comment that says why, except on a closed pull request. After an error, the comment gives the error message, and the session removes its Sandbox. Comment `@open-ship steward` to start a new session. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
+Two labels show the session on the pull request:
+
+- `open-ship-steward`: Open Ship adds it when a session starts, by the Repo config, the label or a Command, and removes it when the session ends.
+- `open-ship-steward-working`: Open Ship adds it when a round starts and removes it when the round ends, also after an error. Do not push to the head branch while it is on.
+
+GitHub makes each label in the Repo the first time Open Ship adds it. Open Ship's own label changes do not start or end a session. When GitHub refuses a label change, Open Ship writes a log line and the session goes on.
+
+A session also ends when the pull request closes, after 7 days with no activity, at a Spend limit (see Spend limits), and when a round fails with an error. It posts a comment that says why, except on a closed pull request. After an error, the comment gives the error message, and the session removes its Sandbox. Comment `@open-ship steward` to start a new session.
+
+### Steward instructions
+
+The Steward follows `.open-ship/steward.md`, `AGENTS.md` and `CLAUDE.md` from the base branch, in that order. Write in `.open-ship/steward.md` the rules that only the Steward needs, for example how to write commit messages or which tests to run before a push. The Review does not read this file. Open Ship reads these files only at the root of the Repo, and at most 20,000 characters from each file. A pull request that changes one of these files does not change how the Steward works on it. `.open-ship/steward.md` is a protected file (see "Protected files").
 
 ## Sandbox backend
 
@@ -429,6 +472,7 @@ The dashboard is a web page on the same port as the webhooks. It only reads, exc
 - the Findings that each Review posted, and the Steward pushes with their commits;
 - a live view of each Run: the model output and the tool calls as they stream, for each Lens, verifier or Steward round;
 - the Spend for each Agent and each Repo in a calendar month (UTC). The totals count only the Repos you can read. Calls on a Subscription sign-in show tokens only;
+- the Review page (`/review`): for each Repo you can read and each calendar month (UTC), the number of Reviews, the Findings by Severity, the Findings that a later Review resolved, and the average cost of one Review. A Review counts in the month when it started. A resolved Finding counts in the month of the Review that resolved its thread. The average cost counts only the Reviews with a cost, so a reused Review and a Review on a Subscription sign-in do not count. Select the month as on the Spend page. The JSON answer has the same numbers;
 - with Personal sign-ins, the payer line of each Run, and "My Spend": the tokens that your own Personal sign-in paid for.
 
 To turn the dashboard on, add `dashboard` to the Instance config (see `open-ship.example.yml`):
@@ -657,7 +701,7 @@ With Docker, the tests also run the Steward in the Docker Sandbox. Without Docke
 
 ### Contract tests against real GitHub
 
-`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, and the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`). `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a failed check from another app that has no GitHub Actions job, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`), and `addLabel` and `removeLabel` with the `pull_request.labeled` delivery of the App's own label change, whose sender is a Bot. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
 
 ```sh
 OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
@@ -670,9 +714,10 @@ OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
 | `OPEN_SHIP_CONTRACT_PRIVATE_KEY` | (required) | The test GitHub App's private key, as PEM or as base64 of the PEM. |
 | `OPEN_SHIP_CONTRACT_APP_ID` | `5941680` | The test GitHub App. |
 | `OPEN_SHIP_CONTRACT_REPO` | `kstulgys/open-ship-contract` | The scratch Repo. The App must be installed on it. |
+| `OPEN_SHIP_CONTRACT_ACTIONS_JOB` | (unset) | The ID of a failed GitHub Actions job in the scratch Repo, from a workflow job that always fails. With it, the test runs the failed job again and waits for a new attempt of its workflow run. This starts a GitHub Actions run in the scratch Repo. Without it, that test is skipped. |
 | `OPEN_SHIP_CONTRACT_USER_TOKEN` | (unset) | A token of a person with write access to the scratch Repo, for example `"$(gh auth token)"`. With it, the test also checks that a thread that a person starts is not `mine`. Without it, that test is skipped. |
 
-The test opens a pull request on a new branch. When it ends, it deletes its comments, closes the pull request and deletes the branch. GitHub keeps the closed pull request, its review and its check runs.
+The test opens a pull request on a new branch. When it ends, it deletes its comments, closes the pull request and deletes the branch. The `open-ship-steward-working` label stays in the scratch Repo. GitHub keeps the closed pull request, its review and its check runs.
 
 ## License
 
