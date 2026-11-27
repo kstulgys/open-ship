@@ -11,8 +11,12 @@ import { Octokit } from "@octokit/rest";
 import { parseDocument } from "yaml";
 import { escapeHtml } from "../shared/html.ts";
 
-/** Repository permissions that Open Ship needs, plus `members` (organization) for Seats in team rules. */
+/**
+ * Repository permissions that Open Ship needs, plus `members` (organization) for Seats in team rules. `actions` lets
+ * the Steward run a failed GitHub Actions job again.
+ */
 export const APP_PERMISSIONS = {
+	actions: "write",
 	contents: "write",
 	pull_requests: "write",
 	checks: "write",

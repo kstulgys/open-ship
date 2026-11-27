@@ -74,6 +74,7 @@ describe("open-ship setup", () => {
 			callback_urls: [`${PUBLIC_URL}/auth/callback`],
 			public: false,
 			default_permissions: {
+				actions: "write",
 				contents: "write",
 				pull_requests: "write",
 				checks: "write",
