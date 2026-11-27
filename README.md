@@ -237,7 +237,7 @@ Each Review follows up the open threads of the Findings that earlier Reviews pos
 
 ## Turn on Approvals in a Repo
 
-Approvals reads a Policy: the file `.open-ship/approvals.yml` on the default branch of the Repo. A Repo with a Policy gets an "Open Ship Approvals" Check on each pull request. Open Ship reads the Policy only from the default branch, so a pull request cannot change the rules that judge it. When a pull request changes the Policy, Open Ship posts a comment that lists each error in the new file, and the Check fails until the errors are fixed.
+Approvals reads a Policy: the file `.open-ship/approvals.yml` on the default branch of the Repo. When that file does not exist, Open Ship reads `.open-ship/approvals.yaml`. A Repo with a Policy gets an "Open Ship Approvals" Check on each pull request. Open Ship reads the Policy only from the default branch, so a pull request cannot change the rules that judge it. When a pull request changes the Policy, Open Ship posts a comment that lists each error in the new file, and the Check fails until the errors are fixed.
 
 ```yaml
 version: 1
@@ -257,9 +257,9 @@ rules:
 ```
 
 - `mode`: start with `observe`. In Observe mode the Check ends neutral, its title starts with "(observe mode)", and Open Ship never approves. In `enforce` mode the Check passes, fails or waits.
-- `paths`: glob patterns from the Repo root. `*` matches inside one folder, `**` matches any number of folders, `?` matches one character, and a pattern that ends in `/` matches the whole folder. A pattern that starts with `!` excludes. The last pattern that matches a path decides.
+- `paths`: glob patterns from the Repo root. `*` matches inside one folder, `**` matches any number of folders, `?` matches one character, and a pattern that ends in `/` matches the whole folder. `{a,b}` matches one of its texts, for example `src/{web,api}/**`; one `{...}` cannot hold another. `[ab]`, `[a-z]` and `[!a]` match one character of a set inside one folder name, for example `src/[ab]*.ts`. A pattern that starts with `!` excludes. The last pattern that matches a path decides.
 - `verdict.open_ship`: `approves` (Open Ship may approve), `comments` (Open Ship never approves) or `blocks` (the Check fails). The strictest Verdict of the Rules that apply wins.
-- `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, a login, `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`. A bot's approval fills only a Seat whose People list names bots with `bots` or `bot:<name>`; `everyone` does not let a bot fill a Seat.
+- `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, `nobody` (no one; the Seat is never filled), a login (write `@nobody` for a user with that login), `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`. A bot's approval fills only a Seat whose People list names bots with `bots` or `bot:<name>`; `everyone` does not let a bot fill a Seat.
 
 Only approvals of the head commit count, and only from people with write access. A person with write access who opens a pull request fills one Seat, unless the People list excludes the authors. One approval fills at most one Seat of a Rule.
 
@@ -344,11 +344,34 @@ People with write access can comment these Commands on a pull request:
 
 ### Protected files
 
-A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy, the Classifier definitions in `.open-ship/classifiers/`, the Steward instructions file `.open-ship/steward.md`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
+A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy (both file names), the Classifier definitions in `.open-ship/classifiers/`, the Steward instructions file `.open-ship/steward.md`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
 
 GitHub counts Open Ship's approving review as one approval. In branch protection, require the "Open Ship Approvals" Check, require at most one approval, and turn on "Dismiss stale pull request approvals when new commits are pushed". Put larger Seat counts in the Policy.
 
 An evaluation that GitHub errors end gets the same retries as a Review. Then the Check fails with the title "Approvals did not finish: <error>", so that nothing passes without the Policy. In Observe mode it ends neutral. A push, a review or `@open-ship approvals rerun` evaluates the Policy again.
+
+### Policy limits
+
+Open Ship refuses a Policy past one of these limits, with an error that names the limit. They are the limits of Claude Ship.
+
+| What | At most |
+|---|---|
+| Size of the Policy file | 448 KiB |
+| Rules in a Policy | 512 |
+| Path patterns in a Rule | 256 |
+| Characters in a `purpose` | 1,000 |
+| Seats that one `seats` value asks for | 16 |
+| `{count, from}` sets in one `seats` value | 8 |
+| Entries in a People list | 1,024 |
+| Teams in a People list | 10 |
+
+### Large pull requests and shared head commits
+
+- A pull request with 2,000 or more changed files fails the Check with the title "Change too large to evaluate". Open Ship does not read its diff and does not approve it.
+- A pull request with more than 250 commits fails the Check with the title "Too many commits to tell who wrote it" when a Seat that applies excludes the authors (`!pr/authors`), the Seat that protected files add included. GitHub lists the authors of 250 commits at most, so Open Ship does not guess who wrote the rest.
+- When another open pull request in the Repo has the same head commit, the Check is neutral with the title "Withheld: another open pull request has the same head commit", and Open Ship does not approve. An approval of a commit would count for each of those pull requests. The title is the same in Observe mode. When one of the pull requests closes or gets a new head commit, Open Ship evaluates the others again.
+
+In Observe mode the first two titles start with "(observe mode)" and the Check ends neutral.
 
 ### Merge queues
 

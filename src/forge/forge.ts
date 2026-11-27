@@ -140,6 +140,10 @@ export interface PullRequest {
 	 * still computes it, `undefined` when the Forge did not say.
 	 */
 	readonly mergeable?: boolean | null;
+	/** How many files the pull request changes, as the Forge counts them. */
+	readonly changedFiles: number;
+	/** How many commits the pull request has, as the Forge counts them. */
+	readonly commits: number;
 }
 
 /** A check on a head commit that ended in failure, with the end of its log. */
@@ -267,6 +271,8 @@ export interface Forge {
 	postApproval(pr: PullRequestRef, approval: PostApproval): Promise<SubmittedReview>;
 	/** Dismiss a review, with a message that says why. */
 	dismissReview(pr: PullRequestRef, reviewId: number, message: string): Promise<void>;
+	/** The numbers of the open pull requests in the Repo whose head commit is `sha`. */
+	listOpenPullRequestsWithHead(repo: RepoRef, sha: string): Promise<readonly number[]>;
 	/** The logins of the authors of the pull request's commits. Commits whose author has no account are left out. */
 	listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]>;
 	/** The logins of the members of a team (`org`, `team slug`), child teams included. */

@@ -24,11 +24,15 @@ import {
 	type CheckResult,
 	classifierText,
 	evaluatePolicy,
+	MAX_CHANGED_FILES,
 	mergeQueueStampResult,
 	type Person,
 	type PullRequestFacts,
+	TITLES,
+	tooLargeResult,
 	unfinishedResult,
 	unusablePolicyResult,
+	withheldResult,
 } from "./evaluate.ts";
 import { errorText, withoutSecrets } from "../shared/errors.ts";
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
@@ -40,7 +44,7 @@ import {
 	CODE_REVIEW,
 	REPO_CLASSIFIER_PREFIX,
 } from "./conditions.ts";
-import { type Policy, parsePolicy, POLICY_PATH, policyClassifiers, rawPolicyMode } from "./policy.ts";
+import { type Policy, parsePolicy, POLICY_PATHS, policyClassifiers, rawPolicyMode } from "./policy.ts";
 import {
 	answerOf,
 	type ClassifierDefinition,
@@ -100,6 +104,8 @@ export interface ApprovalsEngineOptions {
 	readonly requestReview?: RequestReview;
 	/** Send an event to the running Steward session of a pull request, if one runs. */
 	readonly wakeSteward?: (pr: PullRequestRef, requestId: string, event: StewardEvent) => Promise<unknown>;
+	/** Start an Approvals Run for another pull request, as an event would. */
+	readonly evaluate?: (request: ApprovalsRequest) => Promise<unknown>;
 	/** Start a custom Classifier run; false when none can start (for example at a Spend limit). */
 	readonly startClassifier?: (request: ClassifierRequest) => Promise<boolean>;
 }
@@ -137,8 +143,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		},
 		async fail(input, _state, _run, error) {
 			const repo: RepoRef = { owner: input.owner, name: input.repo };
-			const text = await forge.readFile(repo, POLICY_PATH, await forge.getDefaultBranch(repo)).catch(() => undefined);
-			const result = unfinishedResult(text === undefined ? "enforce" : rawPolicyMode(text), errorText(error));
+			const found = await readPolicy(forge, repo, await forge.getDefaultBranch(repo)).catch(() => undefined);
+			const result = unfinishedResult(found === undefined ? "enforce" : rawPolicyMode(found.text), errorText(error));
 			await writeCheck(repo, { repo, number: input.number }, input.headSha, result);
 		},
 	});
@@ -157,8 +163,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		},
 		async fail(input, _state, _run, error) {
 			const repo: RepoRef = { owner: input.owner, name: input.repo };
-			const text = await forge.readFile(repo, POLICY_PATH, await forge.getDefaultBranch(repo)).catch(() => undefined);
-			const result = unfinishedResult(text === undefined ? "enforce" : rawPolicyMode(text), errorText(error));
+			const found = await readPolicy(forge, repo, await forge.getDefaultBranch(repo)).catch(() => undefined);
+			const result = unfinishedResult(found === undefined ? "enforce" : rawPolicyMode(found.text), errorText(error));
 			await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), result);
 		},
 	});
@@ -166,8 +172,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	async function stampMergeGroup(input: StampInput): Promise<void> {
 		const repo: RepoRef = { owner: input.owner, name: input.repo };
 		// A Repo with no Policy gets no Approvals Check, so its merge groups get no stamp either.
-		const text = await forge.readFile(repo, POLICY_PATH, await forge.getDefaultBranch(repo));
-		if (text === undefined) return;
+		const found = await readPolicy(forge, repo, await forge.getDefaultBranch(repo));
+		if (found === undefined) return;
 		const group: MergeGroupRef = { headSha: input.headSha, headRef: input.headRef, baseRef: input.baseRef };
 		const numbers = await forge.listMergeGroupPullRequests(repo, group);
 		const pulls = await Promise.all(
@@ -177,7 +183,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				return { number, headSha, check: await forge.findCheck(repo, headSha, approvalsExternalId(ref, headSha)) };
 			}),
 		);
-		await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), mergeQueueStampResult(rawPolicyMode(text), pulls));
+		await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), mergeQueueStampResult(rawPolicyMode(found.text), pulls));
 	}
 
 	/** Record what a Command or a comment change asks. Each change can be made again after a restart. */
@@ -211,26 +217,59 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const repo: RepoRef = { owner: input.owner, name: input.repo };
 		const ref: PullRequestRef = { repo, number: input.number };
 		const pr = await forge.getPullRequest(ref);
-		// A later push has its own Run; this commit's result no longer matters.
-		if (!pr.open || pr.headSha !== input.headSha) return;
-		const files = diffFiles(await forge.getPullRequestDiff(ref));
 		const key = prKey(input);
+		if (!pr.open) {
+			await releaseWithheld(key, ref, run);
+			return;
+		}
+		// A later push has its own Run; this commit's result no longer matters.
+		if (pr.headSha !== input.headSha) return;
+		const defaultBranch = await forge.getDefaultBranch(repo);
+		const reviews = await forge.listSubmittedReviews(ref);
+		// One approval of a commit would count for every open pull request with that head commit.
+		const sharing = (await forge.listOpenPullRequestsWithHead(repo, pr.headSha)).filter((n) => n !== ref.number);
+		if (sharing.length > 0) {
+			if ((await readPolicy(forge, repo, defaultBranch)) === undefined) return;
+			const result = withheldResult(sharing, pr.headSha);
+			await writeApproval(ref, pr.headSha, false, reviews);
+			await writeResults(ref, pr.headSha, result);
+			await writeCheck(repo, ref, pr.headSha, result);
+			await run.writeRecord(`${key}/withheld`, { sha: pr.headSha, with: sharing });
+			// The other pull requests are withheld too; each one that is not yet is evaluated again.
+			for (const other of sharing) {
+				const check = await forge.findCheck(repo, pr.headSha, approvalsExternalId({ repo, number: other }, pr.headSha));
+				if (check?.output?.title === TITLES.withheld()) continue;
+				await options.evaluate?.({ repo, number: other, headSha: pr.headSha, deliveryId: `${run.runName}/withheld/${other}` });
+			}
+			return;
+		}
+		await releaseWithheld(key, ref, run);
+		// A change this large is not read at all: its diff is too big to fetch and to judge.
+		if (pr.changedFiles >= MAX_CHANGED_FILES) {
+			const found = await readPolicy(forge, repo, defaultBranch);
+			if (found === undefined) return;
+			const result = tooLargeResult(rawPolicyMode(found.text), pr.changedFiles);
+			await writeApproval(ref, pr.headSha, false, reviews);
+			await writeResults(ref, pr.headSha, result);
+			await writeCheck(repo, ref, pr.headSha, result);
+			return;
+		}
+		const files = diffFiles(await forge.getPullRequestDiff(ref));
 
 		const headErrors = await checkChangedPolicyFiles(ref, pr.headSha, files);
 
 		// The rules that apply are the ones on the default branch, never the pull request's own.
-		const defaultBranch = await forge.getDefaultBranch(repo);
-		const text = await forge.readFile(repo, POLICY_PATH, defaultBranch);
-		if (text === undefined) return;
+		const found = await readPolicy(forge, repo, defaultBranch);
+		if (found === undefined) return;
+		const text = found.text;
 		const parsed = parsePolicy(text);
 		const loaded = parsed.ok ? await loadClassifiers(repo, parsed.policy, defaultBranch) : new Map<string, LoadedClassifier>();
 		const policyErrors = parsed.ok ? classifierReadErrors(parsed.policy, loaded) : parsed.errors;
-		const reviews = await forge.listSubmittedReviews(ref);
 
 		let result: CheckResult;
 		let wake = false;
 		let blocking: ClassifierWork[] = [];
-		if (!parsed.ok || policyErrors.length > 0) result = unusablePolicyResult(rawPolicyMode(text), policyErrors);
+		if (!parsed.ok || policyErrors.length > 0) result = unusablePolicyResult(rawPolicyMode(text), found.path, policyErrors);
 		else if (headErrors.length > 0) result = breaksPolicyResult(parsed.policy.mode, headErrors);
 		else {
 			const policy = parsed;
@@ -270,7 +309,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			};
 			const gathered = await gatherFacts(
 				ref,
-				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef },
+				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef, commits: pr.commits },
 				files,
 				reviews,
 				classifier,
@@ -332,7 +371,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 	async function gatherFacts(
 		ref: PullRequestRef,
-		pr: { author: string; authorIsBot: boolean; headSha: string; baseRef: string },
+		pr: { author: string; authorIsBot: boolean; headSha: string; baseRef: string; commits: number },
 		files: PullRequestFacts["files"],
 		reviews: readonly SubmittedReview[],
 		classifier: PullRequestFacts["classifier"],
@@ -399,6 +438,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			changesRequestedBy,
 			members,
 			baseRef: pr.baseRef,
+			commits: pr.commits,
 			approvedBy,
 			classifier,
 		};
@@ -421,6 +461,21 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				body: `Open Ship approves ${shortSha(headSha)}: every Rule of the Policy that applies lets Open Ship approve, and every Seat is filled.\n\n${APPROVAL_MARKER}`,
 			});
 		}
+	}
+
+	/**
+	 * Evaluate again each pull request that was withheld with this one, once this one no longer has that head commit
+	 * open: it closed, or it got a new head commit.
+	 */
+	async function releaseWithheld(key: string, ref: PullRequestRef, run: RunContext): Promise<void> {
+		const held = (await run.readRecord(`${key}/withheld`)) as { sha: string; with: number[] } | null;
+		if (!held) return;
+		for (const other of held.with) {
+			const pull = await forge.getPullRequest({ repo: ref.repo, number: other });
+			if (!pull.open || pull.headSha !== held.sha) continue;
+			await options.evaluate?.({ repo: ref.repo, number: other, headSha: held.sha, deliveryId: `${run.runName}/released/${other}` });
+		}
+		await run.writeRecord(`${key}/withheld`, null);
 	}
 
 	async function writeCheck(repo: RepoRef, ref: PullRequestRef, headSha: string, result: CheckResult): Promise<void> {
@@ -487,11 +542,11 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const paths = files.flatMap((f) => [f.path, f.oldPath]);
 		const changed: string[] = [];
 		const errors: string[] = [];
-		if (paths.includes(POLICY_PATH)) {
-			const text = await forge.readFile(ref.repo, POLICY_PATH, headSha);
-			if (text !== undefined) {
-				changed.push(POLICY_PATH);
-				const parsed = parsePolicy(text);
+		if (paths.some((p) => (POLICY_PATHS as readonly string[]).includes(p))) {
+			const found = await readPolicy(forge, ref.repo, headSha);
+			if (found !== undefined) {
+				changed.push(found.path);
+				const parsed = parsePolicy(found.text);
 				if (!parsed.ok) errors.push(...parsed.errors);
 				else errors.push(...classifierReadErrors(parsed.policy, await loadClassifiers(ref.repo, parsed.policy, headSha)));
 			}
@@ -538,8 +593,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		 * the Review. Other Repos get no Approvals Run.
 		 */
 		async afterReview(runtime: DurableRuntime, pr: PullRequestRef, headSha: string, runName: string): Promise<StartRunResult | undefined> {
-			const text = await forge.readFile(pr.repo, POLICY_PATH, await forge.getDefaultBranch(pr.repo));
-			if (text === undefined || !text.includes(CODE_REVIEW)) return undefined;
+			const found = await readPolicy(forge, pr.repo, await forge.getDefaultBranch(pr.repo));
+			if (found === undefined || !found.text.includes(CODE_REVIEW)) return undefined;
 			return this.start(runtime, { repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` });
 		},
 		/** Evaluate the Policy again after a custom Classifier run stored its result. */
@@ -570,6 +625,15 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			});
 		},
 	};
+}
+
+/** The Policy file at a ref: `.open-ship/approvals.yml`, or `.open-ship/approvals.yaml` when the first does not exist. */
+async function readPolicy(forge: Forge, repo: RepoRef, ref: string): Promise<{ path: string; text: string } | undefined> {
+	for (const path of POLICY_PATHS) {
+		const text = await forge.readFile(repo, path, ref);
+		if (text !== undefined) return { path, text };
+	}
+	return undefined;
 }
 
 /** The external ID of the Approvals Check on a head commit of a pull request. */

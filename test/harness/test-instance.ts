@@ -363,8 +363,11 @@ export class TestInstance {
 	 * (any title when it is left out), and return the check. An evaluation writes the check last.
 	 */
 	async approvalsCheck(pr: FakePullRequest, title?: string | RegExp): Promise<FakeCheck> {
+		// Two pull requests can share a head commit; the external ID names the pull request.
 		const find = (f: FakeForge) =>
-			f.checks(pr.repo).find((c) => c.headSha === pr.headSha && c.name === APPROVALS_CHECK_NAME);
+			f
+				.checks(pr.repo)
+				.find((c) => c.headSha === pr.headSha && c.name === APPROVALS_CHECK_NAME && c.externalId?.startsWith(`${pr.repo}#${pr.number}/`) !== false);
 		const matches = (c: FakeCheck | undefined) => {
 			const t = c?.output?.title;
 			if (t === undefined) return false;

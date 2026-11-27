@@ -26,6 +26,7 @@ import type {
 } from "../../src/forge/forge.ts";
 import type { ForgeSignIn, SignedInUser } from "../../src/forge/forge.ts";
 import { PushRejected, repoFullName } from "../../src/forge/forge.ts";
+import { changedPaths } from "../../src/forge/diff.ts";
 import { git, GitError, gitBytes, isAncestor } from "../../src/git/git.ts";
 
 /** A file of a commit: its text, or a symlink to `symlink`. */
@@ -50,6 +51,10 @@ export interface FakePullRequest {
 	readonly open: boolean;
 	/** Every file of the head commit, by path. */
 	readonly files: Readonly<Record<string, FakeFile>>;
+	/** The changed-file count that `getPullRequest` reports; without it, the files of `diff`. */
+	readonly changedFiles?: number;
+	/** The commit count that `getPullRequest` reports; without it, 1. */
+	readonly commits?: number;
 }
 
 export type HeldOperation =
@@ -778,6 +783,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 			headRepo: p.headRepo,
 			baseRef: p.baseRef,
 			baseSha: p.baseSha,
+			changedFiles: p.changedFiles ?? changedPaths(p.diff).length,
+			commits: p.commits ?? 1,
 		};
 	}
 
@@ -892,6 +899,10 @@ export class FakeForge implements Forge, ForgeSignIn {
 		this.#submitted[index] = { ...review, state: "dismissed", dismissMessage: message };
 		this.#changed();
 		await this.#afterWrite("dismissReview");
+	}
+
+	async listOpenPullRequestsWithHead(repo: RepoRef, sha: string): Promise<readonly number[]> {
+		return [...this.#pulls.values()].filter((p) => p.repo === repoFullName(repo) && p.open && p.headSha === sha).map((p) => p.number);
 	}
 
 	async listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]> {
