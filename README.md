@@ -314,7 +314,7 @@ When a Rule reads a Classifier, Open Ship posts one comment on the pull request 
 
 A person with write access can resolve Findings with no code change: `@open-ship approvals resolve <id> [<id>...]` takes 1 to 8 Finding IDs of the pull request. Open Ship resolves the thread of each Finding and evaluates the Policy again. A Command with more than 8 IDs, a text that is not a Finding ID, or an ID that is no Finding of the pull request resolves nothing, and Open Ship replies with the reason.
 
-A Finding resolution counts only for a Rule whose `findings.resolution` names the person who resolved the Finding. For that Rule, the Finding no longer counts toward `open-ship/code_review` and `open-ship/code_review.severity`. A Rule with no `findings.resolution` lets nobody resolve: the thread is resolved, but no answer changes.
+A Finding resolution counts only for a Rule whose `findings.resolution` names the person who resolved the Finding. For that Rule, the Finding no longer counts toward `open-ship/code_review` and `open-ship/code_review.severity`, or toward `repo/<name>.severity` for a Finding of a custom Classifier. A Rule with no `findings.resolution` lets nobody resolve: the thread is resolved, but no answer changes.
 
 ```yaml
   - purpose: Code needs two people, or one when no Important Finding is open
@@ -353,13 +353,14 @@ prompt: |
 outputs:
   risk: { type: ordinal, values: [low, medium, high] }
 budget: { time: 300, cost: 2 }   # seconds and US dollars; default 600 and 10
-tools: [code]                    # optional: read the head commit with read, grep, find and ls
+tools: [code]                    # optional: code, findings and comment (see below)
 ```
 
 - `description`: the question, in one line of at most 1000 characters. The model receives the question with its instructions. In Enforce mode, when the Approvals Check does not pass and another answer would change the Check result, a running Steward session also receives the question.
 - `prompt`: the instructions that tell the model how to answer. Write it in `def.yml` or in `prompt.md` beside it, not in both.
 - `outputs`: one or more typed answers. `criteria` is one word of `values` with no order (compare with `=` and `!=`). `ordinal` is one word of `values`, least first (all six operators compare the places on the scale). `numeric` is a whole number from `min` to `max`. An output can also have a `description` for the model. The words `true`, `false`, `error`, `incomplete` and `complete` cannot name an output or be an answer. The word `severity` cannot name an output.
 - `budget`: a run that takes longer than `time` stops with the result `error`. A run that costs more than `cost` stops with the result `incomplete`, and so does a run that ends with no valid answer.
+- `tools`: what the model can use besides the diff. `code` reads the head commit with read, grep, find and ls. `findings` and `comment` post on the pull request; see [Classifier Findings and comment](#classifier-findings-and-comment).
 
 A Rule reads the answer as `repo/<name>` (a Classifier with one output) or `repo/<name>.<output>`, for example `"repo/change_risk <= medium"`. `repo/<name> = error` and `repo/<name> = incomplete` are true when the run ended with that result. The Policy cannot be used when it reads a Classifier that has no definition, an output that does not exist, or a word that the output never answers. A Policy reads at most 16 custom Classifiers.
 
@@ -384,6 +385,34 @@ version: 1
 mode: enforce
 run: parallel            # or sequential, the default
 ```
+
+### Classifier Findings and comment
+
+Two Classifier tools let the model explain its answer on the pull request.
+
+- `findings`: the model posts open Findings as review threads, in the same format as a Review: the Severity, the Finding ID and the text, on a line of the diff. Each thread also names the Classifier. A Classifier has at most 16 open Findings on a pull request; Open Ship refuses a seventeenth. The model sees its earlier Findings on the pull request, and a later run can resolve one of them or open a resolved one again. It cannot change the Findings of a Review or of another Classifier.
+- `comment`: the model posts one comment of at most 5,000 characters. Open Ship refuses a longer text. Each later run edits the same comment in place.
+
+Open Ship posts what the model asked for when the model is done. A Rule reads the open Findings of a Classifier with the `findings` tool as `repo/<name>.severity`, on the scale `none` < `nit` < `important`, as `open-ship/code_review.severity` reads the Findings of the Review. Pre-existing Findings do not count. `approvals resolve` takes the ID of a Classifier's Finding too, and `findings.resolution` decides whether that resolution counts, for example `{repo/review_bot: [acme/leads]}`.
+
+```yaml
+# .open-ship/classifiers/review_bot/def.yml
+version: 1
+description: Is this change ready to ship?
+model: classifier
+prompt: Judge the change. Post a Finding for each problem you see.
+outputs:
+  ready: { type: criteria, values: [yes, no] }
+tools: [code, findings, comment]
+```
+
+```yaml
+    override:
+      - if: "repo/review_bot.severity < important"
+        verdict: { seats: 1 }
+```
+
+Outside text must not make Open Ship post. On a fork pull request, and when the author of the pull request has no write access, a run posts no Finding and no comment, and `repo/<name>.severity` has no result. In Observe mode a run keeps only the `findings` and `code` tools, so it posts no comment. The Policy cannot be used when it reads `repo/<name>.severity`, or names `repo/<name>` in `findings.resolution`, for a Classifier that has no definition or no `findings` tool.
 
 ### Locals and use
 
