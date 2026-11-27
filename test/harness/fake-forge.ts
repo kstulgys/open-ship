@@ -825,6 +825,10 @@ export class FakeForge implements Forge, ForgeSignIn {
 		await this.#afterWrite("dismissReview");
 	}
 
+	async listOpenPullRequestsWithHead(repo: RepoRef, sha: string): Promise<readonly number[]> {
+		return [...this.#pulls.values()].filter((p) => p.repo === repoFullName(repo) && p.open && p.headSha === sha).map((p) => p.number);
+	}
+
 	async listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]> {
 		const pull = this.#pull(pr);
 		return this.#commitAuthors.get(`${pull.repo}#${pull.number}`) ?? [pull.author];

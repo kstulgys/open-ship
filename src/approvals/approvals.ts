@@ -17,9 +17,11 @@ import {
 	MAX_CHANGED_FILES,
 	type Person,
 	type PullRequestFacts,
+	TITLES,
 	tooLargeResult,
 	unfinishedResult,
 	unusablePolicyResult,
+	withheldResult,
 } from "./evaluate.ts";
 import { errorText, withoutSecrets } from "../shared/errors.ts";
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
@@ -82,6 +84,8 @@ export interface ApprovalsEngineOptions {
 	readonly requestReview?: RequestReview;
 	/** Send an event to the running Steward session of a pull request, if one runs. */
 	readonly wakeSteward?: (pr: PullRequestRef, requestId: string, event: StewardEvent) => Promise<unknown>;
+	/** Start an Approvals Run for another pull request, as an event would. */
+	readonly evaluate?: (request: ApprovalsRequest) => Promise<unknown>;
 	/** Start a custom Classifier run; false when none can start (for example at a Spend limit). */
 	readonly startClassifier?: (request: ClassifierRequest) => Promise<boolean>;
 }
@@ -156,10 +160,33 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const repo: RepoRef = { owner: input.owner, name: input.repo };
 		const ref: PullRequestRef = { repo, number: input.number };
 		const pr = await forge.getPullRequest(ref);
+		const key = prKey(input);
+		if (!pr.open) {
+			await releaseWithheld(key, ref, run);
+			return;
+		}
 		// A later push has its own Run; this commit's result no longer matters.
-		if (!pr.open || pr.headSha !== input.headSha) return;
+		if (pr.headSha !== input.headSha) return;
 		const defaultBranch = await forge.getDefaultBranch(repo);
 		const reviews = await forge.listSubmittedReviews(ref);
+		// One approval of a commit would count for every open pull request with that head commit.
+		const sharing = (await forge.listOpenPullRequestsWithHead(repo, pr.headSha)).filter((n) => n !== ref.number);
+		if (sharing.length > 0) {
+			if ((await readPolicy(forge, repo, defaultBranch)) === undefined) return;
+			const result = withheldResult(sharing, pr.headSha);
+			await writeApproval(ref, pr.headSha, false, reviews);
+			await writeResults(ref, pr.headSha, result);
+			await writeCheck(repo, ref, pr.headSha, result);
+			await run.writeRecord(`${key}/withheld`, { sha: pr.headSha, with: sharing });
+			// The other pull requests are withheld too; each one that is not yet is evaluated again.
+			for (const other of sharing) {
+				const check = await forge.findCheck(repo, pr.headSha, checkExternalId(repo, other, pr.headSha));
+				if (check?.output?.title === TITLES.withheld()) continue;
+				await options.evaluate?.({ repo, number: other, headSha: pr.headSha, deliveryId: `${run.runName}/withheld/${other}` });
+			}
+			return;
+		}
+		await releaseWithheld(key, ref, run);
 		// A change this large is not read at all: its diff is too big to fetch and to judge.
 		if (pr.changedFiles >= MAX_CHANGED_FILES) {
 			const found = await readPolicy(forge, repo, defaultBranch);
@@ -171,7 +198,6 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			return;
 		}
 		const files = diffFiles(await forge.getPullRequestDiff(ref));
-		const key = prKey(input);
 
 		const headErrors = await checkChangedPolicyFiles(ref, pr.headSha, files);
 
@@ -380,8 +406,23 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		}
 	}
 
+	/**
+	 * Evaluate again each pull request that was withheld with this one, once this one no longer has that head commit
+	 * open: it closed, or it got a new head commit.
+	 */
+	async function releaseWithheld(key: string, ref: PullRequestRef, run: RunContext): Promise<void> {
+		const held = (await run.readRecord(`${key}/withheld`)) as { sha: string; with: number[] } | null;
+		if (!held) return;
+		for (const other of held.with) {
+			const pull = await forge.getPullRequest({ repo: ref.repo, number: other });
+			if (!pull.open || pull.headSha !== held.sha) continue;
+			await options.evaluate?.({ repo: ref.repo, number: other, headSha: held.sha, deliveryId: `${run.runName}/released/${other}` });
+		}
+		await run.writeRecord(`${key}/withheld`, null);
+	}
+
 	async function writeCheck(repo: RepoRef, ref: PullRequestRef, headSha: string, result: CheckResult): Promise<void> {
-		const externalId = `${repo.owner}/${repo.name}#${ref.number}/approvals/${headSha}`;
+		const externalId = checkExternalId(repo, ref.number, headSha);
 		const output = { title: result.title, summary: result.summary };
 		const existing = await forge.findCheck(repo, headSha, externalId);
 		if (!existing) {
@@ -523,6 +564,11 @@ async function readPolicy(forge: Forge, repo: RepoRef, ref: string): Promise<{ p
 		if (text !== undefined) return { path, text };
 	}
 	return undefined;
+}
+
+/** The external ID of the Approvals Check of a pull request on a head commit. */
+function checkExternalId(repo: RepoRef, number: number, headSha: string): string {
+	return `${repo.owner}/${repo.name}#${number}/approvals/${headSha}`;
 }
 
 function prKey(input: { owner: string; repo: string; number: number }): string {

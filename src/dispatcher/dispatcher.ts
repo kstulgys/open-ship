@@ -122,6 +122,8 @@ export function createDispatcher(options: {
 			else if (event.kind === "pull_request.closed") {
 				const ref = { repo: event.repo, number: event.pullRequest.number };
 				await targets.signalSteward(ref, event.deliveryId, { type: "stop", reason: "closed" });
+				// A pull request withheld because this one had the same head commit is evaluated again.
+				await targets.evaluateApprovals({ ...ref, headSha: event.pullRequest.headSha, deliveryId: event.deliveryId });
 			} else await dispatchPullRequest(event);
 		},
 	};

@@ -635,6 +635,21 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			});
 		},
 
+		async listOpenPullRequestsWithHead(repo: RepoRef, sha: string): Promise<readonly number[]> {
+			const octokit = await client(repo);
+			// GitHub also lists pull requests that only contain the commit, and merged ones; keep the open ones it heads.
+			const pulls = await octokit.paginate(octokit.rest.repos.listPullRequestsAssociatedWithCommit, {
+				owner: repo.owner,
+				repo: repo.name,
+				commit_sha: sha,
+				per_page: 100,
+			});
+			const full = repoFullName(repo).toLowerCase();
+			return pulls
+				.filter((p) => p.state === "open" && p.head.sha === sha && p.base.repo.full_name.toLowerCase() === full)
+				.map((p) => p.number);
+		},
+
 		async listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]> {
 			const octokit = await client(pr.repo);
 			const commits = await octokit.paginate(octokit.rest.pulls.listCommits, {

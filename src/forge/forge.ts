@@ -256,6 +256,8 @@ export interface Forge {
 	postApproval(pr: PullRequestRef, approval: PostApproval): Promise<SubmittedReview>;
 	/** Dismiss a review, with a message that says why. */
 	dismissReview(pr: PullRequestRef, reviewId: number, message: string): Promise<void>;
+	/** The numbers of the open pull requests in the Repo whose head commit is `sha`. */
+	listOpenPullRequestsWithHead(repo: RepoRef, sha: string): Promise<readonly number[]>;
 	/** The logins of the authors of the pull request's commits. Commits whose author has no account are left out. */
 	listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]>;
 	/** The logins of the members of a team (`org`, `team slug`), child teams included. */

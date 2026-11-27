@@ -277,3 +277,64 @@ describe("Very large pull requests", () => {
 		await t.approvalsCheck(pr, "Too many commits to tell who wrote it");
 	});
 });
+
+describe("Withheld", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	const WITHHELD = "Withheld: another open pull request has the same head commit";
+	const SHARED = "shared".padEnd(40, "0");
+
+	async function twoWithOneHead(mode = "enforce") {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, { version: 1, mode, rules: [rule("Routine", ["**"], "approves")] });
+		const first = t.forge.addPullRequest({ repo: REPO, number: 1, headSha: SHARED, headRef: "one" });
+		await t.sendPullRequest("opened", first);
+		await t.approvalsCheck(first, mode === "enforce" ? "Passed and approved by Open Ship" : "(observe mode) Passed and approved by Open Ship");
+		const second = t.forge.addPullRequest({ repo: REPO, number: 2, headSha: SHARED, headRef: "two" });
+		await t.sendPullRequest("opened", second);
+		return { t, first, second };
+	}
+
+	it("withholds both pull requests that share a head commit, and Open Ship approves neither", async () => {
+		const { t, first, second } = await twoWithOneHead();
+
+		const checks = await Promise.all([t.approvalsCheck(first, WITHHELD), t.approvalsCheck(second, WITHHELD)]);
+		for (const check of checks) expect(check.conclusion).toBe("neutral");
+		expect(t.forge.approvals(REPO, 1)).toMatchObject([{ state: "dismissed", commitId: SHARED }]);
+		expect(t.forge.approvals(REPO, 2)).toEqual([]);
+	});
+
+	it("withholds in Observe mode with the same title", async () => {
+		const { t, first, second } = await twoWithOneHead("observe");
+
+		await t.approvalsCheck(first, WITHHELD);
+		await t.approvalsCheck(second, WITHHELD);
+	});
+
+	it("evaluates the other pull request again when one closes", async () => {
+		const { t, first, second } = await twoWithOneHead();
+		await t.approvalsCheck(first, WITHHELD);
+		await t.approvalsCheck(second, WITHHELD);
+
+		await t.sendPullRequest("closed", t.forge.close(second));
+
+		await t.approvalsCheck(first, "Passed and approved by Open Ship");
+		expect(t.forge.approvals(REPO, 1).filter((a) => a.state === "approved")).toHaveLength(1);
+	});
+
+	it("evaluates the other pull request again when one gets a new head commit", async () => {
+		const { t, first, second } = await twoWithOneHead();
+		await t.approvalsCheck(first, WITHHELD);
+		await t.approvalsCheck(second, WITHHELD);
+
+		const pushed = t.forge.push(second, { headSha: "pushed".padEnd(40, "0") });
+		await t.sendPullRequest("synchronize", pushed);
+
+		await t.approvalsCheck(pushed, "Passed and approved by Open Ship");
+		await t.approvalsCheck(first, "Passed and approved by Open Ship");
+	});
+});

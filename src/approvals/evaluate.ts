@@ -1,7 +1,7 @@
 // The Approvals evaluator: from a Policy and the facts of one pull request, the Approvals Check result. The strictest
 // Verdict of the applicable Rules wins (`blocks` over `comments` over `approves`), and every Seat of every applicable
 // Rule must be filled. Check titles come from the fixed list in this file; they are a public contract.
-import type { CheckConclusion, CheckStatus } from "../forge/forge.ts";
+import { type CheckConclusion, type CheckStatus, shortSha } from "../forge/forge.ts";
 import type { DiffFile } from "../forge/diff.ts";
 import { type ClassifierName, type ClassifierValue, type ConditionFacts, type CountFact, evaluateCondition, type Truth } from "./conditions.ts";
 import { compilePaths } from "./paths.ts";
@@ -84,6 +84,7 @@ export const TITLES = {
 	didNotFinish: (error: string) => `Approvals did not finish: ${error}`,
 	tooLarge: () => "Change too large to evaluate",
 	tooManyCommits: () => "Too many commits to tell who wrote it",
+	withheld: () => "Withheld: another open pull request has the same head commit",
 } as const;
 
 /** Files that a pull request cannot change without a person, whatever the Policy says. */
@@ -268,6 +269,23 @@ export function tooLargeResult(mode: PolicyMode, changedFiles: number): CheckRes
 		classifiers: new Map(),
 		advisory: new Map(),
 	});
+}
+
+/**
+ * The result when other open pull requests have the same head commit: one approval would cover them all. The Check is
+ * neutral in both modes, and Open Ship does not approve.
+ */
+export function withheldResult(others: readonly number[], headSha: string): CheckResult {
+	const list = others.map((n) => `#${n}`).join(", ");
+	return {
+		status: "completed",
+		conclusion: "neutral",
+		title: TITLES.withheld(),
+		summary: `Open pull request ${list} has the same head commit, ${shortSha(headSha)}. An approval of one commit would cover each of these pull requests, so Open Ship does not evaluate the Policy and does not approve. Open Ship evaluates again when only one open pull request has this head commit.`,
+		approve: false,
+		classifiers: new Map(),
+		advisory: new Map(),
+	};
 }
 
 /** The result when the Policy on the default branch, at `path`, is not valid. */
