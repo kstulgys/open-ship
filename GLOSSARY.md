@@ -17,7 +17,7 @@ A person who signs in to the dashboard of an Instance. Only members of the organ
 _Avoid_: user, account, developer
 
 **Instance config**:
-The settings file of an Instance: the GitHub App, Credentials, Model roles, connected Repos, Sandbox choice, the default Review level, the Instance Spend limit, the dashboard and Personal sign-ins.
+The settings file of an Instance: the GitHub App, Credentials, Model roles, connected Repos, the Default Repo config, the Agents that are on, Sandbox environments, the default Review level, the Instance Spend limit, the dashboard and Personal sign-ins.
 _Avoid_: server settings, env
 
 **Forge**:
@@ -31,6 +31,10 @@ _Avoid_: project
 **Repo config**:
 The settings file in a Repo that sets Review, Steward and Spend limit behavior for that Repo. It is read from the base branch.
 _Avoid_: repo settings, .yml
+
+**Default Repo config**:
+The Repo config that the Instance config gives to each connected Repo that has no Repo config file. A Repo config file replaces it completely.
+_Avoid_: org defaults, fallback config
 
 ## Models
 
@@ -124,11 +128,23 @@ _Avoid_: fix commit, auto-commit
 The isolated workspace where a Steward session runs commands on a copy of the pull request branch.
 _Avoid_: container, VM, environment
 
+**Sandbox environment**:
+A named set of things that a Sandbox starts with: an image, a setup script, environment variables and network access. The Instance config defines it, and a Repo config selects one by name.
+_Avoid_: env, runtime, bundle
+
+**Steward instructions**:
+The text that tells the Steward how to work in one Repo. It comes from the Steward instructions file and the project's agent instruction files on the base branch.
+_Avoid_: steward skill, house rules
+
 ## Approvals
 
 **Policy**:
-The approvals file in a Repo that says who must approve a change to which paths.
+The approvals file in a Repo that says who must approve a change to which paths. A Repo can have one Policy in its root and Nested Policies in folders.
 _Avoid_: CODEOWNERS, approval config
+
+**Nested Policy**:
+A Policy in a folder below the Repo root. For a file in that folder, the nearest Policy decides, and a Rule of a higher Policy counts only when it inherits.
+_Avoid_: sub-policy, folder policy
 
 **Rule**:
 One entry in a Policy: a purpose, the paths it matches, an optional condition, a Verdict and optional overrides. A Rule that only runs advisory Classifiers has no Verdict.
@@ -153,6 +169,18 @@ _Avoid_: check, judge, LLM rule
 **Classifier run**:
 A Run that gets one Classifier answer for one head commit.
 _Avoid_: classification
+
+**Reuse**:
+A Rule setting that keeps approvals and Classifier answers from an earlier head commit after a push, when its condition is true.
+_Avoid_: carry-over, sticky approval
+
+**Finding resolution**:
+A person closes an open Finding with a Command, with no code change. It counts for Approvals only when the Policy names that person.
+_Avoid_: dismissal, waiver
+
+**Merge queue stamp**:
+The Approvals Check that Open Ship posts on a merge queue commit, from the Approvals Checks of the pull requests in that commit.
+_Avoid_: queue approval
 
 **Observe mode**:
 A Policy state in which Approvals reports what it would ask for, but its Check never blocks and Open Ship never approves.
