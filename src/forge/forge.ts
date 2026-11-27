@@ -147,6 +147,8 @@ export interface CheckFailure {
 	readonly name: string;
 	readonly summary: string;
 	readonly log: string;
+	/** The CI job that ran the check, when the Forge can run it again (a GitHub Actions job); see `rerunJob`. */
+	readonly jobId?: number;
 }
 
 /** One comment of a review thread. */
@@ -239,6 +241,8 @@ export interface Forge {
 	getPermission(repo: RepoRef, login: string): Promise<Permission>;
 	/** The checks on a head commit whose latest run failed, each with the end of its log. */
 	listCheckFailures(repo: RepoRef, headSha: string): Promise<readonly CheckFailure[]>;
+	/** Run a failed CI job again (`CheckFailure.jobId`), and on GitHub the jobs that depend on it, with the Forge credentials. */
+	rerunJob(repo: RepoRef, jobId: number): Promise<void>;
 	listComments(pr: PullRequestRef): Promise<readonly IssueComment[]>;
 	postComment(pr: PullRequestRef, body: string): Promise<IssueComment>;
 	/** The commit that a branch of the Repo points at now. */

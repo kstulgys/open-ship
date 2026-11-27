@@ -477,9 +477,16 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 					name: run.name,
 					summary: run.output.title ?? run.output.summary ?? `${run.name} failed`,
 					log: log.length > LOG_TAIL_CHARS ? log.slice(-LOG_TAIL_CHARS) : log,
+					// A GitHub Actions check run has the ID of its job.
+					...(run.app?.slug === "github-actions" && { jobId: run.id }),
 				});
 			}
 			return failures;
+		},
+
+		async rerunJob(repo: RepoRef, jobId: number): Promise<void> {
+			const octokit = await client(repo);
+			await octokit.rest.actions.reRunJobForWorkflowRun({ owner: repo.owner, repo: repo.name, job_id: jobId });
 		},
 
 		async listComments(pr: PullRequestRef): Promise<readonly IssueComment[]> {

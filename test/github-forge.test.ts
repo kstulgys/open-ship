@@ -34,6 +34,67 @@ async function startApi(contents: (path: string) => number): Promise<{ server: S
 	return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
+/** The checks API of a head commit with two failed checks, and the GitHub Actions job API. Records each job re-run. */
+async function startChecksApi(reruns: string[]): Promise<{ server: Server; url: string }> {
+	const server = createServer((req, res) => {
+		const send = (status: number, body: unknown) =>
+			res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+		const url = new URL(req.url ?? "/", "http://localhost");
+		if (req.method === "GET" && url.pathname === "/repos/acme/app/installation") return send(200, { id: 7 });
+		if (req.method === "POST" && url.pathname === "/app/installations/7/access_tokens") {
+			return send(201, { token: "installation-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+		}
+		if (req.method === "GET" && url.pathname === "/repos/acme/app/commits/abc123/check-runs") {
+			const run = (id: number, name: string, slug: string) => ({
+				id,
+				name,
+				status: "completed",
+				conclusion: "failure",
+				app: { slug },
+				output: { title: `${name} failed`, summary: null, text: "check output" },
+			});
+			return send(200, { total_count: 2, check_runs: [run(901, "test", "github-actions"), run(902, "deploy", "other-ci")] });
+		}
+		if (req.method === "GET" && url.pathname === "/repos/acme/app/actions/jobs/901/logs") {
+			return res.writeHead(200, { "content-type": "text/plain" }).end("connect ETIMEDOUT");
+		}
+		const rerun = /^\/repos\/acme\/app\/actions\/jobs\/(\d+)\/rerun$/.exec(url.pathname);
+		if (req.method === "POST" && rerun) {
+			reruns.push(rerun[1]!);
+			return send(201, {});
+		}
+		send(404, { message: "Not Found" });
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+describe("the GitHub Forge and GitHub Actions jobs", () => {
+	let api: { server: Server; url: string };
+	let forge: Forge;
+	const reruns: string[] = [];
+	beforeEach(async () => {
+		reruns.length = 0;
+		api = await startChecksApi(reruns);
+		forge = createGitHubForge({ appId: "1", privateKey, webhookSecret: "unused", baseUrl: api.url }, { log: () => {} });
+	});
+	afterEach(async () => {
+		await new Promise<void>((resolve) => api.server.close(() => resolve()));
+	});
+
+	it("gives the job of a failed GitHub Actions check, and no job for a check from another app", async () => {
+		expect(await forge.listCheckFailures(REPO, "abc123")).toEqual([
+			{ name: "test", summary: "test failed", log: "connect ETIMEDOUT", jobId: 901 },
+			{ name: "deploy", summary: "deploy failed", log: "check output" },
+		]);
+	});
+
+	it("re-runs a failed job through the GitHub Actions job API", async () => {
+		await forge.rerunJob(REPO, 901);
+		expect(reruns).toEqual(["901"]);
+	});
+});
+
 describe("the GitHub Forge log", () => {
 	let api: { server: Server; url: string };
 	let forge: Forge;

@@ -20,6 +20,11 @@ const WEBHOOK_SECRET = "open-ship-contract";
 const SLOW = 120_000;
 /** Optional: a user token (not the App). With it, the test checks that a thread that a person starts is not `mine`. */
 const USER_TOKEN = process.env.OPEN_SHIP_CONTRACT_USER_TOKEN ?? "";
+/**
+ * Optional: the ID of a failed GitHub Actions job in the scratch Repo, from a workflow job that always fails. With it, the
+ * test runs that job again, which starts a GitHub Actions run in the scratch Repo.
+ */
+const ACTIONS_JOB = Number(process.env.OPEN_SHIP_CONTRACT_ACTIONS_JOB ?? "0");
 
 /** The private key as PEM. The variable holds the PEM or a base64 copy of it. */
 function privateKey(): string {
@@ -194,6 +199,35 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		);
 
 		await forge.updateCheck(repo, moved.id, { status: "completed", conclusion: "neutral" });
+	}, SLOW);
+
+	it("gives no job to run again for a failed check that GitHub Actions did not run", async () => {
+		await forge.createCheck(repo, {
+			name: "Open Ship contract not Actions",
+			headSha,
+			externalId: `contract/${stamp}/not-actions`,
+			status: "completed",
+			conclusion: "failure",
+			output: { title: "Failed", summary: "The contract test failed this Check." },
+		});
+		const failure = await eventually("the failed check in the list", async () =>
+			(await forge.listCheckFailures(repo, headSha)).find((f) => f.name === "Open Ship contract not Actions"),
+		);
+		expect(failure.jobId).toBeUndefined();
+	}, SLOW);
+
+	it.skipIf(!ACTIONS_JOB)("runs a failed GitHub Actions job again", async () => {
+		const { data: job } = await octokit.rest.actions.getJobForWorkflowRun({ owner, repo: name, job_id: ACTIONS_JOB });
+		const failure = (await forge.listCheckFailures(repo, job.head_sha)).find((f) => f.name === job.name);
+		expect(failure?.jobId).toEqual(expect.any(Number));
+		const { data: before } = await octokit.rest.actions.getWorkflowRun({ owner, repo: name, run_id: job.run_id });
+
+		await forge.rerunJob(repo, failure!.jobId!);
+
+		await eventually("a new attempt of the workflow run", async () => {
+			const { data: run } = await octokit.rest.actions.getWorkflowRun({ owner, repo: name, run_id: job.run_id });
+			return (run.run_attempt ?? 1) > (before.run_attempt ?? 1) ? run : undefined;
+		});
 	}, SLOW);
 
 	it("keeps the output and the external ID when only the status of a completed Check changes", async () => {

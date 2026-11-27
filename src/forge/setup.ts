@@ -13,9 +13,11 @@ import { escapeHtml } from "../shared/html.ts";
 
 /**
  * Repository permissions that Open Ship needs, plus `members` (organization) for Seats in team rules. `merge_queues`
- * lets the Merge queue stamp read which pull requests a merge group holds.
+ * lets the Merge queue stamp read which pull requests a merge group holds. `actions` lets the Steward run a failed
+ * GitHub Actions job again.
  */
 export const APP_PERMISSIONS = {
+	actions: "write",
 	contents: "write",
 	pull_requests: "write",
 	checks: "write",
