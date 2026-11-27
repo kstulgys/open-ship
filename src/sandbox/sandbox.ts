@@ -1,11 +1,12 @@
 // The Sandbox module: the isolated workspace where a Steward session runs commands on a copy of a pull request branch.
 // A Sandbox gets code as a git bundle and gives new commits back as a git bundle, so it never needs the Forge token.
-// No secret of the Instance enters it: every command runs with a fixed, small environment.
+// Every command runs with a fixed, small environment plus the variables that its Sandbox environment names; the
+// Instance config refuses an environment that names one of the Instance's own secrets (ADR 0005).
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { packagedDaemon } from "@earendil-works/pi-env";
-import type { SandboxSettings } from "../instance-config/instance-config.ts";
+import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
 import { exists } from "../shared/files.ts";
 
 /**
@@ -29,6 +30,8 @@ export interface SandboxSpec {
 	readonly bundle: Uint8Array;
 	readonly branch: string;
 	readonly sha: string;
+	/** The name of the Sandbox environment; the Sandbox keeps it, so `open` after a restart finds the same one. */
+	readonly environment: string;
 }
 
 export interface RunResult {
@@ -40,6 +43,7 @@ export interface RunResult {
 export interface Sandbox {
 	readonly id: string;
 	readonly target: ExecTarget;
+	readonly environment: SandboxEnvironment;
 	/** Run a program (no shell) in the workspace. */
 	run(argv: readonly string[]): Promise<RunResult>;
 	/** Commit every change in the workspace with `message`. False when nothing changed. */
@@ -68,7 +72,18 @@ const GIT_EMAIL = "open-ship-steward@users.noreply.github.com";
 export function createSandboxBackend(settings: SandboxSettings, dataDir: string): SandboxBackend {
 	return settings.backend === "docker"
 		? dockerBackend(settings, join(dataDir, "tmp"))
-		: localBackend(join(dataDir, "sandboxes"));
+		: localBackend(settings, join(dataDir, "sandboxes"));
+}
+
+/** The environment that `name` names. A Sandbox from before environments existed has no name: it gets the default. */
+function environmentOf(settings: SandboxSettings, name: string | undefined): SandboxEnvironment | undefined {
+	return settings.environments.get(name || settings.defaultEnvironment);
+}
+
+function mustEnvironment(settings: SandboxSettings, name: string): SandboxEnvironment {
+	const environment = environmentOf(settings, name);
+	if (!environment) throw new Error(`No Sandbox environment named ${name}`);
+	return environment;
 }
 
 function checkId(id: string): void {
@@ -79,6 +94,7 @@ function checkId(id: string): void {
 function sandboxOf(parts: {
 	id: string;
 	target: ExecTarget;
+	environment: SandboxEnvironment;
 	run(argv: readonly string[]): Promise<RunResult>;
 	readBytes(path: string): Promise<Uint8Array>;
 	writeBytes(path: string, bytes: Uint8Array): Promise<void>;
@@ -93,6 +109,7 @@ function sandboxOf(parts: {
 	return {
 		id: parts.id,
 		target: parts.target,
+		environment: parts.environment,
 		run: parts.run,
 		async commitAll(message) {
 			if ((await must(["git", "status", "--porcelain"])) === "") return false;
@@ -157,15 +174,25 @@ function spawnCollect(command: string, argv: readonly string[], options: { cwd?:
 // Local backend: a folder on the host. For development and tests only: commands run as the Instance user and can
 // read anything that user can read. It keeps the Instance environment out of commands, and nothing more.
 
-function localBackend(root: string): SandboxBackend {
+function localBackend(settings: SandboxSettings, root: string): SandboxBackend {
 	const paths = (id: string) => {
 		const base = join(root, id);
-		return { base, workspace: join(base, "workspace"), home: join(base, "home"), tmp: join(base, "tmp"), ready: join(base, ".ready") };
+		return {
+			base,
+			workspace: join(base, "workspace"),
+			home: join(base, "home"),
+			tmp: join(base, "tmp"),
+			ready: join(base, ".ready"),
+			// The name of the Sandbox environment, never its values.
+			environment: join(base, "environment"),
+		};
 	};
 
-	function make(id: string): Sandbox {
+	function make(id: string, environment: SandboxEnvironment): Sandbox {
 		const p = paths(id);
+		// The fixed variables win over a variable of the same name in the environment.
 		const env = {
+			...environment.env,
 			PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
 			HOME: p.home,
 			TMPDIR: p.tmp,
@@ -181,6 +208,7 @@ function localBackend(root: string): SandboxBackend {
 		return sandboxOf({
 			id,
 			target: { kind: "host", id: `sandbox:local:${id}`, cwd: p.workspace, env },
+			environment,
 			run,
 			readBytes: (path) => readFile(path),
 			writeBytes: (path, bytes) => writeFile(path, bytes),
@@ -189,19 +217,27 @@ function localBackend(root: string): SandboxBackend {
 		});
 	}
 
+	async function open(id: string): Promise<Sandbox | undefined> {
+		checkId(id);
+		const p = paths(id);
+		if (!(await exists(p.ready))) return undefined;
+		const name = (await exists(p.environment)) ? (await readFile(p.environment, "utf8")).trim() : undefined;
+		const environment = environmentOf(settings, name);
+		return environment && make(id, environment);
+	}
+
 	return {
 		kind: "local",
-		async open(id) {
-			checkId(id);
-			return (await exists(paths(id).ready)) ? make(id) : undefined;
-		},
+		open,
 		async create(spec) {
-			checkId(spec.id);
+			const opened = await open(spec.id);
+			if (opened) return opened;
 			const p = paths(spec.id);
-			if (await exists(p.ready)) return make(spec.id);
+			const environment = mustEnvironment(settings, spec.environment);
 			await rm(p.base, { recursive: true, force: true });
 			for (const dir of [p.workspace, p.home, p.tmp]) await mkdir(dir, { recursive: true });
-			const sandbox = make(spec.id);
+			await writeFile(p.environment, environment.name);
+			const sandbox = make(spec.id, environment);
 			const bundlePath = join(p.tmp, "open-ship-import.bundle");
 			await writeFile(bundlePath, spec.bundle);
 			await checkout(sandbox.run, bundlePath, spec);
@@ -214,8 +250,9 @@ function localBackend(root: string): SandboxBackend {
 
 
 // ---------------------------------------------------------------------------------------------------------------
-// Docker backend: one container per Steward session, with resource limits. Network egress stays on, so the Steward
-// can install dependencies. The container gets no Instance environment variable and no Forge token.
+// Docker backend: one container per Steward session, with resource limits. Network egress is on unless the Sandbox
+// environment turns it off. The container gets no Forge token, and only the Instance variables that its environment
+// names.
 
 const DOCKER_ENV = {
 	PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -227,10 +264,15 @@ const WORKSPACE = "/workspace";
 const DAEMON_PATH = "/usr/local/bin/pi-env";
 /** A file that `create` writes last, so a half-made container is never taken for a ready Sandbox. */
 const READY_FILE = "/.open-ship-ready";
+/** The container label that keeps the name of the Sandbox environment. */
+const ENVIRONMENT_LABEL = "open-ship.environment";
 
-/** Docker commands get only the variables Docker needs to reach its daemon, never the Instance secrets. */
-function dockerHostEnv(): Record<string, string> {
-	const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" };
+/**
+ * Docker commands get only the variables Docker needs to reach its daemon, never the Instance secrets. `extra`: the
+ * variables of a Sandbox environment, which `docker exec -e NAME` passes on without putting the value in its arguments.
+ */
+function dockerHostEnv(extra: Readonly<Record<string, string>> = {}): Record<string, string> {
+	const env: Record<string, string> = { ...extra, PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" };
 	for (const name of ["HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"]) {
 		const value = process.env[name];
 		if (value !== undefined) env[name] = value;
@@ -238,8 +280,11 @@ function dockerHostEnv(): Record<string, string> {
 	return env;
 }
 
-async function docker(argv: readonly string[]): Promise<{ exitCode: number; stdout: Buffer; stderr: string }> {
-	return spawnCollect("docker", argv, { env: dockerHostEnv() });
+async function docker(
+	argv: readonly string[],
+	extra?: Readonly<Record<string, string>>,
+): Promise<{ exitCode: number; stdout: Buffer; stderr: string }> {
+	return spawnCollect("docker", argv, { env: dockerHostEnv(extra) });
 }
 
 async function dockerMust(argv: readonly string[]): Promise<string> {
@@ -262,10 +307,13 @@ function dockerBackend(settings: SandboxSettings, hostTmp: string): SandboxBacke
 	const name = (id: string) => `open-ship-${id}`;
 	const envArgs = Object.entries(DOCKER_ENV).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
 
-	function make(id: string): Sandbox {
+	function make(id: string, environment: SandboxEnvironment): Sandbox {
 		const container = name(id);
+		// The fixed variables win over a variable of the same name in the environment.
+		const own = Object.keys(environment.env).filter((k) => !(k in DOCKER_ENV));
+		const ownArgs = own.flatMap((k) => ["-e", k]);
 		const run = async (argv: readonly string[]): Promise<RunResult> => {
-			const r = await docker(["exec", "-w", WORKSPACE, ...envArgs, container, ...argv]);
+			const r = await docker(["exec", "-w", WORKSPACE, ...ownArgs, ...envArgs, container, ...argv], environment.env);
 			return { exitCode: r.exitCode, stdout: r.stdout.toString("utf8"), stderr: r.stderr };
 		};
 		return sandboxOf({
@@ -274,9 +322,10 @@ function dockerBackend(settings: SandboxSettings, hostTmp: string): SandboxBacke
 				kind: "daemon",
 				id: `sandbox:docker:${id}`,
 				cwd: WORKSPACE,
-				env: DOCKER_ENV,
+				env: { ...environment.env, ...DOCKER_ENV },
 				command: ["docker", "exec", "-i", "-w", WORKSPACE, container, DAEMON_PATH],
 			},
+			environment,
 			run,
 			async readBytes(path) {
 				const r = await docker(["exec", container, "cat", path]);
@@ -299,23 +348,30 @@ function dockerBackend(settings: SandboxSettings, hostTmp: string): SandboxBacke
 		});
 	}
 
-	async function ready(id: string): Promise<boolean> {
-		const r = await docker(["inspect", "-f", "{{.State.Running}}", name(id)]);
-		if (r.exitCode !== 0) return false;
+	/** The environment of a ready Sandbox, from the label of its container; `undefined` when it is not ready. */
+	async function ready(id: string): Promise<SandboxEnvironment | undefined> {
+		const r = await docker(["inspect", "-f", `{{.State.Running}} {{index .Config.Labels "${ENVIRONMENT_LABEL}"}}`, name(id)]);
+		if (r.exitCode !== 0) return undefined;
+		const [running, label] = r.stdout.toString("utf8").trim().split(" ");
 		// A stopped container (after a host restart) starts again with its files.
-		if (r.stdout.toString("utf8").trim() !== "true" && (await docker(["start", name(id)])).exitCode !== 0) return false;
-		return (await docker(["exec", name(id), "test", "-e", READY_FILE])).exitCode === 0;
+		if (running !== "true" && (await docker(["start", name(id)])).exitCode !== 0) return undefined;
+		if ((await docker(["exec", name(id), "test", "-e", READY_FILE])).exitCode !== 0) return undefined;
+		return environmentOf(settings, label === "<no value>" ? undefined : label);
+	}
+
+	async function open(id: string): Promise<Sandbox | undefined> {
+		checkId(id);
+		const environment = await ready(id);
+		return environment && make(id, environment);
 	}
 
 	return {
 		kind: "docker",
-		async open(id) {
-			checkId(id);
-			return (await ready(id)) ? make(id) : undefined;
-		},
+		open,
 		async create(spec) {
-			checkId(spec.id);
-			if (await ready(spec.id)) return make(spec.id);
+			const opened = await open(spec.id);
+			if (opened) return opened;
+			const environment = mustEnvironment(settings, spec.environment);
 			const container = name(spec.id);
 			await docker(["rm", "-f", container]);
 			await dockerMust([
@@ -325,6 +381,9 @@ function dockerBackend(settings: SandboxSettings, hostTmp: string): SandboxBacke
 				container,
 				"--label",
 				"open-ship.sandbox=1",
+				"--label",
+				`${ENVIRONMENT_LABEL}=${environment.name}`,
+				...(environment.network === "off" ? ["--network", "none"] : []),
 				"--pids-limit",
 				"1024",
 				...(settings.memory ? ["--memory", settings.memory] : []),
@@ -334,7 +393,7 @@ function dockerBackend(settings: SandboxSettings, hostTmp: string): SandboxBacke
 				...envArgs,
 				"--entrypoint",
 				"sleep",
-				settings.image,
+				environment.image,
 				"infinity",
 			]);
 			await dockerMust(["exec", container, "mkdir", "-p", WORKSPACE]);
@@ -346,7 +405,7 @@ function dockerBackend(settings: SandboxSettings, hostTmp: string): SandboxBacke
 			} finally {
 				await rm(host, { recursive: true, force: true });
 			}
-			const sandbox = make(spec.id);
+			const sandbox = make(spec.id, environment);
 			await checkout(sandbox.run, "/tmp/open-ship-import.bundle", spec);
 			await dockerMust(["exec", container, "sh", "-c", `rm -f /tmp/open-ship-import.bundle && touch ${READY_FILE}`]);
 			return sandbox;

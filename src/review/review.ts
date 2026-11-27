@@ -18,6 +18,7 @@ import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forg
 import type { PullRequestInfo } from "../forge/webhooks.ts";
 import { mappedRole, type ModelRoleName, type ReviewLevel } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
+import { type SpendStop, spendMarker } from "../spend/spend.ts";
 import { errorText } from "../shared/errors.ts";
 import { exists } from "../shared/files.ts";
 import { commentableLines, fileDiff } from "./diff.ts";
@@ -47,6 +48,8 @@ import { instructionsPrompt, readReviewInstructions, type ReviewInstructions } f
 import { FOLLOW_UP_INSTRUCTIONS, LEVEL_LENSES, lensInstructions, VERIFIER_INSTRUCTIONS } from "./lenses.ts";
 
 export const REVIEW_CHECK_NAME = "Open Ship Review";
+/** The title of the Review Check when the Spend left under a limit cannot pay for one Review. */
+export const SKIPPED_REVIEW_TITLE = "Skipped: Spend left is below the cost of one Review";
 
 export type { Finding, Severity } from "./findings.ts";
 
@@ -165,6 +168,11 @@ export interface ReviewEngineOptions {
 	readonly level: ReviewLevel;
 	/** The Model roles the Instance config maps. The verifier roles fall back to the next one that is mapped. */
 	readonly roles: ReadonlySet<ModelRoleName>;
+	/**
+	 * Called when a Review ran its Lenses and posted its Findings, before its Check completes. The Spend ledger records
+	 * it for the expected cost of one Review. A restart can repeat the call.
+	 */
+	readonly onReviewed?: (runName: string, repo: string, level: ReviewLevel) => unknown;
 	/** Called when a Review has completed its Check, so that a Policy that reads the Review is evaluated again. */
 	readonly onDone?: (pr: PullRequestRef, headSha: string, runName: string) => Promise<unknown>;
 	/**
@@ -179,6 +187,12 @@ export interface ReviewEngine {
 	readonly outputs: readonly (typeof LensFindings | typeof VerifierVerdict | typeof FollowUpOutput)[];
 	/** Start a Review. `spendStopped`: the Spend check before the start, as `DurableRuntime.startRun` takes it. */
 	start(runtime: DurableRuntime, request: ReviewRequest, spendStopped?: () => Promise<boolean>): Promise<StartRunResult>;
+	/**
+	 * Skip a Review that the Spend left cannot pay for: complete a Review Check of the head commit as neutral and post
+	 * one comment per head commit that names the limit. The Check has no Severity line, so `open-ship/code_review` has
+	 * no result. It has its own external ID, so it never replaces the Check of a Review that ran.
+	 */
+	skip(request: ReviewRequest, stop: SpendStop): Promise<void>;
 }
 
 export function reviewRunName(repo: RepoRef, number: number, headSha: string): string {
@@ -494,6 +508,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
 				const errors = findings === null ? state.lensErrors : state.verifierErrors;
 				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy), errors);
+				if (findings !== null) await options.onReviewed?.(run.runName, `${input.owner}/${input.repo}`, input.level);
 				if (findings !== null && state.diffHash !== null) {
 					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
 					await run.writeRecord(lastReviewKey(pr), last);
@@ -532,6 +547,31 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					...(request.check !== undefined && { check: request.check }),
 				},
 			});
+		},
+		async skip(request, stop) {
+			const { repo, pullRequest: pr } = request;
+			const ref: PullRequestRef = { repo, number: pr.number };
+			const marker = spendMarker("review", pr.headSha);
+			if (!(await forge.listComments(ref)).some((c) => c.body.includes(marker))) {
+				await forge.postComment(ref, `**Open Ship** did not start a Review: ${stop.message}\n\n${marker}`);
+			}
+			const externalId = `${reviewRunName(repo, pr.number, pr.headSha)}/skipped`;
+			const output = {
+				title: SKIPPED_REVIEW_TITLE,
+				summary: `Open Ship did not start this Review: ${stop.message}\n\nComment \`@open-ship review\` to ask again when more Spend is left.`,
+			};
+			const check = await forge.findCheck(repo, pr.headSha, externalId);
+			if (check) await forge.updateCheck(repo, check.id, { status: "completed", conclusion: "neutral", output });
+			else {
+				await forge.createCheck(repo, {
+					name: REVIEW_CHECK_NAME,
+					headSha: pr.headSha,
+					externalId,
+					status: "completed",
+					conclusion: "neutral",
+					output,
+				});
+			}
 		},
 	};
 }

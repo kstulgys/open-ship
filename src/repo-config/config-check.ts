@@ -3,7 +3,7 @@
 import { defineWorkflow, type DurableRuntime, type StartRunResult } from "../durable/durable.ts";
 import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import { errorText } from "../shared/errors.ts";
-import { parseRepoConfig, REPO_CONFIG_PATH } from "./repo-config.ts";
+import { parseRepoConfig, REPO_CONFIG_PATH, type RepoConfigOptions } from "./repo-config.ts";
 
 const MARKER = "<!-- open-ship-repo-config-check -->";
 
@@ -16,7 +16,8 @@ export interface RepoConfigCheckRequest {
 	readonly deliveryId: string;
 }
 
-export function createRepoConfigCheck(forge: Forge) {
+/** `options`: what the Instance config adds to the check, such as the names of its Sandbox environments. */
+export function createRepoConfigCheck(forge: Forge, options: RepoConfigOptions = {}) {
 	const workflow = defineWorkflow<CheckInput, null>({
 		name: "openship.repo-config-check",
 		version: 1,
@@ -37,7 +38,7 @@ export function createRepoConfigCheck(forge: Forge) {
 				const pr: PullRequestRef = { repo, number: input.number };
 				const text = await forge.readFile(repo, REPO_CONFIG_PATH, input.headSha);
 				if (text === undefined) return { done: true };
-				const result = parseRepoConfig(text);
+				const result = parseRepoConfig(text, options);
 				const existing = (await forge.listComments(pr)).find((c) => c.body.includes(MARKER));
 				if (!result.ok) {
 					const body = errorComment(result.errors, input.headSha);
