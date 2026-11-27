@@ -249,7 +249,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			await removeCheckout(state);
 			const output = {
 				title: `Review did not finish: ${errorText(error)}`,
-				summary: `Open Ship could not finish this Review: ${errorText(error)}\n\nComment \`@open-ship review\` to start it again.\n\n${payerLine(run.paidBy)}`,
+				summary: `Open Ship could not finish this Review: ${errorText(error)}\n\nComment \`@open-ship review\` or re-run this Check to start it again.\n\n${payerLine(run.paidBy)}`,
 			};
 			const checkId = state.checkId ?? (await forge.findCheck(repo, input.headSha, input.check ?? run.runName))?.id;
 			if (checkId !== undefined) await forge.updateCheck(repo, checkId, { status: "completed", conclusion: "neutral", output });

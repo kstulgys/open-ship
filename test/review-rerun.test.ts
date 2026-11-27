@@ -51,6 +51,35 @@ describe("Re-run from the Review Check", () => {
 		expect(reviewChecks(t, pr)[0]?.output?.summary).toContain("The total starts at 1.");
 	});
 
+	it("works on the Review Check of a fork pull request, which GitHub sends with no pull requests", async () => {
+		const t = await start();
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 5, headRepo: "outsider/app" });
+		t.lens.replyWithFindings([]);
+		await t.sendComment(pr, "@open-ship review", { author: MAINTAINER });
+		await t.reviewCompleted(pr);
+		await t.settle();
+		const check = reviewChecks(t, pr)[0]!;
+		t.lens.replyWithFindings([]);
+
+		await t.sendCheckRerun(pr, check);
+		await t.forge.waitFor((f) => f.reviews(REPO, 5).length === 2 && reviewChecks(t, pr).every((c) => c.status === "completed"));
+
+		expect(reviewChecks(t, pr)).toMatchObject([{ id: check.id, status: "completed" }]);
+	});
+
+	it("starts nothing on the Check of a commit that is no longer the head commit", async () => {
+		const t = await start();
+		const { pr, check } = await reviewed(t, 6);
+		t.forge.push(pr, { headSha: "push6".padEnd(40, "0"), diff: "diff --git a/b b/b\n" });
+		const calls = t.lens.calls;
+
+		await t.sendCheckRerun(pr, check);
+		await t.settle();
+
+		expect(reviewChecks(t, pr)).toEqual([check]);
+		expect(t.lens.calls).toBe(calls + 1);
+	});
+
 	it("starts nothing for a person without write access", async () => {
 		const t = await start();
 		t.forge.setPermission(REPO, "reader", "read");
