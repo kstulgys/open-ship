@@ -16,6 +16,7 @@ import type {
 	ReviewCommentEvent,
 	ReviewEvent,
 } from "../forge/webhooks.ts";
+import { connectsRepo } from "../instance-config/instance-config.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
 import type { ReviewRequest } from "../review/review.ts";
@@ -107,11 +108,10 @@ export function createDispatcher(options: {
 	readonly spend?: SpendGuard;
 }): Dispatcher {
 	const { forge, targets } = options;
-	const connected = new Set(options.repos.map((r) => r.toLowerCase()));
 	return {
 		async dispatch(event) {
 			if (event.kind === "unhandled") return;
-			if (!connected.has(repoFullName(event.repo).toLowerCase())) return;
+			if (!connectsRepo(options.repos, repoFullName(event.repo))) return;
 			if (event.kind === "issue_comment.created") await dispatchComment(event);
 			else if ("previousBody" in event) await dispatchCommentChange(event);
 			else if (event.kind === "check_run.completed") await dispatchCheckRun(event);

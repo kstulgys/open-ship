@@ -156,7 +156,7 @@ export interface InstanceConfig {
 	readonly signIns: SignInSettings;
 	readonly providers: ReadonlyMap<string, CustomProvider>;
 	readonly modelRoles: ReadonlyMap<ModelRoleName, ModelRole>;
-	/** Connected Repos as `owner/name`, lower case. */
+	/** Connected Repos as `owner/name`, or `owner/*` for every Repo of an organization, lower case. */
 	readonly repos: readonly string[];
 	readonly sandbox: SandboxSettings;
 	/** Review defaults. Until the Repo config exists, every Repo uses them. */
@@ -564,8 +564,18 @@ function readRepos(v: Validator, raw: unknown): string[] {
 	raw.forEach((value, index) => {
 		const repo = v.string(join("repos", index), value);
 		if (repo === undefined) return;
-		if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) v.fail(join("repos", index), "must look like owner/name");
+		if (!/^[\w.-]+\/([\w.-]+|\*)$/.test(repo)) v.fail(join("repos", index), "must look like owner/name or owner/*");
 		else repos.push(repo.toLowerCase());
 	});
 	return repos;
+}
+
+/**
+ * Whether `repos` connects the Repo `fullName` (`owner/name`): the list names it, or names `owner/*`, which connects
+ * every Repo of that organization where the GitHub App is installed.
+ */
+export function connectsRepo(repos: readonly string[], fullName: string): boolean {
+	const full = fullName.toLowerCase();
+	const owner = full.split("/", 1)[0];
+	return repos.includes(full) || repos.includes(`${owner}/*`);
 }
