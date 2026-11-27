@@ -55,7 +55,7 @@ Before the first pull request, check the config:
 open-ship check-config --config open-ship.yml
 ```
 
-`check-config` validates the Instance config and makes one small test call for each Credential that a Model role names. It prints each Credential as `working` or `failing`, with the provider error, or as `unused` when no Model role names it. It exits with code 1 when one fails. With Personal sign-ins on and the fallback `none`, a Credential pays for nothing. So `check-config` makes no test call on it and prints it as `not tested`. Such a Credential does not cause exit code 1. Then it prints the Model role that each Agent uses. Only the `lens` role is required. A role that is not mapped uses the model of another role: `verifier` and `steward` use `lens`, and `deep_verifier` uses `verifier`. For example, `Steward uses Model role lens (no steward role)`. Then it prints the Personal sign-in settings (see "Personal sign-ins"): `off`, or the fallback and, for each Model role, the model for each provider in its `personal` map. It makes no test call on a Personal sign-in. With Docker Compose, run `docker compose run --rm open-ship check-config`.
+`check-config` validates the Instance config, including `repo_defaults` (see "Default Repo config"), and makes one small test call for each Credential that a Model role names. It prints each Credential as `working` or `failing`, with the provider error, or as `unused` when no Model role names it. It exits with code 1 when one fails. With Personal sign-ins on and the fallback `none`, a Credential pays for nothing. So `check-config` makes no test call on it and prints it as `not tested`. Such a Credential does not cause exit code 1. Then it prints the Model role that each Agent uses. Only the `lens` role is required. A role that is not mapped uses the model of another role: `verifier` and `steward` use `lens`, and `deep_verifier` uses `verifier`. For example, `Steward uses Model role lens (no steward role)`. Then it prints the Personal sign-in settings (see "Personal sign-ins"): `off`, or the fallback and, for each Model role, the model for each provider in its `personal` map. It makes no test call on a Personal sign-in. With Docker Compose, run `docker compose run --rm open-ship check-config`.
 
 ## Credentials
 
@@ -195,7 +195,21 @@ Both commands also work when the Instance config has no `personal_sign_ins`, so 
 
 ## Turn on Review in a Repo
 
-An Instance starts Runs only on the Repos that `repos` in the Instance config lists. Each of those Repos also needs a Repo config: the file `.open-ship/config.yml` on the base branch of its pull requests. A Repo without this file gets no automatic Runs, so it is safe to connect a Repo before you write the file. Start from `repo-config.example.yml`.
+An Instance starts Runs only on the Repos that `repos` in the Instance config lists. An entry `acme/*` connects every Repo of the `acme` organization where the GitHub App is installed, also Repos made later. Each connected Repo also needs a Repo config: the file `.open-ship/config.yml` on the base branch of its pull requests. A Repo without this file gets no automatic Runs, so it is safe to connect a Repo before you write the file. Start from `repo-config.example.yml`.
+
+### Default Repo config
+
+To give Repos with no Repo config file automatic Runs, set `repo_defaults` in the Instance config. It has the same keys as `.open-ship/config.yml`:
+
+```yaml
+repos:
+  - acme/*
+repo_defaults:
+  review:
+    trigger: once
+```
+
+A Repo that has its own `.open-ship/config.yml` follows only that file: the file replaces the Default Repo config completely, and Open Ship merges no keys. So a maintainer sees the whole Repo config of a Repo in one place. Without `repo_defaults`, a Repo with no file gets no automatic Runs. `serve` and `check-config` check `repo_defaults` with the rules of a Repo config file, and refuse an Instance config with an invalid one.
 
 `review.trigger` sets when a Review starts:
 
@@ -203,7 +217,7 @@ An Instance starts Runs only on the Repos that `repos` in the Instance config li
 - `every-push`: as `once`, and also on each push.
 - `manual`: only on a Command.
 
-Automatic Reviews skip draft pull requests and pull requests from forks. Open Ship posts one comment that says why. A push that does not change the diff (an empty commit or a clean rebase) reuses the earlier Review.
+Automatic Reviews skip draft pull requests and pull requests from forks. Open Ship posts one tip comment that says why. Set `tips: off` in the Instance config to stop tip comments. A push that does not change the diff (an empty commit or a clean rebase) reuses the earlier Review.
 
 People with write access can comment these Commands on a pull request, also in a Repo without a Repo config:
 
@@ -416,6 +430,22 @@ A merge group holds the pull request it names and each pull request ahead of it 
 
 A GitHub App made before Open Ship posted the Merge queue stamp must get two changes in the app settings (Permissions & events): set **Merge queues** to read, and subscribe to the **Merge group** event. Then accept the new permission on each installation. Without them, Open Ship gets no `merge_group` event, and a merge queue waits for the "Open Ship Approvals" Check on each merge group commit until it times out.
 
+## Turn an Agent off
+
+To stop one Agent on the whole Instance, for example in an incident, set it to `off` in the Instance config and restart the Instance:
+
+```yaml
+agents:
+  review: on
+  steward: off
+  approvals: on
+tips: on
+```
+
+Each Agent is `on` by default. An Agent that is off starts no Runs. A Command for it (`@open-ship review`, `@open-ship steward` or the `open-ship-steward` label, `@open-ship approve`, `@open-ship approvals ...`) gets one comment per pull request that says the Operator turned it off. With `approvals: off`, Open Ship posts no Approvals Check and no Merge queue stamp, and never approves. With `review: off`, a Policy that reads `open-ship/code_review` gets no Review, so that Classifier has no result. A Steward session that runs when you turn the Steward off is not stopped: comment `@open-ship stop` on its pull request.
+
+`tips: off` stops the tip comments on draft and fork pull requests. Answers to a person, such as the comment for an Agent that is off, are not tips and still post.
+
 ## Spend limits
 
 Open Ship records the Spend of each model call in `<data_dir>/spend.sqlite`: the tokens and the estimated cost in US dollars, against the Run, the Agent, the Repo and the calendar month (UTC). The cost comes from the price list of the model in pi-ai. A call on a Subscription sign-in records tokens and no cost, so it never counts toward a Spend limit. A call on a Personal sign-in also records tokens and no cost, and the login of the Payer. The Spend limits do not stop a Run that a Personal sign-in pays for, unless one of its Model roles has no model for the provider of that sign-in: with `fallback: instance`, that role's calls use the Instance Credential, so the Spend limits apply to the Run.
@@ -426,6 +456,9 @@ Two kinds of limit apply, both in US dollars:
 - `spend_limits` in the Repo config: the most Spend for each Agent in the Repo in one calendar month (`review`, `steward`, `approvals`), and the most Steward Spend for one pull request over all of its Steward sessions (`steward_per_pull_request`).
 
 A limit is reached when the Spend is at the limit or above it, so a limit of 0 turns the Agent off. Open Ship records the Spend after each model response, and checks the limits before a Run starts, between the steps of a Run and after each model response. A model response that reaches a limit is the last one: the agent does not make its next model call. A Run at a limit stops and posts a short comment on the pull request that names the limit. A Classifier run posts no comment of its own. The Classifier has the result `error`, and the Approvals results comment shows it. When the limit stopped a Classifier run that had started, the results comment also names the limit. A Review that stops completes its Check as neutral, with the title "Stopped: Spend limit reached". The monthly totals start again at 0 on the first day of each month (UTC). A model call that is in progress when a limit is reached ends before the Run stops, so the Spend can go a little above the limit.
+
+Before a Review starts, Open Ship also compares the Spend left under each limit that applies (`spend_limit` and `spend_limits.review`) with the expected cost of one Review: the mean cost of the last 10 completed Reviews of the same Review level in the Repo. When the Spend left is lower, the Review does not start, so it cannot stop halfway at the limit. Its Check completes as neutral with the title "Skipped: Spend left is below the cost of one Review", and Open Ship posts one comment that names the limit. Only Reviews that ran their Lenses count toward the expected cost: a reused Review, a stopped Review and a Review with no cost (a Personal or Subscription sign-in paid for all of it) do not. A Repo with no earlier Review at that Review level has no expected cost, and its Review starts as before. A Review that a Personal sign-in pays for in full is never skipped. When a Policy starts a Review for `open-ship/code_review` and Open Ship skips it, the Classifier has no result.
+
 ## Turn on the Steward in a Repo
 
 The Steward keeps a pull request green and mergeable. It fixes failing checks, resolves merge conflicts, fixes Important Findings and answers review comments in a Sandbox, and pushes new commits to the head branch. One Steward session runs for each pull request. Between events it sleeps and makes no model calls.
@@ -434,10 +467,10 @@ The Steward keeps a pull request green and mergeable. It fixes failing checks, r
 
 - `off` (default): never. A person who asks gets one comment that says the Steward is off.
 - `manual`: when a person with write access adds the `open-ship-steward` label or comments `@open-ship steward` (or its alias `@open-ship watch`).
-- `on`: as `manual`, and also when a pull request opens, reopens or is marked ready for review.
+- `on`: as `manual`, and also when a pull request opens, reopens or is marked ready for review. A push to an open pull request with no session also starts one, so pull requests that were open before you set the mode get a session at their next push. A push starts a session at most once on each pull request, and never on a pull request where a person stopped a session with `@open-ship stop` or by removing the label.
 - `on-drafts`: as `on`, and also on draft pull requests.
 
-`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. An author can opt one pull request out: with `<!-- open-ship-steward-disable -->` in the pull request description, `on` and `on-drafts` start no session on it. The label and the Command still start one. In a Repo without a Repo config, the label and the Command still start a session.
+`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. An author can opt one pull request out: with `<!-- open-ship-steward-disable -->` in the pull request description, `on` and `on-drafts` start no session on it. The label and the Command still start one. In a Repo without a Repo config, the label and the Command still start a session. With `agents.steward: off` in the Instance config, no session starts in any Repo (see "Turn an Agent off").
 
 A session wakes on a failing check, a push, a Command, a push to the base branch, a review comment, a Review with an Important Finding, and an Approvals Check that a custom Classifier holds. It works on each item once:
 
@@ -490,8 +523,8 @@ The Steward follows `.open-ship/steward.md`, `AGENTS.md` and `CLAUDE.md` from th
 
 A Steward session runs model-written commands in a Sandbox. `sandbox.backend` in the Instance config selects where the Sandbox runs:
 
-- `docker` (default): one container for each round of a Steward session, from `sandbox.image` (it needs git). `sandbox.memory` and `sandbox.cpus` set its limits. The container gets the code as a git bundle and has no Forge token and no Instance secret. The network is on, so the Steward can install dependencies.
-- `local`: a folder in `<data_dir>/sandboxes` on the Instance host. It does not isolate anything. Model commands run as the Instance user, so they can read the data folder, the GitHub App private key and the Instance environment. Use it only for development and tests.
+- `docker` (default): one container for each round of a Steward session, from the image of its Sandbox environment (the image needs git). `sandbox.memory` and `sandbox.cpus` set its limits. The container gets the code as a git bundle and has no Forge token. Of the Instance environment, it gets only the variables that its Sandbox environment names. The network is on unless the Sandbox environment turns it off.
+- `local`: a folder in `<data_dir>/sandboxes` on the Instance host. It does not isolate anything. Model commands run as the Instance user, so they can read the data folder, the GitHub App private key and the Instance environment. It passes the variables of the Sandbox environment, runs its setup script and ignores its image. It cannot turn the network off. Use it only for development and tests.
 
 `serve` and `check-config` refuse the `local` backend unless the Instance config opts in:
 
@@ -502,6 +535,46 @@ sandbox:
 ```
 
 With the opt-in, `serve` logs a warning at each start.
+
+### Sandbox environments
+
+A Sandbox environment is what a Sandbox starts with: an image, a setup script, environment variables and network access. The Instance config defines named environments, and a Repo config selects one by name:
+
+```yaml
+# Instance config
+sandbox:
+  backend: docker
+  default_environment: default
+  environments:
+    node-private:
+      image: node:22-bookworm
+      # Runs in the checkout at the start of each round, before the model's first command.
+      setup: |
+        npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+        npm ci
+      # Names of variables in the Instance environment. Each command in the Sandbox gets them.
+      env: [NPM_TOKEN]
+      # on (default) or off. off gives the container no network.
+      network: on
+```
+
+```yaml
+# .open-ship/config.yml
+steward:
+  environment: node-private
+```
+
+- Without `steward.environment`, a Repo gets `sandbox.default_environment`. Its default is `default`.
+- The environment `default` always exists. The old `sandbox.image` key sets its image; without the key, the image is `node:22-bookworm`. You can also define `environments.default` yourself, but not together with `sandbox.image`.
+- An environment with no `image` uses `node:22-bookworm`.
+- A variable that an environment names must be set when `serve` and `check-config` start.
+- When the setup script fails, the round ends: the Steward posts a comment with the end of its output and runs no model. Files that the setup script adds, such as `node_modules`, stay out of the Steward's commits.
+- The Repo config check comment lists a `steward.environment` that the Instance config does not define. A Steward round on such a Repo config posts an error comment and runs no model.
+- `check-config` prints each environment with the names of its variables, never their values.
+
+**Warning:** model-written code can read every secret of a Sandbox environment and send it out. The network is on by default, and a setup script or a test can also send a value out. Give an environment only scoped, low-risk secrets, such as a read-only package registry token, and never a token that can push code or change settings. The Forge token, the GitHub App keys, the webhook secret, the dashboard client secret, the sign-in key and the API key of each Credential never enter a Sandbox: `serve` and `check-config` refuse an environment that names one of their variables (ADR 0005).
+
+### Docker socket
 
 The image has the docker CLI. To use the `docker` backend from the image, give the container the Docker socket of the host. `compose.yaml` mounts `/var/run/docker.sock` and adds the group that owns it (`DOCKER_GID`, default 999; find it with `stat -c %g /var/run/docker.sock`). The Docker socket gives root on the host to any process that can write to it. Only the Instance process uses it: model commands run inside the Sandbox containers and do not see it. Hosts with no Docker daemon (Fly, Railway, most Kubernetes clusters) cannot run the `docker` backend, so run the Steward on a host with Docker.
 

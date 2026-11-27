@@ -78,8 +78,35 @@ review:
 # spend_limit: 200
 
 # Only these Repos get Runs, even when the GitHub App is installed on more.
+# owner/* connects every Repo of that organization where the GitHub App is
+# installed, also Repos made later.
 repos:
   - acme/app
+  # - acme/*
+
+# The Default Repo config: the Repo config of each connected Repo that has no
+# .open-ship/config.yml on the base branch. It has the same keys as that file
+# (see repo-config.example.yml), and check-config checks it with the same
+# rules. A Repo config file replaces it completely; nothing is merged. Leave it
+# out, and a Repo with no file gets no automatic Runs.
+# repo_defaults:
+#   review:
+#     trigger: once
+#   steward:
+#     mode: manual
+
+# Turn an Agent off for the whole Instance, for example in an incident. An
+# Agent that is off starts no Runs, and it answers a Command with one comment.
+# With approvals off, Open Ship posts no Approvals Check and never approves.
+# Each one is on or off. Default: on.
+agents:
+  review: on
+  steward: on
+  approvals: on
+
+# Tip comments, such as why Open Ship did not review a draft or a fork pull
+# request: on or off. Default: on.
+tips: on
 
 # Where Steward sessions run commands. docker (the default) runs one container for
 # each round of a Steward session; the image needs git. local runs commands in a
@@ -89,9 +116,28 @@ repos:
 sandbox:
   backend: docker
   # allow_unsafe_local: true
+  # The image of the Sandbox environment "default".
   image: node:22-bookworm
   # memory: 4g
   # cpus: 2
+  # Named Sandbox environments. A Repo config selects one with
+  # steward.environment. Model-written code can read every variable of an
+  # environment and send it out, so name only scoped, low-risk secrets. An
+  # environment cannot name the GitHub App keys, the sign-in key or the
+  # variable of a Credential. See "Sandbox environments" in README.md.
+  # environments:
+  #   node-private:
+  #     image: node:22-bookworm
+  #     # A shell script that runs in the checkout at the start of each round.
+  #     setup: |
+  #       npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+  #       npm ci
+  #     # Variables from the Instance environment, by name.
+  #     env: [NPM_TOKEN]
+  #     # on (default) or off.
+  #     network: on
+  # The environment of a Repo whose Repo config selects none. Default: default.
+  # default_environment: default
 
 # The web dashboard, on the same port as the webhooks. It only reads, except for
 # the "My sign-in" page of Personal sign-ins. People sign in

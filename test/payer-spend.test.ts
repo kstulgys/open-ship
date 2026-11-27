@@ -98,6 +98,33 @@ describe("Spend of a Run on a Personal sign-in", () => {
 	});
 });
 
+describe("A Review when the Spend left is below the expected cost of one Review", () => {
+	it("is not skipped when a Personal sign-in pays for all of it", async () => {
+		const open = await start((c) => {
+			personalSignIns(c);
+			c.model_roles.verifier.personal = { "scripted-sub": "scripted" };
+		});
+		open.lens.prices = HIGH_PRICES;
+		await commandReview(open, 2, "bob");
+		await commandReview(open, 3, "bob");
+		const spent = open.spend.total({ month: "2026-11", repo: "acme/app", agent: "review" }).cost ?? 0;
+		// Two Reviews cost `spent`, so a quarter of it left is below the cost of one.
+		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, spend_limits: { review: spent * 1.25 } });
+		const skipped = await commandReview(open, 4, "bob");
+		expect(open.forge.checks("acme/app").find((c) => c.headSha === skipped.headSha)?.output?.title).toBe(
+			"Skipped: Spend left is below the cost of one Review",
+		);
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		open.subscription.replyWithFindings([]);
+
+		const pr = await commandReview(open, 5, "alice");
+
+		expect(open.subscription.accessTokens).toEqual(["access-alice"]);
+		expect(open.forge.checks("acme/app").find((c) => c.headSha === pr.headSha)?.output?.title).toBe("No findings");
+		expect(open.forge.comments("acme/app", 5).map((c) => c.body).join("\n")).not.toContain("Spend");
+	});
+});
+
 describe("Spend of a Run on a Personal sign-in with a role that the Instance Credential pays for", () => {
 	it("stops at a Repo Spend limit: the verifier role has no model for the Payer's provider", async () => {
 		const open = await start();

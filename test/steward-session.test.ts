@@ -501,4 +501,59 @@ describe("The Steward mode of the Repo config", () => {
 		expect(instance.forge.comments("acme/app", 139)).toHaveLength(0);
 		expect(instance.forge.comments("acme/app", 140)).toHaveLength(0);
 	});
+
+	it("`on` starts a session at the next push on a pull request that opened while the mode was `off`, once per pull request", async () => {
+		instance = await withMode({ mode: "off" });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 141 });
+		await instance.sendPullRequest("opened", pr);
+		await pause(300);
+		expect(instance.forge.comments("acme/app", 141)).toHaveLength(0);
+
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "on" } });
+		await instance.sendPullRequest("synchronize", pr);
+		await waiting(instance, pr);
+		await instance.sendPullRequest("synchronize", pr);
+		await pause(300);
+		expect(commentsMatching(instance, pr, /waits for/i)).toBe(1);
+
+		// After the session ends, a later push does not start a second one.
+		instance.clock.advance(7 * DAY + 60_000);
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /ended the session after 7 days/) === 1);
+		await instance.sendPullRequest("synchronize", pr);
+		await pause(500);
+		expect(commentsMatching(instance, pr, /waits for/i)).toBe(1);
+	});
+
+	it("a push starts no session on a pull request where a person stopped the session", async () => {
+		instance = await withMode({ mode: "on" });
+		const commanded = instance.forge.addPullRequest({ repo: "acme/app", number: 142 });
+		const unlabeled = instance.forge.addPullRequest({ repo: "acme/app", number: 143 });
+		for (const pr of [commanded, unlabeled]) {
+			await instance.sendPullRequest("opened", pr);
+			await waiting(instance, pr);
+		}
+		await instance.sendComment(commanded, "@open-ship stop");
+		await instance.sendLabel("unlabeled", unlabeled, "open-ship-steward");
+		await instance.forge.waitFor(() => commentsMatching(instance!, commanded, /ended the session/) === 1);
+		await instance.forge.waitFor(() => commentsMatching(instance!, unlabeled, /label was removed/) === 1);
+
+		await instance.sendPullRequest("synchronize", commanded);
+		await instance.sendPullRequest("synchronize", unlabeled);
+		await pause(500);
+		expect(commentsMatching(instance, commanded, /waits for/i)).toBe(1);
+		expect(commentsMatching(instance, unlabeled, /waits for/i)).toBe(1);
+	});
+
+	it("a push starts no session when the author filters, the opt-out marker or a draft rule it out", async () => {
+		instance = await withMode({ mode: "off" });
+		const excluded = instance.forge.addPullRequest({ repo: "acme/app", number: 144, author: "hubot" });
+		const optedOut = instance.forge.addPullRequest({ repo: "acme/app", number: 145, body: "Fix it.\n\n<!-- open-ship-steward-disable -->" });
+		const draft = instance.forge.addPullRequest({ repo: "acme/app", number: 146, draft: true });
+		const included = instance.forge.addPullRequest({ repo: "acme/app", number: 147 });
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "on", authors: { exclude: ["hubot"] } } });
+
+		for (const pr of [excluded, optedOut, draft, included]) await instance.sendPullRequest("synchronize", pr);
+		await waiting(instance, included);
+		for (const pr of [excluded, optedOut, draft]) expect(instance.forge.comments("acme/app", pr.number)).toHaveLength(0);
+	});
 });

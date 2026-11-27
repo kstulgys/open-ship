@@ -8,7 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { type Clock, type Json, type RunSummary, type RunView, type RunWatch, SYSTEM_CLOCK } from "../durable/durable.ts";
 import type { Forge, ForgeSignIn } from "../forge/forge.ts";
-import type { DashboardSettings, PersonalSignInSettings } from "../instance-config/instance-config.ts";
+import { connectsRepo, type DashboardSettings, type PersonalSignInSettings } from "../instance-config/instance-config.ts";
 import type { PersonalSignIns } from "../models/models.ts";
 import { SEVERITIES, type Severity } from "../review/findings.ts";
 import { reviewFindingsKey, reviewResolvedKey } from "../review/review.ts";
@@ -41,7 +41,7 @@ export interface DashboardRuns {
 export interface DashboardOptions {
 	readonly settings: DashboardSettings;
 	readonly dataDir: string;
-	/** Connected Repos, `owner/name` in lower case. */
+	/** Connected Repos, `owner/name` or `owner/*` in lower case. */
 	readonly repos: readonly string[];
 	readonly forge: Pick<Forge, "getPermission" | "listComments">;
 	readonly signIn: ForgeSignIn;
@@ -98,7 +98,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	async function canRead(user: SessionUser, repo: string | undefined): Promise<boolean> {
 		if (repo === undefined) return false;
 		const full = repo.toLowerCase();
-		if (!options.repos.includes(full)) return false;
+		if (!connectsRepo(options.repos, full)) return false;
 		const key = `${user.login.toLowerCase()}:${full}`;
 		const cached = permissions.get(key);
 		if (cached && Date.now() - cached.at < PERMISSION_TTL_MS) return cached.readable;
@@ -110,8 +110,20 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 
 	async function readableRepos(user: SessionUser): Promise<string[]> {
 		const result: string[] = [];
-		for (const repo of options.repos) if (await canRead(user, repo)) result.push(repo);
+		for (const repo of await connectedRepos()) if (await canRead(user, repo)) result.push(repo);
 		return result;
+	}
+
+	/**
+	 * The connected Repos by name. An `owner/*` entry stands for each Repo of that organization that has a Run, because
+	 * only those Repos have something to show.
+	 */
+	async function connectedRepos(): Promise<string[]> {
+		const named = options.repos.filter((repo) => !repo.endsWith("/*"));
+		if (named.length === options.repos.length) return named;
+		const withRuns = (await runs.listRuns()).flatMap((r) => (r.repo === undefined ? [] : [r.repo.toLowerCase()]));
+		const matched = withRuns.filter((repo) => connectsRepo(options.repos, repo));
+		return [...new Set([...named, ...matched.sort()])];
 	}
 
 	async function visibleRuns(user: SessionUser): Promise<RunSummary[]> {
