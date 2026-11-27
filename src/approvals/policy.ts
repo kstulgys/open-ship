@@ -68,7 +68,10 @@ export interface Override {
 	readonly if: Condition;
 	readonly openShip?: OpenShipAction;
 	readonly seats?: readonly SeatGroup[];
-	/** Replaces the Rule's `reuse` for its Seats; `null`: `unset`, nothing is kept. */
+	/**
+	 * Replaces the Rule's `reuse` key by key (see `overrideReuse`): for the Classifier answers that the override's
+	 * condition reads, and for the Seats when the override is chosen. `null`: `unset`, nothing is kept.
+	 */
 	readonly reuse?: Reuse | null;
 	readonly maxAge?: number;
 }
@@ -95,6 +98,22 @@ export interface Rule {
 /** The condition that keeps a Classifier's answer under a `reuse`, if any. */
 export function reuseCondition(reuse: Reuse | undefined, name: string): Condition | undefined {
 	return reuse?.classifiers[name] ?? reuse?.all;
+}
+
+/**
+ * The `reuse` that holds where an override's `reuse` (`over`) replaces the Rule's: key by key, so each key that the
+ * override writes (`seats`, a Classifier, or a bare condition for all of them) wins, and the Rule's keeps the rest.
+ * `false` and `unset` keep nothing. With no `reuse` in the override, the Rule's holds.
+ */
+export function overrideReuse(rule: Reuse | undefined, over: Reuse | null | undefined): Reuse | undefined {
+	if (over === undefined) return rule;
+	if (over === null || (!over.seats && !over.all && Object.keys(over.classifiers).length === 0)) return undefined;
+	const classifiers: Record<string, Condition> = { ...rule?.classifiers };
+	// A bare condition of the override is for every Classifier, so it wins over the Rule's own Classifier keys.
+	if (over.all) for (const name of Object.keys(classifiers)) delete classifiers[name];
+	const seats = over.seats ?? rule?.seats;
+	const all = over.all ?? rule?.all;
+	return { ...(seats && { seats }), ...(all && { all }), classifiers: { ...classifiers, ...over.classifiers } };
 }
 
 /** Every condition of a Rule with its key path: `if`, each override's `if`, and each `reuse` condition. */
@@ -131,11 +150,8 @@ export interface ResolutionSet {
 	readonly from: PeopleList;
 }
 
-/** The most overrides in one Rule and in one Policy. */
+/** The most overrides in one Rule. */
 export const MAX_RULE_OVERRIDES = 16;
-export const MAX_POLICY_OVERRIDES = 128;
-/** The most custom Classifiers that one Policy may read. */
-export const MAX_POLICY_CLASSIFIERS = 16;
 
 /**
  * The Claude Ship size limits of a Policy. Open Ship refuses a Policy past one of them, with an error that names it.
@@ -158,6 +174,10 @@ export const POLICY_LIMITS = {
 	teamsPerList: 10,
 	namesPerUse: 8,
 	classifierRuns: 32,
+	/** Overrides in all the Rules of one Policy. */
+	overrides: 128,
+	/** Custom Classifiers that one Policy may read. */
+	classifiers: 16,
 	policyFiles: 1024,
 	/** Bytes in all the Policy files of a Repo: 8 MiB. */
 	policyFilesBytes: 8 * 1024 * 1024,
@@ -194,7 +214,7 @@ export const ANY_PERSON: PeopleList = [{ kind: "humans", exclude: false }];
 export function parsePolicy(text: string, inherited: PolicyLocals = new Map()): PolicyResult {
 	const bytes = Buffer.byteLength(text, "utf8");
 	if (bytes > POLICY_LIMITS.fileBytes) {
-		return { ok: false, errors: [`The file: is ${count(bytes)} bytes; a Policy file may be at most 448 KiB (${count(POLICY_LIMITS.fileBytes)} bytes)`] };
+		return { ok: false, errors: [`The file: is ${count(bytes)} bytes; a Policy file may be at most ${binarySize(POLICY_LIMITS.fileBytes)} (${count(POLICY_LIMITS.fileBytes)} bytes)`] };
 	}
 	let raw: unknown;
 	try {
@@ -218,11 +238,11 @@ export function parsePolicy(text: string, inherited: PolicyLocals = new Map()): 
 		if (rule) rules.push(rule);
 	});
 	const overrides = rules.reduce((n, rule) => n + rule.overrides.length, 0);
-	if (overrides > MAX_POLICY_OVERRIDES) errors.push(`\`rules\`: ${overrides} overrides in all; a Policy may have at most ${MAX_POLICY_OVERRIDES}`);
+	if (overrides > POLICY_LIMITS.overrides) errors.push(`\`rules\`: ${overrides} overrides in all; a Policy may have at most ${POLICY_LIMITS.overrides}`);
 	const policy: Policy = { version: 1, mode, run, rules };
 	const classifiers = policyClassifiers(policy);
-	if (classifiers.length > MAX_POLICY_CLASSIFIERS) {
-		errors.push(`\`rules\`: reads ${classifiers.length} custom Classifiers; a Policy may read at most ${MAX_POLICY_CLASSIFIERS}`);
+	if (classifiers.length > POLICY_LIMITS.classifiers) {
+		errors.push(`\`rules\`: reads ${classifiers.length} custom Classifiers; a Policy may read at most ${POLICY_LIMITS.classifiers}`);
 	}
 	// A local that two Rules use gives its errors once.
 	return errors.length === 0 ? { ok: true, policy, locals } : { ok: false, errors: [...new Set(errors)] };
@@ -287,7 +307,7 @@ export function parsePolicies(files: readonly PolicyFile[]): PoliciesResult {
 		return {
 			ok: false,
 			path: root,
-			errors: [`Policy files: the Policy files are ${count(bytes)} bytes in all; the Policy files of a Repo may be at most 8 MiB (${count(POLICY_LIMITS.policyFilesBytes)} bytes)`],
+			errors: [`Policy files: the Policy files are ${count(bytes)} bytes in all; the Policy files of a Repo may be at most ${binarySize(POLICY_LIMITS.policyFilesBytes)} (${count(POLICY_LIMITS.policyFilesBytes)} bytes)`],
 		};
 	}
 	const locals = new Map<string, PolicyLocals>();
@@ -603,8 +623,7 @@ const KEEP_NOTHING: Reuse = { classifiers: {} };
 
 /**
  * A `reuse` value: a condition (keeps approvals and Classifier answers), `false`, or a mapping from `seats` and
- * Classifier names to conditions. In an override it keeps only approvals, because the override is chosen after the
- * Classifier answers are read, and `unset` removes the Rule's `reuse`.
+ * Classifier names to conditions. An override takes the same forms, and `unset`, which removes the Rule's `reuse`.
  */
 function parseReuse(errors: string[], path: string, value: unknown, override: boolean): Reuse | null | undefined {
 	if (value === false) return KEEP_NOTHING;
@@ -616,7 +635,7 @@ function parseReuse(errors: string[], path: string, value: unknown, override: bo
 	if (value === true || typeof value === "string") {
 		const condition = parseIf(errors, path, value);
 		if (!condition) return undefined;
-		return override ? { seats: condition, classifiers: {} } : { seats: condition, all: condition, classifiers: {} };
+		return { seats: condition, all: condition, classifiers: {} };
 	}
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {
 		errors.push(`\`${path}\`: must be a condition, false, or a mapping such as {seats: "open-ship/diff <= same_intent"}`);
@@ -629,10 +648,6 @@ function parseReuse(errors: string[], path: string, value: unknown, override: bo
 		const at = `${path}.${key}`;
 		if (key === "seats") {
 			seats = parseIf(errors, at, raw);
-			continue;
-		}
-		if (override) {
-			errors.push(`\`${at}\`: an override keeps only seats; keep Classifier answers in the Rule's own reuse`);
 			continue;
 		}
 		if (key === DIFF) {
@@ -770,6 +785,13 @@ export function parsePeopleEntry(text: string): PeopleEntry | undefined {
 /** A number as people write it, such as 1,024. */
 function count(n: number): string {
 	return n.toLocaleString("en-US");
+}
+
+/** A size in bytes as people read it: `448 KiB` or `8 MiB`, in the largest unit that divides it. */
+function binarySize(bytes: number): string {
+	if (bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`;
+	if (bytes % 1024 === 0) return `${bytes / 1024} KiB`;
+	return `${count(bytes)} bytes`;
 }
 
 type Raw = Record<string, any>;

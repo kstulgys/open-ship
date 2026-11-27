@@ -103,6 +103,8 @@ export interface ReviewFinding {
 /** The answer of `open-ship/code_review`: the Findings of the Review, before any Rule's Finding resolution. */
 export interface ReviewFindings {
 	readonly findings: readonly ReviewFinding[];
+	/** When the Review completed, in epoch milliseconds, for `max_age`. No time: the answer never gets too old. */
+	readonly answeredAt?: number;
 }
 
 /**
@@ -298,8 +300,12 @@ export async function evaluateCondition(condition: Condition, facts: ConditionFa
 }
 
 /** The answer of `open-ship/diff`, as a condition reads it: one ordinal output, `diff`. */
-export function diffAnswer(value: DiffValue, payerLine?: string): ClassifierAnswer {
-	return { outputs: { diff: { type: "ordinal", value, values: DIFF_VALUES } }, ...(payerLine !== undefined && { payerLine }) };
+export function diffAnswer(value: DiffValue, payerLine?: string, answeredAt?: number): ClassifierAnswer {
+	return {
+		outputs: { diff: { type: "ordinal", value, values: DIFF_VALUES } },
+		...(payerLine !== undefined && { payerLine }),
+		...(answeredAt !== undefined && { answeredAt }),
+	};
 }
 
 /**

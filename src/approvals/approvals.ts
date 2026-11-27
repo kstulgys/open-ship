@@ -179,6 +179,11 @@ export interface ApprovalsEngineOptions {
 	readonly evaluate?: (request: ApprovalsRequest) => Promise<unknown>;
 	/** Start a custom Classifier run; false when none can start (for example at a Spend limit). */
 	readonly startClassifier?: (request: ClassifierRequest) => Promise<boolean>;
+	/**
+	 * Whether Approvals is on (the default). With `agents.approvals: off`, every Approvals Run that starts, resumes or
+	 * wakes from a `max_age` sleep ends at once and writes nothing.
+	 */
+	readonly on?: boolean;
 }
 
 export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOptions = {}) {
@@ -205,6 +210,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		initial: () => null,
 		steps: {
 			async evaluate(input, state, run) {
+				if (options.on === false) return { done: true };
 				if (input.wakeAt !== undefined && run.now() < input.wakeAt) return { next: "evaluate", state, sleep: { until: input.wakeAt } };
 				await oneAtATime(`${input.owner}/${input.repo}#${input.number}`, async () => {
 					if (input.action) await applyAction(input, run);
@@ -215,9 +221,9 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		},
 		async fail(input, _state, _run, error) {
 			const repo: RepoRef = { owner: input.owner, name: input.repo };
-			const found = await readPolicy(forge, repo, await forge.getDefaultBranch(repo)).catch(() => undefined);
-			const result = unfinishedResult(found === undefined ? "enforce" : rawPolicyMode(found.text), errorText(error));
-			await writeCheck(repo, { repo, number: input.number }, input.headSha, result);
+			const ref: PullRequestRef = { repo, number: input.number };
+			const result = unfinishedResult(await modeAfterError(repo, async (defaultBranch, root) => [await pullRequestMode(ref, defaultBranch, root)]), errorText(error));
+			await writeCheck(repo, ref, input.headSha, result);
 		},
 	});
 
@@ -229,30 +235,75 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		initial: () => null,
 		steps: {
 			async stamp(input) {
+				if (options.on === false) return { done: true };
 				await stampMergeGroup(input);
 				return { done: true };
 			},
 		},
 		async fail(input, _state, _run, error) {
 			const repo: RepoRef = { owner: input.owner, name: input.repo };
-			const found = await readPolicy(forge, repo, await forge.getDefaultBranch(repo)).catch(() => undefined);
-			const result = unfinishedResult(found === undefined ? "enforce" : rawPolicyMode(found.text), errorText(error));
-			await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), result);
+			const group: MergeGroupRef = { headSha: input.headSha, headRef: input.headRef, baseRef: input.baseRef };
+			const mode = await modeAfterError(repo, async (defaultBranch, root) => {
+				const numbers = await forge.listMergeGroupPullRequests(repo, group);
+				return Promise.all(numbers.map((number) => pullRequestMode({ repo, number }, defaultBranch, root)));
+			});
+			await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), unfinishedResult(mode, errorText(error)));
 		},
 	});
+
+	/**
+	 * The mode of a result after an error ended a Run: `enforce` when one of the `modes` is, or when Open Ship cannot
+	 * read them. With no mode to read, the root Policy decides; with no root Policy that Open Ship can read, `enforce`.
+	 */
+	async function modeAfterError(
+		repo: RepoRef,
+		modes: (defaultBranch: string, root: PolicyFile) => Promise<readonly PolicyMode[]>,
+	): Promise<PolicyMode> {
+		try {
+			const defaultBranch = await forge.getDefaultBranch(repo);
+			const root = await readPolicy(forge, repo, defaultBranch);
+			if (root === undefined) return "enforce";
+			const read = await modes(defaultBranch, root).catch(() => undefined);
+			if (read === undefined) return "enforce";
+			if (read.length === 0) return rawPolicyMode(root.text);
+			return read.includes("enforce") ? "enforce" : "observe";
+		} catch {
+			return "enforce";
+		}
+	}
+
+	/**
+	 * The mode of the Approvals Check of a pull request, by the rule of the Check itself: `enforce` when a Policy in
+	 * Enforce mode holds a changed file. Policy files that cannot all be used give `enforce` when one of them asks for
+	 * it. When the diff cannot be read (a change too large to fetch), only the root Policy counts.
+	 */
+	async function pullRequestMode(ref: PullRequestRef, defaultBranch: string, root: PolicyFile): Promise<PolicyMode> {
+		let files: DiffFile[];
+		try {
+			files = diffFiles(await forge.getPullRequestDiff(ref));
+		} catch {
+			return rawPolicyMode(root.text);
+		}
+		const policyFiles = await readPolicyFiles(forge, ref.repo, defaultBranch, files, root);
+		const parsed = parsePolicies(policyFiles);
+		return parsed.ok ? policiesMode(parsed.policies, files) : rawMode(policyFiles);
+	}
 
 	async function stampMergeGroup(input: StampInput): Promise<void> {
 		const repo: RepoRef = { owner: input.owner, name: input.repo };
 		// A Repo with no Policy gets no Approvals Check, so its merge groups get no stamp either.
-		const found = await readPolicy(forge, repo, await forge.getDefaultBranch(repo));
+		const defaultBranch = await forge.getDefaultBranch(repo);
+		const found = await readPolicy(forge, repo, defaultBranch);
 		if (found === undefined) return;
 		const group: MergeGroupRef = { headSha: input.headSha, headRef: input.headRef, baseRef: input.baseRef };
 		const numbers = await forge.listMergeGroupPullRequests(repo, group);
+		// Each pull request counts in the mode of its own Approvals Check.
 		const pulls = await Promise.all(
 			numbers.map(async (number) => {
 				const ref: PullRequestRef = { repo, number };
 				const { headSha } = await forge.getPullRequest(ref);
-				return { number, headSha, check: await forge.findCheck(repo, headSha, approvalsExternalId(ref, headSha)) };
+				const check = await forge.findCheck(repo, headSha, approvalsExternalId(ref, headSha));
+				return { number, headSha, check, mode: await pullRequestMode(ref, defaultBranch, found) };
 			}),
 		);
 		await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), mergeQueueStampResult(rawPolicyMode(found.text), pulls));
@@ -337,7 +388,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		if (pr.changedFiles >= MAX_CHANGED_FILES) {
 			const found = await readPolicy(forge, repo, defaultBranch);
 			if (found === undefined) return;
-			const result = tooLargeResult(rawPolicyMode(found.text), pr.changedFiles);
+			const result = tooLargeResult(await pullRequestMode(ref, defaultBranch, found), pr.changedFiles);
 			await writeApproval(ref, pr.headSha, false, reviews);
 			await writeResults(ref, pr.headSha, result);
 			await writeCheck(repo, ref, pr.headSha, result);
@@ -411,7 +462,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					const reason = stored.status !== "answered" ? withoutSecrets(stored.reason.split("\n")[0]!.trim()) : undefined;
 					if (stored.status !== "answered" || stored.findingsTool !== true) return { value: answerOf(definition, stored), ...(reason !== undefined && { reason }) };
 					// A run that could post Findings: Rules read the Classifier's open Findings, as they are now.
-					const posted = (await run.readRecord(classifierFindingsKey(ref, definition.name))) as ClassifierFindingState[] | null;
+					const posted = (await run.readRecord(classifierFindingsKey(ref, definition.name, inputs))) as ClassifierFindingState[] | null;
 					const resolutions = ((await run.readRecord(resolutionsKey(key))) ?? {}) as FindingResolutions;
 					return { value: answerOf(definition, stored, openClassifierFindings(posted, resolutions)) };
 				}
@@ -450,7 +501,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				const runInputs = name === DIFF ? {} : resolveCall(definition, calls.get(name) ?? [], inputs);
 				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round, runInputs);
 				let read = runs.get(runName);
-				if (!read) runs.set(runName, (read = readRun(definition, runName, runInputs, parallel.all || startsAtOnce.has(name))));
+				// The built-in Diff Classifier never waits in the queue of `run: sequential`.
+				if (!read) runs.set(runName, (read = readRun(definition, runName, runInputs, parallel.all || startsAtOnce.has(name) || name === DIFF)));
 				const { value, reason } = await read;
 				if (reason !== undefined) reasons.set(callText(name, inputs), reason);
 				return value;
@@ -474,6 +526,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 						requestReview,
 						resolutions,
 						reviewLevel && { level: reviewLevel, readRecord: (key) => run.readRecord(key) },
+						(key) => run.readRecord(key),
 					);
 					return (await codeReview).value;
 				}
@@ -1009,7 +1062,8 @@ async function readDiff(
 	if (typeof value !== "object") return value;
 	if (!("outputs" in value)) return "incomplete";
 	const answer = value.outputs.diff;
-	return answer?.type === "criteria" ? diffAnswer(answer.value as DiffValue, value.payerLine) : "incomplete";
+	// A Diff Classifier answer gets old from the time its run answered; `trivial` needs no model and never gets old.
+	return answer?.type === "criteria" ? diffAnswer(answer.value as DiffValue, value.payerLine, value.answeredAt) : "incomplete";
 }
 
 /** The Diff Classifier as a Classifier definition: the `classifier` Model role compares the earlier diff with the new one. */

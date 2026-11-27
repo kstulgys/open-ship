@@ -524,6 +524,21 @@ describe("The Steward mode of the Repo config", () => {
 		expect(commentsMatching(instance, pr, /waits for/i)).toBe(1);
 	});
 
+	it("a push that a Spend limit stops does not use up the one start of a session at a push", async () => {
+		instance = await withMode({ mode: "off" });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 148 });
+		await instance.sendPullRequest("opened", pr);
+
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "on" }, spend_limits: { steward_per_pull_request: 0 } });
+		await instance.sendPullRequest("synchronize", pr);
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /Steward Spend limit of this pull request is reached/) === 1);
+		expect(commentsMatching(instance, pr, /waits for/i)).toBe(0);
+
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "on" } });
+		await instance.sendPullRequest("synchronize", pr);
+		await waiting(instance, pr);
+	});
+
 	it("a push starts no session on a pull request where a person stopped the session", async () => {
 		instance = await withMode({ mode: "on" });
 		const commanded = instance.forge.addPullRequest({ repo: "acme/app", number: 142 });

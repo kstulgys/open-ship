@@ -24,7 +24,7 @@ import type { SignalRunResult } from "../durable/durable.ts";
 import { type AgentName, type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { botLogin, type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
-import { REVIEW_CHECK_NAME, type ReviewRequest } from "../review/review.ts";
+import { REVIEW_CHECK_NAME, type ReviewRequest, SKIPPED_SUFFIX } from "../review/review.ts";
 import { type RepoSpendLimits, type SpendAccount, type SpendGuard, type SpendStop, spendMarker } from "../spend/spend.ts";
 import { STEWARD_LABEL, type StewardEvent, stewardOptedOut, type StewardRequest } from "../steward/steward.ts";
 
@@ -159,7 +159,7 @@ export function createDispatcher(options: {
 				const ref = { repo: event.repo, number: event.pullRequest.number };
 				await targets.signalSteward(ref, event.deliveryId, { type: "stop", reason: "closed" });
 				// A pull request withheld because this one had the same head commit is evaluated again.
-				await targets.evaluateApprovals({ ...ref, headSha: event.pullRequest.headSha, deliveryId: event.deliveryId });
+				if (on("approvals")) await targets.evaluateApprovals({ ...ref, headSha: event.pullRequest.headSha, deliveryId: event.deliveryId });
 			} else await dispatchPullRequest(event);
 		},
 	};
@@ -248,7 +248,9 @@ export function createDispatcher(options: {
 				trigger: "command",
 				// The person who clicked pays for the Review they asked for.
 				payer: event.sender.login,
-				check: event.externalId,
+				// A re-run of the Skipped Check starts the Review that was skipped, on the Review Check of the head commit,
+				// which `open-ship/code_review` reads. The expected cost is checked again.
+				check: event.externalId.endsWith(SKIPPED_SUFFIX) ? event.externalId.slice(0, -SKIPPED_SUFFIX.length) : event.externalId,
 			},
 			config.kind === "ok" ? config.config.spendLimits : {},
 		);
@@ -327,10 +329,13 @@ export function createDispatcher(options: {
 			return;
 		}
 		if (command.name === "stop") {
+			// With the Steward off, `stop` gets the one comment, and still ends a session that started before.
+			await agentOff(ref, "steward");
 			await targets.signalSteward(ref, event.deliveryId, { type: "stop", reason: "command" });
 			return;
 		}
 		if (command.name !== "review") {
+			if (await agentOff(ref, "steward")) return;
 			// Any other Command steers the Steward session, when one runs. The whole comment is the instruction.
 			const text = event.comment.body.trimStart().slice(options.triggerPhrase.length).trim();
 			await targets.signalSteward(ref, event.deliveryId, { type: "instruction", text, author: event.comment.author });
@@ -386,7 +391,6 @@ export function createDispatcher(options: {
 		await targets.evaluateApprovals({ ...request, action: { type: "rerun", ...(second !== undefined && { sha: second.toLowerCase() }) } });
 	}
 
-	/** Editing or deleting an `@open-ship approve` comment takes the approval back. */
 	/**
 	 * `@open-ship approvals resolve <id> [<id>...]`: 1 to 8 Finding IDs of this pull request. A Command that names too
 	 * many IDs, or an ID that is no Finding here, resolves nothing and gets one reply that says why.
@@ -418,6 +422,7 @@ export function createDispatcher(options: {
 		await forge.postComment(ref, `**Open Ship** did not resolve any Finding: ${why}\n\n${marker}`);
 	}
 
+	/** Editing or deleting an `@open-ship approve` comment takes the approval back. */
 	async function dispatchCommentChange(event: CommentChangeEvent): Promise<void> {
 		if (!on("approvals")) return;
 		if (!event.isPullRequest || event.comment.authorIsBot) return;
@@ -446,6 +451,17 @@ export function createDispatcher(options: {
 		if (comment.authorIsBot) {
 			if (!(await listedBot(event.repo, (await forge.getPullRequest(ref)).baseRef, comment.author))) return;
 		} else if (!canWrite(await forge.getPermission(event.repo, comment.author))) return;
+		else if (comment.inReplyTo !== undefined) {
+			// The Steward never replies in a thread that a listed bot started: a person's reply there is an instruction.
+			const thread = (await forge.listReviewThreads(ref)).find((t) => t.comments.some((c) => c.id === comment.inReplyTo));
+			const first = thread?.comments[0];
+			if (first && (await listedBot(event.repo, (await forge.getPullRequest(ref)).baseRef, first.author))) {
+				const where = comment.line === null ? comment.path : `${comment.path} line ${comment.line}`;
+				const text = `(A reply in the review thread that @${first.author} started on ${where}.)\n${comment.body}`;
+				await targets.signalSteward(ref, event.deliveryId, { type: "instruction", text, author: comment.author, inBotThread: true });
+				return;
+			}
+		}
 		await targets.signalSteward(ref, event.deliveryId, {
 			type: "review-comment",
 			id: comment.id,
@@ -529,9 +545,14 @@ export function createDispatcher(options: {
 		if (on(agent)) return false;
 		const marker = `<!-- open-ship-off: ${agent} -->`;
 		if (!(await forge.listComments(ref)).some((c) => c.body.includes(marker))) {
+			// Turning the Steward off stops no session that runs, so `stop` still works for one.
+			const running =
+				agent === "steward"
+					? ` A Steward session that started before runs on until it ends, and \`${options.triggerPhrase} stop\` ends it.`
+					: "";
 			await forge.postComment(
 				ref,
-				`Open Ship ${AGENT_TITLES[agent]} is off on this Open Ship: the Operator turned it off with \`agents.${agent}: off\` in the Instance config.\n\n${marker}`,
+				`Open Ship ${AGENT_TITLES[agent]} is off on this Open Ship: the Operator turned it off with \`agents.${agent}: off\` in the Instance config.${running}\n\n${marker}`,
 			);
 		}
 		return true;

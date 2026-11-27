@@ -29,11 +29,11 @@ import {
 	type PlacedPolicy,
 	policyFolder,
 	maxAgeText,
+	overrideReuse,
 	type PolicyMode,
 	type Reuse,
 	reuseCondition,
 	ruleConditions,
-	type PeopleList as Resolvers,
 	type Rule,
 	type SeatGroup,
 	type Verdict,
@@ -150,19 +150,29 @@ function pullRequestList(numbers: readonly number[]): string {
 	return shown.length === 1 ? shown[0]! : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
 }
 
-/** A pull request in a merge group, with the Approvals Check on its head commit (`undefined` when it has none). */
+/**
+ * A pull request in a merge group, with the Approvals Check on its head commit (`undefined` when it has none) and the
+ * mode of that Check.
+ */
 export interface QueuedPullRequest {
 	readonly number: number;
 	readonly headSha: string;
 	readonly check: CheckRun | undefined;
+	readonly mode: PolicyMode;
 }
 
 /**
- * The Merge queue stamp of a merge group: success when the Approvals Check of each pull request in the group passed,
- * failure otherwise. In Observe mode the stamp is neutral, as each Approvals Check is.
+ * The Merge queue stamp of a merge group: success when the Approvals Check of each pull request in Enforce mode
+ * passed, failure otherwise. A pull request whose Check is in Observe mode does not count. When no pull request is in
+ * Enforce mode, the stamp is neutral, as each Approvals Check is. `rootMode`: the mode of the root Policy, for a merge
+ * group with no pull request.
  */
-export function mergeQueueStampResult(mode: PolicyMode, pulls: readonly QueuedPullRequest[]): CheckResult {
-	const lines = pulls.map((p) => `- #${p.number} at ${shortSha(p.headSha)}: ${p.check?.output?.title ?? "no Approvals Check"}`).join("\n");
+export function mergeQueueStampResult(rootMode: PolicyMode, pulls: readonly QueuedPullRequest[]): CheckResult {
+	const lines = pulls
+		.map((p) => `- #${p.number} at ${shortSha(p.headSha)}: ${p.check?.output?.title ?? "no Approvals Check"}${p.mode === "observe" && pulls.some((q) => q.mode === "enforce") ? " (Observe mode: does not count)" : ""}`)
+		.join("\n");
+	const enforced = pulls.filter((p) => p.mode === "enforce");
+	const mode: PolicyMode = enforced.length > 0 || (pulls.length === 0 && rootMode === "enforce") ? "enforce" : "observe";
 	const result = (conclusion: CheckConclusion, title: string, summary: string): CheckResult => ({
 		status: "completed",
 		conclusion,
@@ -186,9 +196,9 @@ export function mergeQueueStampResult(mode: PolicyMode, pulls: readonly QueuedPu
 			"Open Ship found no pull request in this merge group, so it cannot read their Approvals Checks.",
 		);
 	}
-	const failing = pulls.filter((p) => p.check?.status !== "completed" || p.check.conclusion !== "success");
+	const failing = enforced.filter((p) => p.check?.status !== "completed" || p.check.conclusion !== "success");
 	if (failing.length === 0) {
-		return result("success", TITLES.stamped(), `The Approvals Check of each pull request in this merge group passes:\n\n${lines}`);
+		return result("success", TITLES.stamped(), `The Approvals Check of each pull request in Enforce mode in this merge group passes:\n\n${lines}`);
 	}
 	return result(
 		"failure",
@@ -260,7 +270,7 @@ export async function evaluatePolicy(policies: readonly PlacedPolicy[], facts: P
 	const cutoff = facts.now - maxAge;
 	const counts = (at: number | undefined) => at === undefined || at > cutoff;
 	const approvers = facts.approvers.filter((a) => counts(a.approvedAt));
-	const counted = (value: ClassifierValue): ClassifierValue => (typeof value === "object" && "outputs" in value && !counts(value.answeredAt) ? "expired" : value);
+	const counted = (value: ClassifierValue): ClassifierValue => (typeof value === "object" && !counts(value.answeredAt) ? "expired" : value);
 	// Approvals and Classifier answers that `reuse` keeps from the earlier head commit get old the same way.
 	const earlier: EarlierHead | undefined = facts.earlier && {
 		sha: facts.earlier.sha,
@@ -281,7 +291,7 @@ export async function evaluatePolicy(policies: readonly PlacedPolicy[], facts: P
 	const times = [
 		...approvers.map((a) => a.approvedAt),
 		...(earlier?.approvers.map((a) => a.approvedAt) ?? []),
-		...answers.map((v) => (typeof v === "object" && "outputs" in v ? v.answeredAt : undefined)),
+		...answers.map((v) => (typeof v === "object" ? v.answeredAt : undefined)),
 	]
 		.filter((at) => at !== undefined)
 		.map((at) => at + maxAge);
@@ -371,10 +381,11 @@ async function decide(
 				if (value !== "pending") return;
 				for (const [name, result] of classifiers) if (result === "pending" || result === "unvouched") pending.add(name);
 			};
-			const conditionFacts: ConditionFacts = {
+			/** The facts for a condition whose Classifier answers `reuse` can keep from the earlier head commit. */
+			const keepingFacts = (reuse: Reuse | undefined): ConditionFacts => ({
 				...headFacts,
 				async classifier(name, inputs) {
-					const condition = earlier && name !== DIFF ? reuseCondition(rule.reuse, name) : undefined;
+					const condition = earlier && name !== DIFF ? reuseCondition(reuse, name) : undefined;
 					if (condition) {
 						const keep = await evaluateCondition(condition, headFacts);
 						// Wait for the answer that decides the keep, so that no new run starts that it would make useless.
@@ -387,7 +398,8 @@ async function decide(
 					}
 					return classifier(name, inputs);
 				},
-			};
+			});
+			const conditionFacts = keepingFacts(rule.reuse);
 			const own: Truth = rule.if ? await evaluateCondition(rule.if, conditionFacts) : "true";
 			if (own === "false") continue;
 			if (own === "error") noResult = true;
@@ -398,12 +410,13 @@ async function decide(
 			// Verdict holds until its Classifier answers.
 			if (own === "true") {
 				for (const override of rule.overrides) {
-					const value = await evaluateCondition(override.if, conditionFacts);
+					// The override's own `reuse` decides which answers its condition keeps.
+					const value = await evaluateCondition(override.if, override.reuse === undefined ? conditionFacts : keepingFacts(overrideReuse(rule.reuse, override.reuse)));
 					if (value === "false") continue;
 					if (value === "true") {
 						const maxAge = override.maxAge ?? verdict.maxAge;
 						verdict = { openShip: override.openShip ?? verdict.openShip, seats: override.seats ?? verdict.seats, ...(maxAge !== undefined && { maxAge }) };
-						if (override.reuse !== undefined) reuse = override.reuse;
+						reuse = overrideReuse(rule.reuse, override.reuse);
 					}
 					waitOn(value);
 					break;
@@ -513,11 +526,15 @@ export function matchedClassifiers(policies: readonly PlacedPolicy[], files: rea
 	const add = (name: ClassifierName, inputs?: CallInputs) => calls.set(callText(name, inputs), { name, ...(inputs && { inputs }) });
 	for (const { rule, policy } of matchingRules(policies, files)) {
 		if (policy.policy.run !== "parallel") continue;
-		const conditions = ruleConditions(rule, "").map(([, c]) => c);
-		for (const read of conditions.flatMap(classifierReads)) {
-			if (!read.name.startsWith(REPO_CLASSIFIER_PREFIX)) continue;
-			if (earlier && reuseCondition(rule.reuse, read.name)) continue;
-			add(read.name, "inputs" in read ? read.inputs : undefined);
+		for (const [path, condition] of ruleConditions(rule, "")) {
+			// The condition of an override keeps answers under the override's own `reuse`.
+			const override = /^\.override\[(\d+)\]\.if$/.exec(path);
+			const reuse = override ? overrideReuse(rule.reuse, rule.overrides[Number(override[1])]!.reuse) : rule.reuse;
+			for (const read of classifierReads(condition)) {
+				if (!read.name.startsWith(REPO_CLASSIFIER_PREFIX)) continue;
+				if (earlier && reuseCondition(reuse, read.name)) continue;
+				add(read.name, "inputs" in read ? read.inputs : undefined);
+			}
 		}
 		for (const name of rule.advisory) if (!(earlier && reuseCondition(rule.reuse, name))) add(name);
 	}
@@ -565,7 +582,7 @@ async function resolutionCounts(
 ): Promise<boolean> {
 	const resolution = rule.findings?.resolution;
 	if (!resolution) return false;
-	let from: Resolvers | undefined;
+	let from: PeopleList | undefined;
 	if (resolution.kind === "people") from = resolution.from;
 	else if (resolution.kind === "by-classifier") from = resolution.from[classifier];
 	else {

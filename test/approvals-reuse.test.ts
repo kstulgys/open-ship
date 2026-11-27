@@ -205,6 +205,61 @@ describe("Diff Classifier and reuse", () => {
 		expect(t.classifier.calls).toBe(1);
 	});
 
+	it("keeps a Classifier answer that the reuse of an override names, for the condition of that override", async () => {
+		const t = await start({
+			version: 1,
+			mode: "enforce",
+			rules: [
+				{
+					purpose: "Code changes",
+					paths: ["**"],
+					verdict: { open_ship: "comments", seats: 2 },
+					override: [{ if: "repo/change_risk <= medium", verdict: { seats: 1 }, reuse: { "repo/change_risk": "open-ship/diff = trivial" } }],
+				},
+			],
+		});
+		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
+		t.classifier.replyWithClassification({ risk: "low" });
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 10 });
+		await t.sendPullRequest("opened", pr);
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+
+		const rebased = await push(t, pr, "rebased10", REBASED_DIFF);
+
+		const check = await t.approvalsCheck(rebased, "Passed with no approval from Open Ship");
+		expect(check.output?.summary).toMatch(/`repo\/change_risk`: risk = low .*\(kept from head100\)/);
+		expect(t.classifier.calls).toBe(1);
+	});
+
+	it("keeps both approvals and Classifier answers with a bare condition in an override", async () => {
+		const t = await start({
+			version: 1,
+			mode: "enforce",
+			rules: [
+				{
+					purpose: "Code changes",
+					paths: ["**"],
+					verdict: { open_ship: "comments", seats: 3 },
+					override: [{ if: "repo/change_risk <= medium", verdict: { seats: 2 }, reuse: "open-ship/diff = trivial" }],
+				},
+			],
+		});
+		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
+		t.classifier.replyWithClassification({ risk: "low" });
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 11 });
+		await t.sendPullRequest("opened", pr);
+		await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+		await t.sendReview(pr, { author: "maintainer", state: "approved" });
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+
+		const rebased = await push(t, pr, "rebased11", REBASED_DIFF);
+
+		const check = await t.approvalsCheck(rebased, "Passed with no approval from Open Ship");
+		expect(check.output?.summary).toMatch(/`repo\/change_risk`: risk = low .*\(kept from head110\)/);
+		expect(check.output?.summary).toContain("@maintainer");
+		expect(t.classifier.calls).toBe(1);
+	});
+
 	it("keeps nothing for a Rule whose chosen override unsets reuse", async () => {
 		const t = await start({
 			version: 1,
@@ -233,14 +288,14 @@ describe("Diff Classifier and reuse", () => {
 			rules: [
 				{ purpose: "A", paths: ["a/**"], verdict: { open_ship: "comments" }, reuse: { seats: "open-ship/diff <= tiny", "open-ship/diff": true, colour: true } },
 				{ purpose: "B", paths: ["b/**"], verdict: { open_ship: "comments" }, reuse: "unset" },
-				{ purpose: "C", paths: ["c/**"], verdict: { open_ship: "comments" }, override: [{ if: true, reuse: { "repo/change_risk": true } }] },
+				{ purpose: "C", paths: ["c/**"], verdict: { open_ship: "comments" }, override: [{ if: true, reuse: { "open-ship/diff": true } }] },
 			],
 		});
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 9 });
 		await t.sendPullRequest("opened", pr);
 
 		const check = await t.approvalsCheck(pr, "The policy file on the default branch cannot be used");
-		for (const key of ["rules[0].reuse.seats", "rules[0].reuse.open-ship/diff", "rules[0].reuse.colour", "rules[1].reuse", "rules[2].override[0].reuse.repo/change_risk"]) {
+		for (const key of ["rules[0].reuse.seats", "rules[0].reuse.open-ship/diff", "rules[0].reuse.colour", "rules[1].reuse", "rules[2].override[0].reuse.open-ship/diff"]) {
 			expect(check.output?.summary).toContain(`\`${key}\``);
 		}
 		expect(check.output?.summary).toContain("open-ship/diff is trivial, same_intent, different");

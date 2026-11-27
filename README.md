@@ -378,7 +378,7 @@ Open Ship runs a Classifier when a condition needs its answer, and it keeps the 
 
 A pull request that changes a Classifier definition gets a comment that lists its errors, and its Check fails with the title "This change breaks a policy file" until the errors are fixed.
 
-`run` at the top of the Policy sets how the custom Classifiers of one evaluation run. With `sequential` (the default), one Classifier runs at a time: the next one starts when the one that runs has its answer. With `parallel`, Open Ship starts every custom Classifier of each Rule whose paths match a changed file at the same time, also the ones that a condition would not read, so the Check finishes sooner and can cost more.
+`run` at the top of the Policy sets how the custom Classifiers of one evaluation run. With `sequential` (the default), one Classifier runs at a time: the next one starts when the one that runs has its answer. The built-in Diff Classifier `open-ship/diff` does not wait for them: it runs at once. With `parallel`, Open Ship starts every custom Classifier of each Rule whose paths match a changed file at the same time, also the ones that a condition would not read, so the Check finishes sooner and can cost more.
 
 ```yaml
 version: 1
@@ -393,7 +393,7 @@ Two Classifier tools let the model explain its answer on the pull request.
 - `findings`: the model posts open Findings as review threads, in the same format as a Review: the Severity, the Finding ID and the text, on a line of the diff. Each thread also names the Classifier. A Classifier has at most 16 open Findings on a pull request; Open Ship refuses a seventeenth. The model sees its earlier Findings on the pull request, and a later run can resolve one of them or open a resolved one again. It cannot change the Findings of a Review or of another Classifier.
 - `comment`: the model posts one comment of at most 5,000 characters. Open Ship refuses a longer text. Each later run edits the same comment in place.
 
-Open Ship posts what the model asked for when the model is done. A Rule reads the open Findings of a Classifier with the `findings` tool as `repo/<name>.severity`, on the scale `none` < `nit` < `important`, as `open-ship/code_review.severity` reads the Findings of the Review. Pre-existing Findings do not count. `approvals resolve` takes the ID of a Classifier's Finding too, and `findings.resolution` decides whether that resolution counts, for example `{repo/review_bot: [acme/leads]}`.
+Open Ship posts what the model asked for when the model is done. A Rule reads the open Findings of a Classifier with the `findings` tool as `repo/<name>.severity`, on the scale `none` < `nit` < `important`, as `open-ship/code_review.severity` reads the Findings of the Review. Pre-existing Findings do not count. A call with input values, such as `repo/review_bot(area=web).severity`, reads only the Findings of the run with those values: each set of input values keeps its own Findings and its own limit of 16 open Findings. `approvals resolve` takes the ID of a Classifier's Finding too, and `findings.resolution` decides whether that resolution counts, for example `{repo/review_bot: [acme/leads]}`.
 
 ```yaml
 # .open-ship/classifiers/review_bot/def.yml
@@ -412,7 +412,7 @@ tools: [code, findings, comment]
         verdict: { seats: 1 }
 ```
 
-Outside text must not make Open Ship post. On a fork pull request, and when the author of the pull request has no write access, a run posts no Finding and no comment, and `repo/<name>.severity` has no result. In Observe mode a run keeps only the `findings` and `code` tools, so it posts no comment. The Policy cannot be used when it reads `repo/<name>.severity`, or names `repo/<name>` in `findings.resolution`, for a Classifier that has no definition or no `findings` tool.
+Outside text must not make Open Ship post. On a fork pull request, and when the author of the pull request has no write access, a run posts no Finding and no comment, and `repo/<name>.severity` has no result: it is an error, so a condition that reads it fails closed, as for any Classifier with no result. In Observe mode a run keeps only the `findings` and `code` tools, so it posts no comment. The Policy cannot be used when it reads `repo/<name>.severity`, or names `repo/<name>` in `findings.resolution`, for a Classifier that has no definition or no `findings` tool.
 
 ### Locals and use
 
@@ -469,7 +469,7 @@ rules:
 
 ### How old a result may be
 
-`max_age` in a `verdict` (of a Rule or of an override) limits how old an approval or a custom Classifier answer may be. It is a whole number and one unit, `s`, `m`, `h` or `d`, from `1m` to `83d`: for example `24h` or `7d`. Of the Verdicts that apply, the shortest `max_age` wins. The age counts from the time of each approval (a review or `@open-ship approve`) and of each Classifier answer. The opener's own Seat and the `open-ship/code_review` result do not get old.
+`max_age` in a `verdict` (of a Rule or of an override) limits how old an approval or a Classifier answer may be. It is a whole number and one unit, `s`, `m`, `h` or `d`, from `1m` to `83d`: for example `24h` or `7d`. Of the Verdicts that apply, the shortest `max_age` wins. The age counts from the time of each approval (a review or `@open-ship approve`) and of each Classifier answer: for `open-ship/code_review`, the time when the Review completed, and for `open-ship/diff`, the time when the Diff Classifier answered. The opener's own Seat does not get old, and neither does a `trivial` answer of `open-ship/diff`, which needs no model. A Review or an answer that Open Ship stored before it recorded these times does not get old either.
 
 ```yaml
   - purpose: Infrastructure needs a fresh approval
@@ -503,7 +503,7 @@ A push gives the pull request a new head commit, and only approvals of the head 
 
 A `reuse` condition with no answer keeps nothing: at the Approvals Spend limit, or when the Diff Classifier run has no result, the approvals of the earlier head commit do not count. While the Diff Classifier runs, the Check waits with the title "Waiting on open-ship/diff". A dismissed approval is never kept, and neither is an approval that the same person replaced with a later review.
 
-An override can have `reuse` too. When the override is chosen, its `reuse` replaces the Rule's for the Seats: a condition, `seats: <condition>`, `false`, or `unset`, which removes the Rule's `reuse`. An override cannot keep Classifier answers, because Open Ship chooses the override after it reads them. An override can have `reuse` and no `verdict`.
+An override can have `reuse` too, in the same forms as a Rule: `seats: <condition>`, `<classifier>: <condition>`, a condition with no key (both), `false`, or `unset`, which removes the Rule's `reuse`. The override's `reuse` replaces the Rule's key by key: each key that it writes wins, and the Rule's other keys still hold. `false` and `unset` keep nothing. Its Classifier keys keep the answers that the override's own `if` reads, because Open Ship reads that condition to choose the override. Its `seats` key keeps approvals when the override is chosen. An override can have `reuse` and no `verdict`.
 
 Open Ship's own approving review follows `reuse` too. After a push, Open Ship keeps its approval of the earlier head commit when the Policy still lets it approve and each Rule that applies keeps its approvals. While a `reuse` condition waits on the Diff Classifier, Open Ship neither keeps nor dismisses its approval. After a push that is not kept, Open Ship dismisses its approval.
 
@@ -610,7 +610,7 @@ agents:
 tips: on
 ```
 
-Each Agent is `on` by default. An Agent that is off starts no Runs. A Command for it (`@open-ship review`, `@open-ship steward` or the `open-ship-steward` label, `@open-ship approve`, `@open-ship approvals ...`) gets one comment per pull request that says the Operator turned it off. With `approvals: off`, Open Ship posts no Approvals Check and no Merge queue stamp, and never approves. With `review: off`, a Policy that reads `open-ship/code_review` gets no Review, so that Classifier has no result. A Steward session that runs when you turn the Steward off is not stopped: comment `@open-ship stop` on its pull request.
+Each Agent is `on` by default. An Agent that is off starts no Runs. A Command for it (`@open-ship review`, `@open-ship steward` or the `open-ship-steward` label, `@open-ship stop` and its aliases, a Steward instruction, `@open-ship approve`, `@open-ship approvals ...`) gets one comment per pull request that says the Operator turned it off. With `approvals: off`, Open Ship posts no Approvals Check and no Merge queue stamp, and never approves; an Approvals Run that waits for `max_age` ends when it wakes, and a closed pull request starts no evaluation. With `review: off`, a Policy that reads `open-ship/code_review` gets no Review, so that Classifier has no result. A Steward session that runs when you turn the Steward off is not stopped: comment `@open-ship stop` on its pull request. That Command still ends the session, and the one comment says so.
 
 `tips: off` stops the tip comments on draft and fork pull requests. Answers to a person, such as the comment for an Agent that is off, are not tips and still post.
 
@@ -625,7 +625,7 @@ Two kinds of limit apply, both in US dollars:
 
 A limit is reached when the Spend is at the limit or above it, so a limit of 0 turns the Agent off. Open Ship records the Spend after each model response, and checks the limits before a Run starts, between the steps of a Run and after each model response. A model response that reaches a limit is the last one: the agent does not make its next model call. A Run at a limit stops and posts a short comment on the pull request that names the limit. A Classifier run posts no comment of its own. The Classifier has the result `error`, and the Approvals results comment shows it. When the limit stopped a Classifier run that had started, the results comment also names the limit. A Review that stops completes its Check as neutral, with the title "Stopped: Spend limit reached". The monthly totals start again at 0 on the first day of each month (UTC). A model call that is in progress when a limit is reached ends before the Run stops, so the Spend can go a little above the limit.
 
-Before a Review starts, Open Ship also compares the Spend left under each limit that applies (`spend_limit` and `spend_limits.review`) with the expected cost of one Review: the mean cost of the last 10 completed Reviews of the same Review level in the Repo. When the Spend left is lower, the Review does not start, so it cannot stop halfway at the limit. Its Check completes as neutral with the title "Skipped: Spend left is below the cost of one Review", and Open Ship posts one comment that names the limit. Only Reviews that ran their Lenses count toward the expected cost: a reused Review, a stopped Review and a Review with no cost (a Personal or Subscription sign-in paid for all of it) do not. A Repo with no earlier Review at that Review level has no expected cost, and its Review starts as before. A Review that a Personal sign-in pays for in full is never skipped. When a Policy starts a Review for `open-ship/code_review` and Open Ship skips it, the Classifier has no result.
+Before a Review starts, Open Ship also compares the Spend left under each limit that applies (`spend_limit` and `spend_limits.review`) with the expected cost of one Review: the mean cost of the last 10 completed Reviews of the same Review level in the Repo. When the Spend left is lower, the Review does not start, so it cannot stop halfway at the limit. Its Check completes as neutral with the title "Skipped: Spend left is below the cost of one Review", and Open Ship posts one comment that names the limit. Only Reviews that ran their Lenses count toward the expected cost: a reused Review, a stopped Review and a Review with no cost (a Personal or Subscription sign-in paid for all of it) do not. A Repo with no earlier Review at that Review level has no expected cost, and its Review starts as before. A Review that a Personal sign-in pays for in full is never skipped. A request that starts no Review is not compared and is never skipped: a webhook that GitHub sends again, an event for a head commit whose Review already ran, `@open-ship review` while a Review of the head commit runs, and a push whose unchanged diff reuses the earlier Review, which costs nothing. Re-running the Skipped Check starts the Review again on the Review Check of the head commit, and Open Ship compares the Spend left with the expected cost again. When a Policy starts a Review for `open-ship/code_review` and Open Ship skips it, the Classifier has no result.
 
 ## Turn on the Steward in a Repo
 
@@ -647,7 +647,7 @@ A session wakes on a failing check, a push, a Command, a push to the base branch
 - An open Important Finding of Open Ship's Review: it pushes a fix, and the next Review resolves the thread. An Important Finding that is only in the Review body ("Findings outside the diff") counts too. Nit and Pre-existing Findings do not wake it.
 - A custom Classifier whose answer holds the Approvals Check in enforce mode (see "Custom Classifiers"): it pushes a change when a commit can change the answer, for example a missing test.
 - A review comment from a person with write access: for a small, specific change, it pushes the change and replies in the thread. For a large or design change, it replies and pushes nothing. Review comments from users without write access do not wake it.
-- A review comment or the text of a review from a bot that `steward.bots` lists: it pushes a fix when one fits, and it never replies in the bot's thread. Comments from other bots do not wake it.
+- A review comment or the text of a review from a bot that `steward.bots` lists: it pushes a fix when one fits, and it never replies in the bot's thread. Comments from other bots do not wake it. A person's reply in a thread that such a bot started reaches the session as an instruction, so the Steward does not reply in that thread either.
 
 `steward.bots` lists bot logins without the `[bot]` suffix, for example for a lint bot and a security bot:
 

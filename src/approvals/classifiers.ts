@@ -610,11 +610,16 @@ export type ClassifierFindingState = { id: string; path: string; line: number; s
 type Staged = { posts: ClassifierFindingState[]; resolve: string[]; reopen: string[]; comment?: string };
 
 /** The data of a run's host tools. */
-type ToolScope = { runName: string; owner: string; repo: string; number: number; name: string; post: PostingTool[] };
+type ToolScope = { runName: string; owner: string; repo: string; number: number; name: string; inputs?: RunInputs; post: PostingTool[] };
 
-/** The record of the Findings that a custom Classifier posted on a pull request, oldest first. */
-export function classifierFindingsKey(pr: PullRequestRef, name: string): string {
-	return `${pr.repo.owner}/${pr.repo.name}#${pr.number}/classifier-findings/${name}`;
+/**
+ * The record of the Findings that a custom Classifier posted on a pull request for one set of input values, oldest
+ * first: by call text, such as `change_risk(depth=2)`, as the results are. Runs with other inputs keep their own
+ * Findings, each with its own limit of open Findings.
+ */
+export function classifierFindingsKey(pr: PullRequestRef, name: string, inputs?: RunInputs): string {
+	const text = inputsText(inputs);
+	return `${pr.repo.owner}/${pr.repo.name}#${pr.number}/classifier-findings/${name}${text === "" ? "" : `(${text})`}`;
 }
 
 /** The open Findings of a Classifier as a condition reads them, each with the people who resolved it with a Command. */
@@ -719,17 +724,18 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 		else if (existing.body !== body) await forge.editComment(pr.repo, existing.id, body);
 	}
 
-	/** The Findings of the Classifier that are open once the staged changes apply. */
-	async function openAfter(call: HostToolCall, scope: ToolScope, staged: Staged): Promise<Set<string>> {
-		const posted = (await call.readRecord(classifierFindingsKey(scopePr(scope), scope.name))) as ClassifierFindingState[] | null;
-		return new Set(applyStaged(posted ?? [], staged).filter((f) => f.open).map((f) => f.id));
-	}
-
-	/** Change the staged record of the run; `change` returns the text for the model, or throws to refuse. */
-	async function stage(call: HostToolCall, scope: ToolScope, change: (staged: Staged) => Promise<string>): Promise<string> {
-		const staged = ((await call.readRecord(stagedKey(scope.runName))) ?? emptyStaged()) as Staged;
-		const text = await change(staged);
-		await call.updateRecord(stagedKey(scope.runName), () => staged as unknown as Json);
+	/**
+	 * Change the staged record of the run in one read-modify-write. `change` gets the staged changes and the Findings that
+	 * the Classifier posted before this run, and returns the text for the model, or throws to refuse and change nothing.
+	 */
+	async function stage(call: HostToolCall, scope: ToolScope, change: (staged: Staged, posted: readonly ClassifierFindingState[]) => string): Promise<string> {
+		const posted = ((await call.readRecord(findingsKeyOf(scope))) ?? []) as ClassifierFindingState[];
+		let text = "";
+		await call.updateRecord(stagedKey(scope.runName), (value) => {
+			const staged = (value ?? emptyStaged()) as Staged;
+			text = change(staged, posted);
+			return staged as unknown as Json;
+		});
 		return text;
 	}
 
@@ -754,9 +760,9 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 			}
 			const finding = { path: args.path, line: args.line, severity: args.severity, body };
 			const id = findingId(scope.runName, finding);
-			return stage(call, scope, async (staged) => {
+			return stage(call, scope, (staged, posted) => {
 				if (staged.posts.some((f) => f.id === id)) return `You posted this Finding already: ${id}.`;
-				const open = await openAfter(call, scope, staged);
+				const open = openAfter(posted, staged);
 				if (open.size >= MAX_OPEN_FINDINGS) {
 					throw new Error(`Refused: the Classifier has ${open.size} open Findings on this pull request, and ${MAX_OPEN_FINDINGS} is the most. Resolve one of yours first.`);
 				}
@@ -773,14 +779,13 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 		async execute(args, call) {
 			const scope = call.scope as unknown as ToolScope;
 			const id = String(args.id ?? "").trim().toLowerCase();
-			return stage(call, scope, async (staged) => {
+			return stage(call, scope, (staged, posted) => {
 				const index = staged.posts.findIndex((f) => f.id === id);
 				if (index >= 0) {
 					staged.posts.splice(index, 1);
 					return `Finding ${id} will not be posted.`;
 				}
-				const posted = (await call.readRecord(classifierFindingsKey(scopePr(scope), scope.name))) as ClassifierFindingState[] | null;
-				if (!(posted ?? []).some((f) => f.id === id)) throw new Error(`Refused: ${id} is not a Finding of this Classifier on this pull request.`);
+				if (!posted.some((f) => f.id === id)) throw new Error(`Refused: ${id} is not a Finding of this Classifier on this pull request.`);
 				staged.reopen = staged.reopen.filter((r) => r !== id);
 				if (!staged.resolve.includes(id)) staged.resolve.push(id);
 				return `Finding ${id} is resolved when you submit your answer.`;
@@ -795,10 +800,9 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 		async execute(args, call) {
 			const scope = call.scope as unknown as ToolScope;
 			const id = String(args.id ?? "").trim().toLowerCase();
-			return stage(call, scope, async (staged) => {
-				const posted = (await call.readRecord(classifierFindingsKey(scopePr(scope), scope.name))) as ClassifierFindingState[] | null;
-				if (!(posted ?? []).some((f) => f.id === id)) throw new Error(`Refused: ${id} is not a Finding of this Classifier on this pull request.`);
-				const open = await openAfter(call, scope, staged);
+			return stage(call, scope, (staged, posted) => {
+				if (!posted.some((f) => f.id === id)) throw new Error(`Refused: ${id} is not a Finding of this Classifier on this pull request.`);
+				const open = openAfter(posted, staged);
 				if (open.has(id)) return `Finding ${id} is open.`;
 				if (open.size >= MAX_OPEN_FINDINGS) {
 					throw new Error(`Refused: the Classifier has ${open.size} open Findings on this pull request, and ${MAX_OPEN_FINDINGS} is the most. Resolve one of yours first.`);
@@ -824,7 +828,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 			if (text.length > MAX_COMMENT_CHARS) {
 				throw new Error(`Refused: the comment has ${text.length.toLocaleString("en-US")} characters, and ${MAX_COMMENT_CHARS.toLocaleString("en-US")} is the most. Nothing was posted.`);
 			}
-			return stage(call, scope, async (staged) => {
+			return stage(call, scope, (staged) => {
 				staged.comment = text;
 				return "The comment is posted when you submit your answer.";
 			});
@@ -893,9 +897,17 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 				try {
 					const diff = await forge.getPullRequestDiff(prOf(input));
 					const own = post.includes("findings")
-						? ((await run.readRecord(classifierFindingsKey(prOf(input), definition.name))) as ClassifierFindingState[] | null)
+						? ((await run.readRecord(classifierFindingsKey(prOf(input), definition.name, input.inputs))) as ClassifierFindingState[] | null)
 						: null;
-					const scope: ToolScope = { runName: run.runName, owner: input.owner, repo: input.repo, number: input.number, name: definition.name, post };
+					const scope: ToolScope = {
+						runName: run.runName,
+						owner: input.owner,
+						repo: input.repo,
+						number: input.number,
+						name: definition.name,
+						...(input.inputs !== undefined && { inputs: input.inputs }),
+						post,
+					};
 					const answer = await run.agentWithin(
 						"classifier",
 						{
@@ -934,7 +946,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					}
 					// The Findings record changes last, so that an attempt that stops early posts the rest again.
 					if (post.includes("findings")) {
-						await run.updateRecord(classifierFindingsKey(pr, definition.name), (value) => applyStaged((value ?? []) as ClassifierFindingState[], staged) as unknown as Json);
+						await run.updateRecord(classifierFindingsKey(pr, definition.name, input.inputs), (value) => applyStaged((value ?? []) as ClassifierFindingState[], staged) as unknown as Json);
 					}
 				}
 				return { next: "done", state };
@@ -1011,6 +1023,16 @@ function emptyStaged(): Staged {
 
 function scopePr(scope: ToolScope): PullRequestRef {
 	return { repo: { owner: scope.owner, name: scope.repo }, number: scope.number };
+}
+
+/** The Findings of the Classifier that are open once the staged changes apply. */
+function openAfter(posted: readonly ClassifierFindingState[], staged: Staged): Set<string> {
+	return new Set(applyStaged(posted, staged).filter((f) => f.open).map((f) => f.id));
+}
+
+/** The Findings record of the run's Classifier and input values. */
+function findingsKeyOf(scope: ToolScope): string {
+	return classifierFindingsKey(scopePr(scope), scope.name, scope.inputs);
 }
 
 /** The Findings of a Classifier after the staged changes of a run: new ones added open, others resolved or opened again. */

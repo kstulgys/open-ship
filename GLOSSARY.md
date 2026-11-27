@@ -197,3 +197,7 @@ _Avoid_: dry run, shadow mode
 **Enforce mode**:
 A Policy state in which the Approvals Check passes or fails on the Policy result.
 _Avoid_: live mode
+
+**Withheld**:
+The Approvals Check result of a pull request whose head commit is also the head commit of another open pull request. One approval of a commit would count for each of them, so Open Ship does not evaluate the Policy and does not approve until only one open pull request has that head commit.
+_Avoid_: blocked, duplicate

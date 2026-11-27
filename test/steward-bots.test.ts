@@ -103,6 +103,43 @@ describe("The Steward acts on review comments from the bots that steward.bots li
 		expect(commit!.subject).toBe("Rename total to result");
 	});
 
+	it("takes a person's reply in a listed bot's thread as an instruction, and posts no reply in that thread", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", bots: ["lintbot"] } });
+		const pr = await gitPullRequest(instance, 504);
+		await startSession(instance, pr);
+
+		const bot = instance.forge.addReviewComment(pr, {
+			author: "lintbot[bot]",
+			authorType: "Bot",
+			path: "src/sum.ts",
+			line: 2,
+			body: "prefer-const-name: call the variable `result`.",
+		});
+		const reply = instance.forge.addReviewComment(pr, {
+			author: "maintainer",
+			path: "src/sum.ts",
+			line: 2,
+			body: "Please rename it as the bot says.",
+			inReplyTo: bot.id,
+		});
+		let seen = false;
+		instance.steward.reply((context) => {
+			seen = userText(context).includes("Please rename it as the bot says.");
+			return toolCall("reply_to_review_comment", { comment_id: reply.id, body: "Renamed it." });
+		});
+		instance.steward.reply((context) => {
+			const replied = toolResults(context).find((r) => r.toolName === "reply_to_review_comment");
+			return toolCall("finish_steward", { summary: replied?.isError ? "The reply was refused." : "The reply went through." });
+		});
+		await instance.sendReviewComment(pr, reply);
+		await instance.forge.waitFor(() => instance!.steward.pending === 0);
+		await pause(300);
+
+		expect(seen).toBe(true);
+		expect(threadOf(instance, pr, bot.threadId).comments).toHaveLength(2);
+	});
+
 	it("does not wake for a review comment or a review from a bot that the list does not name", async () => {
 		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", bots: ["lintbot"] } });

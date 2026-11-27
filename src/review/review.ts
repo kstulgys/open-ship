@@ -51,6 +51,8 @@ import { FOLLOW_UP_INSTRUCTIONS, LEVEL_LENSES, lensInstructions, VERIFIER_INSTRU
 export const REVIEW_CHECK_NAME = "Open Ship Review";
 /** The title of the Review Check when the Spend left under a limit cannot pay for one Review. */
 export const SKIPPED_REVIEW_TITLE = "Skipped: Spend left is below the cost of one Review";
+/** The end of the external ID of the Skipped Check: the external ID of the Review Check of the head commit, then this. */
+export const SKIPPED_SUFFIX = "/skipped";
 
 export type { Finding, Severity } from "./findings.ts";
 
@@ -198,6 +200,14 @@ export interface ReviewEngine {
 
 export function reviewRunName(repo: RepoRef, number: number, headSha: string): string {
 	return `${repo.owner}/${repo.name}#${number}/review/${headSha}`;
+}
+
+/**
+ * The record that holds when the Review that last wrote the Review Check with this external ID completed with a result,
+ * in epoch milliseconds: the time of the `open-ship/code_review` answer, for `max_age`.
+ */
+export function reviewAnsweredKey(externalId: string): string {
+	return `${externalId}/answered-at`;
 }
 
 /** The record that holds the Review level of the Review that last wrote the Review Check with this external ID. */
@@ -469,6 +479,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				const pr: PullRequestRef = { repo, number: input.number };
 				if (state.reused) {
 					const commit = shortSha(state.reused.headSha);
+					await run.writeRecord(reviewAnsweredKey(input.check ?? run.runName), run.now());
 					if (state.checkId !== null) {
 						await forge.updateCheck(repo, state.checkId, {
 							status: "completed",
@@ -520,6 +531,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await run.writeRecord(lastReviewKey(pr), last);
 				}
 				await removeCheckout(state);
+				if (findings !== null) await run.writeRecord(reviewAnsweredKey(input.check ?? run.runName), run.now());
 				if (state.checkId !== null) {
 					await forge.updateCheck(repo, state.checkId, { status: "completed", conclusion: "neutral", output });
 				}
@@ -532,10 +544,12 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 	return {
 		workflows: [review],
 		outputs: [LensFindings, VerifierVerdict, FollowUpOutput],
-		start(runtime, request, spendStopped) {
+		async start(runtime, request, spendStopped) {
 			const { repo, pullRequest: pr } = request;
+			// A Review that Reuse answers costs nothing, so no Spend limit stops it.
+			const free = spendStopped !== undefined && (await reusable(forge, runtime, request));
 			return runtime.startRun(review, {
-				...(spendStopped && { spendStopped }),
+				...(spendStopped && !free && { spendStopped }),
 				name: reviewRunName(repo, pr.number, pr.headSha),
 				requestId: `${request.deliveryId}/review`,
 				again: request.trigger === "command" ? "when-idle" : "never",
@@ -561,7 +575,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			if (!(await forge.listComments(ref)).some((c) => c.body.includes(marker))) {
 				await forge.postComment(ref, `**Open Ship** did not start a Review: ${stop.message}\n\n${marker}`);
 			}
-			const externalId = `${reviewRunName(repo, pr.number, pr.headSha)}/skipped`;
+			const externalId = `${reviewRunName(repo, pr.number, pr.headSha)}${SKIPPED_SUFFIX}`;
 			const output = {
 				title: SKIPPED_REVIEW_TITLE,
 				summary: `Open Ship did not start this Review: ${stop.message}\n\nComment \`@open-ship review\` to ask again when more Spend is left.`,
@@ -605,6 +619,15 @@ type Disproved = { comments: number };
 
 function disprovedKey(pr: PullRequestRef, threadId: string): string {
 	return `${pr.repo.owner}/${pr.repo.name}#${pr.number}/disproved/${threadId}`;
+}
+
+/** Whether the `checkout` step would reuse the last Review of the pull request: an automatic Review of an unchanged diff. */
+async function reusable(forge: Forge, runtime: DurableRuntime, request: ReviewRequest): Promise<boolean> {
+	if (request.trigger !== "automatic") return false;
+	const pr: PullRequestRef = { repo: request.repo, number: request.pullRequest.number };
+	const last = (await runtime.readRecord(lastReviewKey(pr))) as LastReview | null;
+	if (!last || last.headSha === request.pullRequest.headSha) return false;
+	return last.diffHash === hashDiff(await forge.getPullRequestDiff(pr));
 }
 
 function lastReviewKey(pr: PullRequestRef): string {
