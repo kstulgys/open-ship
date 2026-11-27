@@ -153,6 +153,7 @@ describe("Protected files", () => {
 		{ name: "the Policy", diff: diffOf(".open-ship/approvals.yml"), head: { ".open-ship/approvals.yml": "version: 1\nmode: enforce\nrules: []\n" } },
 		{ name: "a Classifier definition", diff: diffOf(".open-ship/classifiers/risk/def.yml") },
 		{ name: "REVIEW.md", diff: diffOf("src/REVIEW.md") },
+		{ name: "the Steward instructions file", diff: diffOf(".open-ship/steward.md") },
 		{ name: "CODEOWNERS", diff: diffOf(".github/CODEOWNERS") },
 		{ name: ".gitattributes", diff: diffOf(".gitattributes") },
 		{ name: ".gitmodules", diff: diffOf(".gitmodules") },
