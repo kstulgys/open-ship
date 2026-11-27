@@ -26,6 +26,10 @@ steward:
   authors:
     include: []
     exclude: []
+  # The Sandbox environment of the Instance config that Steward rounds use:
+  # its image, setup script, variables and network. Default: the default
+  # environment of the Instance config.
+  # environment: node-private
 
 # Spend limits in US dollars. review, steward and approvals count one calendar
 # month (UTC). steward_per_pull_request counts the whole life of one pull

@@ -89,9 +89,28 @@ repos:
 sandbox:
   backend: docker
   # allow_unsafe_local: true
+  # The image of the Sandbox environment "default".
   image: node:22-bookworm
   # memory: 4g
   # cpus: 2
+  # Named Sandbox environments. A Repo config selects one with
+  # steward.environment. Model-written code can read every variable of an
+  # environment and send it out, so name only scoped, low-risk secrets. An
+  # environment cannot name the GitHub App keys, the sign-in key or the
+  # variable of a Credential. See "Sandbox environments" in README.md.
+  # environments:
+  #   node-private:
+  #     image: node:22-bookworm
+  #     # A shell script that runs in the checkout at the start of each round.
+  #     setup: |
+  #       npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+  #       npm ci
+  #     # Variables from the Instance environment, by name.
+  #     env: [NPM_TOKEN]
+  #     # on (default) or off.
+  #     network: on
+  # The environment of a Repo whose Repo config selects none. Default: default.
+  # default_environment: default
 
 # The web dashboard, on the same port as the webhooks. It only reads, except for
 # the "My sign-in" page of Personal sign-ins. People sign in
