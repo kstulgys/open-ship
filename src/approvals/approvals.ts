@@ -50,6 +50,9 @@ import {
 } from "./code-review.ts";
 import {
 	type AnswerValue,
+	type CallInputs,
+	callName,
+	callText,
 	type ClassifierAnswer,
 	type ClassifierName,
 	type ClassifierValue,
@@ -71,7 +74,12 @@ import {
 	classifierRunName,
 	type LoadedClassifier,
 	loadClassifier,
+	policyCalls,
+	resolveCall,
+	type RunInputs,
 } from "./classifiers.ts";
+import { compilePaths } from "./paths.ts";
+import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
@@ -348,7 +356,17 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const round = (((await run.readRecord(roundKey(key, pr.headSha))) as string[] | null)?.length ?? 0) + 1;
 			let codeReview: Promise<CodeReviewResult> | undefined;
 			/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
-			const reasons = new Map<ClassifierName, string>();
+			const reasons = new Map<string, string>();
+			// The calls of the Rules whose paths match a changed file merge before any run starts.
+			const calls = policyCalls(
+				policy.policy.rules.filter((rule) => {
+					const matcher = compilePaths(rule.paths);
+					return files.some((f) => matcher.matches(f.path) || matcher.matches(f.oldPath));
+				}),
+			);
+			// The Review level is the deepest that a call of `open-ship/code_review` asks for; none when no call names one.
+			const levels = (calls.get(CODE_REVIEW) ?? []).map((call) => call?.level).filter((l) => typeof l === "string") as ReviewLevel[];
+			const reviewLevel = levels.length === 0 ? undefined : REVIEW_LEVELS[Math.max(...levels.map((l) => REVIEW_LEVELS.indexOf(l)))];
 			/** The custom Classifier runs started on this head commit; with `run: sequential`, one runs at a time. */
 			const startedKey = `${key}/classifier-runs/${pr.headSha.toLowerCase()}`;
 			const oneRuns = async () => {
@@ -357,16 +375,17 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				}
 				return false;
 			};
+			/** One read of each run: calls whose inputs merge into the same run share it. */
+			const runs = new Map<string, Promise<{ value: ClassifierValue; reason?: string }>>();
 			/** Read a Classifier run's stored result, or start the run. */
-			const runClassifier = async (name: ClassifierName, definition: ClassifierDefinition): Promise<ClassifierValue> => {
-				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round);
+			const readRun = async (definition: ClassifierDefinition, runName: string, inputs: RunInputs): Promise<{ value: ClassifierValue; reason?: string }> => {
 				const stored = (await run.readRecord(classifierResultKey(runName))) as ClassifierResult | null;
 				if (stored) {
-					if (stored.status !== "answered") reasons.set(name, withoutSecrets(stored.reason.split("\n")[0]!.trim()));
-					return answerOf(definition, stored);
+					const reason = stored.status !== "answered" ? withoutSecrets(stored.reason.split("\n")[0]!.trim()) : undefined;
+					return { value: answerOf(definition, stored), ...(reason !== undefined && { reason }) };
 				}
 				// The next Classifier starts when the one that runs stored its result, which evaluates the Policy again.
-				if (policy.policy.run === "sequential" && (await oneRuns())) return "pending";
+				if (policy.policy.run === "sequential" && (await oneRuns())) return { value: "pending" };
 				const started = await (options.startClassifier?.({
 					pr: ref,
 					headSha: pr.headSha,
@@ -374,37 +393,56 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					body: pr.body,
 					baseRef: pr.baseRef,
 					definition,
+					...(Object.keys(inputs).length > 0 && { inputs }),
 					round,
 					payer: openerOf(pr),
 				}) ?? Promise.resolve(false));
-				if (!started) return "error";
+				if (!started) return { value: "error" };
 				await run.updateRecord(startedKey, (value) => {
 					const names = (value ?? []) as string[];
 					return names.includes(runName) ? names : [...names, runName];
 				});
-				return "pending";
+				return { value: "pending" };
 			};
-			const asked = new Map<ClassifierName, Promise<ClassifierValue>>();
-			// Each Classifier is asked once per evaluation, however often a condition or a trial reads it.
-			const classifier = (name: ClassifierName): Promise<ClassifierValue> => {
-				let value = asked.get(name);
-				if (!value) asked.set(name, (value = ask(name)));
+			/** The run that a call reads: calls of the same Classifier whose inputs merge share one run. */
+			const runClassifier = async (name: ClassifierName, definition: ClassifierDefinition, inputs?: CallInputs): Promise<ClassifierValue> => {
+				const runInputs = name === DIFF ? {} : resolveCall(definition, calls.get(name) ?? [], inputs);
+				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round, runInputs);
+				let read = runs.get(runName);
+				if (!read) runs.set(runName, (read = readRun(definition, runName, runInputs)));
+				const { value, reason } = await read;
+				if (reason !== undefined) reasons.set(callText(name, inputs), reason);
 				return value;
 			};
-			const ask = async (name: ClassifierName): Promise<ClassifierValue> => {
+			const asked = new Map<string, Promise<ClassifierValue>>();
+			// Each Classifier call is asked once per evaluation, however often a condition or a trial reads it.
+			const classifier = (name: ClassifierName, inputs?: CallInputs): Promise<ClassifierValue> => {
+				const call = callText(name, inputs);
+				let value = asked.get(call);
+				if (!value) asked.set(call, (value = ask(name, inputs)));
+				return value;
+			};
+			const ask = async (name: ClassifierName, inputs?: CallInputs): Promise<ClassifierValue> => {
 				if (!vouched) return "unvouched";
 				if (name === CODE_REVIEW) {
 					const resolutions = ((await run.readRecord(resolutionsKey(key))) ?? {}) as FindingResolutions;
-					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview, resolutions);
+					codeReview ??= readCodeReview(
+						forge,
+						ref,
+						pr.headSha,
+						requestReview,
+						resolutions,
+						reviewLevel && { level: reviewLevel, readRecord: (key) => run.readRecord(key) },
+					);
 					return (await codeReview).value;
 				}
 				if (name === DIFF) return readDiff(previous, lines, (definition) => runClassifier(name, definition));
 				const found = loaded.get(name);
 				if (found?.kind !== "ok") return "error";
-				return runClassifier(name, found.definition);
+				return runClassifier(name, found.definition, inputs);
 			};
 			const held = previous === null ? null : ((await run.readRecord(heldKey(key, previous.sha))) as HeldRecord | null);
-			if (policy.policy.run === "parallel") for (const name of matchedClassifiers(policy.policy, files, previous !== null)) await classifier(name);
+			if (policy.policy.run === "parallel") for (const call of matchedClassifiers(policy.policy, files, previous !== null)) await classifier(call.name, call.inputs);
 			const gathered = await gatherFacts(
 				ref,
 				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef, commits: pr.commits },
@@ -420,8 +458,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					: {
 							sha: previous.sha,
 							approvers: gathered.earlier.approvers,
-							classifier(name) {
-								const answer = vouched ? held?.answers[name] : undefined;
+							classifier(name, inputs) {
+								const answer = vouched ? held?.answers[callText(name, inputs)] : undefined;
 								if (!answer) return undefined;
 								// A changed Classifier definition keeps no earlier answer.
 								if (name.startsWith(REPO_CLASSIFIER_PREFIX)) {
@@ -441,11 +479,13 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				comments: [...gathered.head.comments, ...(result.kept && result.kept.seats !== "none" ? gathered.earlier.comments : [])],
 				answers: heldAnswers(result, loaded),
 			};
-			if (policy.policy.mode === "enforce" && codeReview && hasOpenImportantFinding(result.classifiers.get(CODE_REVIEW)) && result.conclusion !== "success") {
+			// Every call of `open-ship/code_review` reads the same Review, whatever level it asks for.
+			const reviewOpen = [...result.classifiers].some(([call, value]) => callName(call) === CODE_REVIEW && hasOpenImportantFinding(value));
+			if (policy.policy.mode === "enforce" && codeReview && reviewOpen && result.conclusion !== "success") {
 				// The Check waits on an open Important Finding when a passing Review would change its result.
 				const passing = await evaluatePolicy(policy.policy, {
 					...facts,
-					classifier: async (name) => (name === CODE_REVIEW ? "pass" : classifier(name)),
+					classifier: async (name, inputs) => (name === CODE_REVIEW ? "pass" : classifier(name, inputs)),
 				});
 				if (passing.title !== result.title || passing.conclusion !== result.conclusion) wake = true;
 			}
@@ -482,16 +522,19 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		headSha: string,
 	): Promise<ClassifierWork[]> {
 		const blocking: ClassifierWork[] = [];
-		for (const [name, value] of result.classifiers) {
-			const found = loaded.get(name);
-			if (!name.startsWith(REPO_CLASSIFIER_PREFIX) || typeof value !== "object" || !("outputs" in value) || found?.kind !== "ok") continue;
+		for (const [call, value] of result.classifiers) {
+			const found = loaded.get(callName(call));
+			if (!call.startsWith(REPO_CLASSIFIER_PREFIX) || typeof value !== "object" || !("outputs" in value) || found?.kind !== "ok") continue;
 			for (const other of otherAnswers(found.definition, value)) {
 				const trial = await evaluatePolicy(policy, {
 					...facts,
-					classifier: async (n) => (n === name ? other : (result.classifiers.get(n) ?? "pending")),
+					classifier: async (n, inputs) => {
+						const text = callText(n, inputs);
+						return text === call ? other : (result.classifiers.get(text) ?? "pending");
+					},
 				});
 				if (trial.title !== result.title || trial.conclusion !== result.conclusion) {
-					blocking.push({ name, question: found.definition.description, answer: classifierText(value), headSha });
+					blocking.push({ name: call, question: found.definition.description, answer: classifierText(value), headSha });
 					break;
 				}
 			}
@@ -904,10 +947,10 @@ function changedLines(diff: string): string {
 /** The Classifier answers that conditions read on a head commit, the kept ones too, for the next push to keep. */
 function heldAnswers(result: CheckResult, loaded: ReadonlyMap<string, LoadedClassifier>): HeldRecord["answers"] {
 	const answers: HeldRecord["answers"] = {};
-	for (const [name, value] of [...result.classifiers, ...(result.kept?.classifiers ?? [])]) {
-		if (name === DIFF || (typeof value !== "object" && value !== "pass" && value !== "fail")) continue;
-		const found = loaded.get(name);
-		answers[name] = { value: value as ClassifierValue & Json, ...(found?.kind === "ok" && { hash: found.definition.hash }) };
+	for (const [call, value] of [...result.classifiers, ...(result.kept?.classifiers ?? [])]) {
+		if (call === DIFF || (typeof value !== "object" && value !== "pass" && value !== "fail")) continue;
+		const found = loaded.get(callName(call));
+		answers[call] = { value: value as ClassifierValue & Json, ...(found?.kind === "ok" && { hash: found.definition.hash }) };
 	}
 	return answers;
 }

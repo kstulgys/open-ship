@@ -1,20 +1,37 @@
 // The built-in Classifier `open-ship/code_review`: `pass` when the Review of the head commit left no Important Finding
 // open, otherwise `fail`. It reads the "Open Ship Review" Check of the head commit and the Review's threads. A Policy
-// that reads it starts that Review when none exists, and the Review's end evaluates the Policy again.
+// that reads it starts that Review when none exists, and the Review's end evaluates the Policy again. A call such as
+// `open-ship/code_review(level=deep)` asks for a Review at that level or deeper: a Review that ran at a lower level does
+// not count, and the Policy starts one at the level it asks for.
 //
 // A person can resolve a Finding with `@open-ship approvals resolve <id>`. The Finding resolution is recorded with the
 // person's login; each Rule decides with its `findings.resolution` whether it counts.
+import type { Json } from "../durable/durable.ts";
 import type { Forge, PullRequestRef } from "../forge/forge.ts";
+import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
 import { parseFindingComment, readFindingsLine, type Severity } from "../review/findings.ts";
-import { reviewRunName } from "../review/review.ts";
+import { reviewLevelKey, reviewRunName } from "../review/review.ts";
 import type { ClassifierValue, ReviewFinding } from "./conditions.ts";
 
 export interface CodeReviewResult {
 	readonly value: ClassifierValue;
 }
 
-/** Start a Review of the head commit; false when none can start (for example at a Spend limit). */
-export type RequestReview = (pr: PullRequestRef, headSha: string) => Promise<boolean>;
+/**
+ * Start a Review of the head commit; false when none can start (for example at a Spend limit). `asked`: the Review
+ * level that the Policy asks for, and the level of the Review that ran too low (`unknown` when it recorded none).
+ */
+export type RequestReview = (
+	pr: PullRequestRef,
+	headSha: string,
+	asked?: { readonly level: ReviewLevel; readonly replaces?: ReviewLevel | "unknown" },
+) => Promise<boolean>;
+
+/** The Review level that a Policy asks for, and how to read the level that a Review of the head commit ran at. */
+export interface AskedLevel {
+	readonly level: ReviewLevel;
+	readonly readRecord: (key: string) => Promise<Json | null>;
+}
 
 /** The people who resolved each Finding with a Command, by Finding ID. */
 export type FindingResolutions = Readonly<Record<string, readonly string[]>>;
@@ -56,13 +73,23 @@ export async function readCodeReview(
 	headSha: string,
 	requestReview: RequestReview,
 	resolutions: FindingResolutions = {},
+	asked?: AskedLevel,
 ): Promise<CodeReviewResult> {
-	const check = await forge.findCheck(pr.repo, headSha, reviewRunName(pr.repo, pr.number, headSha));
+	const externalId = reviewRunName(pr.repo, pr.number, headSha);
+	const check = await forge.findCheck(pr.repo, headSha, externalId);
 	if (!check) {
-		const started = await requestReview(pr, headSha);
+		const started = await requestReview(pr, headSha, asked && { level: asked.level });
 		return { value: started ? "pending" : "error" };
 	}
 	if (check.status !== "completed") return { value: "pending" };
+	if (asked) {
+		// A Review below the level that the Policy asks for does not count: a Review at that level replaces it.
+		const ran = (await asked.readRecord(reviewLevelKey(externalId))) as ReviewLevel | null;
+		if (ran === null || REVIEW_LEVELS.indexOf(ran) < REVIEW_LEVELS.indexOf(asked.level)) {
+			const started = await requestReview(pr, headSha, { level: asked.level, replaces: ran ?? "unknown" });
+			return { value: started ? "pending" : "error" };
+		}
+	}
 	// A Review with no Severity line has no result (it did not finish, or a Spend limit stopped it).
 	const text = checkText(check);
 	const line = SEVERITY_LINE.exec(text);

@@ -6,6 +6,9 @@
 // The built-in Classifiers are `open-ship/code_review` (pass or fail) and `open-ship/diff` (trivial, same_intent or
 // different). Custom Classifiers are read as `repo/<name>` or `repo/<name>.<output>`, and `repo/<name> = error` or
 // `= incomplete` asks how a run ended with no result.
+// A call gives a Classifier inputs: `repo/<name>(<input>=<value>)`, `repo/<name>(<input>=<value>).<output>`, or
+// `open-ship/code_review(level=deep)`.
+import { REVIEW_LEVELS } from "../instance-config/instance-config.ts";
 import { compilePaths, type PathMatcher } from "./paths.ts";
 import { type PeopleEntry, type PeopleList, parsePeopleEntry } from "./policy.ts";
 
@@ -42,6 +45,24 @@ export const REPO_CLASSIFIER_PREFIX = "repo/";
 export const CLASSIFIER_NAME = /^[a-z0-9_]{1,64}$/;
 /** The name of a Classifier output, and a word that an output answers. */
 export const OUTPUT_WORD = /^[a-z0-9][a-z0-9_]{0,63}$/;
+
+/** A value that a call gives an input, as written: a word, a whole number, or a list of words in brackets. */
+export type InputValue = string | readonly string[];
+/** The inputs that a call of a Classifier gives, by input name. A call with no parentheses gives none. */
+export type CallInputs = Readonly<Record<string, InputValue>>;
+
+/** A Classifier call as text, such as `repo/change_risk(depth=2)`: the name, then the inputs in name order. */
+export function callText(name: ClassifierName, inputs?: CallInputs): string {
+	const entries = Object.entries(inputs ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+	if (entries.length === 0) return name;
+	return `${name}(${entries.map(([k, v]) => `${k}=${typeof v === "string" ? v : `[${v.join(", ")}]`}`).join(", ")})`;
+}
+
+/** The Classifier name of a call text. */
+export function callName(text: string): ClassifierName {
+	const open = text.indexOf("(");
+	return open < 0 ? text : text.slice(0, open);
+}
 
 /** One output of a custom Classifier's answer, with the scale it was given on. */
 export type AnswerValue =
@@ -103,10 +124,17 @@ export type Condition =
 	| { readonly kind: "no-approver"; readonly op: "=" | "!=" }
 	| { readonly kind: "opener"; readonly op: "=" | "!="; readonly list: PeopleList }
 	| { readonly kind: "base"; readonly op: "=" | "!="; readonly patterns: readonly string[]; readonly matcher: PathMatcher }
-	| { readonly kind: "classifier"; readonly name: ClassifierName; readonly op: "=" | "!="; readonly value: "pass" | "fail" }
+	| { readonly kind: "classifier"; readonly name: ClassifierName; readonly inputs?: CallInputs; readonly op: "=" | "!="; readonly value: "pass" | "fail" }
 	| { readonly kind: "diff"; readonly name: typeof DIFF; readonly op: CompareOp; readonly value: DiffValue }
-	| { readonly kind: "repo"; readonly name: ClassifierName; readonly output?: string; readonly op: CompareOp; readonly value: string }
-	| { readonly kind: "no-result"; readonly name: ClassifierName; readonly value: "error" | "incomplete" }
+	| {
+			readonly kind: "repo";
+			readonly name: ClassifierName;
+			readonly inputs?: CallInputs;
+			readonly output?: string;
+			readonly op: CompareOp;
+			readonly value: string;
+	  }
+	| { readonly kind: "no-result"; readonly name: ClassifierName; readonly inputs?: CallInputs; readonly value: "error" | "incomplete" }
 	| { readonly kind: "code-review-severity"; readonly name: typeof CODE_REVIEW; readonly op: CompareOp; readonly value: FindingSeverity }
 	| { readonly kind: "finding-severity"; readonly op: CompareOp; readonly value: FindingSeverity };
 
@@ -131,7 +159,8 @@ export interface ConditionFacts {
 	readonly opener: ConditionPerson;
 	readonly baseRef: string;
 	inPeopleList(person: ConditionPerson, list: PeopleList): Promise<boolean>;
-	classifier(name: ClassifierName): Promise<ClassifierValue>;
+	/** The result of a Classifier call. `inputs`: the inputs that the call gives, none for a call with no parentheses. */
+	classifier(name: ClassifierName, inputs?: CallInputs): Promise<ClassifierValue>;
 	/** Whether the Finding resolution of a Finding of a Classifier counts for the Rule; no resolution counts without it. */
 	resolves?(finding: ReviewFinding, classifier: ClassifierName): Promise<boolean>;
 	/** The Finding that the `if` of a resolution set reads as `finding/severity`. */
@@ -223,7 +252,7 @@ export async function evaluateCondition(condition: Condition, facts: ConditionFa
 		case "base":
 			return truth(condition.matcher.matches(facts.baseRef) === (condition.op === "="));
 		case "classifier": {
-			const value = await facts.classifier(condition.name);
+			const value = await facts.classifier(condition.name, condition.inputs);
 			const missing = noAnswer(value);
 			if (missing) return missing;
 			const severity = await openSeverity(value, condition.name, facts);
@@ -233,14 +262,14 @@ export async function evaluateCondition(condition: Condition, facts: ConditionFa
 		}
 		case "diff":
 		case "repo": {
-			const value = await facts.classifier(condition.name);
+			const value = await facts.classifier(condition.name, condition.kind === "repo" ? condition.inputs : undefined);
 			const missing = noAnswer(value);
 			if (missing) return missing;
 			if (typeof value !== "object" || !("outputs" in value)) return "error";
 			return compareAnswer(value, condition.kind === "repo" ? condition.output : undefined, condition.op, condition.value);
 		}
 		case "no-result": {
-			const value = await facts.classifier(condition.name);
+			const value = await facts.classifier(condition.name, condition.inputs);
 			if (value === "pending" || value === "unvouched") return "pending";
 			return truth(value === condition.value);
 		}
@@ -454,7 +483,18 @@ class Parser {
 		}
 		const factToken = this.#next();
 		if (factToken?.type !== "word") throw new ConditionError(`expected a fact such as pr/files_changed, found ${describe(factToken)}`);
-		const fact = factToken.text;
+		let fact = factToken.text;
+		// A call: the Classifier name, then its inputs in parentheses, then (for a custom Classifier) an output.
+		let inputs: CallInputs | undefined;
+		if (this.#peek()?.type === "(" && (fact === CODE_REVIEW || fact.startsWith(REPO_CLASSIFIER_PREFIX))) {
+			if (fact.includes(".")) throw new ConditionError(`${fact}: write the inputs before the output, as repo/<name>(<input>=<value>).<output>`);
+			inputs = this.#inputs(fact);
+			const after = this.#peek();
+			if (fact !== CODE_REVIEW && after?.type === "word" && after.text.startsWith(".")) {
+				this.#next();
+				fact += after.text;
+			}
+		}
 		const opToken = this.#next();
 		if (opToken?.type !== "op") throw new ConditionError(`expected =, !=, <, <=, > or >= after ${fact}, found ${describe(opToken)}`);
 		const op = opToken.text;
@@ -523,7 +563,13 @@ class Parser {
 			if (text !== "pass" && text !== "fail") {
 				throw new ConditionError(`${CODE_REVIEW} is pass or fail, not ${describe(valueToken)}`);
 			}
-			return { kind: "classifier", name: CODE_REVIEW, op: eq, value: text };
+			for (const [name, given] of Object.entries(inputs ?? {})) {
+				if (name !== "level") throw new ConditionError(`${CODE_REVIEW} takes only the input level, not ${name}`);
+				if (typeof given !== "string" || !(REVIEW_LEVELS as readonly string[]).includes(given)) {
+					throw new ConditionError(`the level of ${CODE_REVIEW} is one of ${REVIEW_LEVELS.join(", ")}, not ${typeof given === "string" ? given : `[${given.join(", ")}]`}`);
+				}
+			}
+			return { kind: "classifier", name: CODE_REVIEW, ...(inputs && { inputs }), op: eq, value: text };
 		}
 		if (fact === DIFF) {
 			noQuantifier();
@@ -551,13 +597,41 @@ class Parser {
 			if (text === "error" || text === "incomplete") {
 				if (op !== "=") throw new ConditionError(`${full} ${text} takes only =`);
 				if (output !== undefined) throw new ConditionError(`${text} is how the whole run of ${full} ended: write ${full} = ${text}`);
-				return { kind: "no-result", name: full, value: text };
+				return { kind: "no-result", name: full, ...(inputs && { inputs }), value: text };
 			}
-			return { kind: "repo", name: full, ...(output !== undefined && { output }), op, value: text };
+			return { kind: "repo", name: full, ...(inputs && { inputs }), ...(output !== undefined && { output }), op, value: text };
 		}
 		throw new ConditionError(
 			`${fact} is an unknown fact (known: ${[...COUNT_FACTS, "pr/authors", "pr/approved_by", "pr/opened_by", "pr/base", CODE_REVIEW, `${CODE_REVIEW}.severity`, DIFF, "repo/<name>", ...(this.#finding ? [FINDING_SEVERITY] : [])].join(", ")})`,
 		);
+	}
+
+	/** The inputs of a call: `(<input>=<value>, ...)`. A value is a word, a whole number, or a list of words in brackets. */
+	#inputs(fact: string): CallInputs {
+		this.#next();
+		const inputs: Record<string, InputValue> = {};
+		for (;;) {
+			const nameToken = this.#next();
+			if (nameToken?.type !== "word" || !OUTPUT_WORD.test(nameToken.text)) {
+				throw new ConditionError(`${fact}(...) takes inputs as <input>=<value>, not ${describe(nameToken)}`);
+			}
+			const name = nameToken.text;
+			const eq = this.#next();
+			if (eq?.type !== "op" || eq.text !== "=") throw new ConditionError(`expected = after the input ${name} of ${fact}, found ${describe(eq)}`);
+			if (Object.hasOwn(inputs, name)) throw new ConditionError(`${fact} gives the input ${name} twice`);
+			const listed = this.#peek()?.type === "[";
+			const values = this.#list((token) => {
+				const text = token?.type === "word" || token?.type === "quoted" ? token.text.trim() : undefined;
+				if (text === undefined || !(OUTPUT_WORD.test(text) || /^-?\d+$/.test(text))) {
+					throw new ConditionError(`the input ${name} of ${fact} takes a word or a whole number, not ${describe(token)}`);
+				}
+				return text;
+			});
+			inputs[name] = listed ? values : values[0]!;
+			const next = this.#next();
+			if (next?.type === ")") return inputs;
+			if (next?.type !== ",") throw new ConditionError(`expected "," or ")" in the inputs of ${fact}, found ${describe(next)}`);
+		}
 	}
 
 	/** One value, or a list of values in brackets. */
