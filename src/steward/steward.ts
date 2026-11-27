@@ -668,7 +668,9 @@ export function createStewardEngine(options: {
 				if (!pull.open || pull.headSha !== head.sha || stops > state.stopsAtStart) return { next: "look", state: next };
 				const name = `${run.runName} update ${update.baseSha}`;
 				const sandboxId = sandboxIdOf(name);
-				await ensureWorkspace(repo, head, sandboxId);
+				// The merge runs only git, so the setup script does not run. An unknown name falls back to the default; the round reports it.
+				const environment = await environmentOf(repo, pull.baseRef);
+				await ensureWorkspace(repo, head, sandboxId, environment.unknown === undefined ? environment.name : options.sandbox.defaultEnvironment);
 				try {
 					const conflictFiles = await startMerge(repo, head, sandboxId, update);
 					if (conflictFiles.length > 0) {
