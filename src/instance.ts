@@ -162,6 +162,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		dataDir: config.dataDir,
 		triggerPhrase: config.triggerPhrase,
 		roles: new Set(config.modelRoles.keys()),
+		log,
 	});
 	const ledger = SpendLedger.open(config.dataDir, options.now);
 	const spendGuard = createSpendGuard({
