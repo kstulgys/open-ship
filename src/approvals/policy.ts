@@ -1,6 +1,6 @@
 // The Policy parser and validator. A Policy is `.open-ship/approvals.yml` (or `.open-ship/approvals.yaml` when that file
-// does not exist), version 1. Open Ship reads the Policy only from the default branch, so a pull request cannot change
-// the rules it is judged by. Unknown keys are refused.
+// does not exist), version 1, in the Repo root or, as a Nested Policy, in any folder. Open Ship reads the Policies only
+// from the default branch, so a pull request cannot change the rules it is judged by. Unknown keys are refused.
 import { parse } from "yaml";
 import { CLASSIFIER_NAME, CODE_REVIEW, type Condition, classifierReads, DIFF, parseCondition, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
 import { patternError } from "./paths.ts";
@@ -121,7 +121,8 @@ export const MAX_POLICY_CLASSIFIERS = 16;
 
 /**
  * The Claude Ship size limits of a Policy. Open Ship refuses a Policy past one of them, with an error that names it.
- * Classifier runs and the Policy files of a Repo belong to features that read them when they land.
+ * Classifier runs belong to a feature that reads them when it lands. `policyFiles` and `policyFilesBytes` count the
+ * Policy files that hold the changed files of one pull request: the root Policy and the Nested Policies.
  */
 export const POLICY_LIMITS = {
 	/** Bytes in one Policy file: 448 KiB. */

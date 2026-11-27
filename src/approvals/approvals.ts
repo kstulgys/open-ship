@@ -1,7 +1,8 @@
 // The Approvals engine. Each pull request event and each submitted review starts one Approvals Run. The Run reads
-// the Policy from the default branch, gathers the pull request facts, evaluates, and writes the result: the
-// "Open Ship Approvals" Check, an approving review when the Policy allows it, and the dismissal of Open Ship's earlier
-// approvals that no longer hold. A pull request that changes the Policy also gets a comment that lists its errors.
+// the Policy, and the Nested Policies in the folders above the changed files, from the default branch, gathers the
+// pull request facts, evaluates, and writes the result: the "Open Ship Approvals" Check, an approving review when the
+// Policy allows it, and the dismissal of Open Ship's earlier approvals that no longer hold. A pull request that changes
+// a Policy also gets a comment that lists its errors.
 // After a push, a Rule's `reuse` can keep the approvals and Classifier answers of the last head commit evaluated, and
 // `open-ship/diff` says how the push changed the diff.
 //

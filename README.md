@@ -374,6 +374,40 @@ rules:
     use: ["@payments_review"]
 ```
 
+### Nested Policies
+
+A Nested Policy is a Policy in `.open-ship/approvals.yml` (or `.open-ship/approvals.yaml`) of a folder below the Repo root, for example `services/billing/.open-ship/approvals.yml`. With it, the team that owns a folder writes the Rules for that folder. Open Ship reads Nested Policies only in a Repo that has a root Policy, and only from the default branch.
+
+```yaml
+# services/billing/.open-ship/approvals.yml
+version: 1
+mode: enforce
+rules:
+  - purpose: Billing code needs a payments owner
+    paths: ["src/**"]               # matches services/billing/src/**
+    use: ["@payments_review"]       # a local of the root Policy
+```
+
+```yaml
+# .open-ship/approvals.yml, the root Policy
+  - purpose: Migrations need a person who did not write them, in every folder
+    paths: ["**/migrations/**"]
+    nested: inherit
+    verdict:
+      open_ship: comments
+      seats: [{ count: 1, from: [humans, "!pr/authors"] }]
+```
+
+- For each changed file, Open Ship starts at the folder of the file and goes up to the Repo root. The first Policy with a Rule that applies to the file decides for it, and each Rule of that Policy that applies counts. A Rule with no `verdict` (only `advisory`) does not decide.
+- A Rule of a Policy above the Policy that decides counts for the file only with `nested: inherit`. Write `nested` on a Rule, or at the top of a Policy for each of its Rules. The default is `overwrite`: the nearer Policy replaces the Rule.
+- The paths of a Nested Policy are relative to its folder. In the example, `src/**` matches `services/billing/src/charge.ts`. A file outside the folder never matches.
+- Each Policy has its own `mode`. When a Policy in Enforce mode holds a changed file, the Check is in Enforce mode. The root Policy holds every file, and a Nested Policy the files in its folder. In an Enforce mode Check, a Policy in Observe mode counts nowhere: its Rules do not decide and do not apply, its `nested: inherit` Rules included. A file that only Policies in Observe mode cover is then not covered. When each Policy that holds a changed file is in Observe mode, the Check is in Observe mode.
+- A Nested Policy can use the locals of each Policy above it. A local of the nearer Policy wins over a local with the same name above it. The paths in a local are relative to the folder of the Policy that uses it.
+- `run` applies to the custom Classifiers of the Rules in its own Policy. Classifier definitions are always in `.open-ship/classifiers/` at the Repo root.
+- One "Open Ship Approvals" Check covers the whole pull request. Its summary names the Nested Policy of each Rule that applies.
+- Each Nested Policy is a protected file. A pull request that changes a Nested Policy gets the comment that lists the errors of the new file, as for the root Policy, and the Check fails with the title "This change breaks a policy file" until the errors are fixed.
+- Open Ship looks for a Policy file in each folder above a changed file. A pull request that changes files in many folders makes more GitHub API calls.
+
 ### How old a result may be
 
 `max_age` in a `verdict` (of a Rule or of an override) limits how old an approval or a custom Classifier answer may be. It is a whole number and one unit, `s`, `m`, `h` or `d`, from `1m` to `83d`: for example `24h` or `7d`. Of the Verdicts that apply, the shortest `max_age` wins. The age counts from the time of each approval (a review or `@open-ship approve`) and of each Classifier answer. The opener's own Seat and the `open-ship/code_review` result do not get old.
@@ -424,7 +458,7 @@ People with write access can comment these Commands on a pull request:
 
 ### Protected files
 
-A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy (both file names), the Classifier definitions in `.open-ship/classifiers/`, the Steward instructions file `.open-ship/steward.md`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
+A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy and each Nested Policy (both file names), the Classifier definitions in `.open-ship/classifiers/`, the Steward instructions file `.open-ship/steward.md`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
 
 GitHub counts Open Ship's approving review as one approval. In branch protection, require the "Open Ship Approvals" Check, require at most one approval, and turn on "Dismiss stale pull request approvals when new commits are pushed". Put larger Seat counts in the Policy.
 
@@ -446,6 +480,8 @@ Open Ship refuses a Policy past one of these limits, with an error that names th
 | Teams in a People list | 10 |
 | Locals in a Policy | 512 |
 | Names in one `use` | 8 |
+| Policy files that hold the changed files of one pull request (the root Policy and the Nested Policies) | 1,024 |
+| Size of those Policy files together | 8 MiB |
 
 ### Large pull requests and shared head commits
 
