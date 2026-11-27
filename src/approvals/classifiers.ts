@@ -262,8 +262,8 @@ function parseOutput(key: string, name: string, value: unknown, fail: (key: stri
  */
 export function classifierReadErrors(policy: Policy, classifiers: ReadonlyMap<string, LoadedClassifier>): string[] {
 	const errors: string[] = [];
-	const missing = (path: string, name: string) =>
-		errors.push(`\`${path}\`: reads ${name}, but no Classifier definition \`${classifierFiles(name.slice(REPO_CLASSIFIER_PREFIX.length)).def}\` exists`);
+	const missing = (path: string, name: string, verb = "reads") =>
+		errors.push(`\`${path}\`: ${verb} ${name}, but no Classifier definition \`${classifierFiles(name.slice(REPO_CLASSIFIER_PREFIX.length)).def}\` exists`);
 	/** A Classifier that has no `findings` tool posts no Finding: a read of its Findings has nothing to read. */
 	const noFindings = (path: string, name: string, what: string) =>
 		errors.push(`\`${path}\`: ${what}, but \`${classifierFiles(name.slice(REPO_CLASSIFIER_PREFIX.length)).def}\` has no findings tool (add findings to its tools)`);
@@ -294,7 +294,7 @@ export function classifierReadErrors(policy: Policy, classifiers: ReadonlyMap<st
 				if (!name.startsWith(REPO_CLASSIFIER_PREFIX)) continue;
 				const path = `rules[${i}].findings.resolution.${name}`;
 				const loaded = classifiers.get(name);
-				if (!loaded || loaded.kind === "missing") missing(path, name);
+				if (!loaded || loaded.kind === "missing") missing(path, name, "names");
 				else if (loaded.kind === "ok" && !loaded.definition.tools.includes("findings")) noFindings(path, name, `names ${name}`);
 			}
 		}

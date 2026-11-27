@@ -104,4 +104,158 @@ describe("Classifier tools findings and comment", () => {
 		expect(threads[1]!.comments[0]!.body).toMatch(/^🟡 \*\*Nit\*\* `f-[0-9a-f]{8}`/u);
 		expect(check.output?.summary).toContain("open Findings: 1 Important, 1 Nit");
 	});
+
+	it("refuses a seventeenth open Finding", async () => {
+		const t = await start(relaxOn("repo/review_bot.severity < important"));
+		const sixteen = Array.from({ length: 16 }, (_, i) => finding(i + 1, "nit", `Nit number ${i + 1}.`));
+		t.classifier.reply(toolCalls(...sixteen, finding(17, "nit", "One nit too many.")));
+		let seen: ToolResultSeen | undefined;
+		t.classifier.replyWithToolCallAfter((r) => (seen = r), "submit_classification", ANSWER);
+		const pr = await open(t, 2);
+
+		const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+
+		expect(seen).toMatchObject({ toolName: "post_finding", isError: true });
+		expect(seen!.text).toContain("16 open Findings");
+		expect(t.forge.threads(REPO, 2)).toHaveLength(16);
+		expect(check.output?.summary).toContain("open Findings: 16 Nit");
+	});
+
+	it("resolves one of its own Findings in a later run, and opens it again in the run after", async () => {
+		const t = await start(relaxOn("repo/review_bot.severity < important"));
+		t.classifier.reply(toolCalls(finding(3, "important", "Divides by zero when the list is empty."), finding(7, "nit", "The name hides what it counts.")));
+		t.classifier.replyWithToolCall("submit_classification", ANSWER);
+		const pr = await open(t, 3);
+		await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+		const id = idOf(t.forge.threads(REPO, 3)[0]!.comments[0]!.body);
+
+		let prompt = "";
+		t.classifier.reply((context) => {
+			prompt = userText(context);
+			return toolCalls(["resolve_finding", { id }]);
+		});
+		t.classifier.replyWithToolCall("submit_classification", ANSWER);
+		await t.sendComment(pr, "@open-ship approvals rerun");
+
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		expect(prompt).toContain(`${id} (open, Important) ${FILE}:3`);
+		expect(t.forge.threads(REPO, 3).map((th) => th.resolved)).toEqual([true, false]);
+
+		t.classifier.reply(toolCalls(["reopen_finding", { id }]));
+		t.classifier.replyWithToolCall("submit_classification", ANSWER);
+		await t.sendComment(pr, "@open-ship approvals rerun");
+
+		await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+		expect(t.forge.threads(REPO, 3).map((th) => th.resolved)).toEqual([false, false]);
+	});
+
+	it("posts one comment and edits it on the next run, and refuses a text past 5,000 characters", async () => {
+		const t = await start(relaxOn("repo/review_bot = yes"));
+		t.classifier.reply(toolCalls(["post_comment", { text: "Ready: the change only adds a file." }]));
+		t.classifier.replyWithToolCall("submit_classification", ANSWER);
+		const pr = await open(t, 4);
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		expect(classifierComments(t, 4)).toHaveLength(1);
+		expect(classifierComments(t, 4)[0]!.body).toContain("Ready: the change only adds a file.");
+
+		t.classifier.reply(toolCalls(["post_comment", { text: "x".repeat(5001) }]));
+		let seen: ToolResultSeen | undefined;
+		t.classifier.replyWithToolCallAfter((r) => (seen = r), "post_comment", { text: "Still ready after a second look." });
+		t.classifier.replyWithToolCall("submit_classification", ANSWER);
+		await t.sendComment(pr, "@open-ship approvals rerun");
+
+		await t.forge.waitFor((f) => f.comments(REPO, 4).some((c) => c.body.includes("Still ready after a second look.")));
+		expect(seen).toMatchObject({ toolName: "post_comment", isError: true });
+		expect(seen!.text).toContain("5,000");
+		const comments = classifierComments(t, 4);
+		expect(comments).toHaveLength(1);
+		expect(comments[0]!.body).not.toContain("Ready: the change only adds a file.");
+	});
+
+	it("posts no comment and no thread on a fork pull request or for an author without write access", async () => {
+		const t = await start(relaxOn("repo/review_bot = yes"));
+		const explain = () => toolCalls(finding(3, "important", "Divides by zero when the list is empty."), ["post_comment", { text: "Not ready." }]);
+		const fork = await open(t, 5, { headRepo: "outsider/app", headSha: "f00d".padEnd(40, "5") });
+		await t.approvalsCheck(fork, "Waiting on a maintainer to vouch for this commit");
+		t.classifier.reply(explain());
+		t.classifier.replyWithToolCall("submit_classification", ANSWER);
+		await t.sendComment(fork, `@open-ship approvals rerun ${fork.headSha}`);
+		await t.approvalsCheck(fork, "Passed with no approval from Open Ship");
+
+		t.forge.setPermission(REPO, "visitor", "read");
+		t.classifier.reply(explain());
+		t.classifier.replyWithToolCall("submit_classification", ANSWER);
+		const outside = await open(t, 6, { author: "visitor" });
+		await t.approvalsCheck(outside, "Waiting on human review from any person (0/1)");
+
+		for (const number of [5, 6]) {
+			expect(t.forge.threads(REPO, number)).toEqual([]);
+			expect(classifierComments(t, number)).toEqual([]);
+		}
+		expect(t.classifier.calls).toBe(4);
+	});
+
+	it("keeps only the findings tool in Observe mode", async () => {
+		const t = await start(relaxOn("repo/review_bot.severity < important", { mode: "observe" }));
+		t.classifier.reply(toolCalls(finding(3, "nit", "The name hides what it counts."), ["post_comment", { text: "Ready." }]));
+		t.classifier.replyWithToolCall("submit_classification", ANSWER);
+		const pr = await open(t, 7);
+
+		await t.approvalsCheck(pr, "(observe mode) Passed with no approval from Open Ship");
+		expect(t.forge.threads(REPO, 7)).toHaveLength(1);
+		expect(classifierComments(t, 7)).toEqual([]);
+	});
+
+	it("lets a person whom findings.resolution names resolve a Finding of the Classifier", async () => {
+		const t = await start({
+			version: 1,
+			mode: "enforce",
+			rules: [
+				{
+					purpose: "Code changes",
+					paths: ["**"],
+					verdict: { open_ship: "comments", seats: 2 },
+					override: [{ if: "repo/review_bot.severity < important", verdict: { seats: 1 } }],
+					findings: { resolution: { "repo/review_bot": ["maintainer"] } },
+				},
+			],
+		});
+		t.classifier.reply(toolCalls(finding(3, "important", "Divides by zero when the list is empty.")));
+		t.classifier.replyWithToolCall("submit_classification", ANSWER);
+		const pr = await open(t, 9);
+		await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+		const id = idOf(t.forge.threads(REPO, 9)[0]!.comments[0]!.body);
+
+		await t.sendComment(pr, `@open-ship approvals resolve ${id}`);
+
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		expect(t.forge.threads(REPO, 9)[0]!.resolved).toBe(true);
+		expect(t.classifier.calls).toBe(2);
+	});
+
+	it("cannot use a Policy that reads the Findings of a Classifier with no findings tool, or names a missing Classifier in findings.resolution", async () => {
+		const t = await start(
+			{
+				version: 1,
+				mode: "enforce",
+				rules: [
+					{
+						purpose: "Code changes",
+						paths: ["**"],
+						verdict: { open_ship: "comments", seats: 2 },
+						override: [{ if: "repo/review_bot.severity < important", verdict: { seats: 1 } }],
+						findings: { resolution: { "repo/typo_check": ["humans"] } },
+					},
+				],
+			},
+			{ ...REVIEW_BOT, tools: ["comment"] },
+		);
+		const pr = await open(t, 8);
+
+		const check = await t.approvalsCheck(pr, "The policy file on the default branch cannot be used");
+		expect(check.output?.summary).toContain("repo/review_bot.severity reads the Findings of repo/review_bot");
+		expect(check.output?.summary).toContain("`rules[0].findings.resolution.repo/typo_check`: names repo/typo_check");
+		expect(check.output?.summary).toContain(".open-ship/classifiers/typo_check/def.yml");
+		expect(t.classifier.calls).toBe(0);
+	});
 });
