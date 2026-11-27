@@ -21,8 +21,11 @@ import {
 	type OpenShipAction,
 	type PeopleEntry,
 	type PeopleList,
+	folderDepth,
+	inFolder,
+	type PlacedPolicy,
 	type Policy,
-	POLICY_PATHS,
+	policyFolder,
 	maxAgeText,
 	type PolicyMode,
 	type Reuse,
@@ -196,7 +199,7 @@ export function isProtected(file: DiffFile): boolean {
 	const special = (path: string) => {
 		const name = path.slice(path.lastIndexOf("/") + 1);
 		return (
-			(POLICY_PATHS as readonly string[]).includes(path) ||
+			policyFolder(path) !== undefined ||
 			path.startsWith(".open-ship/classifiers/") ||
 			path === ".open-ship/steward.md" ||
 			name === "REVIEW.md" ||
@@ -220,6 +223,8 @@ const PROTECTED_SEAT: SeatGroup = {
 
 type Requirement = {
 	readonly purpose: string;
+	/** The Nested Policy that the Rule comes from; none for the root Policy. */
+	readonly policy?: string;
 	readonly openShip: OpenShipAction;
 	readonly seats: readonly SeatGroup[];
 	readonly files: readonly string[];
@@ -229,13 +234,25 @@ type Requirement = {
 };
 
 /**
- * Evaluate a Policy. With a `max_age` in the Verdicts that apply (the shortest wins), approvals and Classifier answers
+ * The mode of the Approvals Check: `enforce` when a Policy in Enforce mode holds a changed file, `observe` otherwise.
+ * The root Policy holds every file, and a Nested Policy the files in its folder.
+ */
+export function policiesMode(policies: readonly PlacedPolicy[], files: readonly DiffFile[]): PolicyMode {
+	const holds = (p: PlacedPolicy) => files.some((f) => inFolder(p.folder, f.path) !== undefined || inFolder(p.folder, f.oldPath) !== undefined);
+	return policies.some((p) => p.policy.mode === "enforce" && holds(p)) ? "enforce" : "observe";
+}
+
+/**
+ * Evaluate the Policies of a Repo: the root Policy and the Nested Policies. For each changed file, the nearest Policy
+ * with a Rule that applies decides, and a Rule of a Policy above it counts only with `nested: inherit`. In Enforce
+ * mode a Policy in Observe mode counts nowhere. With a `max_age` in the Verdicts that apply (the shortest wins), approvals and Classifier answers
  * older than it stop counting. When that changes the result, the Check fails with the title "Results are older than the
  * policy allows". `expiresAt` tells when the next result that counts gets too old.
  */
-export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): Promise<CheckResult> {
-	const fresh = await decide(policy, facts);
-	if (fresh.maxAge === undefined || facts.now === undefined) return inMode(policy.mode, fresh.outcome);
+export async function evaluatePolicy(policies: readonly PlacedPolicy[], facts: PullRequestFacts): Promise<CheckResult> {
+	const mode = policiesMode(policies, facts.files);
+	const fresh = await decide(policies, mode, facts);
+	if (fresh.maxAge === undefined || facts.now === undefined) return inMode(mode, fresh.outcome);
 	const maxAge = fresh.maxAge;
 	const cutoff = facts.now - maxAge;
 	const counts = (at: number | undefined) => at === undefined || at > cutoff;
@@ -250,7 +267,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 			return value === undefined ? undefined : counted(value);
 		},
 	};
-	const aged = await decide(policy, {
+	const aged = await decide(policies, mode, {
 		...facts,
 		approvers,
 		approvedBy: facts.approvedBy.filter((a) => counts(a.approvedAt)),
@@ -283,11 +300,15 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 			summary: `These results are older than the \`max_age\` of the Policy (${maxAgeText(maxAge)}), so they no longer count: ${old.join(", ")}. Ask for a new approval, or comment \`@open-ship approvals rerun\` to run the Classifiers again.\n\n${outcome.summary}`,
 		};
 	}
-	return inMode(policy.mode, { ...outcome, ...(expiresAt !== undefined && { expiresAt }) });
+	return inMode(mode, { ...outcome, ...(expiresAt !== undefined && { expiresAt }) });
 }
 
 /** The result in Enforce mode with every result counted, and the shortest `max_age` of the Verdicts that apply. */
-async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcome: CheckResult; maxAge: number | undefined }> {
+async function decide(
+	policies: readonly PlacedPolicy[],
+	mode: PolicyMode,
+	facts: PullRequestFacts,
+): Promise<{ outcome: CheckResult; maxAge: number | undefined }> {
 	const paths = (f: DiffFile) => (f.oldPath === f.path ? [f.path] : [f.path, f.oldPath]);
 	// Each Classifier that a condition reads is asked once, and its result is listed in the results comment.
 	const classifiers = new Map<ClassifierName, ClassifierValue>();
@@ -302,7 +323,7 @@ async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcom
 	}));
 
 	const covered = new Set<string>();
-	const applicable: { rule: Rule; files: string[]; verdict: Verdict; keepsSeats: boolean }[] = [];
+	const applicable: { rule: Rule; policy: PlacedPolicy; files: string[]; verdict: Verdict; keepsSeats: boolean }[] = [];
 	let keepWaits = false;
 	const earlier = facts.earlier;
 	const kept = new Map<ClassifierName, ClassifierValue>();
@@ -310,83 +331,99 @@ async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcom
 	const pending = new Set<ClassifierName>();
 	const advisory = new Map<ClassifierName, ClassifierValue>();
 	let noResult = false;
-	for (const rule of policy.rules) {
-		const matcher = compilePaths(rule.paths);
-		const matched = facts.files.filter((f) => paths(f).some((p) => matcher.matches(p)));
-		if (matched.length === 0) continue;
-		// Advisory Classifiers run where the Rule's paths match. Their results are shown and read by no condition.
-		for (const name of rule.advisory) if (!advisory.has(name)) advisory.set(name, await facts.classifier(name));
-		const verdictOfRule = rule.verdict;
-		if (verdictOfRule === undefined) continue;
-		for (const f of matched) covered.add(f.path);
-		// A `reuse` condition reads the answers of the head commit; the Rule's own conditions can read kept ones.
-		const headFacts: ConditionFacts = {
-			count: (fact) => countFact(fact, facts.files, matched),
-			authors,
-			approvedBy: facts.approvedBy,
-			opener: facts.opener,
-			baseRef: facts.baseRef,
-			inPeopleList: (person, list) => inPeopleList(person, list, facts),
-			classifier,
-		};
-		const waitOn = (value: Truth) => {
-			if (value !== "pending") return;
-			for (const [name, result] of classifiers) if (result === "pending" || result === "unvouched") pending.add(name);
-		};
-		const conditionFacts: ConditionFacts = {
-			...headFacts,
-			async classifier(name) {
-				const condition = earlier && name !== DIFF ? reuseCondition(rule.reuse, name) : undefined;
-				if (condition) {
-					const keep = await evaluateCondition(condition, headFacts);
-					// Wait for the answer that decides the keep, so that no new run starts that it would make useless.
-					if (keep === "pending") return "pending";
-					const value = keep === "true" ? earlier!.classifier(name) : undefined;
-					if (value !== undefined) {
-						kept.set(name, value);
-						return value;
+	// In Enforce mode a Policy in Observe mode counts nowhere. The deepest Policies come first: a path that a Policy
+	// decides (one of its Rules applies there) counts for a Policy above it only through `nested: inherit` Rules.
+	const counting = policies
+		.filter((p) => mode === "observe" || p.policy.mode === "enforce")
+		.sort((a, b) => folderDepth(b.folder) - folderDepth(a.folder));
+	const decided = new Set<string>();
+	for (const placed of counting) {
+		const decides: string[] = [];
+		for (const rule of placed.policy.rules) {
+			const matcher = compilePaths(rule.paths);
+			const counts = (p: string) => {
+				const relative = inFolder(placed.folder, p);
+				return relative !== undefined && matcher.matches(relative) && (rule.nested === "inherit" || !decided.has(p));
+			};
+			const matched = facts.files.filter((f) => paths(f).some(counts));
+			if (matched.length === 0) continue;
+			// Advisory Classifiers run where the Rule's paths match. Their results are shown and read by no condition.
+			for (const name of rule.advisory) if (!advisory.has(name)) advisory.set(name, await facts.classifier(name));
+			const verdictOfRule = rule.verdict;
+			if (verdictOfRule === undefined) continue;
+			for (const f of matched) covered.add(f.path);
+			// A `reuse` condition reads the answers of the head commit; the Rule's own conditions can read kept ones.
+			const headFacts: ConditionFacts = {
+				count: (fact) => countFact(fact, facts.files, matched),
+				authors,
+				approvedBy: facts.approvedBy,
+				opener: facts.opener,
+				baseRef: facts.baseRef,
+				inPeopleList: (person, list) => inPeopleList(person, list, facts),
+				classifier,
+			};
+			const waitOn = (value: Truth) => {
+				if (value !== "pending") return;
+				for (const [name, result] of classifiers) if (result === "pending" || result === "unvouched") pending.add(name);
+			};
+			const conditionFacts: ConditionFacts = {
+				...headFacts,
+				async classifier(name) {
+					const condition = earlier && name !== DIFF ? reuseCondition(rule.reuse, name) : undefined;
+					if (condition) {
+						const keep = await evaluateCondition(condition, headFacts);
+						// Wait for the answer that decides the keep, so that no new run starts that it would make useless.
+						if (keep === "pending") return "pending";
+						const value = keep === "true" ? earlier!.classifier(name) : undefined;
+						if (value !== undefined) {
+							kept.set(name, value);
+							return value;
+						}
 					}
+					return classifier(name);
+				},
+			};
+			const own: Truth = rule.if ? await evaluateCondition(rule.if, conditionFacts) : "true";
+			if (own === "false") continue;
+			if (own === "error") noResult = true;
+			waitOn(own);
+			let verdict: Verdict = verdictOfRule;
+			let reuse: Reuse | null | undefined = rule.reuse;
+			// The first true override is chosen. An override that cannot be read yet stops the reading: the Rule's own
+			// Verdict holds until its Classifier answers.
+			if (own === "true") {
+				for (const override of rule.overrides) {
+					const value = await evaluateCondition(override.if, conditionFacts);
+					if (value === "false") continue;
+					if (value === "true") {
+						const maxAge = override.maxAge ?? verdict.maxAge;
+						verdict = { openShip: override.openShip ?? verdict.openShip, seats: override.seats ?? verdict.seats, ...(maxAge !== undefined && { maxAge }) };
+						if (override.reuse !== undefined) reuse = override.reuse;
+					}
+					waitOn(value);
+					break;
 				}
-				return classifier(name);
-			},
-		};
-		const own: Truth = rule.if ? await evaluateCondition(rule.if, conditionFacts) : "true";
-		if (own === "false") continue;
-		if (own === "error") noResult = true;
-		waitOn(own);
-		let verdict: Verdict = verdictOfRule;
-		let reuse: Reuse | null | undefined = rule.reuse;
-		// The first true override is chosen. An override that cannot be read yet stops the reading: the Rule's own
-		// Verdict holds until its Classifier answers.
-		if (own === "true") {
-			for (const override of rule.overrides) {
-				const value = await evaluateCondition(override.if, conditionFacts);
-				if (value === "false") continue;
-				if (value === "true") {
-					const maxAge = override.maxAge ?? verdict.maxAge;
-					verdict = { openShip: override.openShip ?? verdict.openShip, seats: override.seats ?? verdict.seats, ...(maxAge !== undefined && { maxAge }) };
-					if (override.reuse !== undefined) reuse = override.reuse;
-				}
-				waitOn(value);
-				break;
 			}
+			// Approvals of the earlier head commit fill Seats only when the `reuse` condition is true; no answer keeps nothing.
+			let keepsSeats = false;
+			if (earlier && reuse?.seats) {
+				const keep = await evaluateCondition(reuse.seats, headFacts);
+				waitOn(keep);
+				keepsSeats = keep === "true";
+				if (keep === "pending") keepWaits = true;
+			}
+			applicable.push({ rule, policy: placed, files: matched.map((f) => f.path), verdict, keepsSeats });
+			for (const f of matched) decides.push(...paths(f).filter(counts));
 		}
-		// Approvals of the earlier head commit fill Seats only when the `reuse` condition is true; no answer keeps nothing.
-		let keepsSeats = false;
-		if (earlier && reuse?.seats) {
-			const keep = await evaluateCondition(reuse.seats, headFacts);
-			waitOn(keep);
-			keepsSeats = keep === "true";
-			if (keep === "pending") keepWaits = true;
-		}
-		applicable.push({ rule, files: matched.map((f) => f.path), verdict, keepsSeats });
+		for (const p of decides) decided.add(p);
 	}
 
 	const applied = new Set(applicable.flatMap((r) => r.files));
 	const protectedFiles = facts.files.filter(isProtected).map((f) => f.path);
 	const withKept = earlier ? [...facts.approvers, ...earlier.approvers.filter((e) => !facts.approvers.some((a) => sameLogin(a, e)))] : facts.approvers;
-	const requirements: Requirement[] = applicable.map(({ rule, files, verdict, keepsSeats }) => ({
+	const requirements: Requirement[] = applicable.map(({ rule, policy, files, verdict, keepsSeats }) => ({
 		purpose: rule.purpose,
+		...(policy.folder !== "" && { policy: policy.path }),
 		openShip: verdict.openShip,
 		seats: verdict.seats,
 		files,
@@ -422,7 +459,7 @@ async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcom
 	const uncovered = facts.files.map((f) => f.path).filter((p) => !covered.has(p) && !protectedFiles.includes(p));
 	const coveredNotApplied = [...covered].filter((p) => !applied.has(p));
 
-	const summary = summaryText(policy.mode, requirements, seatStates, uncovered, classifiers, advisory, (name) => facts.reason?.(name), keptResult);
+	const summary = summaryText(mode, requirements, seatStates, uncovered, classifiers, advisory, (name) => facts.reason?.(name), keptResult);
 	const result = (status: CheckStatus, conclusion: CheckConclusion | undefined, title: string, approve = false): CheckResult => ({
 		status,
 		conclusion,
@@ -461,15 +498,23 @@ async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcom
 }
 
 /**
- * The custom Classifiers (`repo/<name>`) of the Rules whose paths match a changed file: in their conditions and as
- * advisory. `run: parallel` starts them all at once. With an earlier head commit (`earlier`), a Classifier whose
- * answer the Rule's `reuse` can keep is left out: it is asked only when the keep is decided.
+ * The custom Classifiers (`repo/<name>`) of the Rules whose paths match a changed file, in each Policy with
+ * `run: parallel`: in their conditions and as advisory. `run: parallel` starts them all at once. With an earlier head
+ * commit (`earlier`), a Classifier whose answer the Rule's `reuse` can keep is left out: it is asked only when the
+ * keep is decided.
  */
-export function matchedClassifiers(policy: Policy, files: readonly DiffFile[], earlier = false): ClassifierName[] {
+export function matchedClassifiers(policies: readonly PlacedPolicy[], files: readonly DiffFile[], earlier = false): ClassifierName[] {
 	const names = new Set<ClassifierName>();
-	for (const rule of policy.rules) {
+	const mode = policiesMode(policies, files);
+	const parallel = policies.filter((p) => p.policy.run === "parallel" && (mode === "observe" || p.policy.mode === "enforce"));
+	const rules = parallel.flatMap(({ folder, policy }) => policy.rules.map((rule) => ({ folder, rule })));
+	for (const { folder, rule } of rules) {
 		const matcher = compilePaths(rule.paths);
-		if (!files.some((f) => matcher.matches(f.path) || matcher.matches(f.oldPath))) continue;
+		const matches = (p: string) => {
+			const relative = inFolder(folder, p);
+			return relative !== undefined && matcher.matches(relative);
+		};
+		if (!files.some((f) => matches(f.path) || matches(f.oldPath))) continue;
 		const conditions = ruleConditions(rule, "").map(([, c]) => c);
 		for (const read of conditions.flatMap(classifierReads)) {
 			if (!read.name.startsWith(REPO_CLASSIFIER_PREFIX)) continue;
@@ -706,7 +751,7 @@ function summaryText(
 		const by = states.flatMap((s) => s.by);
 		const keeps = req.keepsSeats && kept ? `; approvals of ${shortSha(kept.sha)} kept` : "";
 		lines.push(
-			`- **${req.purpose}**: Open Ship ${req.openShip}; Seats ${filled}/${needed}${by.length ? ` (filled by ${by.map((b) => `@${b}`).join(", ")})` : ""}${keeps}; files: ${req.files.map((f) => `\`${f}\``).join(", ")}`,
+			`- **${req.purpose}**${req.policy ? ` (\`${req.policy}\`)` : ""}: Open Ship ${req.openShip}; Seats ${filled}/${needed}${by.length ? ` (filled by ${by.map((b) => `@${b}`).join(", ")})` : ""}${keeps}; files: ${req.files.map((f) => `\`${f}\``).join(", ")}`,
 		);
 	});
 	const keptAnswers = [...(kept?.classifiers ?? [])].filter(([name]) => !classifiers.has(name));

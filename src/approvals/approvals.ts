@@ -9,7 +9,7 @@
 // first looks for what an earlier attempt wrote, so a Run that resumes after a restart writes nothing twice.
 import { createHash } from "node:crypto";
 import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../durable/durable.ts";
-import { diffFiles } from "../forge/diff.ts";
+import { type DiffFile, diffFiles } from "../forge/diff.ts";
 import type { ClassifierWork, StewardEvent } from "../steward/steward.ts";
 import {
 	canWrite,
@@ -32,6 +32,7 @@ import {
 	MAX_CHANGED_FILES,
 	mergeQueueStampResult,
 	type Person,
+	policiesMode,
 	type PullRequestFacts,
 	TITLES,
 	tooLargeResult,
@@ -52,7 +53,20 @@ import {
 	type DiffValue,
 	REPO_CLASSIFIER_PREFIX,
 } from "./conditions.ts";
-import { type Policy, parsePolicy, POLICY_PATHS, policyClassifiers, rawPolicyMode } from "./policy.ts";
+import {
+	type PlacedPolicy,
+	parsePolicies,
+	parsePolicy,
+	type Policy,
+	type PolicyFile,
+	policyFolder,
+	type PolicyLocals,
+	type PolicyMode,
+	policyPathIn,
+	POLICY_PATHS,
+	policyClassifiers,
+	rawPolicyMode,
+} from "./policy.ts";
 import {
 	answerOf,
 	type ClassifierDefinition,
@@ -295,15 +309,18 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 		const headErrors = await checkChangedPolicyFiles(ref, pr.headSha, files);
 
-		// The rules that apply are the ones on the default branch, never the pull request's own.
+		// The rules that apply are the ones on the default branch, never the pull request's own. The root Policy turns
+		// Approvals on; the Nested Policies in the folders above the changed files join it.
 		const found = await readPolicy(forge, repo, defaultBranch);
 		if (found === undefined) return;
+		const policyFiles = await readPolicyFiles(forge, repo, defaultBranch, files, found);
 		const lines = changedLines(diff);
 		const previous = await trackHead(key, pr.headSha, lines, diff, run);
-		const text = found.text;
-		const parsed = parsePolicy(text);
-		const loaded = parsed.ok ? await loadClassifiers(repo, parsed.policy, defaultBranch) : new Map<string, LoadedClassifier>();
-		const policyErrors = parsed.ok ? classifierReadErrors(parsed.policy, loaded) : parsed.errors;
+		const parsed = parsePolicies(policyFiles);
+		const policies = parsed.ok ? parsed.policies : [];
+		const loaded = parsed.ok ? await loadClassifiers(repo, policies.map((p) => p.policy), defaultBranch) : new Map<string, LoadedClassifier>();
+		const unusable = parsed.ok ? classifierErrors(policies, loaded) : parsed;
+		const mode: PolicyMode = parsed.ok ? policiesMode(policies, files) : rawMode(policyFiles);
 
 		let result: CheckResult;
 		let wake = false;
@@ -312,15 +329,19 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		let holdOwn = new Set<number>();
 		let heldNow: HeldRecord | undefined;
 		let blocking: ClassifierWork[] = [];
-		if (!parsed.ok || policyErrors.length > 0) result = unusablePolicyResult(rawPolicyMode(text), found.path, policyErrors);
-		else if (headErrors.length > 0) result = breaksPolicyResult(parsed.policy.mode, headErrors);
+		if (unusable) result = unusablePolicyResult(mode, unusable.path, unusable.errors);
+		else if (headErrors.length > 0) result = breaksPolicyResult(mode, headErrors);
 		else {
-			const policy = parsed;
 			// On a fork pull request, no Classifier answer counts until a maintainer vouches for the head commit.
 			const fork = pr.headRepo.toLowerCase() !== `${repo.owner}/${repo.name}`.toLowerCase();
 			const vouched = !fork || ((await run.readRecord(`${key}/vouched`)) as string[] | null)?.includes(pr.headSha.toLowerCase()) === true;
 			const round = (((await run.readRecord(roundKey(key, pr.headSha))) as string[] | null)?.length ?? 0) + 1;
 			let codeReview: Promise<CodeReviewResult> | undefined;
+			// The custom Classifiers of the Rules in Policies with `run: parallel` start at once; the others one at a time.
+			const parallel = {
+				names: new Set(matchedClassifiers(policies, files, previous !== null)),
+				all: policies.every((p) => p.policy.run === "parallel"),
+			};
 			/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
 			const reasons = new Map<ClassifierName, string>();
 			/** The custom Classifier runs started on this head commit; with `run: sequential`, one runs at a time. */
@@ -340,7 +361,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					return answerOf(definition, stored);
 				}
 				// The next Classifier starts when the one that runs stored its result, which evaluates the Policy again.
-				if (policy.policy.run === "sequential" && (await oneRuns())) return "pending";
+				if (!parallel.all && !parallel.names.has(name) && (await oneRuns())) return "pending";
 				const started = await (options.startClassifier?.({
 					pr: ref,
 					headSha: pr.headSha,
@@ -377,7 +398,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				return runClassifier(name, found.definition);
 			};
 			const held = previous === null ? null : ((await run.readRecord(heldKey(key, previous.sha))) as HeldRecord | null);
-			if (policy.policy.run === "parallel") for (const name of matchedClassifiers(policy.policy, files, previous !== null)) await classifier(name);
+			for (const name of parallel.names) await classifier(name);
 			const gathered = await gatherFacts(
 				ref,
 				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef, commits: pr.commits },
@@ -405,7 +426,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 							},
 						};
 			const facts: PullRequestFacts = { ...gathered.facts, reason: (name) => reasons.get(name), now: run.now(), ...(earlier && { earlier }) };
-			result = await evaluatePolicy(policy.policy, facts);
+			result = await evaluatePolicy(policies, facts);
 			keepOwn = result.approve && result.kept?.seats === "all" ? new Set(held?.reviews ?? []) : new Set();
 			// While the keep waits on a Classifier, Open Ship's earlier approval is neither dismissed nor counted.
 			holdOwn = result.kept?.waiting === true ? new Set(held?.reviews ?? []) : new Set();
@@ -414,16 +435,16 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				comments: [...gathered.head.comments, ...(result.kept && result.kept.seats !== "none" ? gathered.earlier.comments : [])],
 				answers: heldAnswers(result, loaded),
 			};
-			if (policy.policy.mode === "enforce" && codeReview && result.classifiers.get(CODE_REVIEW) === "fail" && result.conclusion !== "success") {
+			if (mode === "enforce" && codeReview && result.classifiers.get(CODE_REVIEW) === "fail" && result.conclusion !== "success") {
 				// The Check waits on an open Important Finding when a passing Review would change its result.
-				const passing = await evaluatePolicy(policy.policy, {
+				const passing = await evaluatePolicy(policies, {
 					...facts,
 					classifier: async (name) => (name === CODE_REVIEW ? "pass" : classifier(name)),
 				});
 				if (passing.title !== result.title || passing.conclusion !== result.conclusion) wake = true;
 			}
-			if (policy.policy.mode === "enforce" && result.conclusion !== "success") {
-				blocking = await blockingClassifiers(policy.policy, facts, result, loaded, pr.headSha);
+			if (mode === "enforce" && result.conclusion !== "success") {
+				blocking = await blockingClassifiers(policies, facts, result, loaded, pr.headSha);
 			}
 		}
 
@@ -448,7 +469,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	 * answer is tried with the other Classifier results as they are, so the trial starts no Classifier run.
 	 */
 	async function blockingClassifiers(
-		policy: Policy,
+		policies: readonly PlacedPolicy[],
 		facts: PullRequestFacts,
 		result: CheckResult,
 		loaded: ReadonlyMap<string, LoadedClassifier>,
@@ -459,7 +480,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const found = loaded.get(name);
 			if (!name.startsWith(REPO_CLASSIFIER_PREFIX) || typeof value !== "object" || found?.kind !== "ok") continue;
 			for (const other of otherAnswers(found.definition, value)) {
-				const trial = await evaluatePolicy(policy, {
+				const trial = await evaluatePolicy(policies, {
 					...facts,
 					classifier: async (n) => (n === name ? other : (result.classifiers.get(n) ?? "pending")),
 				});
@@ -687,9 +708,9 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		else if (existing.body !== body) await forge.editComment(ref.repo, existing.id, body);
 	}
 
-	/** Read the custom Classifiers that a Policy reads, at a ref. */
-	async function loadClassifiers(repo: RepoRef, policy: Policy, ref: string): Promise<Map<string, LoadedClassifier>> {
-		const names = policyClassifiers(policy);
+	/** Read the custom Classifiers that the Policies read, at a ref. */
+	async function loadClassifiers(repo: RepoRef, policies: readonly Policy[], ref: string): Promise<Map<string, LoadedClassifier>> {
+		const names = [...new Set(policies.flatMap(policyClassifiers))];
 		const loaded = await Promise.all(names.map((name) => loadClassifier(forge, repo, name.slice(REPO_CLASSIFIER_PREFIX.length), ref)));
 		return new Map(names.map((name, i) => [name, loaded[i]!]));
 	}
@@ -702,14 +723,16 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const paths = files.flatMap((f) => [f.path, f.oldPath]);
 		const changed: string[] = [];
 		const errors: string[] = [];
-		if (paths.some((p) => (POLICY_PATHS as readonly string[]).includes(p))) {
-			const found = await readPolicy(forge, ref.repo, headSha);
-			if (found !== undefined) {
-				changed.push(found.path);
-				const parsed = parsePolicy(found.text);
-				if (!parsed.ok) errors.push(...parsed.errors);
-				else errors.push(...classifierReadErrors(parsed.policy, await loadClassifiers(ref.repo, parsed.policy, headSha)));
-			}
+		// The root Policy and each Nested Policy that the pull request changes, the root first. A Nested Policy is read
+		// with the locals of the Policies above it at the head commit.
+		const folders = [...new Set(paths.map(policyFolder).filter((f) => f !== undefined))].sort((a, b) => a.length - b.length);
+		for (const folder of folders) {
+			const found = await readPolicyIn(forge, ref.repo, folder, headSha);
+			if (found === undefined) continue;
+			changed.push(found.path);
+			const parsed = parsePolicy(found.text, await localsAbove(ref.repo, folder, headSha));
+			const own = parsed.ok ? classifierReadErrors(parsed.policy, await loadClassifiers(ref.repo, [parsed.policy], headSha)) : parsed.errors;
+			errors.push(...(folder === "" ? own : own.map((e) => `In \`${found.path}\`: ${e}`)));
 		}
 		const names = [...new Set(paths.map(classifierOfPath).filter((n) => n !== undefined))];
 		for (const name of names) {
@@ -720,6 +743,18 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		}
 		if (changed.length > 0) await commentOnPolicy(ref, headSha, changed, errors);
 		return errors;
+	}
+
+	/** The locals that the Policies above `folder` give to a Nested Policy there, at a ref. */
+	async function localsAbove(repo: RepoRef, folder: string, ref: string): Promise<PolicyLocals> {
+		let locals: PolicyLocals = new Map();
+		const parts = folder === "" ? [] : folder.split("/");
+		for (let i = 0; i < parts.length; i++) {
+			const found = await readPolicyIn(forge, repo, parts.slice(0, i).join("/"), ref);
+			const parsed = found === undefined ? undefined : parsePolicy(found.text, locals);
+			if (parsed?.ok) locals = parsed.locals;
+		}
+		return locals;
 	}
 
 	/** List the errors of the policy files that a pull request changes, in one comment that later pushes edit in place. */
@@ -753,8 +788,14 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		 * the Review. Other Repos get no Approvals Run.
 		 */
 		async afterReview(runtime: DurableRuntime, pr: PullRequestRef, headSha: string, runName: string): Promise<StartRunResult | undefined> {
-			const found = await readPolicy(forge, pr.repo, await forge.getDefaultBranch(pr.repo));
-			if (found === undefined || !found.text.includes(CODE_REVIEW)) return undefined;
+			const defaultBranch = await forge.getDefaultBranch(pr.repo);
+			const found = await readPolicy(forge, pr.repo, defaultBranch);
+			if (found === undefined) return undefined;
+			if (!found.text.includes(CODE_REVIEW)) {
+				const files = diffFiles(await forge.getPullRequestDiff(pr));
+				const all = await readPolicyFiles(forge, pr.repo, defaultBranch, files, found);
+				if (!all.some((f) => f.text.includes(CODE_REVIEW))) return undefined;
+			}
 			return this.start(runtime, { repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` });
 		},
 		/** Evaluate the Policy again after a custom Classifier run stored its result. */
@@ -788,11 +829,57 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	};
 }
 
-/** The Policy file at a ref: `.open-ship/approvals.yml`, or `.open-ship/approvals.yaml` when the first does not exist. */
-async function readPolicy(forge: Forge, repo: RepoRef, ref: string): Promise<{ path: string; text: string } | undefined> {
-	for (const path of POLICY_PATHS) {
+/** The root Policy at a ref: `.open-ship/approvals.yml`, or `.open-ship/approvals.yaml` when the first does not exist. */
+function readPolicy(forge: Forge, repo: RepoRef, ref: string): Promise<PolicyFile | undefined> {
+	return readPolicyIn(forge, repo, "", ref);
+}
+
+/** The Policy file of a folder at a ref (`""` is the Repo root), with the same two names as the root Policy. */
+async function readPolicyIn(forge: Forge, repo: RepoRef, folder: string, ref: string): Promise<PolicyFile | undefined> {
+	for (const name of POLICY_PATHS) {
+		const path = policyPathIn(folder, name);
 		const text = await forge.readFile(repo, path, ref);
-		if (text !== undefined) return { path, text };
+		if (text !== undefined) return { folder, path, text };
+	}
+	return undefined;
+}
+
+/** How many Policy files Open Ship reads from the Forge at the same time. */
+const POLICY_READS_AT_ONCE = 8;
+
+/**
+ * The Policy files that hold the changed files, at a ref: the root Policy (`root`) and the Nested Policy of each
+ * folder above a changed file. There is no listing of the Repo's files, so Open Ship reads the Policy file names in
+ * each such folder. A folder in a `.open-ship` folder holds no Policy.
+ */
+async function readPolicyFiles(forge: Forge, repo: RepoRef, ref: string, files: readonly DiffFile[], root: PolicyFile): Promise<PolicyFile[]> {
+	const folders = new Set<string>();
+	for (const path of files.flatMap((f) => [f.path, f.oldPath])) {
+		const parts = path.split("/").slice(0, -1);
+		for (let i = 1; i <= parts.length && parts[i - 1] !== ".open-ship"; i++) folders.add(parts.slice(0, i).join("/"));
+	}
+	const queue = [...folders].sort();
+	const found: PolicyFile[] = [];
+	const worker = async () => {
+		for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) {
+			const file = await readPolicyIn(forge, repo, folder, ref);
+			if (file) found.push(file);
+		}
+	};
+	await Promise.all(Array.from({ length: POLICY_READS_AT_ONCE }, worker));
+	return [root, ...found.sort((a, b) => a.folder.localeCompare(b.folder))];
+}
+
+/** The mode of Policy files that cannot all be used: `enforce` when one of them asks for it. */
+function rawMode(files: readonly PolicyFile[]): PolicyMode {
+	return files.some((f) => rawPolicyMode(f.text) === "enforce") ? "enforce" : "observe";
+}
+
+/** The first Policy that reads a Classifier it cannot read, with its errors; `undefined` when there is none. */
+function classifierErrors(policies: readonly PlacedPolicy[], loaded: ReadonlyMap<string, LoadedClassifier>): { path: string; errors: string[] } | undefined {
+	for (const placed of policies) {
+		const errors = classifierReadErrors(placed.policy, loaded);
+		if (errors.length > 0) return { path: placed.path, errors };
 	}
 	return undefined;
 }

@@ -14,6 +14,13 @@ export const POLICY_PATHS = [POLICY_PATH, POLICY_YAML_PATH] as const;
 export const POLICY_MODES = ["observe", "enforce"] as const;
 export type PolicyMode = (typeof POLICY_MODES)[number];
 
+/**
+ * Whether a Rule still counts below a Nested Policy: `overwrite` (the default), the nearer Policy decides there and
+ * the Rule does not count; `inherit`, the Rule counts there too.
+ */
+export const NESTED_MODES = ["overwrite", "inherit"] as const;
+export type NestedMode = (typeof NESTED_MODES)[number];
+
 /** How the custom Classifiers of one evaluation run: one after another (the default), or all at the same time. */
 export const RUN_MODES = ["sequential", "parallel"] as const;
 export type RunMode = (typeof RUN_MODES)[number];
@@ -79,6 +86,8 @@ export interface Rule {
 	readonly advisory: readonly string[];
 	/** What the Rule keeps from the earlier head commit after a push. */
 	readonly reuse?: Reuse;
+	/** Whether the Rule counts for files that a Nested Policy below it decides. */
+	readonly nested: NestedMode;
 }
 
 /** The condition that keeps a Classifier's answer under a `reuse`, if any. */
@@ -141,7 +150,15 @@ export interface Policy {
 	readonly rules: readonly Rule[];
 }
 
-export type PolicyResult = { readonly ok: true; readonly policy: Policy } | { readonly ok: false; readonly errors: readonly string[] };
+/**
+ * The locals that a Policy can use: its own, and the locals of the Policies above it. A local of the nearer Policy wins
+ * over one of the same name above it.
+ */
+export type PolicyLocals = ReadonlyMap<string, Readonly<Record<string, unknown>>>;
+
+export type PolicyResult =
+	| { readonly ok: true; readonly policy: Policy; readonly locals: PolicyLocals }
+	| { readonly ok: false; readonly errors: readonly string[] };
 
 const KEYWORDS = ["humans", "bots", "everyone", "nobody", "pr/authors", "pr/opened_by"] as const;
 const LOGIN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
@@ -150,8 +167,11 @@ const TEAM = /^([a-z\d][a-z\d-]*)\/([a-z\d][a-z\d_.-]*)$/i;
 /** The People list that a Seat count with no `from` uses: any person. */
 export const ANY_PERSON: PeopleList = [{ kind: "humans", exclude: false }];
 
-/** Parse and validate the text of a Policy. Each error names the key it is about. */
-export function parsePolicy(text: string): PolicyResult {
+/**
+ * Parse and validate the text of a Policy. Each error names the key it is about. A Nested Policy gets `inherited`: the
+ * locals of the Policies above it.
+ */
+export function parsePolicy(text: string, inherited: PolicyLocals = new Map()): PolicyResult {
 	const bytes = Buffer.byteLength(text, "utf8");
 	if (bytes > POLICY_LIMITS.fileBytes) {
 		return { ok: false, errors: [`The file: is ${count(bytes)} bytes; a Policy file may be at most 448 KiB (${count(POLICY_LIMITS.fileBytes)} bytes)`] };
@@ -163,17 +183,18 @@ export function parsePolicy(text: string): PolicyResult {
 		return { ok: false, errors: [`The file is not valid YAML: ${(error as Error).message.split("\n")[0]}`] };
 	}
 	const errors: string[] = [];
-	const top = mapping(errors, "", raw ?? {}, ["version", "mode", "run", "locals", "rules"]) ?? {};
+	const top = mapping(errors, "", raw ?? {}, ["version", "mode", "nested", "run", "locals", "rules"]) ?? {};
 	if (top.version !== 1) errors.push("`version`: must be 1");
 	const mode = oneOf(errors, "`mode`", top.mode, POLICY_MODES, "observe");
 	const run = oneOf(errors, "`run`", top.run, RUN_MODES, "sequential");
-	const locals = parseLocals(errors, top.locals);
+	const nested = oneOf(errors, "`nested`", top.nested, NESTED_MODES, "overwrite");
+	const locals: PolicyLocals = new Map([...inherited, ...parseLocals(errors, top.locals)]);
 	const rules: Rule[] = [];
 	if (top.rules !== undefined && !Array.isArray(top.rules)) errors.push("`rules`: must be a list");
 	else if (top.rules !== undefined && top.rules.length > POLICY_LIMITS.rules) {
 		errors.push(`\`rules\`: has ${top.rules.length} Rules; a Policy may have at most ${count(POLICY_LIMITS.rules)}`);
 	} else (top.rules ?? []).forEach((value: unknown, index: number) => {
-		const rule = parseRule(errors, `rules[${index}]`, value, locals);
+		const rule = parseRule(errors, `rules[${index}]`, value, locals, nested);
 		if (rule) rules.push(rule);
 	});
 	const overrides = rules.reduce((n, rule) => n + rule.overrides.length, 0);
@@ -184,7 +205,82 @@ export function parsePolicy(text: string): PolicyResult {
 		errors.push(`\`rules\`: reads ${classifiers.length} custom Classifiers; a Policy may read at most ${MAX_POLICY_CLASSIFIERS}`);
 	}
 	// A local that two Rules use gives its errors once.
-	return errors.length === 0 ? { ok: true, policy } : { ok: false, errors: [...new Set(errors)] };
+	return errors.length === 0 ? { ok: true, policy, locals } : { ok: false, errors: [...new Set(errors)] };
+}
+
+/** A Policy file as read from a ref: the folder it holds (`""` for the root Policy), its path and its text. */
+export interface PolicyFile {
+	readonly folder: string;
+	readonly path: string;
+	readonly text: string;
+}
+
+/** A valid Policy in its folder. The paths of its Rules are relative to that folder. */
+export interface PlacedPolicy {
+	readonly folder: string;
+	readonly path: string;
+	readonly policy: Policy;
+}
+
+/** The folder that a Policy file holds (`""` for the root Policy), or `undefined` when the path is no Policy file. */
+export function policyFolder(path: string): string | undefined {
+	for (const name of POLICY_PATHS) {
+		if (path === name) return "";
+		if (path.endsWith(`/${name}`)) return path.slice(0, -name.length - 1);
+	}
+	return undefined;
+}
+
+/** The path of a Policy file in a folder: `.open-ship/approvals.yml` or `.open-ship/approvals.yaml` below it. */
+export function policyPathIn(folder: string, name: (typeof POLICY_PATHS)[number]): string {
+	return folder === "" ? name : `${folder}/${name}`;
+}
+
+/** `path` relative to `folder`, or `undefined` when the path is not in that folder. */
+export function inFolder(folder: string, path: string): string | undefined {
+	if (folder === "") return path;
+	return path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : undefined;
+}
+
+/** How deep a folder is: 0 for the Repo root. */
+export function folderDepth(folder: string): number {
+	return folder === "" ? 0 : folder.split("/").length;
+}
+
+export type PoliciesResult =
+	| { readonly ok: true; readonly policies: readonly PlacedPolicy[] }
+	| { readonly ok: false; readonly path: string; readonly errors: readonly string[] };
+
+/**
+ * Parse the Policy files of a Repo that an evaluation reads: the root Policy and the Nested Policies. The Policies
+ * above a Nested Policy are parsed first, because their locals reach down. Past the limits on Policy files, or at the
+ * first Policy with errors, the result names the file and its errors.
+ */
+export function parsePolicies(files: readonly PolicyFile[]): PoliciesResult {
+	const ordered = [...files].sort((a, b) => folderDepth(a.folder) - folderDepth(b.folder) || a.folder.localeCompare(b.folder));
+	const root = ordered[0]?.path ?? POLICY_PATH;
+	const bytes = files.reduce((n, f) => n + Buffer.byteLength(f.text, "utf8"), 0);
+	if (files.length > POLICY_LIMITS.policyFiles) {
+		return { ok: false, path: root, errors: [`Policy files: Open Ship found ${count(files.length)} Policy files; a Repo may have at most ${count(POLICY_LIMITS.policyFiles)}`] };
+	}
+	if (bytes > POLICY_LIMITS.policyFilesBytes) {
+		return {
+			ok: false,
+			path: root,
+			errors: [`Policy files: the Policy files are ${count(bytes)} bytes in all; the Policy files of a Repo may be at most 8 MiB (${count(POLICY_LIMITS.policyFilesBytes)} bytes)`],
+		};
+	}
+	const locals = new Map<string, PolicyLocals>();
+	const policies: PlacedPolicy[] = [];
+	for (const file of ordered) {
+		// The nearest Policy above this one gives its locals, which hold the locals of the Policies above it.
+		const above = policies.filter((p) => p.folder !== file.folder && inFolder(p.folder, `${file.folder}/x`) !== undefined).at(-1);
+		const parsed = parsePolicy(file.text, above ? locals.get(above.folder) : undefined);
+		if (!parsed.ok) return { ok: false, path: file.path, errors: parsed.errors };
+		locals.set(file.folder, parsed.locals);
+		policies.push({ folder: file.folder, path: file.path, policy: parsed.policy });
+	}
+	return { ok: true, policies };
 }
 
 /** Every custom Classifier (`repo/<name>`) that a Policy reads in a condition or lists as advisory, once each. */
@@ -251,7 +347,7 @@ function parseLocals(errors: string[], value: unknown): Map<string, Raw> {
  * The Rule with the parts of the locals that its `use` names. A key that the Rule writes itself wins over a local's.
  * `at` gives, for each key, the path that error messages name: the Rule's or the local's.
  */
-function applyUse(errors: string[], path: string, own: Raw, locals: ReadonlyMap<string, Raw>): { raw: Raw; at: Record<LocalKey, string> } {
+function applyUse(errors: string[], path: string, own: Raw, locals: PolicyLocals): { raw: Raw; at: Record<LocalKey, string> } {
 	const at = Object.fromEntries(LOCAL_KEYS.map((key) => [key, path])) as Record<LocalKey, string>;
 	if (own.use === undefined) return { raw: own, at };
 	if (!Array.isArray(own.use) || own.use.length === 0) {
@@ -291,7 +387,7 @@ function applyUse(errors: string[], path: string, own: Raw, locals: ReadonlyMap<
 }
 
 /** The local names, for an error about a name that is not one. */
-function localNames(locals: ReadonlyMap<string, Raw>): string {
+function localNames(locals: PolicyLocals): string {
 	if (locals.size === 0) return "this Policy has no locals";
 	const names = [...locals.keys()];
 	const shown = names.slice(0, 10).join(", ");
@@ -314,8 +410,8 @@ function parsePaths(errors: string[], path: string, value: unknown): string[] {
 	return paths;
 }
 
-function parseRule(errors: string[], path: string, value: unknown, locals: ReadonlyMap<string, Raw>): Rule | undefined {
-	const own = mapping(errors, path, value, ["purpose", "paths", "if", "verdict", "override", "advisory", "reuse", "use"]);
+function parseRule(errors: string[], path: string, value: unknown, locals: PolicyLocals, nestedDefault: NestedMode): Rule | undefined {
+	const own = mapping(errors, path, value, ["purpose", "paths", "if", "verdict", "override", "advisory", "reuse", "use", "nested"]);
 	if (!own) return undefined;
 	const before = errors.length;
 	const { raw, at } = applyUse(errors, path, own, locals);
@@ -335,8 +431,9 @@ function parseRule(errors: string[], path: string, value: unknown, locals: Reado
 	const reuse = raw.reuse === undefined ? undefined : parseReuse(errors, `${path}.reuse`, raw.reuse, false);
 	const verdict = advisoryOnly ? undefined : parseVerdict(errors, `${at.verdict}.verdict`, raw.verdict);
 	const overrides = parseOverrides(errors, `${at.override}.override`, raw.override);
+	const nested = oneOf(errors, `\`${path}.nested\``, raw.nested, NESTED_MODES, nestedDefault);
 	if (errors.length > before || (!verdict && !advisoryOnly)) return undefined;
-	return { purpose: (raw.purpose as string).trim(), paths, ...(condition && { if: condition }), verdict, overrides, advisory, ...(reuse && { reuse }) };
+	return { purpose: (raw.purpose as string).trim(), paths, ...(condition && { if: condition }), verdict, overrides, advisory, ...(reuse && { reuse }), nested };
 }
 
 /** The advisory Classifiers of a Rule: a list of `repo/<name>`. */
