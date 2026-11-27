@@ -237,4 +237,26 @@ describe("Classifier inputs", () => {
 		expect(lenses).toEqual(expect.arrayContaining(["performance", "concurrency", "tests"]));
 		expect(t.forge.checks(REPO).filter((c) => c.headSha === pr.headSha && c.name === "Open Ship Review")).toHaveLength(1);
 	});
+
+	it("cannot use a Policy that asks open-ship/code_review for a level that does not exist", async () => {
+		const t = await start(
+			{
+				version: 1,
+				mode: "enforce",
+				rules: [
+					{
+						purpose: "Code changes",
+						paths: ["**"],
+						verdict: { open_ship: "comments", seats: 2 },
+						override: [{ if: "open-ship/code_review(level=ultra) = pass", verdict: { seats: 1 } }],
+					},
+				],
+			},
+			{},
+		);
+		const pr = await open(t, 8);
+
+		const check = await t.approvalsCheck(pr, "The policy file on the default branch cannot be used");
+		expect(check.output?.summary).toContain("the level of open-ship/code_review is one of quick, standard, deep, not ultra");
+	});
 });
