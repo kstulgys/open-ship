@@ -10,7 +10,7 @@ import type { Json } from "../durable/durable.ts";
 import type { Forge, PullRequestRef } from "../forge/forge.ts";
 import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
 import { parseFindingComment, readFindingsLine, type Severity } from "../review/findings.ts";
-import { reviewLevelKey, reviewRunName } from "../review/review.ts";
+import { reviewAnsweredKey, reviewLevelKey, reviewRunName } from "../review/review.ts";
 import type { ClassifierValue, ReviewFinding } from "./conditions.ts";
 
 export interface CodeReviewResult {
@@ -84,6 +84,7 @@ export async function readCodeReview(
 	requestReview: RequestReview,
 	resolutions: FindingResolutions = {},
 	asked?: AskedLevel,
+	readRecord?: (key: string) => Promise<Json | null>,
 ): Promise<CodeReviewResult> {
 	const externalId = reviewRunName(pr.repo, pr.number, headSha);
 	const check = await forge.findCheck(pr.repo, headSha, externalId);
@@ -136,7 +137,9 @@ export async function readCodeReview(
 		if (thread.resolved && !byCommand) continue;
 		add(parsed.id, parsed.severity);
 	}
-	return { value: { findings } };
+	// A Review from before the completion time was recorded has no time: its answer never gets too old.
+	const answeredAt = await readRecord?.(reviewAnsweredKey(externalId));
+	return { value: { findings, ...(typeof answeredAt === "number" && { answeredAt }) } };
 }
 
 /** Whether a result of `open-ship/code_review` has an Important Finding that nobody resolved. */

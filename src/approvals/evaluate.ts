@@ -270,7 +270,7 @@ export async function evaluatePolicy(policies: readonly PlacedPolicy[], facts: P
 	const cutoff = facts.now - maxAge;
 	const counts = (at: number | undefined) => at === undefined || at > cutoff;
 	const approvers = facts.approvers.filter((a) => counts(a.approvedAt));
-	const counted = (value: ClassifierValue): ClassifierValue => (typeof value === "object" && "outputs" in value && !counts(value.answeredAt) ? "expired" : value);
+	const counted = (value: ClassifierValue): ClassifierValue => (typeof value === "object" && !counts(value.answeredAt) ? "expired" : value);
 	// Approvals and Classifier answers that `reuse` keeps from the earlier head commit get old the same way.
 	const earlier: EarlierHead | undefined = facts.earlier && {
 		sha: facts.earlier.sha,
@@ -291,7 +291,7 @@ export async function evaluatePolicy(policies: readonly PlacedPolicy[], facts: P
 	const times = [
 		...approvers.map((a) => a.approvedAt),
 		...(earlier?.approvers.map((a) => a.approvedAt) ?? []),
-		...answers.map((v) => (typeof v === "object" && "outputs" in v ? v.answeredAt : undefined)),
+		...answers.map((v) => (typeof v === "object" ? v.answeredAt : undefined)),
 	]
 		.filter((at) => at !== undefined)
 		.map((at) => at + maxAge);

@@ -200,6 +200,14 @@ export function reviewRunName(repo: RepoRef, number: number, headSha: string): s
 	return `${repo.owner}/${repo.name}#${number}/review/${headSha}`;
 }
 
+/**
+ * The record that holds when the Review that last wrote the Review Check with this external ID completed with a result,
+ * in epoch milliseconds: the time of the `open-ship/code_review` answer, for `max_age`.
+ */
+export function reviewAnsweredKey(externalId: string): string {
+	return `${externalId}/answered-at`;
+}
+
 /** The record that holds the Review level of the Review that last wrote the Review Check with this external ID. */
 export function reviewLevelKey(externalId: string): string {
 	return `${externalId}/level`;
@@ -469,6 +477,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				const pr: PullRequestRef = { repo, number: input.number };
 				if (state.reused) {
 					const commit = shortSha(state.reused.headSha);
+					await run.writeRecord(reviewAnsweredKey(input.check ?? run.runName), run.now());
 					if (state.checkId !== null) {
 						await forge.updateCheck(repo, state.checkId, {
 							status: "completed",
@@ -520,6 +529,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await run.writeRecord(lastReviewKey(pr), last);
 				}
 				await removeCheckout(state);
+				if (findings !== null) await run.writeRecord(reviewAnsweredKey(input.check ?? run.runName), run.now());
 				if (state.checkId !== null) {
 					await forge.updateCheck(repo, state.checkId, { status: "completed", conclusion: "neutral", output });
 				}

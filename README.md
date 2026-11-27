@@ -469,7 +469,7 @@ rules:
 
 ### How old a result may be
 
-`max_age` in a `verdict` (of a Rule or of an override) limits how old an approval or a custom Classifier answer may be. It is a whole number and one unit, `s`, `m`, `h` or `d`, from `1m` to `83d`: for example `24h` or `7d`. Of the Verdicts that apply, the shortest `max_age` wins. The age counts from the time of each approval (a review or `@open-ship approve`) and of each Classifier answer. The opener's own Seat and the `open-ship/code_review` result do not get old.
+`max_age` in a `verdict` (of a Rule or of an override) limits how old an approval or a Classifier answer may be. It is a whole number and one unit, `s`, `m`, `h` or `d`, from `1m` to `83d`: for example `24h` or `7d`. Of the Verdicts that apply, the shortest `max_age` wins. The age counts from the time of each approval (a review or `@open-ship approve`) and of each Classifier answer: for `open-ship/code_review`, the time when the Review completed, and for `open-ship/diff`, the time when the Diff Classifier answered. The opener's own Seat does not get old, and neither does a `trivial` answer of `open-ship/diff`, which needs no model. A Review or an answer that Open Ship stored before it recorded these times does not get old either.
 
 ```yaml
   - purpose: Infrastructure needs a fresh approval

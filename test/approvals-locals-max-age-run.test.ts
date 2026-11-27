@@ -8,6 +8,22 @@ import { TestInstance } from "./harness/test-instance.ts";
 const REPO = "acme/app";
 const POLICY = ".open-ship/approvals.yml";
 
+/** A diff that changes one function. */
+const SUM_DIFF = [
+	"diff --git a/src/sum.ts b/src/sum.ts",
+	"index 3333333..4444444 100644",
+	"--- a/src/sum.ts",
+	"+++ b/src/sum.ts",
+	"@@ -12,3 +12,4 @@",
+	" export function sum(values: number[]): number {",
+	"-	return values.reduce((a, b) => a + b, 0);",
+	"+	let total = 0;",
+	"+	for (const v of values) total += v;",
+	"+	return total;",
+	" }",
+	"",
+].join("\n");
+
 /** A Classifier that rates how risky a change is. */
 const CHANGE_RISK = {
 	version: 1,
@@ -247,6 +263,47 @@ describe("max_age", () => {
 		await t.sendComment(pr, "@open-ship approvals rerun");
 		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
 		expect(t.classifier.calls).toBe(2);
+	});
+
+	it("stops counting a Review answer of open-ship/code_review older than max_age", async () => {
+		const t = await start([
+			{
+				purpose: "Code",
+				paths: ["**"],
+				verdict: { open_ship: "comments", seats: 1, max_age: "1h" },
+				override: [{ if: "open-ship/code_review = pass", verdict: { open_ship: "approves" } }],
+			},
+		]);
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		const pr = await open(t, 1);
+		await t.reviewCompleted(pr);
+		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+
+		t.clock.advance(61 * MINUTE);
+		const check = await t.approvalsCheck(pr, "Results are older than the policy allows");
+		expect(check.output?.summary).toContain("the answer of `open-ship/code_review`");
+	});
+
+	it("stops counting an open-ship/diff answer older than max_age", async () => {
+		const t = await start([
+			{
+				purpose: "Code",
+				paths: ["**"],
+				verdict: { open_ship: "comments", seats: 1, max_age: "1h" },
+				override: [{ if: "open-ship/diff = same_intent", verdict: { open_ship: "approves" } }],
+			},
+		]);
+		const pr = await open(t, 1, { diff: SUM_DIFF });
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+
+		t.classifier.replyWithClassification({ diff: "same_intent" });
+		const renamed = t.forge.push(pr, { headSha: "renamed1".padEnd(40, "0"), diff: SUM_DIFF.replaceAll("total", "count") });
+		await t.sendPullRequest("synchronize", renamed);
+		await t.approvalsCheck(renamed, "Passed and approved by Open Ship");
+
+		t.clock.advance(61 * MINUTE);
+		const check = await t.approvalsCheck(renamed, "Results are older than the policy allows");
+		expect(check.output?.summary).toContain("the answer of `open-ship/diff`");
 	});
 
 	for (const [index, value] of ["30s", "84d", "1h30m", "2w", "60"].entries()) {

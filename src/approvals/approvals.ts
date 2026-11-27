@@ -525,6 +525,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 						requestReview,
 						resolutions,
 						reviewLevel && { level: reviewLevel, readRecord: (key) => run.readRecord(key) },
+						(key) => run.readRecord(key),
 					);
 					return (await codeReview).value;
 				}
@@ -1060,7 +1061,8 @@ async function readDiff(
 	if (typeof value !== "object") return value;
 	if (!("outputs" in value)) return "incomplete";
 	const answer = value.outputs.diff;
-	return answer?.type === "criteria" ? diffAnswer(answer.value as DiffValue, value.payerLine) : "incomplete";
+	// A Diff Classifier answer gets old from the time its run answered; `trivial` needs no model and never gets old.
+	return answer?.type === "criteria" ? diffAnswer(answer.value as DiffValue, value.payerLine, value.answeredAt) : "incomplete";
 }
 
 /** The Diff Classifier as a Classifier definition: the `classifier` Model role compares the earlier diff with the new one. */
