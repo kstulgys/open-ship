@@ -959,6 +959,10 @@ export class FakeForge implements Forge, ForgeSignIn {
 		return this.branchHead(repoFullName(repo), branch);
 	}
 
+	async containsCommit(repo: RepoRef, sha: string, commit: string): Promise<boolean> {
+		return isAncestor(commit, sha, { cwd: await this.#bare(repoFullName(repo)) });
+	}
+
 	async exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array> {
 		const cwd = await this.#bare(repoFullName(repo));
 		if (!(await isAncestor(sha, `refs/heads/${branch}`, { cwd }))) throw new Error(`FakeForge: ${sha} is not on ${branch}`);

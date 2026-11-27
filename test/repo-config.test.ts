@@ -53,6 +53,15 @@ describe("A pull request that changes the Repo config", () => {
 		expect(comment!.body).toContain("once, every-push, manual");
 	});
 
+	it("names `steward.update_branch` and its values when the value is unknown", async () => {
+		const { t } = await open(5, "steward:\n  update_branch: always\n");
+		await t.forge.waitFor((f) => f.comments("acme/app", 5).length > 0);
+
+		const [comment] = t.forge.comments("acme/app", 5);
+		expect(comment!.body).toContain("`steward.update_branch`");
+		expect(comment!.body).toContain("conflict, behind, never");
+	});
+
 	it("reports a file that is not valid YAML", async () => {
 		const { t } = await open(2, "review: [unclosed");
 		await t.forge.waitFor((f) => f.comments("acme/app", 2).length > 0);
@@ -61,7 +70,7 @@ describe("A pull request that changes the Repo config", () => {
 	});
 
 	it("gets no comment when the new Repo config is valid", async () => {
-		const { t } = await open(3, "review:\n  trigger: every-push\n  level: quick\nsteward:\n  mode: off\n");
+		const { t } = await open(3, "review:\n  trigger: every-push\n  level: quick\nsteward:\n  mode: off\n  update_branch: behind\n");
 		await t.settle();
 
 		expect(t.forge.comments("acme/app", 3)).toEqual([]);

@@ -247,6 +247,8 @@ export interface Forge {
 	postComment(pr: PullRequestRef, body: string): Promise<IssueComment>;
 	/** The commit that a branch of the Repo points at now. */
 	getBranchSha(repo: RepoRef, branch: string): Promise<string>;
+	/** Whether the history of the commit `sha` holds the commit `commit`, as after a merge of `commit` into it. */
+	containsCommit(repo: RepoRef, sha: string, commit: string): Promise<boolean>;
 	/** A git bundle with the history of `sha`, a commit on `branch`. Its refs are under `refs/open-ship/`. */
 	exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array>;
 	/**

@@ -1,8 +1,10 @@
 // The Steward: it keeps one pull request green. A Steward session is one long-lived Run for each pull request. It
 // sleeps between events with no model calls; Forge events and Commands wake it. Each time it has work (a failing check
 // it has not tried, a merge conflict with the base branch, or an instruction from `@open-ship <instruction>`), it runs one round: a model fixes the pull
-// request in a fresh Sandbox and asks the Instance to push. The session ends at `@open-ship stop`, when the label is
-// removed, when the pull request closes, at its Spend limit, or after 7 days with no activity.
+// request in a fresh Sandbox and asks the Instance to push. `steward.update_branch` in the Repo config sets whether it
+// merges the base branch in only for a conflict, also when the head branch is behind (with no model call), or never.
+// The session ends at `@open-ship stop`, when the label is removed, when the pull request closes, at its Spend limit,
+// or after 7 days with no activity.
 //
 // The Sandbox never holds the Forge token (ADR 0003). The push tool runs on the Instance: it takes the Sandbox commits
 // as a git bundle, checks them in a host mirror, and pushes them to the head branch only, as a fast-forward.
@@ -42,6 +44,7 @@ import { errorText } from "../shared/errors.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 import { mappedRole, type ModelRoleName } from "../instance-config/instance-config.ts";
+import { loadRepoConfig, type UpdateBranchMode } from "../repo-config/repo-config.ts";
 
 /**
  * The label that starts a Steward session when a person adds it and ends it when a person removes it. Open Ship adds it
@@ -206,6 +209,8 @@ type StewardState = {
 	findings?: FindingWork[];
 	/** The custom Classifiers that hold the Approvals Check, for the next round. */
 	classifiers?: ClassifierWork[];
+	/** The base branch commit that the `update` step merges into a head branch that is behind it (`update_branch: behind`). */
+	update?: Conflict | null;
 };
 
 /** What the push tool reads and updates: the pull request and the head commit that the next push builds on. */
@@ -304,6 +309,11 @@ function mergeKey(conflict: Conflict): string {
 	return `merge:${conflict.headSha}:${conflict.baseSha}`;
 }
 
+/** `update_branch: behind` merges each base branch commit in at most once, also when the head branch moves. */
+function updateKey(baseSha: string): string {
+	return `update:${baseSha}`;
+}
+
 export function createStewardEngine(options: {
 	readonly forge: Forge;
 	readonly sandboxes: SandboxBackend;
@@ -365,60 +375,73 @@ export function createStewardEngine(options: {
 			if (stops > (scope.stopsAtStart ?? 0) || !(await forge.getPullRequest(pr)).open) {
 				throw new Error("Refused: the Steward session has ended. Nothing was pushed. Call finish_steward.");
 			}
-			const sandbox = await sandboxes.open(scope.sandboxId);
-			if (!sandbox) throw new Error("The Sandbox is gone. Nothing was pushed.");
-			const conflictFiles = scope.conflictFiles ?? [];
-			if (conflictFiles.length > 0) {
-				const found = await sandbox.run(["git", "grep", "-l", "-E", CONFLICT_MARKER, "--", ...conflictFiles]);
-				if (found.exitCode === 0) throw markersLeft(found.stdout.split("\n").filter(Boolean));
+			let pushed: { newSha: string; commits: number } | undefined;
+			try {
+				pushed = await pushSandbox(scope, args.message?.trim() || "Fix failing checks");
+			} catch (error) {
+				if (error instanceof PushRejected) throw new Error(`The Forge refused the push: ${error.message}`);
+				throw error;
 			}
-			await sandbox.commitAll(args.message?.trim() || "Fix failing checks");
-			const bundle = await sandbox.exportCommits(scope.headSha);
-			if (!bundle) return `Nothing to push: there are no new commits after ${scope.headSha}.`;
-
-			// Check the commits on the host. The Sandbox's own answers are not trusted.
-			const mirror = mirrorOf(scope.sandboxId);
-			const newSha = await importBundle(mirror, bundle);
-			if (newSha === scope.headSha) return `Nothing to push: there are no new commits after ${scope.headSha}.`;
-			if (!(await isAncestor(scope.headSha, newSha, { cwd: mirror }))) {
-				throw new Error(
-					`Refused: this push would rewrite the history of \`${scope.headRef}\` (a force-push). Make new commits on top of ${scope.headSha} instead.`,
-				);
-			}
-			// Checked again on the host, because the Sandbox's own answers are not trusted.
-			if (conflictFiles.length > 0) {
-				const left = await markersIn(mirror, newSha, conflictFiles);
-				if (left.length > 0) throw markersLeft(left);
-			}
-			// A merge commit brings the base branch commits; the push comment lists only the commits on the head branch.
-			const commits = (
-				await git(["log", "--first-parent", "--format=%H%x09%P%x09%s", `${scope.headSha}..${newSha}`], { cwd: mirror })
-			)
-				.split("\n")
-				.filter(Boolean)
-				.map((line) => {
-					const [sha, parents = "", subject = ""] = line.split("\t") as [string, string?, string?];
-					return { sha, subject, merge: parents.split(" ").filter(Boolean).length > 1 };
-				});
-			const files = (await git(["diff", "--numstat", scope.headSha, newSha], { cwd: mirror })).split("\n").filter(Boolean);
-
-			// A call that a restart cut off may have pushed already.
-			if ((await forge.getPullRequest(pr)).headSha !== newSha) {
-				try {
-					await forge.pushCommits(repo, { branch: scope.headRef, bundle, oldSha: scope.headSha, newSha });
-				} catch (error) {
-					if (error instanceof PushRejected) throw new Error(`The Forge refused the push: ${error.message}`);
-					throw error;
-				}
-			}
-			const marker = `<!-- ${MARKER}: ${scope.runName} push ${newSha} -->`;
-			if (!(await forge.listComments(pr)).some((c) => c.body.includes(marker))) {
-				await forge.postComment(pr, `${pushComment(scope, commits, files, newSha)}\n\n${marker}`);
-			}
-			await call.update({ ...scope, headSha: newSha } satisfies StewardScope);
-			return `Pushed ${commits.length} commit(s) to ${scope.headRef}. The head branch is now at ${newSha}.`;
+			if (!pushed) return `Nothing to push: there are no new commits after ${scope.headSha}.`;
+			await call.update({ ...scope, headSha: pushed.newSha } satisfies StewardScope);
+			return `Pushed ${pushed.commits} commit(s) to ${scope.headRef}. The head branch is now at ${pushed.newSha}.`;
 		},
 	});
+
+	/**
+	 * Commit the changes in the Sandbox of `scope`, check the new commits on the host, push them to the head branch and
+	 * post the push comment. `undefined` when there is nothing to push. Throws `PushRejected` when the Forge refuses.
+	 */
+	async function pushSandbox(scope: StewardScope, message: string): Promise<{ newSha: string; commits: number } | undefined> {
+		const repo = { owner: scope.owner, name: scope.repo };
+		const pr = { repo, number: scope.number };
+		const sandbox = await sandboxes.open(scope.sandboxId);
+		if (!sandbox) throw new Error("The Sandbox is gone. Nothing was pushed.");
+		const conflictFiles = scope.conflictFiles ?? [];
+		if (conflictFiles.length > 0) {
+			const found = await sandbox.run(["git", "grep", "-l", "-E", CONFLICT_MARKER, "--", ...conflictFiles]);
+			if (found.exitCode === 0) throw markersLeft(found.stdout.split("\n").filter(Boolean));
+		}
+		await sandbox.commitAll(message);
+		const bundle = await sandbox.exportCommits(scope.headSha);
+		if (!bundle) return undefined;
+
+		// Check the commits on the host. The Sandbox's own answers are not trusted.
+		const mirror = mirrorOf(scope.sandboxId);
+		const newSha = await importBundle(mirror, bundle);
+		if (newSha === scope.headSha) return undefined;
+		if (!(await isAncestor(scope.headSha, newSha, { cwd: mirror }))) {
+			throw new Error(
+				`Refused: this push would rewrite the history of \`${scope.headRef}\` (a force-push). Make new commits on top of ${scope.headSha} instead.`,
+			);
+		}
+		// Checked again on the host, because the Sandbox's own answers are not trusted.
+		if (conflictFiles.length > 0) {
+			const left = await markersIn(mirror, newSha, conflictFiles);
+			if (left.length > 0) throw markersLeft(left);
+		}
+		// A merge commit brings the base branch commits; the push comment lists only the commits on the head branch.
+		const commits = (
+			await git(["log", "--first-parent", "--format=%H%x09%P%x09%s", `${scope.headSha}..${newSha}`], { cwd: mirror })
+		)
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => {
+				const [sha, parents = "", subject = ""] = line.split("\t") as [string, string?, string?];
+				return { sha, subject, merge: parents.split(" ").filter(Boolean).length > 1 };
+			});
+		const files = (await git(["diff", "--numstat", scope.headSha, newSha], { cwd: mirror })).split("\n").filter(Boolean);
+
+		// A call that a restart cut off may have pushed already.
+		if ((await forge.getPullRequest(pr)).headSha !== newSha) {
+			await forge.pushCommits(repo, { branch: scope.headRef, bundle, oldSha: scope.headSha, newSha });
+		}
+		const marker = `<!-- ${MARKER}: ${scope.runName} push ${newSha} -->`;
+		if (!(await forge.listComments(pr)).some((c) => c.body.includes(marker))) {
+			await forge.postComment(pr, `${pushComment(scope, commits, files, newSha)}\n\n${marker}`);
+		}
+		return { newSha, commits: commits.length };
+	}
 
 	const reply = defineHostTool<{ comment_id: number; body: string }>({
 		name: "reply_to_review_comment",
@@ -520,7 +543,7 @@ export function createStewardEngine(options: {
 			}),
 			roles: () => [role],
 			// Only a round makes model calls.
-			free: ["start", "look", "wait", "wake", "end"],
+			free: ["start", "look", "update", "wait", "wake", "end"],
 			async stop(input, state, run, stop) {
 				await unregister(run, input);
 				await clearLabels(input);
@@ -561,10 +584,26 @@ export function createStewardEngine(options: {
 					.filter((f) => f.jobId === undefined || !state.attempted.includes(failureKey(pull.headSha, f.name, f.jobId)))
 					.map(tail);
 				const head = { ref: pull.headRef, sha: pull.headSha };
+				const updateBranch = await updateBranchOf(repoOf(input), pull.baseRef);
 				let conflict: Conflict | null = null;
 				if (pull.mergeable === false) {
 					const found = { baseRef: pull.baseRef, baseSha: await forge.getBranchSha(repoOf(input), pull.baseRef), headSha: pull.headSha };
-					if (!state.attempted.includes(mergeKey(found))) conflict = found;
+					if (updateBranch === "never") {
+						await postOnce(
+							run,
+							input,
+							`conflict ${pull.headSha}`,
+							`**Open Ship Steward** pushed nothing: this pull request at ${shortSha(pull.headSha)} conflicts with its base branch \`${pull.baseRef}\`. \`steward.update_branch\` is \`never\` in the Repo config, so the Steward does not merge \`${pull.baseRef}\` in. Merge it into the head branch and resolve the conflicts, then push.`,
+						);
+					} else if (!state.attempted.includes(mergeKey(found))) conflict = found;
+				}
+				// `behind`: a head branch that does not hold the newest base branch commit gets a merge, with no model call.
+				if (updateBranch === "behind" && pull.mergeable !== false) {
+					const baseSha = await forge.getBranchSha(repoOf(input), pull.baseRef);
+					if (!state.attempted.includes(updateKey(baseSha)) && !(await forge.containsCommit(repoOf(input), pull.headSha, baseSha))) {
+						const update = { baseRef: pull.baseRef, baseSha, headSha: pull.headSha };
+						return { next: "update", state: { ...state, head, update, recheckAt: null, mergeChecks: 0 } };
+					}
 				}
 				// The Forge computes the mergeable state after a push; ask again a few times while it does not know.
 				const checks = state.mergeChecks ?? 0;
@@ -602,6 +641,50 @@ export function createStewardEngine(options: {
 				}
 				const recheckAt = recheck ? run.now() + MERGE_CHECK_MS : null;
 				return { next: "wait", state: { ...state, classifiers, announced: true, idleUntil: run.now() + STEWARD_IDLE_MS, recheckAt, mergeChecks } };
+			},
+
+			/**
+			 * Merge the base branch into a head branch that is behind it, and push the merge, with no model call. When git
+			 * finds a conflict that the Forge did not report, a round resolves it as a merge conflict.
+			 */
+			async update(input, state, run) {
+				const update = state.update ?? null;
+				const head = state.head;
+				if (update === null || head === null) return { next: "look", state: { ...state, update: null } };
+				const next: StewardState = { ...state, update: null, attempted: [...state.attempted, updateKey(update.baseSha)] };
+				const repo = repoOf(input);
+				const pull = await forge.getPullRequest(prOf(input));
+				const stops = Number((await run.readRecord(stopsKey(repo, input.number))) ?? 0);
+				// A new head commit or a stop since `look`: there is nothing to merge into, or no one wants it.
+				if (!pull.open || pull.headSha !== head.sha || stops > state.stopsAtStart) return { next: "look", state: next };
+				const name = `${run.runName} update ${update.baseSha}`;
+				const sandboxId = sandboxIdOf(name);
+				await ensureWorkspace(repo, head, sandboxId);
+				try {
+					const conflictFiles = await startMerge(repo, head, sandboxId, update);
+					if (conflictFiles.length > 0) {
+						return { next: "fix", state: { ...next, conflict: update, failures: [], findings: [], classifiers: [], announced: true } };
+					}
+					const scope: StewardScope = {
+						owner: input.owner,
+						repo: input.repo,
+						number: input.number,
+						headRef: head.ref,
+						headSha: head.sha,
+						sandboxId,
+						runName: name,
+						stopsAtStart: state.stopsAtStart,
+					};
+					try {
+						await pushSandbox(scope, `Merge branch '${update.baseRef}' into ${head.ref}`);
+					} catch (error) {
+						// The head branch moved while the merge was made: `look` sees the new head commit.
+						if (!(error instanceof PushRejected)) throw error;
+					}
+					return { next: "look", state: next };
+				} finally {
+					await disposeWorkspace(run, sandboxId);
+				}
 			},
 
 			async wait(_input, state) {
@@ -785,6 +868,12 @@ export function createStewardEngine(options: {
 		const marker = `<!-- ${MARKER}: ${run.runName} ${key} -->`;
 		if ((await forge.listComments(pr)).some((c) => c.body.includes(marker))) return;
 		await forge.postComment(pr, `${body}\n\n${marker}`);
+	}
+
+	/** `steward.update_branch` of the Repo config on the base branch; `conflict` without a valid Repo config. */
+	async function updateBranchOf(repo: RepoRef, baseRef: string): Promise<UpdateBranchMode> {
+		const loaded = await loadRepoConfig(forge, repo, baseRef);
+		return loaded.kind === "ok" ? loaded.config.steward.updateBranch : "conflict";
 	}
 
 	/** The project instruction files of the base branch. A pull request cannot change how the Steward works on it. */
