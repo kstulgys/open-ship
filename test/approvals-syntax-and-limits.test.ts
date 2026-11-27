@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { stringify } from "yaml";
 import { diffOf, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
@@ -114,5 +115,103 @@ describe("The Policy file name", () => {
 		t.forge.setFile(REPO, fixed.headSha, YAML, "version: 1\nmode: enforce\nrules: [{ purpose: All, paths: ['**'], verdict: { open_ship: approves } }]\n");
 		await t.sendPullRequest("synchronize", fixed);
 		await t.approvalsCheck(fixed, "Waiting on human review from any person who is not an author (0/1)");
+	});
+});
+
+describe("Policy limits", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	const POLICY = ".open-ship/approvals.yml";
+	const many = <T,>(n: number, item: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => item(i));
+	const policy = (rules: unknown[]) => stringify({ version: 1, mode: "enforce", rules });
+	const one = (fields: Record<string, unknown>) => policy([{ ...rule("All", ["**"], "approves"), ...fields }]);
+	const from = (list: string[]) => one({ verdict: { open_ship: "approves", seats: [{ count: 1, from: list }] } });
+
+	const rows: { name: string; text: string; error: RegExp }[] = [
+		{
+			name: "a file over 448 KiB",
+			text: `${one({})}# ${"x".repeat(448 * 1024)}\n`,
+			error: /The file: is 458,\d{3} bytes; a Policy file may be at most 448 KiB/,
+		},
+		{ name: "513 Rules", text: policy(many(513, (i) => rule(`Rule ${i}`, ["**"], "approves"))), error: /`rules`: has 513 Rules; a Policy may have at most 512/ },
+		{
+			name: "257 path patterns",
+			text: one({ paths: many(257, (i) => `src/${i}/**`) }),
+			error: /`rules\[0\]\.paths`: has 257 patterns; a Rule may have at most 256/,
+		},
+		{
+			name: "1,025 People list entries",
+			text: from(many(1025, (i) => `user${i}`)),
+			error: /`rules\[0\]\.verdict\.seats\[0\]\.from`: has 1025 entries; a People list may have at most 1,024/,
+		},
+		{
+			name: "a purpose of 1,001 characters",
+			text: one({ purpose: "p".repeat(1001) }),
+			error: /`rules\[0\]\.purpose`: has 1001 characters; a purpose may have at most 1,000/,
+		},
+		{
+			name: "17 Seats",
+			text: one({ verdict: { open_ship: "approves", seats: 17 } }),
+			error: /`rules\[0\]\.verdict\.seats`: asks for 17 Seats; a seats value may ask for at most 16/,
+		},
+		{
+			name: "9 sets in one seats",
+			text: one({ verdict: { open_ship: "approves", seats: many(9, () => ({ count: 1, from: ["humans"] })) } }),
+			error: /`rules\[0\]\.verdict\.seats`: has 9 sets; a seats value may have at most 8/,
+		},
+		{
+			name: "11 teams in one People list",
+			text: from(many(11, (i) => `acme/team${i}`)),
+			error: /`rules\[0\]\.verdict\.seats\[0\]\.from`: names 11 teams; a People list may name at most 10/,
+		},
+		{
+			name: "a nested {...} path pattern",
+			text: one({ paths: ["src/{a,{b,c}}/**"] }),
+			error: /`rules\[0\]\.paths\[0\]`: must not put \{\.\.\.\} inside \{\.\.\.\}/,
+		},
+		{
+			name: "a [ with no ] path pattern",
+			text: one({ paths: ["src/[ab/c.ts"] }),
+			error: /`rules\[0\]\.paths\[0\]`: has a \[ with no \] in the same folder name/,
+		},
+	];
+
+	for (const [index, row] of rows.entries()) {
+		it(`refuses a Policy with ${row.name}`, async () => {
+			const t = (instance = await TestInstance.start());
+			const pr = t.forge.addPullRequest({ repo: REPO, number: index + 1, diff: diffOf(POLICY) });
+			t.forge.setFile(REPO, pr.headSha, POLICY, row.text);
+			await t.sendPullRequest("opened", pr);
+			await t.forge.waitFor((f) => f.comments(REPO, index + 1).length > 0);
+
+			expect(t.forge.comments(REPO, index + 1)[0]!.body).toMatch(row.error);
+		});
+	}
+
+	it("accepts a Policy at each limit", async () => {
+		const t = (instance = await TestInstance.start());
+		const atLimits = policy([
+			{
+				purpose: "p".repeat(1000),
+				paths: many(256, (i) => `src/${i}/**`),
+				verdict: {
+					open_ship: "approves",
+					seats: [
+						{ count: 9, from: [...many(10, (i) => `acme/team${i}`), ...many(1014, (i) => `user${i}`)] },
+						...many(7, () => ({ count: 1, from: ["humans"] })),
+					],
+				},
+			},
+			...many(511, (i) => rule(`Rule ${i}`, ["docs/**"], "approves")),
+		]);
+		t.forge.setPolicy(REPO, atLimits);
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 50, diff: diffOf("src/1/a.ts") });
+		await t.sendPullRequest("opened", pr);
+
+		await t.approvalsCheck(pr, /^Waiting on human review/);
 	});
 });

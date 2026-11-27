@@ -66,6 +66,30 @@ export const MAX_POLICY_OVERRIDES = 128;
 /** The most custom Classifiers that one Policy may read. */
 export const MAX_POLICY_CLASSIFIERS = 16;
 
+/**
+ * The Claude Ship size limits of a Policy. Open Ship refuses a Policy past one of them, with an error that names it.
+ * `locals`, `use`, Classifier runs and the Policy files of a Repo belong to features that read them when they land.
+ */
+export const POLICY_LIMITS = {
+	/** Bytes in one Policy file: 448 KiB. */
+	fileBytes: 448 * 1024,
+	rules: 512,
+	locals: 512,
+	patternsPerRule: 256,
+	listEntries: 1024,
+	purposeCharacters: 1000,
+	/** Seats that one `seats` value asks for, in all its sets. */
+	seats: 16,
+	/** `{count, from}` sets in one `seats` value. */
+	seatSets: 8,
+	teamsPerList: 10,
+	namesPerUse: 8,
+	classifierRuns: 32,
+	policyFiles: 1024,
+	/** Bytes in all the Policy files of a Repo: 8 MiB. */
+	policyFilesBytes: 8 * 1024 * 1024,
+} as const;
+
 export interface Policy {
 	readonly version: 1;
 	readonly mode: PolicyMode;
@@ -83,6 +107,10 @@ export const ANY_PERSON: PeopleList = [{ kind: "humans", exclude: false }];
 
 /** Parse and validate the text of a Policy. Each error names the key it is about. */
 export function parsePolicy(text: string): PolicyResult {
+	const bytes = Buffer.byteLength(text, "utf8");
+	if (bytes > POLICY_LIMITS.fileBytes) {
+		return { ok: false, errors: [`The file: is ${count(bytes)} bytes; a Policy file may be at most 448 KiB (${count(POLICY_LIMITS.fileBytes)} bytes)`] };
+	}
 	let raw: unknown;
 	try {
 		raw = parse(text);
@@ -95,7 +123,9 @@ export function parsePolicy(text: string): PolicyResult {
 	const mode = oneOf(errors, "`mode`", top.mode, POLICY_MODES, "observe");
 	const rules: Rule[] = [];
 	if (top.rules !== undefined && !Array.isArray(top.rules)) errors.push("`rules`: must be a list");
-	else (top.rules ?? []).forEach((value: unknown, index: number) => {
+	else if (top.rules !== undefined && top.rules.length > POLICY_LIMITS.rules) {
+		errors.push(`\`rules\`: has ${top.rules.length} Rules; a Policy may have at most ${count(POLICY_LIMITS.rules)}`);
+	} else (top.rules ?? []).forEach((value: unknown, index: number) => {
 		const rule = parseRule(errors, `rules[${index}]`, value);
 		if (rule) rules.push(rule);
 	});
@@ -135,9 +165,14 @@ function parseRule(errors: string[], path: string, value: unknown): Rule | undef
 	if (!raw) return undefined;
 	const before = errors.length;
 	if (typeof raw.purpose !== "string" || raw.purpose.trim() === "") errors.push(`\`${path}.purpose\`: must be a short text`);
+	else if (raw.purpose.length > POLICY_LIMITS.purposeCharacters) {
+		errors.push(`\`${path}.purpose\`: has ${raw.purpose.length} characters; a purpose may have at most ${count(POLICY_LIMITS.purposeCharacters)}`);
+	}
 	const paths: string[] = [];
 	if (!Array.isArray(raw.paths) || raw.paths.length === 0) {
 		errors.push(`\`${path}.paths\`: must be a list of path patterns`);
+	} else if (raw.paths.length > POLICY_LIMITS.patternsPerRule) {
+		errors.push(`\`${path}.paths\`: has ${raw.paths.length} patterns; a Rule may have at most ${count(POLICY_LIMITS.patternsPerRule)}`);
 	} else {
 		raw.paths.forEach((p: unknown, i: number) => {
 			const problem = typeof p === "string" ? patternError(p) : "must be a text";
@@ -232,7 +267,20 @@ function parseVerdict(errors: string[], path: string, value: unknown): Verdict |
 }
 
 function parseSeats(errors: string[], path: string, s: unknown): SeatGroup[] {
+	const seats = readSeats(errors, path, s);
+	const asked = seats.reduce((n, g) => n + g.count, 0);
+	if (asked > POLICY_LIMITS.seats) {
+		errors.push(`\`${path}\`: asks for ${asked} Seats; a seats value may ask for at most ${count(POLICY_LIMITS.seats)}`);
+	}
+	return seats;
+}
+
+function readSeats(errors: string[], path: string, s: unknown): SeatGroup[] {
 	const seats: SeatGroup[] = [];
+	if (Array.isArray(s) && s.length > POLICY_LIMITS.seatSets) {
+		errors.push(`\`${path}\`: has ${s.length} sets; a seats value may have at most ${count(POLICY_LIMITS.seatSets)}`);
+		return seats;
+	}
 	if (typeof s === "number") {
 		if (!Number.isInteger(s) || s < 0) errors.push(`\`${path}\`: must be a whole number, 0 or more`);
 		else if (s > 0) seats.push({ count: s, from: ANY_PERSON });
@@ -259,6 +307,10 @@ function parsePeople(errors: string[], path: string, value: unknown): PeopleList
 		errors.push(`\`${path}\`: must be a People list (a list such as [humans, "!pr/authors"])`);
 		return undefined;
 	}
+	if (items.length > POLICY_LIMITS.listEntries) {
+		errors.push(`\`${path}\`: has ${items.length} entries; a People list may have at most ${count(POLICY_LIMITS.listEntries)}`);
+		return undefined;
+	}
 	const list: PeopleEntry[] = [];
 	items.forEach((item: unknown, i: number) => {
 		const entry = typeof item === "string" ? parsePeopleEntry(item.trim()) : undefined;
@@ -269,6 +321,11 @@ function parsePeople(errors: string[], path: string, value: unknown): PeopleList
 		} else list.push(entry);
 	});
 	if (list.length !== items.length) return undefined;
+	const teams = list.filter((e) => e.kind === "team").length;
+	if (teams > POLICY_LIMITS.teamsPerList) {
+		errors.push(`\`${path}\`: names ${teams} teams; a People list may name at most ${count(POLICY_LIMITS.teamsPerList)}`);
+		return undefined;
+	}
 	return list;
 }
 
@@ -289,6 +346,11 @@ export function parsePeopleEntry(text: string): PeopleEntry | undefined {
 	if (team) return { kind: "team", org: team[1]!.toLowerCase(), team: team[2]!.toLowerCase(), exclude };
 	const login = body.startsWith("@") ? body.slice(1) : body;
 	return LOGIN.test(login) ? { kind: "login", login: login.toLowerCase(), exclude } : undefined;
+}
+
+/** A number as people write it, such as 1,024. */
+function count(n: number): string {
+	return n.toLocaleString("en-US");
 }
 
 type Raw = Record<string, any>;
