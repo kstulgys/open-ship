@@ -38,6 +38,9 @@ import { errorText, withoutSecrets } from "../shared/errors.ts";
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
 import {
 	type AnswerValue,
+	type CallInputs,
+	callName,
+	callText,
 	type ClassifierAnswer,
 	type ClassifierName,
 	type ClassifierValue,
@@ -56,7 +59,11 @@ import {
 	classifierRunName,
 	type LoadedClassifier,
 	loadClassifier,
+	policyCalls,
+	resolveCall,
+	type RunInputs,
 } from "./classifiers.ts";
+import { compilePaths } from "./paths.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
@@ -279,21 +286,21 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const round = (((await run.readRecord(roundKey(key, pr.headSha))) as string[] | null)?.length ?? 0) + 1;
 			let codeReview: Promise<CodeReviewResult> | undefined;
 			/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
-			const reasons = new Map<ClassifierName, string>();
-			const classifier = async (name: ClassifierName): Promise<ClassifierValue> => {
-				if (!vouched) return "unvouched";
-				if (name === CODE_REVIEW) {
-					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
-					return (await codeReview).value;
-				}
-				const found = loaded.get(name);
-				if (found?.kind !== "ok") return "error";
-				const definition = found.definition;
-				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round);
+			const reasons = new Map<string, string>();
+			// The calls of the Rules whose paths match a changed file merge before any run starts.
+			const calls = policyCalls(
+				policy.policy.rules.filter((rule) => {
+					const matcher = compilePaths(rule.paths);
+					return files.some((f) => matcher.matches(f.path) || matcher.matches(f.oldPath));
+				}),
+			);
+			/** One read of each run: calls whose inputs merge into the same run share it. */
+			const runs = new Map<string, Promise<{ value: ClassifierValue; reason?: string }>>();
+			const readRun = async (definition: ClassifierDefinition, runName: string, inputs: RunInputs): Promise<{ value: ClassifierValue; reason?: string }> => {
 				const stored = (await run.readRecord(classifierResultKey(runName))) as ClassifierResult | null;
 				if (stored) {
-					if (stored.status !== "answered") reasons.set(name, withoutSecrets(stored.reason.split("\n")[0]!.trim()));
-					return answerOf(definition, stored);
+					const reason = stored.status !== "answered" ? withoutSecrets(stored.reason.split("\n")[0]!.trim()) : undefined;
+					return { value: answerOf(definition, stored), ...(reason !== undefined && { reason }) };
 				}
 				const started = await (options.startClassifier?.({
 					pr: ref,
@@ -302,10 +309,28 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					body: pr.body,
 					baseRef: pr.baseRef,
 					definition,
+					...(Object.keys(inputs).length > 0 && { inputs }),
 					round,
 					payer: openerOf(pr),
 				}) ?? Promise.resolve(false));
-				return started ? "pending" : "error";
+				return { value: started ? "pending" : "error" };
+			};
+			const classifier = async (name: ClassifierName, inputs?: CallInputs): Promise<ClassifierValue> => {
+				if (!vouched) return "unvouched";
+				if (name === CODE_REVIEW) {
+					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
+					return (await codeReview).value;
+				}
+				const found = loaded.get(name);
+				if (found?.kind !== "ok") return "error";
+				const definition = found.definition;
+				const runInputs = resolveCall(definition, calls.get(name) ?? [], inputs);
+				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round, runInputs);
+				let read = runs.get(runName);
+				if (!read) runs.set(runName, (read = readRun(definition, runName, runInputs)));
+				const { value, reason } = await read;
+				if (reason !== undefined) reasons.set(callText(name, inputs), reason);
+				return value;
 			};
 			const gathered = await gatherFacts(
 				ref,
@@ -317,11 +342,12 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			);
 			const facts: PullRequestFacts = { ...gathered, reason: (name) => reasons.get(name) };
 			result = await evaluatePolicy(policy.policy, facts);
-			if (policy.policy.mode === "enforce" && codeReview && result.classifiers.get(CODE_REVIEW) === "fail" && result.conclusion !== "success") {
+			const reviewFailed = [...result.classifiers].some(([call, value]) => callName(call) === CODE_REVIEW && value === "fail");
+			if (policy.policy.mode === "enforce" && codeReview && reviewFailed && result.conclusion !== "success") {
 				// The Check waits on an open Important Finding when a passing Review would change its result.
 				const passing = await evaluatePolicy(policy.policy, {
 					...facts,
-					classifier: async (name) => (name === CODE_REVIEW ? "pass" : classifier(name)),
+					classifier: async (name, inputs) => (name === CODE_REVIEW ? "pass" : classifier(name, inputs)),
 				});
 				if (passing.title !== result.title || passing.conclusion !== result.conclusion) wake = true;
 			}
@@ -352,16 +378,19 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		headSha: string,
 	): Promise<ClassifierWork[]> {
 		const blocking: ClassifierWork[] = [];
-		for (const [name, value] of result.classifiers) {
-			const found = loaded.get(name);
-			if (!name.startsWith(REPO_CLASSIFIER_PREFIX) || typeof value !== "object" || found?.kind !== "ok") continue;
+		for (const [call, value] of result.classifiers) {
+			const found = loaded.get(callName(call));
+			if (!call.startsWith(REPO_CLASSIFIER_PREFIX) || typeof value !== "object" || found?.kind !== "ok") continue;
 			for (const other of otherAnswers(found.definition, value)) {
 				const trial = await evaluatePolicy(policy, {
 					...facts,
-					classifier: async (n) => (n === name ? other : (result.classifiers.get(n) ?? "pending")),
+					classifier: async (n, inputs) => {
+						const text = callText(n, inputs);
+						return text === call ? other : (result.classifiers.get(text) ?? "pending");
+					},
 				});
 				if (trial.title !== result.title || trial.conclusion !== result.conclusion) {
-					blocking.push({ name, question: found.definition.description, answer: classifierText(value), headSha });
+					blocking.push({ name: call, question: found.definition.description, answer: classifierText(value), headSha });
 					break;
 				}
 			}

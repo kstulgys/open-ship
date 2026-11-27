@@ -3,7 +3,16 @@
 // Rule must be filled. Check titles come from the fixed list in this file; they are a public contract.
 import { type CheckConclusion, type CheckRun, type CheckStatus, shortSha } from "../forge/forge.ts";
 import type { DiffFile } from "../forge/diff.ts";
-import { type ClassifierName, type ClassifierValue, type ConditionFacts, type CountFact, evaluateCondition, type Truth } from "./conditions.ts";
+import {
+	type CallInputs,
+	type ClassifierName,
+	type ClassifierValue,
+	callText,
+	type ConditionFacts,
+	type CountFact,
+	evaluateCondition,
+	type Truth,
+} from "./conditions.ts";
 import { compilePaths } from "./paths.ts";
 import {
 	ANY_PERSON,
@@ -40,10 +49,10 @@ export interface PullRequestFacts {
 	readonly commits: number;
 	/** People with write access who approved the head commit, without the authors and bots: `pr/approved_by`. */
 	readonly approvedBy: readonly Person[];
-	/** A Classifier result for the head commit. The caller asks each Classifier once per evaluation. */
-	classifier(name: ClassifierName): Promise<ClassifierValue>;
-	/** Why a Classifier read by `classifier` has no result, when its run says why. The summary shows it. */
-	reason?(name: ClassifierName): string | undefined;
+	/** A Classifier result for the head commit. The caller asks each Classifier call once per evaluation. */
+	classifier(name: ClassifierName, inputs?: CallInputs): Promise<ClassifierValue>;
+	/** Why a Classifier call (as `callText` writes it) has no result, when its run says why. The summary shows it. */
+	reason?(call: string): string | undefined;
 	/** Lower-case logins of a team's members. The caller reads each team once per evaluation. */
 	members(org: string, team: string): Promise<ReadonlySet<string>>;
 }
@@ -55,7 +64,7 @@ export interface CheckResult {
 	readonly summary: string;
 	/** Open Ship posts an approving review on the head commit. */
 	readonly approve: boolean;
-	/** Each Classifier that a condition read, with its result. */
+	/** Each Classifier call that a condition read, as `callText` writes it, with its result. */
 	readonly classifiers: ReadonlyMap<ClassifierName, ClassifierValue>;
 	/** Each advisory Classifier of a Rule whose paths matched, with its result. It decides nothing. */
 	readonly advisory: ReadonlyMap<ClassifierName, ClassifierValue>;
@@ -176,11 +185,12 @@ type Requirement = { readonly purpose: string; readonly openShip: OpenShipAction
 
 export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): Promise<CheckResult> {
 	const paths = (f: DiffFile) => (f.oldPath === f.path ? [f.path] : [f.path, f.oldPath]);
-	// Each Classifier that a condition reads is asked once, and its result is listed in the results comment.
-	const classifiers = new Map<ClassifierName, ClassifierValue>();
-	const classifier = async (name: ClassifierName) => {
-		let value = classifiers.get(name);
-		if (value === undefined) classifiers.set(name, (value = await facts.classifier(name)));
+	// Each Classifier call that a condition reads is asked once, and its result is listed in the results comment.
+	const classifiers = new Map<string, ClassifierValue>();
+	const classifier = async (name: ClassifierName, inputs?: CallInputs) => {
+		const call = callText(name, inputs);
+		let value = classifiers.get(call);
+		if (value === undefined) classifiers.set(call, (value = await facts.classifier(name, inputs)));
 		return value;
 	};
 	const authors = [...facts.authors].map((login) => ({
