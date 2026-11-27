@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { rule } from "./harness/approvals.ts";
 import { DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
@@ -142,5 +143,123 @@ describe("Default Repo config", () => {
 		instance = await TestInstance.start({ boot: false, config: broken });
 		await expect(instance.checkConfig()).rejects.toThrow("repo_defaults: `review.trigger`: must be one of");
 		await expect(TestInstance.start({ config: (c) => (c.repo_defaults = ["once"]) })).rejects.toThrow("repo_defaults: must be a mapping");
+	});
+});
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("Agent switches", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("with Approvals off, posts no Approvals Check and no approval, and answers approve with one comment", async () => {
+		instance = await TestInstance.start({ config: (c) => (c.agents = { approvals: "off" }) });
+		const t = instance;
+		t.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		// The override reads the Review, so a finished Review would evaluate the Policy again.
+		t.forge.setPolicy("acme/app", {
+			version: 1,
+			mode: "enforce",
+			rules: [{ ...rule("Routine", ["**"], "approves", 2), override: [{ if: "open-ship/code_review = pass", verdict: { seats: 1 } }] }],
+		});
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 1 });
+		t.lens.replyWithFindings([]);
+
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+		await t.sendComment(pr, "@open-ship approve");
+		await t.sendComment(pr, "@open-ship approvals rerun");
+		await t.sendReview(pr, { author: "maintainer", state: "approved" });
+		await t.settle();
+		await pause(200);
+
+		expect(t.forge.checks("acme/app").filter((c) => c.name === "Open Ship Approvals")).toEqual([]);
+		expect(t.forge.approvals("acme/app", 1)).toEqual([]);
+		const comments = t.forge.comments("acme/app", 1).filter((c) => !c.body.startsWith("@open-ship"));
+		expect(comments).toHaveLength(1);
+		expect(comments[0]!.body).toContain("Approvals is off");
+		expect(comments[0]!.body).toContain("agents.approvals");
+	});
+
+	it("with Review off, starts no Review, and answers a review Command with one comment", async () => {
+		instance = await TestInstance.start({ config: (c) => (c.agents = { review: "off" }) });
+		const t = instance;
+		t.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		// A Policy that reads the Review asks for one, and gets none.
+		t.forge.setPolicy("acme/app", {
+			version: 1,
+			mode: "enforce",
+			rules: [{ ...rule("Routine", ["**"], "approves", 2), override: [{ if: "open-ship/code_review = pass", verdict: { seats: 1 } }] }],
+		});
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 2 });
+		const draft = t.forge.addPullRequest({ repo: "acme/app", number: 3, draft: true });
+
+		await t.sendPullRequest("opened", pr);
+		await t.sendPullRequest("opened", draft);
+		await t.sendComment(pr, "@open-ship review");
+		await t.sendComment(pr, "@open-ship review always");
+		await t.approvalsCheck(pr);
+		await pause(300);
+
+		expect(t.forge.checks("acme/app").filter((c) => c.name === "Open Ship Review")).toEqual([]);
+		expect(t.lens.calls).toBe(0);
+		const comments = t.forge.comments("acme/app", 2).filter((c) => !c.body.startsWith("**Open Ship Approvals**"));
+		expect(comments).toHaveLength(1);
+		expect(comments[0]!.body).toContain("Review is off");
+		// No tip about the draft either: no Review was expected.
+		expect(t.forge.comments("acme/app", 3).filter((c) => !c.body.startsWith("**Open Ship Approvals**"))).toEqual([]);
+	});
+
+	it("with the Steward off, starts no session, and answers the Command and the label with one comment", async () => {
+		instance = await TestInstance.start({ config: (c) => (c.agents = { steward: "off" }) });
+		const t = instance;
+		t.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "on" } });
+		const automatic = t.forge.addPullRequest({ repo: "acme/app", number: 4 });
+		const asked = t.forge.addPullRequest({ repo: "acme/app", number: 5 });
+
+		await t.sendPullRequest("opened", automatic);
+		await t.sendComment(asked, "@open-ship steward");
+		await t.sendLabel("labeled", asked, "open-ship-steward");
+		await pause(300);
+
+		expect(t.forge.comments("acme/app", 4)).toEqual([]);
+		const comments = t.forge.comments("acme/app", 5).filter((c) => !c.body.startsWith("@open-ship"));
+		expect(comments).toHaveLength(1);
+		expect(comments[0]!.body).toContain("Steward is off");
+		expect(t.steward.calls).toBe(0);
+	});
+
+	it("refuses an Agent switch other than on or off", async () => {
+		await expect(TestInstance.start({ config: (c) => (c.agents = { review: "maybe" }) })).rejects.toThrow(
+			"agents.review: must be one of: on, off",
+		);
+		await expect(TestInstance.start({ config: (c) => (c.agents = { classifier: "off" }) })).rejects.toThrow("agents.classifier: unknown key");
+		await expect(TestInstance.start({ config: (c) => (c.tips = "quiet") })).rejects.toThrow("tips: must be one of: on, off");
+	});
+});
+
+describe("Tip comments", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("with tips off, posts no tip on a draft or a fork pull request", async () => {
+		instance = await TestInstance.start({ config: (c) => (c.tips = "off") });
+		const t = instance;
+		t.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const draft = t.forge.addPullRequest({ repo: "acme/app", number: 6, draft: true });
+		const fork = t.forge.addPullRequest({ repo: "acme/app", number: 7, headRepo: "contributor/app", author: "contributor" });
+
+		await t.sendPullRequest("opened", draft);
+		await t.sendPullRequest("opened", fork);
+		await t.settle();
+
+		expect(t.forge.comments("acme/app", 6)).toEqual([]);
+		expect(t.forge.comments("acme/app", 7)).toEqual([]);
 	});
 });

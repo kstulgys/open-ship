@@ -85,8 +85,10 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		checkoutDir: join(config.dataDir, "checkouts"),
 		level: config.review.level,
 		roles: new Set(config.modelRoles.keys()),
-		// A finished Review can change the result of `open-ship/code_review`, so the Policy is evaluated again.
-		onDone: async (pr, headSha, runName) => approvals.afterReview(await opened, pr, headSha, runName),
+		// A finished Review can change the result of `open-ship/code_review`, so the Policy is evaluated again, unless the
+		// Instance config turns Approvals off.
+		onDone: async (pr, headSha, runName) =>
+			config.agents.approvals ? approvals.afterReview(await opened, pr, headSha, runName) : undefined,
 		onImportantFindings: async (pr, requestId) => steward.signal(await opened, pr, requestId, { type: "look" }),
 	});
 	const configCheck = createRepoConfigCheck(forge);
@@ -94,7 +96,8 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		checkoutDir: join(config.dataDir, "checkouts"),
 		roles: new Set(config.modelRoles.keys()),
 		// A stored Classifier result can change the Approvals Check, so the Policy is evaluated again.
-		onDone: async (pr, headSha, runName) => approvals.afterClassifier(await opened, pr, headSha, runName),
+		onDone: async (pr, headSha, runName) =>
+			config.agents.approvals ? approvals.afterClassifier(await opened, pr, headSha, runName) : undefined,
 	});
 	const approvals = createApprovalsEngine(forge, {
 		wakeSteward: async (pr, requestId, event) => steward.signal(await opened, pr, requestId, event),
@@ -109,8 +112,10 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		},
 		// A Policy that reads `open-ship/code_review` starts the Review it needs, but only where the Repo config allows an
 		// automatic Review (a Repo config, a trigger other than manual, no draft, no fork) and no Spend limit is reached.
-		// Otherwise the Classifier has no result until a person asks for a Review.
+		// Otherwise the Classifier has no result until a person asks for a Review. With Review off in the Instance config,
+		// it has no result.
 		async requestReview(ref, headSha) {
+			if (!config.agents.review) return false;
 			const pr = await forge.getPullRequest(ref);
 			if (!pr.open || pr.headSha !== headSha) return false;
 			const loaded = await loadRepoConfig(forge, ref.repo, pr.baseRef, config.repoDefaults);
@@ -190,6 +195,8 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	const dispatcher = createDispatcher({
 		repos: config.repos,
 		repoDefaults: config.repoDefaults,
+		agents: config.agents,
+		tips: config.tips,
 		triggerPhrase: config.triggerPhrase,
 		forge,
 		spend: spendGuard,
