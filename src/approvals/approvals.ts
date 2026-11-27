@@ -14,8 +14,10 @@ import {
 	type CheckResult,
 	classifierText,
 	evaluatePolicy,
+	MAX_CHANGED_FILES,
 	type Person,
 	type PullRequestFacts,
+	tooLargeResult,
 	unfinishedResult,
 	unusablePolicyResult,
 } from "./evaluate.ts";
@@ -156,20 +158,30 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const pr = await forge.getPullRequest(ref);
 		// A later push has its own Run; this commit's result no longer matters.
 		if (!pr.open || pr.headSha !== input.headSha) return;
+		const defaultBranch = await forge.getDefaultBranch(repo);
+		const reviews = await forge.listSubmittedReviews(ref);
+		// A change this large is not read at all: its diff is too big to fetch and to judge.
+		if (pr.changedFiles >= MAX_CHANGED_FILES) {
+			const found = await readPolicy(forge, repo, defaultBranch);
+			if (found === undefined) return;
+			const result = tooLargeResult(rawPolicyMode(found.text), pr.changedFiles);
+			await writeApproval(ref, pr.headSha, false, reviews);
+			await writeResults(ref, pr.headSha, result);
+			await writeCheck(repo, ref, pr.headSha, result);
+			return;
+		}
 		const files = diffFiles(await forge.getPullRequestDiff(ref));
 		const key = prKey(input);
 
 		const headErrors = await checkChangedPolicyFiles(ref, pr.headSha, files);
 
 		// The rules that apply are the ones on the default branch, never the pull request's own.
-		const defaultBranch = await forge.getDefaultBranch(repo);
 		const found = await readPolicy(forge, repo, defaultBranch);
 		if (found === undefined) return;
 		const text = found.text;
 		const parsed = parsePolicy(text);
 		const loaded = parsed.ok ? await loadClassifiers(repo, parsed.policy, defaultBranch) : new Map<string, LoadedClassifier>();
 		const policyErrors = parsed.ok ? classifierReadErrors(parsed.policy, loaded) : parsed.errors;
-		const reviews = await forge.listSubmittedReviews(ref);
 
 		let result: CheckResult;
 		let wake = false;
@@ -214,7 +226,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			};
 			const gathered = await gatherFacts(
 				ref,
-				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef },
+				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef, commits: pr.commits },
 				files,
 				reviews,
 				classifier,
@@ -276,7 +288,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 	async function gatherFacts(
 		ref: PullRequestRef,
-		pr: { author: string; authorIsBot: boolean; headSha: string; baseRef: string },
+		pr: { author: string; authorIsBot: boolean; headSha: string; baseRef: string; commits: number },
 		files: PullRequestFacts["files"],
 		reviews: readonly SubmittedReview[],
 		classifier: PullRequestFacts["classifier"],
@@ -343,6 +355,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			changesRequestedBy,
 			members,
 			baseRef: pr.baseRef,
+			commits: pr.commits,
 			approvedBy,
 			classifier,
 		};

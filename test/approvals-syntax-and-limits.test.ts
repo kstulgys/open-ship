@@ -215,3 +215,65 @@ describe("Policy limits", () => {
 		await t.approvalsCheck(pr, /^Waiting on human review/);
 	});
 });
+
+describe("Very large pull requests", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	async function start(rules: Record<string, unknown>[], mode = "enforce"): Promise<TestInstance> {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, { version: 1, mode, rules });
+		return t;
+	}
+
+	async function open(t: TestInstance, number: number, fields: Partial<FakePullRequest> = {}): Promise<FakePullRequest> {
+		const pr = t.forge.addPullRequest({ repo: REPO, number, ...fields });
+		await t.sendPullRequest("opened", pr);
+		return pr;
+	}
+
+	const notAuthor = [{ count: 1, from: ["humans", "!pr/authors"] }];
+
+	it("fails a pull request with 2,000 or more changed files", async () => {
+		const t = await start([rule("Routine", ["**"], "approves")]);
+		const large = await open(t, 1, { changedFiles: 2000 });
+		const below = await open(t, 2, { changedFiles: 1999 });
+
+		const check = await t.approvalsCheck(large, "Change too large to evaluate");
+		expect(check.conclusion).toBe("failure");
+		expect(check.output?.summary).toMatch(/2,000/);
+		expect(t.forge.approvals(REPO, 1)).toEqual([]);
+		await t.approvalsCheck(below, "Passed and approved by Open Ship");
+	});
+
+	it("is neutral in Observe mode", async () => {
+		const t = await start([rule("Routine", ["**"], "approves")], "observe");
+		const large = await open(t, 3, { changedFiles: 5000 });
+
+		const check = await t.approvalsCheck(large, "(observe mode) Change too large to evaluate");
+		expect(check.conclusion).toBe("neutral");
+	});
+
+	it("fails a pull request with more than 250 commits when a Rule that applies reads !pr/authors", async () => {
+		const t = await start([rule("Source", ["src/**"], "approves", notAuthor), rule("Docs", ["docs/**"], "approves", 2)]);
+		const many = await open(t, 4, { commits: 251, diff: diffOf("src/a.ts") });
+		const fewer = await open(t, 5, { commits: 250, diff: diffOf("src/a.ts") });
+		const other = await open(t, 6, { commits: 251, diff: diffOf("docs/a.md") });
+
+		const check = await t.approvalsCheck(many, "Too many commits to tell who wrote it");
+		expect(check.conclusion).toBe("failure");
+		expect(check.output?.summary).toMatch(/251 commits/);
+		await t.approvalsCheck(fewer, "Waiting on human review from any person who is not an author (0/1)");
+		await t.approvalsCheck(other, "Waiting on human review from any person (1/2)");
+	});
+
+	it("fails a pull request with more than 250 commits that changes a protected file", async () => {
+		const t = await start([rule("Routine", ["**"], "approves")]);
+		const pr = await open(t, 7, { commits: 300, diff: diffOf("CODEOWNERS") });
+
+		await t.approvalsCheck(pr, "Too many commits to tell who wrote it");
+	});
+});

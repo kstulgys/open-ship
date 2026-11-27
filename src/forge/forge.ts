@@ -131,6 +131,10 @@ export interface PullRequest {
 	 * still computes it, `undefined` when the Forge did not say.
 	 */
 	readonly mergeable?: boolean | null;
+	/** How many files the pull request changes, as the Forge counts them. */
+	readonly changedFiles: number;
+	/** How many commits the pull request has, as the Forge counts them. */
+	readonly commits: number;
 }
 
 /** A check on a head commit that ended in failure, with the end of its log. */

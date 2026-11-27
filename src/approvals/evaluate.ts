@@ -36,6 +36,8 @@ export interface PullRequestFacts {
 	readonly changesRequestedBy: readonly string[];
 	/** The base branch of the pull request. */
 	readonly baseRef: string;
+	/** How many commits the pull request has. Past `MAX_AUTHOR_COMMITS`, `authors` may miss some authors. */
+	readonly commits: number;
 	/** People with write access who approved the head commit, without the authors and bots: `pr/approved_by`. */
 	readonly approvedBy: readonly Person[];
 	/** A Classifier result for the head commit. The caller asks each Classifier once per evaluation. */
@@ -59,6 +61,11 @@ export interface CheckResult {
 	readonly advisory: ReadonlyMap<ClassifierName, ClassifierValue>;
 }
 
+/** A pull request with this many changed files or more is not evaluated. */
+export const MAX_CHANGED_FILES = 2000;
+/** The Forge lists the authors of this many commits at most (GitHub stops at 250). */
+export const MAX_AUTHOR_COMMITS = 250;
+
 /** Check titles. Keep them stable once released: people and tools read them. */
 export const TITLES = {
 	waiting: (who: string, filled: number, needed: number) => `Waiting on human review from ${who} (${filled}/${needed})`,
@@ -75,6 +82,8 @@ export const TITLES = {
 	waitingOnVouch: () => "Waiting on a maintainer to vouch for this commit",
 	classifierNoResult: () => "A classifier had no result",
 	didNotFinish: (error: string) => `Approvals did not finish: ${error}`,
+	tooLarge: () => "Change too large to evaluate",
+	tooManyCommits: () => "Too many commits to tell who wrote it",
 } as const;
 
 /** Files that a pull request cannot change without a person, whatever the Policy says. */
@@ -202,7 +211,14 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	let outcome: CheckResult;
 	const changes = facts.changesRequestedBy[0];
 	const waitingOn = [...pending][0];
-	if (changes !== undefined) outcome = result("completed", "failure", TITLES.changesRequested(changes));
+	// Past the commits whose authors the Forge lists, `!pr/authors` could let an author fill a Seat.
+	const readsAuthors = requirements.some((req) => req.seats.some((s) => s.from.some((e) => e.exclude && e.kind === "pr/authors")));
+	if (readsAuthors && facts.commits > MAX_AUTHOR_COMMITS) {
+		outcome = {
+			...result("completed", "failure", TITLES.tooManyCommits()),
+			summary: `This pull request has ${facts.commits} commits. The Forge lists the authors of at most ${MAX_AUTHOR_COMMITS} commits, and a Seat that applies excludes the authors (\`!pr/authors\`), so Open Ship cannot tell who wrote the change. Split it into smaller pull requests.\n\n${summary}`,
+		};
+	} else if (changes !== undefined) outcome = result("completed", "failure", TITLES.changesRequested(changes));
 	else if (strictest === "blocks") outcome = result("completed", "failure", TITLES.held());
 	else if (coveredNotApplied.length > 0) outcome = result("completed", "failure", TITLES.noRuleApplies(coveredNotApplied[0]!));
 	else if (noResult) outcome = result("completed", "failure", TITLES.classifierNoResult());
@@ -235,6 +251,19 @@ export function breaksPolicyResult(mode: PolicyMode, errors: readonly string[]):
 		conclusion: "failure",
 		title: TITLES.breaksPolicy(),
 		summary: ["This pull request changes policy files, and the new files have errors:", "", ...errors.map((e) => `- ${e}`)].join("\n"),
+		approve: false,
+		classifiers: new Map(),
+		advisory: new Map(),
+	});
+}
+
+/** The result for a pull request with `MAX_CHANGED_FILES` changed files or more: the Policy is not evaluated. */
+export function tooLargeResult(mode: PolicyMode, changedFiles: number): CheckResult {
+	return inMode(mode, {
+		status: "completed",
+		conclusion: "failure",
+		title: TITLES.tooLarge(),
+		summary: `This pull request changes ${changedFiles.toLocaleString("en-US")} files. Open Ship evaluates the Policy only for a pull request with fewer than ${MAX_CHANGED_FILES.toLocaleString("en-US")} changed files. Split it into smaller pull requests.`,
 		approve: false,
 		classifiers: new Map(),
 		advisory: new Map(),

@@ -393,6 +393,8 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				baseRef: data.base.ref,
 				baseSha: data.base.sha,
 				mergeable: data.mergeable ?? null,
+				changedFiles: data.changed_files,
+				commits: data.commits,
 			};
 		},
 
