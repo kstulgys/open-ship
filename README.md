@@ -375,7 +375,18 @@ A session wakes on a failing check, a push, a Command, a push to the base branch
 - A merge conflict with the base branch: it merges the base branch into the head branch, resolves the conflicts and pushes the merge commit. It refuses to push a file that still has a conflict marker.
 - An open Important Finding of Open Ship's Review: it pushes a fix, and the next Review resolves the thread. An Important Finding that is only in the Review body ("Findings outside the diff") counts too. Nit and Pre-existing Findings do not wake it.
 - A custom Classifier whose answer holds the Approvals Check in enforce mode (see "Custom Classifiers"): it pushes a change when a commit can change the answer, for example a missing test.
-- A review comment from a person with write access: for a small, specific change, it pushes the change and replies in the thread. For a large or design change, it replies and pushes nothing. Review comments from bots and from users without write access do not wake it.
+- A review comment from a person with write access: for a small, specific change, it pushes the change and replies in the thread. For a large or design change, it replies and pushes nothing. Review comments from users without write access do not wake it.
+- A review comment or the text of a review from a bot that `steward.bots` lists: it pushes a fix when one fits, and it never replies in the bot's thread. Comments from other bots do not wake it.
+
+`steward.bots` lists bot logins without the `[bot]` suffix, for example for a lint bot and a security bot:
+
+```yaml
+steward:
+  mode: manual
+  bots: [lintbot, securitybot]
+```
+
+A listed bot can steer what the session pushes, so list only bots that you trust.
 
 A GitHub App made before the Steward handled merge conflicts must also subscribe to the `push` event (app settings, Permissions & events), so that a push to a base branch reaches the session.
 
