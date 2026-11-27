@@ -4,4 +4,4 @@ A Steward session runs in a Sandbox that has no Forge token. When the Steward wa
 
 ADR 0005 lets the Operator give a Sandbox environment named secrets. The Forge token, the GitHub App keys, the sign-in key and the model Credentials stay out of every Sandbox.
 
-"No tool to approve" limits the tools that the Steward reaches through the Instance: `push` and `reply_to_review_comment`. Approvals approves with the app token in Enforce mode on purpose. Approvals does this when the Policy result lets Open Ship approve (see Verdict and Enforce mode in `GLOSSARY.md`).
+"No tool to approve" limits the tools that the Steward reaches through the Instance: `push`, `reply_to_review_comment` and `rerun_failed_job`. `rerun_failed_job` runs a failed GitHub Actions job of the pull request head commit again, at most once for each job and head commit, and refuses checks that GitHub Actions did not run. Approvals approves with the app token in Enforce mode on purpose. Approvals does this when the Policy result lets Open Ship approve (see Verdict and Enforce mode in `GLOSSARY.md`).

@@ -29,7 +29,7 @@ The `setup` command creates the GitHub App from a manifest, so you do not set pe
 - adds `<public URL>/auth/callback` as the OAuth callback URL of the app, for the dashboard sign-in;
 - prints the link that installs the app on your Repos.
 
-The app gets these permissions: contents write, pull requests write, checks write, issues write, statuses read, members read (organization) and metadata read. It subscribes to these events: `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `issue_comment`, `check_run`, `check_suite`, `status` and `push`.
+The app gets these permissions: actions write, contents write, pull requests write, checks write, issues write, statuses read, members read (organization) and metadata read. It subscribes to these events: `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `issue_comment`, `check_run`, `check_suite`, `status` and `push`.
 
 Options:
 
@@ -372,6 +372,8 @@ A session wakes on a failing check, a push, a Command, a push to the base branch
 
 A GitHub App made before the Steward handled merge conflicts must also subscribe to the `push` event (app settings, Permissions & events), so that a push to a base branch reaches the session.
 
+The Steward can run a failed GitHub Actions job again when the log shows a flaky failure, such as a timeout or a network error. It calls the Instance tool `rerun_failed_job` with the check name, and the Instance runs the failed job again with the app token. The Sandbox gets no token. The Instance runs each job again at most once for each head commit, and refuses a check that GitHub Actions did not run. When the job fails again, the next round looks at the failure, and it cannot run the job again. A GitHub App made before this feature must also get the `actions` write permission (app settings, Permissions & events, Repository permissions, Actions: Read and write). After you save the change, accept the new permission on each installation. Without it, GitHub refuses the re-run and the round reads the error.
+
 People with write access can steer it:
 
 - `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`. On a pull request with no running session, Open Ship replies that no session took the instruction and says how to start one.
@@ -634,7 +636,7 @@ With Docker, the tests also run the Steward in the Docker Sandbox. Without Docke
 
 ### Contract tests against real GitHub
 
-`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, and the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`). `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a failed check from another app that has no GitHub Actions job, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), and the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`). `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
 
 ```sh
 OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
@@ -647,6 +649,7 @@ OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
 | `OPEN_SHIP_CONTRACT_PRIVATE_KEY` | (required) | The test GitHub App's private key, as PEM or as base64 of the PEM. |
 | `OPEN_SHIP_CONTRACT_APP_ID` | `5941680` | The test GitHub App. |
 | `OPEN_SHIP_CONTRACT_REPO` | `kstulgys/open-ship-contract` | The scratch Repo. The App must be installed on it. |
+| `OPEN_SHIP_CONTRACT_ACTIONS_JOB` | (unset) | The ID of a failed GitHub Actions job in the scratch Repo, from a workflow job that always fails. With it, the test runs the failed job again and waits for a new attempt of its workflow run. This starts a GitHub Actions run in the scratch Repo. Without it, that test is skipped. |
 | `OPEN_SHIP_CONTRACT_USER_TOKEN` | (unset) | A token of a person with write access to the scratch Repo, for example `"$(gh auth token)"`. With it, the test also checks that a thread that a person starts is not `mine`. Without it, that test is skipped. |
 
 The test opens a pull request on a new branch. When it ends, it deletes its comments, closes the pull request and deletes the branch. GitHub keeps the closed pull request, its review and its check runs.
