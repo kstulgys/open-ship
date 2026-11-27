@@ -213,6 +213,12 @@ describe("Sandbox environments in the Instance config", () => {
 		expect(output.stdout).toContain("Sandbox environment default (the default): image acme/builder:1, network on, no variables, no setup script");
 	});
 
+	it("warns at boot that the local backend keeps the network of an environment with network: off", async () => {
+		instance = await TestInstance.start({ config: withEnvironments({ ci: { network: "off" } }) });
+
+		expect(instance.logs.join("\n")).toContain("The local backend cannot turn the network off (Sandbox environment ci)");
+	});
+
 	it("check-config lists each environment with the names of its variables, never their values", async () => {
 		instance = await TestInstance.start({
 			boot: false,
@@ -228,4 +234,50 @@ describe("Sandbox environments in the Instance config", () => {
 		expect(output.stdout).toContain("Sandbox environment ci (the default): image acme/ci:2, network off, variables NPM_TOKEN, a setup script");
 		expect(output.stdout).not.toContain("canary-npm-token-9");
 	});
+});
+
+const dockerAvailable = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
+const DOCKER_IMAGE = process.env.OPEN_SHIP_TEST_DOCKER_IMAGE ?? "node:22-bookworm";
+
+describe("Sandbox environments in the Docker Sandbox", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	if (!dockerAvailable) console.warn("Docker is not available, so the Docker Sandbox environment test is skipped.");
+
+	it.skipIf(!dockerAvailable)(
+		"uses the image of the environment and has no network when the environment turns it off",
+		async () => {
+			instance = await TestInstance.start({
+				config: (c) =>
+					(c.sandbox = {
+						backend: "docker",
+						// The default environment has an image that does not exist: only the image of ci can start.
+						image: "open-ship-test/no-such-image:0",
+						default_environment: "ci",
+						environments: { ci: { image: DOCKER_IMAGE, env: ["NPM_TOKEN"], network: "off", setup: "echo set up > /tmp/setup.txt" } },
+					}),
+				env: { NPM_TOKEN: "canary-npm-token-7" },
+			});
+			const pr = await failingPullRequest(instance, 7);
+			const seen: ToolResultSeen[] = [];
+			instance.steward.replyWithToolCall("bash", {
+				command:
+					"cat /tmp/setup.txt; echo \"token $NPM_TOKEN\"; node -e \"require('https').get('https://registry.npmjs.org', () => console.log('network on')).on('error', (e) => console.log('network off ' + e.code))\"",
+			});
+			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked." });
+
+			await instance.sendComment(pr, "@open-ship steward");
+			await stewardSettled(instance, pr, 120_000);
+
+			expect(seen[0]).toMatchObject({ toolName: "bash", isError: false });
+			expect(seen[0]!.text).toContain("set up");
+			expect(seen[0]!.text).toContain("token canary-npm-token-7");
+			expect(seen[0]!.text).toContain("network off");
+		},
+		180_000,
+	);
 });

@@ -154,6 +154,10 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 				`That code can read the data folder (${config.dataDir}) and the Instance environment, including the GitHub App private key. ` +
 				"Use the docker backend outside development and tests.",
 		);
+		const offline = [...config.sandbox.environments.values()].filter((e) => e.network === "off").map((e) => e.name);
+		if (offline.length > 0) {
+			log(`WARNING: The local backend cannot turn the network off (Sandbox environment ${offline.join(", ")}). Its commands keep the network of the host.`);
+		}
 	}
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
 	const steward = createStewardEngine({
