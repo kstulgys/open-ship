@@ -436,7 +436,7 @@ The Steward keeps a pull request green and mergeable. It fixes failing checks, r
 
 - `off` (default): never. A person who asks gets one comment that says the Steward is off.
 - `manual`: when a person with write access adds the `open-ship-steward` label or comments `@open-ship steward` (or its alias `@open-ship watch`).
-- `on`: as `manual`, and also when a pull request opens, reopens or is marked ready for review.
+- `on`: as `manual`, and also when a pull request opens, reopens or is marked ready for review. A push to an open pull request with no session also starts one, so pull requests that were open before you set the mode get a session at their next push. A push starts a session at most once on each pull request, and never on a pull request where a person stopped a session with `@open-ship stop` or by removing the label.
 - `on-drafts`: as `on`, and also on draft pull requests.
 
 `steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. An author can opt one pull request out: with `<!-- open-ship-steward-disable -->` in the pull request description, `on` and `on-drafts` start no session on it. The label and the Command still start one. In a Repo without a Repo config, the label and the Command still start a session. With `agents.steward: off` in the Instance config, no session starts in any Repo (see "Turn an Agent off").

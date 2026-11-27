@@ -18,7 +18,8 @@ steward:
   # manual: a session starts on the open-ship-steward label or on
   #   "@open-ship steward".
   # on: as manual, and also when a pull request opens, reopens or is
-  #   ready for review.
+  #   ready for review, and at the first push to an open pull request
+  #   with no session.
   # on-drafts: as on, and also on drafts.
   mode: off
   # Author filters for the sessions that on and on-drafts start, as GitHub
