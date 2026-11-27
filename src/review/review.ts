@@ -330,6 +330,14 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				);
 				// A follow-up that gives no status leaves the Finding open.
 				const earlier = found.map((finding, index) => ({ ...finding, status: results[index]?.status ?? "open" }));
+				const fixed = earlier.filter((f) => f.status === "fixed").map((f) => f.threadId);
+				if (fixed.length > 0) {
+					// The record comes before the threads close: a step that runs again after a restart no longer sees the
+					// threads it closed as open, so it keeps the thread IDs that the record has.
+					const before = await run.readRecord(reviewResolvedKey(run.runName));
+					const kept = Array.isArray(before) ? before.filter((id): id is string => typeof id === "string") : [];
+					await run.writeRecord(reviewResolvedKey(run.runName), [...new Set([...kept, ...fixed])]);
+				}
 				for (const [index, finding] of earlier.entries()) {
 					if (finding.status === "fixed") await forge.resolveReviewThread(pr, finding.threadId);
 					if (finding.status === "disproved") {
@@ -504,6 +512,11 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 /** The record that holds the Findings a Review posted, for the dashboard. */
 export function reviewFindingsKey(runName: string): string {
 	return `${runName}/findings`;
+}
+
+/** The record that holds the IDs of the Finding threads of earlier Reviews that a Review resolved, for the dashboard. */
+export function reviewResolvedKey(runName: string): string {
+	return `${runName}/resolved`;
 }
 
 /**

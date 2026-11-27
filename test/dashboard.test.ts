@@ -416,6 +416,19 @@ describe("read-only server", () => {
 	});
 });
 
+const FIXED_DIFF = `diff --git a/src/sum.ts b/src/sum.ts
+index 1111111..5555555 100644
+--- a/src/sum.ts
++++ b/src/sum.ts
+@@ -1,3 +1,4 @@
+ export function sum(values: number[]): number {
+-	return values.reduce((a, b) => a + b, 0);
++	let total = 0;
++	for (const v of values) total += v;
++	return total;
+ }
+`;
+
 /** The calendar month (UTC) of the Instance clock, as `YYYY-MM`. */
 function clockMonth(open: TestInstance): string {
 	return new Date(open.clock.now()).toISOString().slice(0, 7);
@@ -461,5 +474,29 @@ describe("Review page", () => {
 		expect(page.status).toBe(200);
 		expect(page.body).toContain("acme/app");
 		expect(page.body).toContain('<a href="/review">Review</a>');
+	});
+
+	it("counts a Finding as resolved when a later Review resolved its thread", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 3 });
+		open.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1." },
+			{ path: "src/sum.ts", line: 3, body: "The loop skips no value, but it hides the reduce." },
+		]);
+		await open.sendPullRequest("opened", pr);
+		await open.reviewCompleted(pr);
+		expect(open.forge.threads("acme/app", 3)).toHaveLength(2);
+		// The later Review finds only the Finding on line 2 fixed, so the thread on line 3 stays open.
+		open.verifier.followUps((earlier) => (earlier.line === 2 ? "fixed" : "open"));
+		const pushed = open.forge.push(pr, { headSha: "fixed3".padEnd(40, "0"), diff: FIXED_DIFF });
+		await open.sendPullRequest("synchronize", pushed);
+		await open.reviewCompleted(pushed);
+		expect(open.forge.threads("acme/app", 3).map((t) => t.resolved)).toEqual([true, false]);
+
+		const { browser } = await signIn(open, "alice");
+		const data = await browser.json(`/review?month=${clockMonth(open)}`);
+		expect(data.repos).toMatchObject([{ repo: "acme/app", reviews: 2, findings: { important: 2 }, resolved: 1 }]);
 	});
 });

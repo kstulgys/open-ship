@@ -11,7 +11,7 @@ import type { Forge, ForgeSignIn } from "../forge/forge.ts";
 import type { DashboardSettings, PersonalSignInSettings } from "../instance-config/instance-config.ts";
 import type { PersonalSignIns } from "../models/models.ts";
 import { SEVERITIES, type Severity } from "../review/findings.ts";
-import { reviewFindingsKey } from "../review/review.ts";
+import { reviewFindingsKey, reviewResolvedKey } from "../review/review.ts";
 import { monthOf, SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { ConnectFlows } from "./connect-flows.ts";
@@ -139,6 +139,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	/** The Review numbers of one Repo, from its Review Runs. The average cost counts only the Reviews with a cost. */
 	async function reviewStats(repo: string, reviews: readonly RunSummary[]): Promise<ReviewStats> {
 		const findings = Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as Record<Severity, number>;
+		let resolved = 0;
 		let cost = 0;
 		let costed = 0;
 		for (const run of reviews) {
@@ -149,13 +150,15 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 					if (typeof severity === "string" && severity in findings) findings[severity as Severity] += 1;
 				}
 			}
+			const threads = await runs.readRecord(reviewResolvedKey(run.name));
+			if (Array.isArray(threads)) resolved += threads.length;
 			const spent = spend.run(run.name).cost;
 			if (spent !== null) {
 				cost += spent;
 				costed += 1;
 			}
 		}
-		return { repo, reviews: reviews.length, findings, resolved: 0, averageCost: costed === 0 ? null : cost / costed };
+		return { repo, reviews: reviews.length, findings, resolved, averageCost: costed === 0 ? null : cost / costed };
 	}
 
 	async function pushesOf(repo: string, number: number): Promise<StewardPush[]> {
