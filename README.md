@@ -370,6 +370,12 @@ A session wakes on a failing check, a push, a Command, a push to the base branch
 - A custom Classifier whose answer holds the Approvals Check in enforce mode (see "Custom Classifiers"): it pushes a change when a commit can change the answer, for example a missing test.
 - A review comment from a person with write access: for a small, specific change, it pushes the change and replies in the thread. For a large or design change, it replies and pushes nothing. Review comments from bots and from users without write access do not wake it.
 
+`steward.update_branch` in the Repo config sets when the Steward merges the base branch into the head branch:
+
+- `conflict` (default): only to resolve a merge conflict, as above.
+- `behind`: also when the head branch is behind the base branch with no conflict. The Steward merges the base branch in and pushes the merge commit with a push comment. This needs no model call. It merges each base branch commit in at most once, so it pushes at most one merge for each push to the base branch. When git finds a conflict in the merge, a round resolves it as above.
+- `never`: the Steward never merges the base branch in. For a merge conflict, it posts one comment that asks for the branch to be updated, and pushes nothing. It posts again only when a new head commit also conflicts.
+
 A GitHub App made before the Steward handled merge conflicts must also subscribe to the `push` event (app settings, Permissions & events), so that a push to a base branch reaches the session.
 
 People with write access can steer it:
