@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { diffOf } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
@@ -200,7 +201,8 @@ describe("open-ship/code_review when the Spend left is below the expected cost o
 		const spent = t.spend.total({ month: "2026-11", repo: REPO, agent: "review" }).cost ?? 0;
 		t.forge.setRepoConfig(REPO, { ...AUTOMATIC_REVIEW, spend_limits: { review: spent * 1.5 } });
 
-		const pr = t.forge.push(opened, { headSha: "second40".padEnd(40, "0") });
+		// A push that changes the diff: an unchanged diff would reuse the earlier Review, which costs nothing.
+		const pr = t.forge.push(opened, { headSha: "second40".padEnd(40, "0"), diff: diffOf("src/sum.ts", "src/other.ts") });
 		const lensCalls = t.lens.calls;
 		await t.sendPullRequest("synchronize", pr);
 
