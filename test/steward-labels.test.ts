@@ -276,3 +276,35 @@ describe("The opt-out marker in the pull request description", () => {
 		await waiting(instance, pr);
 	});
 });
+describe("The Steward Command aliases", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("`@open-ship watch` starts a session, as `@open-ship steward` does", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 261);
+		await instance.sendComment(pr, "@open-ship watch");
+		await waiting(instance, pr);
+		expect(labels(instance, pr)).toEqual([WATCHED]);
+	});
+
+	for (const alias of ["steward stop", "unwatch", "watch stop"]) {
+		it(`\`@open-ship ${alias}\` ends a session, as \`@open-ship stop\` does`, async () => {
+			instance = await TestInstance.start();
+			const pr = await gitPullRequest(instance, 262);
+			await instance.sendComment(pr, "@open-ship steward");
+			await waiting(instance, pr);
+
+			await instance.sendComment(pr, `@open-ship ${alias}`);
+			await instance.forge.waitFor(() => commentsMatching(instance!, pr, /ended the session/) === 1);
+			await instance.forge.waitFor(() => labels(instance!, pr).length === 0);
+			// The alias is a Command, not an instruction: no reply says that no session took it.
+			await instance.sendComment(pr, `@open-ship ${alias}`);
+			await pause(300);
+			expect(commentsMatching(instance, pr, /no Steward session/)).toBe(0);
+		});
+	}
+});

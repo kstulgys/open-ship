@@ -84,8 +84,20 @@ const REVIEW_MODES: Readonly<Record<string, ReviewCommandMode>> = {
 	pause: "stop",
 };
 
-/** Command words that are never a Steward instruction. */
-const RESERVED_COMMANDS = new Set(["review", "steward", "stop", "approve", "approvals"]);
+/** Command words that are never a Steward instruction, aliases included. */
+const RESERVED_COMMANDS = new Set(["review", "steward", "stop", "approve", "approvals", "watch", "unwatch"]);
+
+/**
+ * The Command that an alias stands for. The Steward Command words of Claude Ship work here too: `steward stop`,
+ * `unwatch` and `watch stop` are `stop`, and `watch` is `steward`. Other Commands come back as they are.
+ */
+export function commandOfAlias(command: Command): Command {
+	const stop = command.args.trim().toLowerCase() === "stop";
+	if ((command.name === "steward" || command.name === "watch") && stop) return { name: "stop", args: "" };
+	if (command.name === "unwatch") return { name: "stop", args: command.args };
+	if (command.name === "watch") return { name: "steward", args: command.args };
+	return command;
+}
 
 /** A full or short commit SHA. */
 const SHA = /^[0-9a-f]{7,40}$/i;
@@ -199,8 +211,9 @@ export function createDispatcher(options: {
 
 	async function dispatchComment(event: CommentEvent): Promise<void> {
 		if (!event.isPullRequest || event.comment.authorIsBot) return;
-		const command = parseCommand(event.comment.body, options.triggerPhrase);
-		if (command === undefined || command.name === "") return;
+		const parsed = parseCommand(event.comment.body, options.triggerPhrase);
+		if (parsed === undefined || parsed.name === "") return;
+		const command = commandOfAlias(parsed);
 		const mode = command.name === "review" ? reviewCommandMode(command.args) : undefined;
 		if (command.name === "review" && mode === undefined) return;
 		if (!["review", "steward", "stop", "approve", "approvals"].includes(command.name) && RESERVED_COMMANDS.has(command.name)) return;
