@@ -55,7 +55,7 @@ Before the first pull request, check the config:
 open-ship check-config --config open-ship.yml
 ```
 
-`check-config` validates the Instance config and makes one small test call for each Credential that a Model role names. It prints each Credential as `working` or `failing`, with the provider error, or as `unused` when no Model role names it. It exits with code 1 when one fails. With Personal sign-ins on and the fallback `none`, a Credential pays for nothing. So `check-config` makes no test call on it and prints it as `not tested`. Such a Credential does not cause exit code 1. Then it prints the Model role that each Agent uses. Only the `lens` role is required. A role that is not mapped uses the model of another role: `verifier` and `steward` use `lens`, and `deep_verifier` uses `verifier`. For example, `Steward uses Model role lens (no steward role)`. Then it prints the Personal sign-in settings (see "Personal sign-ins"): `off`, or the fallback and, for each Model role, the model for each provider in its `personal` map. It makes no test call on a Personal sign-in. With Docker Compose, run `docker compose run --rm open-ship check-config`.
+`check-config` validates the Instance config, including `repo_defaults` (see "Default Repo config"), and makes one small test call for each Credential that a Model role names. It prints each Credential as `working` or `failing`, with the provider error, or as `unused` when no Model role names it. It exits with code 1 when one fails. With Personal sign-ins on and the fallback `none`, a Credential pays for nothing. So `check-config` makes no test call on it and prints it as `not tested`. Such a Credential does not cause exit code 1. Then it prints the Model role that each Agent uses. Only the `lens` role is required. A role that is not mapped uses the model of another role: `verifier` and `steward` use `lens`, and `deep_verifier` uses `verifier`. For example, `Steward uses Model role lens (no steward role)`. Then it prints the Personal sign-in settings (see "Personal sign-ins"): `off`, or the fallback and, for each Model role, the model for each provider in its `personal` map. It makes no test call on a Personal sign-in. With Docker Compose, run `docker compose run --rm open-ship check-config`.
 
 ## Credentials
 
@@ -195,7 +195,21 @@ Both commands also work when the Instance config has no `personal_sign_ins`, so 
 
 ## Turn on Review in a Repo
 
-An Instance starts Runs only on the Repos that `repos` in the Instance config lists. Each of those Repos also needs a Repo config: the file `.open-ship/config.yml` on the base branch of its pull requests. A Repo without this file gets no automatic Runs, so it is safe to connect a Repo before you write the file. Start from `repo-config.example.yml`.
+An Instance starts Runs only on the Repos that `repos` in the Instance config lists. An entry `acme/*` connects every Repo of the `acme` organization where the GitHub App is installed, also Repos made later. Each connected Repo also needs a Repo config: the file `.open-ship/config.yml` on the base branch of its pull requests. A Repo without this file gets no automatic Runs, so it is safe to connect a Repo before you write the file. Start from `repo-config.example.yml`.
+
+### Default Repo config
+
+To give Repos with no Repo config file automatic Runs, set `repo_defaults` in the Instance config. It has the same keys as `.open-ship/config.yml`:
+
+```yaml
+repos:
+  - acme/*
+repo_defaults:
+  review:
+    trigger: once
+```
+
+A Repo that has its own `.open-ship/config.yml` follows only that file: the file replaces the Default Repo config completely, and Open Ship merges no keys. So a maintainer sees the whole Repo config of a Repo in one place. Without `repo_defaults`, a Repo with no file gets no automatic Runs. `serve` and `check-config` check `repo_defaults` with the rules of a Repo config file, and refuse an Instance config with an invalid one.
 
 `review.trigger` sets when a Review starts:
 
@@ -203,7 +217,7 @@ An Instance starts Runs only on the Repos that `repos` in the Instance config li
 - `every-push`: as `once`, and also on each push.
 - `manual`: only on a Command.
 
-Automatic Reviews skip draft pull requests and pull requests from forks. Open Ship posts one comment that says why. A push that does not change the diff (an empty commit or a clean rebase) reuses the earlier Review.
+Automatic Reviews skip draft pull requests and pull requests from forks. Open Ship posts one tip comment that says why. Set `tips: off` in the Instance config to stop tip comments. A push that does not change the diff (an empty commit or a clean rebase) reuses the earlier Review.
 
 People with write access can comment these Commands on a pull request, also in a Repo without a Repo config:
 
@@ -339,6 +353,22 @@ GitHub counts Open Ship's approving review as one approval. In branch protection
 
 An evaluation that GitHub errors end gets the same retries as a Review. Then the Check fails with the title "Approvals did not finish: <error>", so that nothing passes without the Policy. In Observe mode it ends neutral. A push, a review or `@open-ship approvals rerun` evaluates the Policy again.
 
+## Turn an Agent off
+
+To stop one Agent on the whole Instance, for example in an incident, set it to `off` in the Instance config and restart the Instance:
+
+```yaml
+agents:
+  review: on
+  steward: off
+  approvals: on
+tips: on
+```
+
+Each Agent is `on` by default. An Agent that is off starts no Runs. A Command for it (`@open-ship review`, `@open-ship steward` or the `open-ship-steward` label, `@open-ship approve`, `@open-ship approvals ...`) gets one comment per pull request that says the Operator turned it off. With `approvals: off`, Open Ship posts no Approvals Check and never approves. With `review: off`, a Policy that reads `open-ship/code_review` gets no Review, so that Classifier has no result. A Steward session that runs when you turn the Steward off is not stopped: comment `@open-ship stop` on its pull request.
+
+`tips: off` stops the tip comments on draft and fork pull requests. Answers to a person, such as the comment for an Agent that is off, are not tips and still post.
+
 ## Spend limits
 
 Open Ship records the Spend of each model call in `<data_dir>/spend.sqlite`: the tokens and the estimated cost in US dollars, against the Run, the Agent, the Repo and the calendar month (UTC). The cost comes from the price list of the model in pi-ai. A call on a Subscription sign-in records tokens and no cost, so it never counts toward a Spend limit. A call on a Personal sign-in also records tokens and no cost, and the login of the Payer. The Spend limits do not stop a Run that a Personal sign-in pays for, unless one of its Model roles has no model for the provider of that sign-in: with `fallback: instance`, that role's calls use the Instance Credential, so the Spend limits apply to the Run.
@@ -360,7 +390,7 @@ The Steward keeps a pull request green and mergeable. It fixes failing checks, r
 - `on`: as `manual`, and also when a pull request opens, reopens or is marked ready for review.
 - `on-drafts`: as `on`, and also on draft pull requests.
 
-`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. In a Repo without a Repo config, the label and the Command still start a session.
+`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. In a Repo without a Repo config, the label and the Command still start a session. With `agents.steward: off` in the Instance config, no session starts in any Repo (see "Turn an Agent off").
 
 A session wakes on a failing check, a push, a Command, a push to the base branch, a review comment, a Review with an Important Finding, and an Approvals Check that a custom Classifier holds. It works on each item once:
 
