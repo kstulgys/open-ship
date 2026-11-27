@@ -20,7 +20,7 @@ import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
 import type { ReviewRequest } from "../review/review.ts";
 import type { RepoSpendLimits, SpendAccount, SpendGuard } from "../spend/spend.ts";
-import { STEWARD_LABEL, type StewardEvent, type StewardRequest } from "../steward/steward.ts";
+import { STEWARD_LABEL, type StewardEvent, stewardOptedOut, type StewardRequest } from "../steward/steward.ts";
 
 export type CommentEvent = Extract<ForgeEvent, { kind: "issue_comment.created" }>;
 
@@ -384,12 +384,13 @@ function repoRef(fullName: string): RepoRef {
 
 /**
  * Whether the Steward mode starts a session on this pull request event by itself: `on` for pull requests that are
- * ready for review, `on-drafts` for drafts too. The author filters apply. Forks, bots and authors without write
- * access are refused later, without a comment.
+ * ready for review, `on-drafts` for drafts too. The author filters apply, and the opt-out marker in the description
+ * stops the start. Forks, bots and authors without write access are refused later, without a comment.
  */
 function stewardStartsOn(config: RepoConfig, pr: PullRequestInfo): boolean {
 	const { mode, authors } = config.steward;
 	if (mode !== "on" && mode !== "on-drafts") return false;
+	if (stewardOptedOut(pr.body)) return false;
 	if (pr.draft && mode !== "on-drafts") return false;
 	const author = pr.author.toLowerCase();
 	if (authors.include.length > 0 && !authors.include.includes(author)) return false;

@@ -236,3 +236,43 @@ describe("A label that the Forge refuses", () => {
 		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /`@open-ship stop` ended the session/) === 1);
 	});
 });
+describe("The opt-out marker in the pull request description", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	const OPTED_OUT = "Fixes the sum.\n\n<!-- open-ship-steward-disable -->\n";
+
+	it("stops the start by `steward.mode: on`, and `@open-ship steward` still starts a session", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "on" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 251, body: OPTED_OUT });
+		const other = instance.forge.addPullRequest({ repo: "acme/app", number: 252 });
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.sendPullRequest("opened", other);
+		await waiting(instance, other);
+		await pause(300);
+		expect(instance.forge.comments("acme/app", 251)).toEqual([]);
+		expect(labels(instance, pr)).toEqual([]);
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+		expect(labels(instance, pr)).toEqual([WATCHED]);
+	});
+
+	it("does not stop a start by the label", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "on" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 253, body: OPTED_OUT });
+
+		await instance.sendPullRequest("ready_for_review", pr);
+		await pause(300);
+		expect(instance.forge.comments("acme/app", 253)).toEqual([]);
+
+		await instance.sendLabel("labeled", pr, WATCHED);
+		await waiting(instance, pr);
+	});
+});

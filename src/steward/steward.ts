@@ -49,6 +49,17 @@ import { mappedRole, type ModelRoleName } from "../instance-config/instance-conf
  */
 export const STEWARD_LABEL = "open-ship-steward";
 
+/**
+ * `<!-- open-ship-steward-disable -->`: the marker in a pull request description that stops the Repo config from starting a Steward session on it. The
+ * label and `@open-ship steward` still start one.
+ */
+const OPT_OUT = /<!--\s*open-ship-steward-disable\s*-->/i;
+
+/** Whether a pull request description holds the opt-out marker. Spaces and letter case in the marker do not count. */
+export function stewardOptedOut(body: string): boolean {
+	return OPT_OUT.test(body);
+}
+
 /** The label that is on the pull request while a Steward round runs. */
 export const STEWARD_WORKING_LABEL = "open-ship-steward-working";
 
