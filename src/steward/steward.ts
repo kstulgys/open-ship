@@ -159,7 +159,10 @@ type EndReason = StewardStop | "idle";
 type StewardState = {
 	/** The number of the next round. */
 	round: number;
-	/** `<head sha>:<check name>` of each failure a round worked on, so a round does not repeat. */
+	/**
+	 * `<head sha>:<check name>` of each failure a round worked on, so a round does not repeat; `<head sha>:<check name>@<job>`
+	 * when the round ran the job again.
+	 */
 	attempted: string[];
 	/** Instructions that the next round follows. */
 	instructions: { text: string; author: string }[];
@@ -266,6 +269,11 @@ function bodyFindings(findings: Json): FindingWork[] {
 
 function classifierKey(work: ClassifierWork): string {
 	return `classifier:${work.headSha}:${work.name}`;
+}
+
+/** A failing check that a round worked on. `jobId`: the round ran that job again, so a later failed run is new work. */
+function failureKey(headSha: string, checkName: string, jobId?: number): string {
+	return jobId === undefined ? `${headSha}:${checkName}` : `${headSha}:${checkName}@${jobId}`;
 }
 
 /** The job that the Steward re-ran for a check on a head commit. It re-runs each job once per head commit. */
@@ -523,7 +531,9 @@ export function createStewardEngine(options: {
 				const pull = await forge.getPullRequest(prOf(input));
 				if (!pull.open) return { next: "end", state: { ...state, end: { reason: "closed", detail: null } } };
 				const failures = (await forge.listCheckFailures(repoOf(input), pull.headSha))
-					.filter((f) => !state.attempted.includes(`${pull.headSha}:${f.name}`))
+					.filter((f) => !state.attempted.includes(failureKey(pull.headSha, f.name)))
+					// A job that a round ran again and that failed again is new work; the same job, still listed, is not.
+					.filter((f) => f.jobId === undefined || !state.attempted.includes(failureKey(pull.headSha, f.name, f.jobId)))
 					.map(tail);
 				const head = { ref: pull.headRef, sha: pull.headSha };
 				let conflict: Conflict | null = null;
@@ -650,12 +660,19 @@ export function createStewardEngine(options: {
 				}
 				await disposeWorkspace(run, sandboxId);
 
+				// A failure whose job the round ran again is done only for that job: when the new run fails too, a round looks.
+				const attemptedFailures: string[] = [];
+				for (const f of state.failures) {
+					const reran = await run.readRecord(rerunKey(repo, head.sha, f.name));
+					const again = f.jobId !== undefined && reran === f.jobId;
+					attemptedFailures.push(again ? failureKey(head.sha, f.name, f.jobId) : failureKey(head.sha, f.name));
+				}
 				const next: StewardState = {
 					...state,
 					round: state.round + 1,
 					attempted: [
 						...state.attempted,
-						...state.failures.map((f) => `${head.sha}:${f.name}`),
+						...attemptedFailures,
 						...(conflict ? [mergeKey(conflict)] : []),
 						...(state.findings ?? []).map((f) => findingKey(f.threadId)),
 						...(state.classifiers ?? []).map(classifierKey),
