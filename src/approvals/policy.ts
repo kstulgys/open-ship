@@ -2,7 +2,7 @@
 // does not exist), version 1. Open Ship reads the Policy only from the default branch, so a pull request cannot change
 // the rules it is judged by. Unknown keys are refused.
 import { parse } from "yaml";
-import { CLASSIFIER_NAME, type Condition, classifierReads, parseCondition, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
+import { CLASSIFIER_NAME, CODE_REVIEW, type Condition, classifierReads, parseCondition, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
 import { patternError } from "./paths.ts";
 import { oneOf } from "../shared/validation.ts";
 
@@ -58,6 +58,24 @@ export interface Rule {
 	readonly overrides: readonly Override[];
 	/** Custom Classifiers (`repo/<name>`) that run where the Rule's paths match, and decide nothing. */
 	readonly advisory: readonly string[];
+	/** Who may resolve Findings with `approvals resolve` so that the resolution counts for this Rule. None: nobody. */
+	readonly findings?: { readonly resolution: FindingResolution };
+}
+
+/**
+ * The People whose Finding resolution counts for a Rule. `people`: one People list for every Finding (`nobody` is the
+ * list that lets nobody). `by-classifier`: a People list for the Findings of each Classifier; a Classifier it does not
+ * name lets nobody. `sets`: the first set whose `if` is true for the Finding gives the People list; the last set has
+ * no `if`.
+ */
+export type FindingResolution =
+	| { readonly kind: "people"; readonly from: PeopleList }
+	| { readonly kind: "by-classifier"; readonly from: Readonly<Record<string, PeopleList>> }
+	| { readonly kind: "sets"; readonly sets: readonly ResolutionSet[] };
+
+export interface ResolutionSet {
+	readonly if?: Condition;
+	readonly from: PeopleList;
 }
 
 /** The most overrides in one Rule and in one Policy. */
@@ -161,7 +179,7 @@ export function rawPolicyMode(text: string): PolicyMode {
 }
 
 function parseRule(errors: string[], path: string, value: unknown): Rule | undefined {
-	const raw = mapping(errors, path, value, ["purpose", "paths", "if", "verdict", "override", "advisory"]);
+	const raw = mapping(errors, path, value, ["purpose", "paths", "if", "verdict", "override", "advisory", "findings"]);
 	if (!raw) return undefined;
 	const before = errors.length;
 	if (typeof raw.purpose !== "string" || raw.purpose.trim() === "") errors.push(`\`${path}.purpose\`: must be a short text`);
@@ -190,8 +208,78 @@ function parseRule(errors: string[], path: string, value: unknown): Rule | undef
 	}
 	const verdict = advisoryOnly ? undefined : parseVerdict(errors, `${path}.verdict`, raw.verdict);
 	const overrides = parseOverrides(errors, `${path}.override`, raw.override);
+	const findings = raw.findings === undefined ? undefined : parseFindings(errors, `${path}.findings`, raw.findings);
 	if (errors.length > before || (!verdict && !advisoryOnly)) return undefined;
-	return { purpose: (raw.purpose as string).trim(), paths, ...(condition && { if: condition }), verdict, overrides, advisory };
+	return {
+		purpose: (raw.purpose as string).trim(),
+		paths,
+		...(condition && { if: condition }),
+		verdict,
+		overrides,
+		advisory,
+		...(findings && { findings }),
+	};
+}
+
+/** The `findings` key of a Rule: `{resolution}`. */
+function parseFindings(errors: string[], path: string, value: unknown): { resolution: FindingResolution } | undefined {
+	const raw = mapping(errors, path, value, ["resolution"]);
+	if (!raw) return undefined;
+	if (raw.resolution === undefined) {
+		errors.push(`\`${path}.resolution\`: is required`);
+		return undefined;
+	}
+	const resolution = parseResolution(errors, `${path}.resolution`, raw.resolution);
+	return resolution && { resolution };
+}
+
+const RESOLUTION_SHAPES =
+	"must be a People list (such as [humans] or nobody), a map from Classifier names to People lists, or a list of {if, from} sets that ends with a set with no if";
+
+function parseResolution(errors: string[], path: string, value: unknown): FindingResolution | undefined {
+	const isMapping = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v);
+	if (typeof value === "string" || (Array.isArray(value) && value.every((v) => typeof v === "string"))) {
+		const from = parsePeople(errors, path, value);
+		return from && { kind: "people", from };
+	}
+	if (Array.isArray(value) && value.length > 0 && value.every(isMapping)) {
+		const sets: ResolutionSet[] = [];
+		const before = errors.length;
+		value.forEach((item: unknown, i: number) => {
+			const at = `${path}[${i}]`;
+			const raw = mapping(errors, at, item, ["if", "from"])!;
+			const last = i === value.length - 1;
+			if (raw.if === undefined && !last) errors.push(`\`${at}\`: only the last set may leave out if`);
+			if (raw.if !== undefined && last) errors.push(`\`${at}\`: the last set has no if, so that each Finding gets a People list`);
+			let condition: Condition | undefined;
+			if (raw.if !== undefined) {
+				const parsed = parseCondition(raw.if, { finding: true });
+				if (!parsed.ok) errors.push(`\`${at}.if\`: ${parsed.error}`);
+				else if (classifierReads(parsed.condition).length > 0) errors.push(`\`${at}.if\`: reads a Classifier; a resolution set reads only facts`);
+				else condition = parsed.condition;
+			}
+			const from = parsePeople(errors, `${at}.from`, raw.from);
+			if (from) sets.push({ ...(condition && { if: condition }), from });
+		});
+		return errors.length > before ? undefined : { kind: "sets", sets };
+	}
+	if (isMapping(value)) {
+		const from: Record<string, PeopleList> = {};
+		const before = errors.length;
+		for (const [name, list] of Object.entries(value as Raw)) {
+			const at = `${path}.${name}`;
+			const custom = name.startsWith(REPO_CLASSIFIER_PREFIX) && CLASSIFIER_NAME.test(name.slice(REPO_CLASSIFIER_PREFIX.length));
+			if (name !== CODE_REVIEW && !custom) {
+				errors.push(`\`${at}\`: ${JSON.stringify(name)} is not a Classifier (write ${CODE_REVIEW} or repo/<name>)`);
+				continue;
+			}
+			const people = parsePeople(errors, at, list);
+			if (people) from[name] = people;
+		}
+		return errors.length > before ? undefined : { kind: "by-classifier", from };
+	}
+	errors.push(`\`${path}\`: ${RESOLUTION_SHAPES}`);
+	return undefined;
 }
 
 /** The advisory Classifiers of a Rule: a list of `repo/<name>`. */

@@ -3,7 +3,15 @@
 // Rule must be filled. Check titles come from the fixed list in this file; they are a public contract.
 import { type CheckConclusion, type CheckRun, type CheckStatus, shortSha } from "../forge/forge.ts";
 import type { DiffFile } from "../forge/diff.ts";
-import { type ClassifierName, type ClassifierValue, type ConditionFacts, type CountFact, evaluateCondition, type Truth } from "./conditions.ts";
+import {
+	type ClassifierName,
+	type ClassifierValue,
+	type ConditionFacts,
+	type CountFact,
+	evaluateCondition,
+	type ReviewFinding,
+	type Truth,
+} from "./conditions.ts";
 import { compilePaths } from "./paths.ts";
 import {
 	ANY_PERSON,
@@ -14,6 +22,7 @@ import {
 	type Policy,
 	POLICY_PATHS,
 	type PolicyMode,
+	type PeopleList as Resolvers,
 	type Rule,
 	type SeatGroup,
 	type Verdict,
@@ -211,6 +220,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 			baseRef: facts.baseRef,
 			inPeopleList: (person, list) => inPeopleList(person, list, facts),
 			classifier,
+			resolves: (finding, name) => resolutionCounts(rule, finding, name, conditionFacts, facts),
 		};
 		const waitOn = (value: Truth) => {
 			if (value !== "pending") return;
@@ -292,6 +302,35 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	else if (strictest === "approves" && uncovered.length === 0) outcome = result("completed", "success", TITLES.approved(), true);
 	else outcome = result("completed", "success", TITLES.passedWithoutApproval());
 	return inMode(policy.mode, outcome);
+}
+
+/**
+ * Whether a Finding resolution counts for a Rule: one of the people who resolved the Finding is in the People list that
+ * the Rule's `findings.resolution` gives for it. A Rule with no `findings.resolution` lets nobody resolve.
+ */
+async function resolutionCounts(
+	rule: Rule,
+	finding: ReviewFinding,
+	classifier: ClassifierName,
+	conditionFacts: ConditionFacts,
+	facts: PullRequestFacts,
+): Promise<boolean> {
+	const resolution = rule.findings?.resolution;
+	if (!resolution) return false;
+	let from: Resolvers | undefined;
+	if (resolution.kind === "people") from = resolution.from;
+	else if (resolution.kind === "by-classifier") from = resolution.from[classifier];
+	else {
+		for (const set of resolution.sets) {
+			if (set.if === undefined || (await evaluateCondition(set.if, { ...conditionFacts, finding })) === "true") {
+				from = set.from;
+				break;
+			}
+		}
+	}
+	if (!from) return false;
+	for (const login of finding.resolvedBy) if (await inPeopleList({ login, isBot: false }, from, facts)) return true;
+	return false;
 }
 
 /** A count fact: of the whole pull request (`pr/`) or of the files that the Rule's paths match (`rule/`). */
@@ -542,6 +581,14 @@ const CLASSIFIER_TEXT: Readonly<Record<Extract<ClassifierValue, string>, string>
 /** A Classifier result in a few words, for the Check summary and the results comment. */
 export function classifierText(value: ClassifierValue): string {
 	if (typeof value === "string") return CLASSIFIER_TEXT[value];
+	if ("findings" in value) {
+		// The answer before Finding resolution; each Rule then counts the resolutions that its findings.resolution allows.
+		const answer = value.findings.some((f) => f.severity === "important") ? "fail" : "pass";
+		const resolved = value.findings.filter((f) => f.resolvedBy.length > 0);
+		if (resolved.length === 0) return answer;
+		const list = resolved.map((f) => `\`${f.id}\` by ${f.resolvedBy.map((l) => `@${l}`).join(", ")}`).join("; ");
+		return `${answer} (resolved with a Command: ${list}; a resolution counts where the Rule's findings.resolution names the person)`;
+	}
 	const answers = Object.entries(value.outputs)
 		.map(([name, answer]) => `${name} = ${answer.value}`)
 		.join(", ");
