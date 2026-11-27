@@ -264,4 +264,11 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 			previousBody: "Second text",
 		});
 	}, SLOW);
+
+	// Not covered against real GitHub: the merge_group delivery and the merge queue read of
+	// `listMergeGroupPullRequests`. GitHub offers merge queues only on Repos that an organization owns, and the
+	// scratch Repo (`kstulgys/open-ship-contract`) belongs to a personal account. The Instance tests send a
+	// merge_group payload in the shape of GitHub's webhook documentation (test/harness/webhooks.ts). Move the scratch
+	// Repo to an organization, turn on a merge queue for its default branch, and write this case.
+	it.todo("parses the merge_group.checks_requested delivery and lists the pull requests of the merge group");
 });

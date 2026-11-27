@@ -5,7 +5,7 @@
 // Commands (`@open-ship stop`, `@open-ship <instruction>`) to the session.
 import { changedPaths } from "../forge/diff.ts";
 import { canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
-import type { ApprovalsRequest } from "../approvals/approvals.ts";
+import type { ApprovalsRequest, MergeGroupRequest } from "../approvals/approvals.ts";
 import type {
 	CheckRunEvent,
 	CommentChangeEvent,
@@ -51,6 +51,8 @@ export interface DispatchTargets {
 	stewardBaseMoved?(repo: RepoRef, branch: string, deliveryId: string): Promise<unknown>;
 	/** Evaluate the Policy for a pull request's head commit. */
 	evaluateApprovals(request: ApprovalsRequest): Promise<unknown>;
+	/** Post the Merge queue stamp on a merge group commit, from the Approvals Checks of its pull requests. */
+	stampMergeGroup(request: MergeGroupRequest): Promise<unknown>;
 }
 
 export interface Dispatcher {
@@ -112,7 +114,9 @@ export function createDispatcher(options: {
 		async dispatch(event) {
 			if (event.kind === "unhandled") return;
 			if (!connected.has(repoFullName(event.repo).toLowerCase())) return;
-			if (event.kind === "issue_comment.created") await dispatchComment(event);
+			if (event.kind === "merge_group.checks_requested") {
+				await targets.stampMergeGroup({ repo: event.repo, group: event.group, deliveryId: event.deliveryId });
+			} else if (event.kind === "issue_comment.created") await dispatchComment(event);
 			else if ("previousBody" in event) await dispatchCommentChange(event);
 			else if (event.kind === "check_run.completed") await dispatchCheckRun(event);
 			else if (event.kind === "push") await targets.stewardBaseMoved?.(event.repo, event.branch, event.deliveryId);

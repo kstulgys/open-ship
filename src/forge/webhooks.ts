@@ -1,6 +1,6 @@
 // Inbound side of the Forge module: verify a GitHub webhook delivery and turn it into a Forge event.
 import { verify } from "@octokit/webhooks-methods";
-import type { RepoRef } from "./forge.ts";
+import type { MergeGroupRef, RepoRef } from "./forge.ts";
 
 export interface PullRequestInfo {
 	readonly number: number;
@@ -76,6 +76,14 @@ export type PushEvent = {
 	readonly branch: string;
 };
 
+/** GitHub asks for the checks of a merge queue commit (a merge group). */
+export type MergeGroupEvent = {
+	readonly kind: "merge_group.checks_requested";
+	readonly deliveryId: string;
+	readonly repo: RepoRef;
+	readonly group: MergeGroupRef;
+};
+
 /** A verified webhook delivery. `deliveryId` is the exactly-once key. */
 export type ForgeEvent =
 	| PullRequestEvent
@@ -88,6 +96,7 @@ export type ForgeEvent =
 	| LabelEvent
 	| CheckRunEvent
 	| PushEvent
+	| MergeGroupEvent
 	| ReviewCommentEvent
 	| {
 			readonly kind: "issue_comment.created";
@@ -193,6 +202,11 @@ function toPullRequestInfo(pr: Record<string, any>): PullRequestInfo {
 	};
 }
 
+/** The branch name of a ref: `refs/heads/main` is `main`. */
+function branchOf(ref: unknown): string {
+	return String(ref ?? "").replace(/^refs\/heads\//, "");
+}
+
 function toEvent(name: string, deliveryId: string, payload: Record<string, any>): ForgeEvent {
 	if (name === "pull_request" && (PULL_REQUEST_ACTIONS as readonly string[]).includes(payload.action)) {
 		return {
@@ -230,6 +244,15 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 			headSha: String(check.head_sha ?? ""),
 			conclusion: String(check.conclusion ?? ""),
 			pullRequests: (check.pull_requests ?? []).map((p: { number: number }) => Number(p.number)),
+		};
+	}
+	if (name === "merge_group" && payload.action === "checks_requested") {
+		const group = payload.merge_group ?? {};
+		return {
+			kind: "merge_group.checks_requested",
+			deliveryId,
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
+			group: { headSha: String(group.head_sha ?? ""), headRef: branchOf(group.head_ref), baseRef: branchOf(group.base_ref) },
 		};
 	}
 	if (name === "pull_request_review_comment" && payload.action === "created") {

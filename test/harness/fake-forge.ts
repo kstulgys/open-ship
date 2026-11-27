@@ -8,6 +8,7 @@ import type {
 	CreateCheck,
 	Forge,
 	IssueComment,
+	MergeGroupRef,
 	Permission,
 	PostApproval,
 	PostedReview,
@@ -98,6 +99,18 @@ const GIT_IDENTITY = {
 	GIT_CONFIG_GLOBAL: "/dev/null",
 };
 
+/** A merge queue commit that GitHub built: the base branch with the changes of each pull request in the group. */
+export interface FakeMergeGroup {
+	readonly repo: string;
+	readonly headSha: string;
+	/** The temporary branch, `gh-readonly-queue/<base>/pr-<n>-<base sha>`, named after the last pull request. */
+	readonly headRef: string;
+	readonly baseRef: string;
+	readonly baseSha: string;
+	/** The pull requests in the group, first in the queue first. */
+	readonly pullRequests: readonly number[];
+}
+
 export interface FakeCheck extends CheckRun {
 	readonly repo: string;
 }
@@ -176,6 +189,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	readonly #defaultBranches = new Map<string, string>();
 	readonly #teams = new Map<string, readonly string[]>();
 	readonly #commitAuthors = new Map<string, readonly string[]>();
+	readonly #mergeGroups: FakeMergeGroup[] = [];
 	/** How many times the Instance read the members of each team (`org/team`). */
 	readonly teamReads = new Map<string, number>();
 	#gitRoot: Promise<string> | undefined;
@@ -213,7 +227,31 @@ export class FakeForge implements Forge, ForgeSignIn {
 		return full;
 	}
 
-	/** Every check the Instance created, in creation order. */
+	/**
+	 * Put pull requests in a merge queue: GitHub builds one merge group commit with each of them, first in the queue
+	 * first. The head ref names the last pull request, as GitHub does.
+	 */
+	addMergeGroup(
+		pulls: readonly FakePullRequest[],
+		fields: Partial<Pick<FakeMergeGroup, "headSha" | "baseRef" | "baseSha">> = {},
+	): FakeMergeGroup {
+		const first = pulls[0];
+		const last = pulls.at(-1);
+		if (!first || !last) throw new Error("FakeForge: a merge group needs a pull request");
+		const baseRef = fields.baseRef ?? first.baseRef;
+		const baseSha = fields.baseSha ?? `queue-base-${this.#mergeGroups.length + 1}`.padEnd(40, "0");
+		const group: FakeMergeGroup = {
+			repo: first.repo,
+			headSha: fields.headSha ?? `queue-${this.#mergeGroups.length + 1}`.padEnd(40, "0"),
+			headRef: `gh-readonly-queue/${baseRef}/pr-${last.number}-${baseSha}`,
+			baseRef,
+			baseSha,
+			pullRequests: pulls.map((p) => p.number),
+		};
+		this.#mergeGroups.push(group);
+		return group;
+	}
+
 	/** A new head commit on a pull request, as a push does. The diff stays the same unless `diff` is given. */
 	push(pr: FakePullRequest, change: { headSha: string; diff?: string; baseSha?: string }): FakePullRequest {
 		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), ...change });
@@ -612,6 +650,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 
 	async getPullRequestDiff(pr: PullRequestRef): Promise<string> {
 		return this.#pull(pr).diff;
+	}
+
+	async listMergeGroupPullRequests(repo: RepoRef, group: MergeGroupRef): Promise<readonly number[]> {
+		const found = this.#mergeGroups.find((g) => g.repo === repoFullName(repo) && g.headSha === group.headSha);
+		return found?.pullRequests ?? [];
 	}
 
 	async downloadCommit(repo: RepoRef, sha: string, destination: string): Promise<void> {

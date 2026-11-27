@@ -25,6 +25,15 @@ export function shortSha(sha: string): string {
 	return sha.slice(0, 7);
 }
 
+/** A merge queue commit that GitHub asks checks for: the base branch with the changes of each pull request in the group. */
+export interface MergeGroupRef {
+	readonly headSha: string;
+	/** The temporary branch, such as `gh-readonly-queue/main/pr-12-<base sha>`. */
+	readonly headRef: string;
+	/** The branch that the merge queue merges into. */
+	readonly baseRef: string;
+}
+
 export type CheckStatus = "queued" | "in_progress" | "completed";
 export type CheckConclusion = "neutral" | "success" | "failure" | "cancelled" | "skipped" | "action_required";
 
@@ -262,4 +271,9 @@ export interface Forge {
 	replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void>;
 	/** Mark a review thread as resolved. Resolving a resolved thread does nothing. */
 	resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void>;
+	/**
+	 * The numbers of the pull requests that a merge group commit holds, first in the queue first. Empty when the Forge
+	 * finds none.
+	 */
+	listMergeGroupPullRequests(repo: RepoRef, group: MergeGroupRef): Promise<readonly number[]>;
 }
