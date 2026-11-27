@@ -290,6 +290,48 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		expect(await onPullRequest()).toEqual([]);
 	}, SLOW);
 
+	it("parses the check_run.rerequested delivery that the re-run button sends", async () => {
+		const externalId = `${owner}/${name}#${pr.number}/review/${headSha}`;
+		const check = await forge.createCheck(repo, {
+			name: "Open Ship contract re-run",
+			headSha,
+			externalId,
+			status: "completed",
+			conclusion: "neutral",
+			output: { title: "Done", summary: "The contract test asks GitHub to re-run this Check." },
+		});
+		// The API call does what the re-run button does; the sender is then the App, not a person.
+		await octokit.request("POST /repos/{owner}/{repo}/check-runs/{check_run_id}/rerequest", { owner, repo: name, check_run_id: check.id });
+
+		const event = await eventually("the check_run.rerequested delivery", async () => {
+			const { data: list } = await app.octokit.request("GET /app/hook/deliveries", { per_page: 50 });
+			for (const d of list.filter((d) => d.event === "check_run" && d.action === "rerequested")) {
+				const { data: one } = await app.octokit.request("GET /app/hook/deliveries/{delivery_id}", { delivery_id: d.id as number });
+				const payload = one.request.payload as { check_run?: { id?: number } } | null;
+				if (payload?.check_run?.id !== check.id) continue;
+				const raw = JSON.stringify(payload);
+				const result = await readWebhook(
+					WEBHOOK_SECRET,
+					{ "x-hub-signature-256": await sign(WEBHOOK_SECRET, raw), "x-github-delivery": d.guid, "x-github-event": d.event },
+					raw,
+				);
+				if (!result.ok) throw new Error(result.reason);
+				return result.event;
+			}
+			return undefined;
+		});
+		expect(event).toMatchObject({
+			kind: "check_run.rerequested",
+			repo: { owner, name },
+			checkId: check.id,
+			name: "Open Ship contract re-run",
+			externalId,
+			headSha,
+			pullRequests: [pr.number],
+			sender: { isBot: true },
+		});
+	}, SLOW);
+
 	it("parses the issue_comment.edited and .deleted deliveries that GitHub sends", async () => {
 		const comment = await forge.postComment(pr, "First text");
 		issueComments.push(comment.id);

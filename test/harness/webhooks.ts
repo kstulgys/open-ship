@@ -1,5 +1,5 @@
 import { sign } from "@octokit/webhooks-methods";
-import type { FakeMergeGroup, FakePullRequest, FakeReviewComment } from "./fake-forge.ts";
+import type { FakeCheck, FakeMergeGroup, FakePullRequest, FakeReviewComment } from "./fake-forge.ts";
 
 /** A GitHub-shaped `pull_request` webhook payload for a pull request held by the fake Forge. */
 export function pullRequestPayload(action: string, pr: FakePullRequest): Record<string, unknown> {
@@ -91,6 +91,24 @@ export function checkRunPayload(
 		repository,
 		installation: { id: 42 },
 		sender: { login: "github-actions[bot]", type: "Bot" },
+	};
+}
+
+/**
+ * A GitHub-shaped `check_run` webhook payload with the action `rerequested`: `sender` clicked the re-run button on a
+ * check that the Instance wrote on the head commit of a pull request.
+ */
+export function checkRunRerequestedPayload(
+	pr: FakePullRequest,
+	check: FakeCheck,
+	sender: { readonly login: string; readonly type: "User" | "Bot" },
+): Record<string, unknown> {
+	const payload = checkRunPayload(pr, { name: check.name, conclusion: check.conclusion ?? "neutral", action: "rerequested" });
+	const run = payload.check_run as Record<string, unknown>;
+	return {
+		...payload,
+		check_run: { ...run, id: check.id, head_sha: check.headSha, external_id: check.externalId ?? "", status: check.status },
+		sender,
 	};
 }
 

@@ -210,6 +210,9 @@ People with write access can comment these Commands on a pull request, also in a
 - `@open-ship review` (or `review once`): start one Review of the head commit. While a Review of that commit runs, a second request starts nothing.
 - `@open-ship review always`: start a Review now and on each push.
 - `@open-ship review stop` (or `off`, `pause`): end the Reviews on each push.
+- The re-run button on the "Open Ship Review" Check: start a new Review of that head commit, as `@open-ship review` does. The same rules apply: you need write access, a Review of that commit must not run already, and you are the Payer. The new Review completes the same Check. A Check of an older commit starts nothing.
+
+The Review Check has the title "Review queued" when the Review starts, and "Review in progress" when the first Lens starts. When the Review ends, the title gives the result.
 
 Open Ship reads the Repo config from the base branch, so a pull request cannot change how it is itself reviewed. When a pull request changes `.open-ship/config.yml`, Open Ship posts a comment that lists each error in the new file. When GitHub errors stop this check, after the same retries as a Review, the comment says "Repo config check did not finish: <error>". A push checks the file again.
 
@@ -337,6 +340,7 @@ People with write access can comment these Commands on a pull request:
 
 - `@open-ship approve`: fills a Seat for you on the latest commit, as an approving review would. `@open-ship approve <sha>` fills it on the named commit only. Edit or delete the comment to take the approval back.
 - `@open-ship approvals rerun`: runs the custom Classifiers of the head commit again, and evaluates the Policy again. `@open-ship approvals rerun <full sha>` also vouches for that commit of a fork pull request.
+- The re-run button on the "Open Ship Approvals" Check: works as `@open-ship approvals rerun` on the head commit. It does not vouch for a fork commit.
 
 ### Protected files
 
