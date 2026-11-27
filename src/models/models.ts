@@ -561,8 +561,11 @@ async function instanceDeviceId(dataDir: string): Promise<string> {
 export interface CredentialCheck {
 	readonly credential: string;
 	readonly type: Credential["type"];
-	/** `unused`: no Model role names the Credential, so nothing was called. */
-	readonly status: "working" | "failing" | "unused";
+	/**
+	 * `unused`: no Model role names the Credential, so nothing was called. `not-tested`: Personal sign-ins are on
+	 * with `fallback: none`, so the Credential pays for nothing and nothing was called.
+	 */
+	readonly status: "working" | "failing" | "unused" | "not-tested";
 	/** The model the test call went to, as `provider/model`. */
 	readonly model?: string;
 	/** The provider error of a failing Credential. */
@@ -570,8 +573,9 @@ export interface CredentialCheck {
 }
 
 /**
- * Make one small test call for each Credential, on the model of the first Model role that names it. Throws
- * `InstanceConfigError` when the Instance config is invalid.
+ * Make one small test call for each Credential, on the model of the first Model role that names it. With
+ * `fallback: none` it makes no call, because a Credential pays for nothing then. Throws `InstanceConfigError` when
+ * the Instance config is invalid.
  */
 export async function checkCredentials(
 	config: InstanceConfig,
@@ -584,6 +588,10 @@ export async function checkCredentials(
 		const role = [...config.modelRoles.values()].find((r) => r.credential === credential.name);
 		if (!role) {
 			results.push({ ...base, status: "unused" });
+			continue;
+		}
+		if (config.personalSignIns?.fallback === "none") {
+			results.push({ ...base, status: "not-tested" });
 			continue;
 		}
 		const model = models.collection.getModel(role.provider, role.model)!;

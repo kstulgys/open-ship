@@ -1,5 +1,6 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
@@ -98,6 +99,27 @@ describe("check-config", () => {
 
 		expect(output.stdout).toContain("Review verification uses Model role verifier\n");
 		expect(output.stdout).toContain("Steward uses Model role steward\n");
+	});
+
+	it("makes no test call on a Credential under fallback: none, because it pays for nothing", async () => {
+		instance = await TestInstance.start({
+			boot: false,
+			config: (c) => {
+				withDashboard(c);
+				c.personal_sign_ins = { fallback: "none" };
+				c.model_roles.lens.personal = { "scripted-sub": "scripted-pro" };
+				c.credentials.spare = { type: "api_key", env: "SPARE_API_KEY" };
+			},
+			env: { ...DASHBOARD_ENV, ...SIGN_IN_KEY, SPARE_API_KEY: "spare" },
+		});
+
+		const report = await instance.checkConfig();
+
+		expect(report).toEqual([
+			{ credential: "scripted", type: "api_key", status: "not-tested" },
+			{ credential: "spare", type: "api_key", status: "unused" },
+		]);
+		expect(instance.lens.calls).toBe(0);
 	});
 
 	it("reports a Credential that no Model role names as unused, without a call", async () => {
