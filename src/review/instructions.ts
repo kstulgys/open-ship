@@ -1,10 +1,14 @@
 // Review instructions: REVIEW.md and the agent instruction files (AGENTS.md, CLAUDE.md) that a Review follows. They are
 // read from the base branch, at the root and in the parent folders of changed files, so a pull request cannot change
-// the instructions of its own Review.
+// the instructions of its own Review. A line in the root REVIEW.md that holds only `@<path>` includes the file at that
+// path from the Repo root, also from the base branch.
 import type { Forge, RepoRef } from "../forge/forge.ts";
 import { changedFiles } from "./diff.ts";
 
 export const INSTRUCTION_FILES = ["REVIEW.md", "AGENTS.md", "CLAUDE.md"] as const;
+
+/** The one REVIEW.md whose `@<path>` lines include other files. */
+const ROOT_REVIEW = "REVIEW.md";
 
 export interface InstructionLimits {
 	/** Characters read from one file. */
@@ -17,7 +21,20 @@ export interface InstructionLimits {
 
 export const INSTRUCTION_LIMITS: InstructionLimits = { fileChars: 20_000, totalChars: 60_000, folders: 30 };
 
-export type InstructionFile = { path: string; text: string };
+/** An instruction file; `includedFrom` names the file whose `@<path>` line included it. */
+export type InstructionFile = { path: string; text: string; includedFrom?: string };
+
+/** The paths that the lines `@<path>` of a REVIEW.md include, in order, each one once. */
+export function includedPaths(text: string): string[] {
+	const paths: string[] = [];
+	for (const line of text.split("\n")) {
+		const match = /^@(\S+)$/.exec(line.trim());
+		if (!match) continue;
+		const path = match[1]!.replace(/^(\.\/|\/)+/, "");
+		if (path !== "" && !paths.includes(path)) paths.push(path);
+	}
+	return paths;
+}
 
 /** The instruction files a Review follows, and a note for each one that a size limit cut. */
 export type ReviewInstructions = { files: InstructionFile[]; notes: string[] };
@@ -58,15 +75,15 @@ export async function readReviewInstructions(
 	const texts = await Promise.all(paths.map((path) => forge.readFile(repo, path, ref)));
 	const files: InstructionFile[] = [];
 	let total = 0;
-	paths.forEach((path, index) => {
+	for (const [index, path] of paths.entries()) {
 		const text = texts[index];
-		if (text === undefined || text.trim() === "") return;
+		if (text === undefined || text.trim() === "") continue;
 		const room = limits.totalChars - total;
 		if (room <= 0) {
 			notes.push(
 				`Review instructions: \`${path}\` was left out, because the instruction files reached the limit of ${count(limits.totalChars)} characters.`,
 			);
-			return;
+			continue;
 		}
 		const keep = Math.min(text.length, limits.fileChars, room);
 		if (keep < text.length) {
@@ -77,7 +94,15 @@ export async function readReviewInstructions(
 		}
 		files.push({ path, text: text.slice(0, keep) });
 		total += keep;
-	});
+		if (path === ROOT_REVIEW) {
+			for (const include of includedPaths(text.slice(0, keep))) {
+				const included = await forge.readFile(repo, include, ref);
+				if (included === undefined || included.trim() === "") continue;
+				files.push({ path: include, text: included, includedFrom: ROOT_REVIEW });
+				total += included.length;
+			}
+		}
+	}
 	return { files, notes };
 }
 

@@ -34,7 +34,7 @@ index 0000000..3333333
 `;
 
 /** Text that only an instruction file carries; the scripted Lens reports each one it sees. */
-const MARKERS = ["Root agent rule.", "Source folder rule.", "Docs folder rule.", "END-OF-LONG-FILE", "ROOT-CLAUDE", "SRC-REVIEW", "SRC-AGENTS"];
+const MARKERS = ["Root agent rule.", "Source folder rule.", "Docs folder rule.", "END-OF-LONG-FILE", "ROOT-CLAUDE", "SRC-REVIEW", "SRC-AGENTS", "INCLUDED-RULE"];
 
 describe("Review instructions", () => {
 	let instance: TestInstance | undefined;
@@ -154,5 +154,17 @@ describe("Review instructions", () => {
 			"`src/REVIEW.md` has 19,011 characters. Open Ship read the first 2,964 and left out the rest, because of the limit of 60,000 characters for all instruction files.",
 		);
 		expect(review!.body).toContain("`src/AGENTS.md` was left out, because the instruction files reached the limit of 60,000 characters");
+	});
+
+	it("reads a file that a line `@<path>` in the root REVIEW.md includes, from the base branch", async () => {
+		const { t } = await start();
+		t.forge.setFile("acme/app", "main", "REVIEW.md", "Follow the team rules.\n@docs/review/rules.md\n");
+		t.forge.setFile("acme/app", "main", "docs/review/rules.md", "INCLUDED-RULE");
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 6 });
+
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(markersSeen(t, 6)).toEqual(["INCLUDED-RULE"]);
 	});
 });
