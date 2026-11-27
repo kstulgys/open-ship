@@ -563,4 +563,32 @@ describe("Review page", () => {
 			{ repo: "acme/secret", reviews: 1, findings: { important: 1, nit: 1, pre_existing: 0 }, resolved: 0, averageCost: expect.closeTo(secretCost, 10) },
 		]);
 	});
+
+	it("shows the Reviews of the month that the month selector names", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 5 }));
+		const earlier = clockMonth(open);
+		// Move the Instance clock one hour into the next month (UTC).
+		const start = new Date(`${earlier}-01T00:00:00Z`);
+		start.setUTCMonth(start.getUTCMonth() + 1);
+		open.clock.advance(start.getTime() + 3_600_000 - open.clock.now());
+		open.now = new Date(open.clock.now());
+		const later = clockMonth(open);
+		expect(later).not.toBe(earlier);
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 6 }));
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 7 }));
+
+		const { browser } = await signIn(open, "alice");
+		expect((await browser.json(`/review?month=${earlier}`)).repos).toMatchObject([{ repo: "acme/app", reviews: 1 }]);
+		expect((await browser.json(`/review?month=${later}`)).repos).toMatchObject([{ repo: "acme/app", reviews: 2 }]);
+		const current = await browser.json("/review");
+		expect(current.month).toBe(later);
+		expect(current.repos).toMatchObject([{ repo: "acme/app", reviews: 2 }]);
+		const page = await browser.page(`/review?month=${later}`);
+		expect(page.body).toContain(`<a href="/review?month=${earlier}">Earlier month</a>`);
+		const next = new Date(start);
+		next.setUTCMonth(next.getUTCMonth() + 1);
+		expect(page.body).toContain(`<a href="/review?month=${next.toISOString().slice(0, 7)}">Later month</a>`);
+	});
 });
