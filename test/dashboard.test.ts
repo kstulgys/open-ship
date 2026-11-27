@@ -499,4 +499,68 @@ describe("Review page", () => {
 		const data = await browser.json(`/review?month=${clockMonth(open)}`);
 		expect(data.repos).toMatchObject([{ repo: "acme/app", reviews: 2, findings: { important: 2 }, resolved: 1 }]);
 	});
+
+	it("counts only the Reviews with a cost in the average cost", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
+		open.lens.prices = PRICES;
+		open.verifier.prices = PRICES;
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 4 });
+		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await open.sendPullRequest("opened", pr);
+		await open.reviewCompleted(pr);
+		const cost = reviewCost(open);
+		expect(cost).toBeGreaterThan(0);
+		// An empty commit leaves the diff the same, so the second Review reuses the first one and makes no model call.
+		const pushed = open.forge.push(pr, { headSha: "empty4".padEnd(40, "0") });
+		await open.sendPullRequest("synchronize", pushed);
+		await open.reviewCompleted(pushed);
+		expect(reviewCost(open)).toBe(cost);
+
+		const { browser } = await signIn(open, "alice");
+		const data = await browser.json(`/review?month=${clockMonth(open)}`);
+		expect(data.repos).toEqual([
+			{ repo: "acme/app", reviews: 2, findings: { important: 1, nit: 0, pre_existing: 0 }, resolved: 0, averageCost: expect.closeTo(cost, 10) },
+		]);
+	});
+
+	it("shows and counts only the Repos the signed-in person can read", async () => {
+		instance = await TestInstance.start({
+			config: (c) => {
+				withDashboard(c);
+				c.repos = ["acme/app", "acme/secret"];
+			},
+			env: DASHBOARD_ENV,
+		});
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.addOrgMember("acme", "bob");
+		open.forge.setPermission("acme/secret", "alice", "none");
+		open.lens.prices = PRICES;
+		open.verifier.prices = PRICES;
+		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 1 }));
+		const appCost = reviewCost(open);
+		open.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1." },
+			{ path: "src/sum.ts", line: 3, body: "Name the loop variable value.", severity: "nit" },
+		]);
+		await review(open, open.forge.addPullRequest({ repo: "acme/secret", number: 2 }));
+		const secretCost = reviewCost(open) - appCost;
+		const month = clockMonth(open);
+		const app = { repo: "acme/app", reviews: 1, findings: { important: 1, nit: 0, pre_existing: 0 }, resolved: 0, averageCost: expect.closeTo(appCost, 10) };
+
+		const { browser: alice } = await signIn(open, "alice");
+		expect((await alice.json(`/review?month=${month}`)).repos).toEqual([app]);
+		const page = await alice.page(`/review?month=${month}`);
+		expect(page.body).toContain("acme/app");
+		expect(page.body).not.toContain("acme/secret");
+
+		const { browser: bob } = await signIn(open, "bob");
+		expect((await bob.json(`/review?month=${month}`)).repos).toEqual([
+			app,
+			{ repo: "acme/secret", reviews: 1, findings: { important: 1, nit: 1, pre_existing: 0 }, resolved: 0, averageCost: expect.closeTo(secretCost, 10) },
+		]);
+	});
 });
