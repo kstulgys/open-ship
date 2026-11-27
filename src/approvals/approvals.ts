@@ -443,7 +443,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const postingTools = async (definition: ClassifierDefinition): Promise<PostingTool[]> => {
 				const wanted = definition.tools.filter((t): t is PostingTool => t !== "code");
 				if (wanted.length === 0 || fork || !canWrite(await forge.getPermission(repo, pr.author))) return [];
-				return policy.policy.mode === "observe" ? wanted.filter((t) => t === "findings") : wanted;
+				return mode === "observe" ? wanted.filter((t) => t === "findings") : wanted;
 			};
 			/** The run that a call reads: calls of the same Classifier whose inputs merge share one run. */
 			const runClassifier = async (name: ClassifierName, definition: ClassifierDefinition, inputs?: CallInputs): Promise<ClassifierValue> => {
