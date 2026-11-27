@@ -10,7 +10,7 @@ import type { SubmittedReviewState } from "../../src/forge/forge.ts";
 import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakeReviewComment } from "./fake-forge.ts";
 import { TestClock } from "./test-clock.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
-import { checkRunPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
+import { checkRunPayload, checkRunRerequestedPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
@@ -300,6 +300,15 @@ export class TestInstance {
 		options: SendOptions = {},
 	): Promise<{ status: number }> {
 		return this.sendWebhook("check_run", checkRunPayload(pr, check), options);
+	}
+
+	/**
+	 * A person clicks the re-run button on a check that the Instance wrote on the pull request: send the
+	 * `check_run.rerequested` webhook. The sender defaults to `maintainer`.
+	 */
+	async sendCheckRerun(pr: FakePullRequest, check: FakeCheck, options: CommentOptions = {}): Promise<{ status: number }> {
+		const sender = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		return this.sendWebhook("check_run", checkRunRerequestedPayload(pr, check, sender), options);
 	}
 
 	/** Send a `pull_request` webhook that adds or removes a label; the sender defaults to `maintainer`. */

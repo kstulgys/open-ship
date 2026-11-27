@@ -105,6 +105,8 @@ type ReviewInput = {
 	level: ReviewLevel;
 	/** Reuse the last Review of the pull request when the diff is the same. */
 	reuse: boolean;
+	/** The external ID of the Check that a person asked to run again; the Review writes that Check, not a new one. */
+	check?: string;
 };
 
 type CheckText = { title: string; summary: string; text?: string };
@@ -149,6 +151,11 @@ export interface ReviewRequest {
 	readonly trigger: "automatic" | "command";
 	/** The GitHub login of the Payer; none when no Member causes the Review. */
 	readonly payer?: string;
+	/**
+	 * The external ID of the Review Check that a person asked to run again with its re-run button. The Review writes
+	 * that Check again instead of a new one.
+	 */
+	readonly check?: string;
 }
 
 export interface ReviewEngineOptions {
@@ -242,15 +249,15 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			await removeCheckout(state);
 			const output = {
 				title: `Review did not finish: ${errorText(error)}`,
-				summary: `Open Ship could not finish this Review: ${errorText(error)}\n\nComment \`@open-ship review\` to start it again.\n\n${payerLine(run.paidBy)}`,
+				summary: `Open Ship could not finish this Review: ${errorText(error)}\n\nComment \`@open-ship review\` or re-run this Check to start it again.\n\n${payerLine(run.paidBy)}`,
 			};
-			const checkId = state.checkId ?? (await forge.findCheck(repo, input.headSha, run.runName))?.id;
+			const checkId = state.checkId ?? (await forge.findCheck(repo, input.headSha, input.check ?? run.runName))?.id;
 			if (checkId !== undefined) await forge.updateCheck(repo, checkId, { status: "completed", conclusion: "neutral", output });
 			else {
 				await forge.createCheck(repo, {
 					name: REVIEW_CHECK_NAME,
 					headSha: input.headSha,
-					externalId: run.runName,
+					externalId: input.check ?? run.runName,
 					status: "completed",
 					conclusion: "neutral",
 					output,
@@ -261,18 +268,19 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		steps: {
 			async start(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
+				const externalId = input.check ?? run.runName;
+				const output = {
+					title: "Review queued",
+					summary: `Open Ship queued a Review of this commit at the ${levelName(input.level)} Review level.\n\n${payerLine(run.paidBy)}`,
+				};
+				const found = await forge.findCheck(repo, input.headSha, externalId);
+				// A re-run finds its Check completed, and writes it again from the start.
 				const check =
-					(await forge.findCheck(repo, input.headSha, run.runName)) ??
-					(await forge.createCheck(repo, {
-						name: REVIEW_CHECK_NAME,
-						headSha: input.headSha,
-						externalId: run.runName,
-						status: "in_progress",
-						output: {
-							title: `Reviewing (${levelName(input.level)})`,
-							summary: `Open Ship is reviewing this commit at the ${levelName(input.level)} Review level.\n\n${payerLine(run.paidBy)}`,
-						},
-					}));
+					found === undefined
+						? await forge.createCheck(repo, { name: REVIEW_CHECK_NAME, headSha: input.headSha, externalId, status: "queued", output })
+						: found.status === "completed"
+							? await forge.updateCheck(repo, found.id, { status: "queued", output })
+							: found;
 				return { next: "checkout", state: { ...state, checkId: check.id } };
 			},
 
@@ -350,6 +358,17 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 
 			async find(input, state, run) {
 				const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
+				let checkId = state.checkId;
+				if (checkId !== null) {
+					const check = await forge.updateCheck(pr.repo, checkId, {
+						status: "in_progress",
+						output: {
+							title: "Review in progress",
+							summary: `Open Ship is reviewing this commit at the ${levelName(input.level)} Review level.\n\n${payerLine(run.paidBy)}`,
+						},
+					});
+					checkId = check.id;
+				}
 				const diff = await forge.getPullRequestDiff(pr);
 				const diffHash = hashDiff(diff);
 				const reports = await Promise.all(
@@ -369,12 +388,12 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				if (answered.length === 0) {
 					const errors = await Promise.all(LEVEL_LENSES[input.level].map((lens) => run.agentError(`lens/${lens}`)));
 					const lensErrors = [...new Set(errors.filter((e) => e !== undefined))];
-					return { next: "post", state: { ...state, diffHash, candidates: null, findings: null, lensErrors } };
+					return { next: "post", state: { ...state, checkId, diffHash, candidates: null, findings: null, lensErrors } };
 				}
 				const candidates = mergeDuplicates(answered);
 				// With no Candidate finding, there is nothing to verify: go to post without a Spend check.
-				if (candidates.length === 0) return { next: "post", state: { ...state, diffHash, candidates, findings: [] } };
-				return { next: "verify", state: { ...state, diffHash, candidates } };
+				if (candidates.length === 0) return { next: "post", state: { ...state, checkId, diffHash, candidates, findings: [] } };
+				return { next: "verify", state: { ...state, checkId, diffHash, candidates } };
 			},
 
 			async verify(input, state, run) {
@@ -503,6 +522,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					baseRef: pr.baseRef,
 					level: request.level ?? options.level,
 					reuse: request.trigger === "automatic",
+					...(request.check !== undefined && { check: request.check }),
 				},
 			});
 		},
