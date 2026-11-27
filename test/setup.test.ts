@@ -80,6 +80,7 @@ describe("open-ship setup", () => {
 				issues: "write",
 				members: "read",
 				metadata: "read",
+				merge_queues: "read",
 			},
 		});
 		expect(manifest.default_events).toEqual(
@@ -91,6 +92,7 @@ describe("open-ship setup", () => {
 				"issue_comment",
 				"check_run",
 				"check_suite",
+				"merge_group",
 			]),
 		);
 	});
