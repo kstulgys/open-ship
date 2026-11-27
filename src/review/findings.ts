@@ -5,7 +5,8 @@ export const SEVERITIES = ["important", "nit", "pre_existing"] as const;
 export type Severity = (typeof SEVERITIES)[number];
 
 const MARKER: Readonly<Record<Severity, string>> = { important: "🔴", nit: "🟡", pre_existing: "🟣" };
-const LABEL: Readonly<Record<Severity, string>> = { important: "Important", nit: "Nit", pre_existing: "Pre-existing" };
+/** The name of each Severity, as people read it. */
+export const SEVERITY_LABELS: Readonly<Record<Severity, string>> = { important: "Important", nit: "Nit", pre_existing: "Pre-existing" };
 
 /** What one Lens reports. */
 export type LensFinding = { path: string; line: number; severity: Severity; body: string };
@@ -24,7 +25,7 @@ export const FINDING_MARKER = "<!-- open-ship-finding -->";
 
 /** Whether a review comment is an inline Important Finding that a Review posted. */
 export function isImportantFindingComment(body: string): boolean {
-	return body.includes(FINDING_MARKER) && body.startsWith(`${MARKER.important} **${LABEL.important}**`);
+	return body.includes(FINDING_MARKER) && body.startsWith(`${MARKER.important} **${SEVERITY_LABELS.important}**`);
 }
 
 export type SeverityCounts = { important: number; nit: number; pre_existing: number };
@@ -76,7 +77,7 @@ function plural(n: number): string {
 
 function breakdown(counts: SeverityCounts): string {
 	return SEVERITIES.filter((s) => counts[s] > 0)
-		.map((s) => `${counts[s]} ${LABEL[s]}`)
+		.map((s) => `${counts[s]} ${SEVERITY_LABELS[s]}`)
 		.join(", ");
 }
 
@@ -86,7 +87,7 @@ function firstLine(body: string): string {
 
 /** The body of an inline comment: the Severity marker, then the Finding. */
 export function inlineComment(finding: LensFinding): string {
-	return `${MARKER[finding.severity]} **${LABEL[finding.severity]}**\n\n${finding.body.trim()}\n\n${FINDING_MARKER}`;
+	return `${MARKER[finding.severity]} **${SEVERITY_LABELS[finding.severity]}**\n\n${finding.body.trim()}\n\n${FINDING_MARKER}`;
 }
 
 /** The review body: a summary line, then every Finding that no diff line can carry. */
@@ -104,7 +105,7 @@ export function reviewBody(findings: readonly Finding[], headSha: string, notes:
 	if (outside.length > 0) {
 		parts.push("### Findings outside the diff");
 		for (const f of outside) {
-			parts.push(`${MARKER[f.severity]} **${LABEL[f.severity]}** \`${f.path}:${f.line}\`\n\n${f.body.trim()}`);
+			parts.push(`${MARKER[f.severity]} **${SEVERITY_LABELS[f.severity]}** \`${f.path}:${f.line}\`\n\n${f.body.trim()}`);
 		}
 	}
 	return withNotes(parts.join("\n\n"), notes);
@@ -158,7 +159,7 @@ export function checkOutput(
 		const group = findings.filter((f) => f.severity === severity);
 		if (group.length === 0) continue;
 		const items = group.map((f) => `- \`${f.path}:${f.line}\` ${firstLine(f.body)}`).join("\n");
-		parts.push(`### ${MARKER[severity]} ${LABEL[severity]} (${group.length})\n\n${items}`);
+		parts.push(`### ${MARKER[severity]} ${SEVERITY_LABELS[severity]} (${group.length})\n\n${items}`);
 	}
 	const unverified = unverifiedText("A verifier gave no verdict, so Open Ship kept the Candidate finding that it did not verify.");
 	const text = withNotes(`${parts.join("\n\n")}${unverified}`, notes);

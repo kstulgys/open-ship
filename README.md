@@ -428,6 +428,7 @@ The dashboard is a web page on the same port as the webhooks. It only reads, exc
 - the Findings that each Review posted, and the Steward pushes with their commits;
 - a live view of each Run: the model output and the tool calls as they stream, for each Lens, verifier or Steward round;
 - the Spend for each Agent and each Repo in a calendar month (UTC). The totals count only the Repos you can read. Calls on a Subscription sign-in show tokens only;
+- the Review page (`/review`): for each Repo you can read and each calendar month (UTC), the number of Reviews, the Findings by Severity, the Findings that a later Review resolved, and the average cost of one Review. A Review counts in the month when it started. A resolved Finding counts in the month of the Review that resolved its thread. The average cost counts only the Reviews with a cost, so a reused Review and a Review on a Subscription sign-in do not count. Select the month as on the Spend page. The JSON answer has the same numbers;
 - with Personal sign-ins, the payer line of each Run, and "My Spend": the tokens that your own Personal sign-in paid for.
 
 To turn the dashboard on, add `dashboard` to the Instance config (see `open-ship.example.yml`):
