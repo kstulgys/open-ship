@@ -247,6 +247,8 @@ To keep the instructions in several files, write a line that holds only `@<path>
 
 ### Earlier Findings
 
+Each Finding shows an ID after its Severity, such as `f-1a2b3c4d`. The ID comes from a hash of the Review Run and the Finding, so it does not change when the Instance restarts. A Finding that a later Review still finds keeps the ID of its open thread. The Approvals Command `@open-ship approvals resolve <id>` names Findings by these IDs (see [Finding resolution](#finding-resolution)).
+
 Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again. The thread stays open, but later Reviews do not read it again until it gets a new reply.
 
 ## Turn on Approvals in a Repo
@@ -301,11 +303,39 @@ A condition is `true`, `false` or a text. It compares a fact with `=`, `!=`, `<`
 - `pr/opened_by`: the person who opened the pull request, compared with a People list entry.
 - `pr/base`: the base branch, compared with a pattern in single quotes or a list of them: `pr/base = 'release/**'`.
 - `open-ship/diff`: the built-in Diff Classifier. It compares the diff of the head commit with the diff of the last head commit that Approvals evaluated, and answers `trivial`, `same_intent` or `different`, least first, so all six operators compare: `open-ship/diff <= same_intent`. See [Reuse after a push](#reuse-after-a-push).
-- `open-ship/code_review`: the built-in Classifier. It is `pass` when the Review of the head commit left no Important Finding open, and `fail` otherwise. A condition that reads it starts that Review when none exists, but only where the Repo config allows an automatic Review: the Repo has a Repo config, its `review.trigger` is not `manual`, and the pull request is not a draft and not from a fork. Elsewhere the Classifier has no result until a person comments `@open-ship review`. The Policy is evaluated again when the Review ends. A Review counts against the Review Spend limit.
+- `open-ship/code_review`: the built-in Classifier. It is `pass` when the Review of the head commit left no Important Finding open, and `fail` otherwise. A condition that reads it starts that Review when none exists, but only where the Repo config allows an automatic Review: the Repo has a Repo config, its `review.trigger` is not `manual`, and the pull request is not a draft and not from a fork. Elsewhere the Classifier has no result until a person comments `@open-ship review`. The Policy is evaluated again when the Review ends. A Review counts against the Review Spend limit. A Finding that a person resolved with a Command stops counting only for a Rule whose `findings.resolution` names that person (see [Finding resolution](#finding-resolution)).
+- `open-ship/code_review.severity`: the worst Severity of the Findings that are still open, on the scale `none` < `nit` < `important`. Pre-existing Findings do not count. All six operators compare the places on the scale, for example `open-ship/code_review.severity <= nit`. It reads the same Review as `open-ship/code_review`.
 
 Parts that read only facts are evaluated first, so a fact that settles a condition starts no Review. While the Review runs, the Check waits with the title "Waiting on open-ship/code_review", and Open Ship does not approve. An override that reads a Review that is still running, or that ended with no result, stops the reading of the overrides: the Rule's own Verdict holds. A Rule whose own `if` needs a Review that ended with no result fails the Check with the title "A classifier had no result".
 
 When a Rule reads a Classifier, Open Ship posts one comment on the pull request that lists each Classifier result and the Policy state, and it edits that comment at each evaluation. When the Check waits on an open Important Finding, and a Steward session runs on the pull request, Open Ship wakes the session to look at the open Important Findings, once per head commit. In the same way, when another answer of a custom Classifier would change the Check result, Open Ship gives the session the Classifier's question and answer, once per head commit. Only enforce mode wakes the Steward. A Check that waits only on people does not wake the Steward.
+
+### Finding resolution
+
+A person with write access can resolve Findings with no code change: `@open-ship approvals resolve <id> [<id>...]` takes 1 to 8 Finding IDs of the pull request. Open Ship resolves the thread of each Finding and evaluates the Policy again. A Command with more than 8 IDs, a text that is not a Finding ID, or an ID that is no Finding of the pull request resolves nothing, and Open Ship replies with the reason.
+
+A Finding resolution counts only for a Rule whose `findings.resolution` names the person who resolved the Finding. For that Rule, the Finding no longer counts toward `open-ship/code_review` and `open-ship/code_review.severity`. A Rule with no `findings.resolution` lets nobody resolve: the thread is resolved, but no answer changes.
+
+```yaml
+  - purpose: Code needs two people, or one when no Important Finding is open
+    paths: ["src/**"]
+    verdict: { open_ship: comments, seats: 2 }
+    override:
+      - if: "open-ship/code_review = pass"
+        verdict: { seats: 1 }
+    findings:
+      resolution:
+        - if: "finding/severity = nit"
+          from: [humans]
+        - from: [acme/leads]
+```
+
+`findings.resolution` is one of these:
+
+- A People list, such as `[acme/leads, "!pr/authors"]`. It applies to every Finding.
+- `nobody`: nobody can resolve a Finding for the Rule.
+- A map from Classifier names to People lists, such as `{open-ship/code_review: [acme/leads]}`. A Classifier that the map does not name lets nobody resolve its Findings.
+- A list of `{if, from}` sets. For each Finding, the first set whose `if` is true gives the People list. The last set has no `if`, and only the last set. The `if` of a set can read `finding/severity`, the Severity of that Finding (`nit` or `important`, on the scale `none` < `nit` < `important`), and the facts of the pull request, but no Classifier. No other condition can read `finding/severity`.
 
 ### Custom Classifiers
 
@@ -421,6 +451,7 @@ People with write access can comment these Commands on a pull request:
 - `@open-ship approve`: fills a Seat for you on the latest commit, as an approving review would. `@open-ship approve <sha>` fills it on the named commit only. Edit or delete the comment to take the approval back.
 - `@open-ship approvals rerun`: runs the custom Classifiers and the Diff Classifier of the head commit again, and evaluates the Policy again. `@open-ship approvals rerun <full sha>` also vouches for that commit of a fork pull request.
 - The re-run button on the "Open Ship Approvals" Check: works as `@open-ship approvals rerun` on the head commit. It does not vouch for a fork commit.
+- `@open-ship approvals resolve <id> [<id>...]`: resolves 1 to 8 Findings by their IDs, such as `f-1a2b3c4d`, and evaluates the Policy again. The resolution counts only where the Rule's `findings.resolution` names you. See [Finding resolution](#finding-resolution).
 
 ### Protected files
 

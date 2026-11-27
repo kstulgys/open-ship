@@ -58,13 +58,33 @@ export interface ClassifierAnswer {
 	readonly answeredAt?: number;
 }
 
+/** The Severity of the open Findings of a Review, from the least to the worst. Pre-existing Findings do not count. */
+export const FINDING_SEVERITIES = ["none", "nit", "important"] as const;
+export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
+
+/**
+ * A Finding that counts toward a Classifier answer: one that the Review of the head commit reported, or one whose
+ * thread is open. `resolvedBy` lists each person who resolved it with `approvals resolve`; their resolution counts
+ * only where the Rule's `findings.resolution` names them.
+ */
+export interface ReviewFinding {
+	readonly id: string;
+	readonly severity: "nit" | "important";
+	readonly resolvedBy: readonly string[];
+}
+
+/** The answer of `open-ship/code_review`: the Findings of the Review, before any Rule's Finding resolution. */
+export interface ReviewFindings {
+	readonly findings: readonly ReviewFinding[];
+}
+
 /**
  * A Classifier result as a condition reads it. `pending`: the run has not ended. `error`: it ended with no result, or
  * could not run. `incomplete`: it ran and ended with no answer. `unvouched`: a fork pull request's answer, which does
  * not count until a maintainer vouches for the commit. `expired`: an answer older than the `max_age` of the Policy, which
  * does not count. Custom Classifiers answer with a `ClassifierAnswer`.
  */
-export type ClassifierValue = "pass" | "fail" | "pending" | "error" | "incomplete" | "unvouched" | "expired" | ClassifierAnswer;
+export type ClassifierValue = "pass" | "fail" | "pending" | "error" | "incomplete" | "unvouched" | "expired" | ClassifierAnswer | ReviewFindings;
 
 export type CompareOp = "=" | "!=" | "<" | "<=" | ">" | ">=";
 export type Quantifier = "ANY" | "ALL";
@@ -86,10 +106,15 @@ export type Condition =
 	| { readonly kind: "classifier"; readonly name: ClassifierName; readonly op: "=" | "!="; readonly value: "pass" | "fail" }
 	| { readonly kind: "diff"; readonly name: typeof DIFF; readonly op: CompareOp; readonly value: DiffValue }
 	| { readonly kind: "repo"; readonly name: ClassifierName; readonly output?: string; readonly op: CompareOp; readonly value: string }
-	| { readonly kind: "no-result"; readonly name: ClassifierName; readonly value: "error" | "incomplete" };
+	| { readonly kind: "no-result"; readonly name: ClassifierName; readonly value: "error" | "incomplete" }
+	| { readonly kind: "code-review-severity"; readonly name: typeof CODE_REVIEW; readonly op: CompareOp; readonly value: FindingSeverity }
+	| { readonly kind: "finding-severity"; readonly op: CompareOp; readonly value: FindingSeverity };
+
+/** The fact that a resolution set reads: the Severity of the one Finding that it gives a People list. */
+export const FINDING_SEVERITY = "finding/severity";
 
 /** A part of a condition that reads a Classifier. */
-export type ClassifierRead = Extract<Condition, { kind: "classifier" | "diff" | "repo" | "no-result" }>;
+export type ClassifierRead = Extract<Condition, { kind: "classifier" | "diff" | "repo" | "no-result" | "code-review-severity" }>;
 
 export type ConditionResult = { readonly ok: true; readonly condition: Condition } | { readonly ok: false; readonly error: string };
 
@@ -107,20 +132,24 @@ export interface ConditionFacts {
 	readonly baseRef: string;
 	inPeopleList(person: ConditionPerson, list: PeopleList): Promise<boolean>;
 	classifier(name: ClassifierName): Promise<ClassifierValue>;
+	/** Whether the Finding resolution of a Finding of a Classifier counts for the Rule; no resolution counts without it. */
+	resolves?(finding: ReviewFinding, classifier: ClassifierName): Promise<boolean>;
+	/** The Finding that the `if` of a resolution set reads as `finding/severity`. */
+	readonly finding?: ReviewFinding;
 }
 
 /** The value of a condition: true, false, or no answer because a Classifier is running or had no result. */
 export type Truth = "true" | "false" | "pending" | "error";
 
-/** Parse the `if` of a Rule or an override, as YAML gives it. */
-export function parseCondition(value: unknown): ConditionResult {
+/** Parse the `if` of a Rule or an override, as YAML gives it. `finding`: the `if` of a resolution set, which reads `finding/severity`. */
+export function parseCondition(value: unknown, options: { readonly finding?: boolean } = {}): ConditionResult {
 	if (typeof value === "boolean") return { ok: true, condition: { kind: "const", value } };
 	if (typeof value !== "string" || value.trim() === "") return { ok: false, error: "must be true, false or a condition text" };
 	if (value.length > MAX_CONDITION_CHARS) {
 		return { ok: false, error: `is ${value.length} characters long; a condition may be at most ${MAX_CONDITION_CHARS} characters` };
 	}
 	try {
-		const parser = new Parser(tokenize(value));
+		const parser = new Parser(tokenize(value), options.finding === true);
 		const condition = parser.expression(0);
 		parser.end();
 		return { ok: true, condition };
@@ -137,7 +166,15 @@ export function readsClassifier(condition: Condition): boolean {
 
 /** Every part of a condition that reads a Classifier, in order. */
 export function classifierReads(condition: Condition): ClassifierRead[] {
-	if (condition.kind === "classifier" || condition.kind === "diff" || condition.kind === "repo" || condition.kind === "no-result") return [condition];
+	if (
+		condition.kind === "classifier" ||
+		condition.kind === "diff" ||
+		condition.kind === "repo" ||
+		condition.kind === "no-result" ||
+		condition.kind === "code-review-severity"
+	) {
+		return [condition];
+	}
 	if (condition.kind === "and" || condition.kind === "or") return condition.parts.flatMap(classifierReads);
 	return [];
 }
@@ -189,14 +226,17 @@ export async function evaluateCondition(condition: Condition, facts: ConditionFa
 			const value = await facts.classifier(condition.name);
 			const missing = noAnswer(value);
 			if (missing) return missing;
-			return truth((value === condition.value) === (condition.op === "="));
+			const severity = await openSeverity(value, condition.name, facts);
+			if (severity === undefined) return "error";
+			const answer = severity === "important" ? "fail" : "pass";
+			return truth((answer === condition.value) === (condition.op === "="));
 		}
 		case "diff":
 		case "repo": {
 			const value = await facts.classifier(condition.name);
 			const missing = noAnswer(value);
 			if (missing) return missing;
-			if (typeof value !== "object") return "error";
+			if (typeof value !== "object" || !("outputs" in value)) return "error";
 			return compareAnswer(value, condition.kind === "repo" ? condition.output : undefined, condition.op, condition.value);
 		}
 		case "no-result": {
@@ -204,12 +244,42 @@ export async function evaluateCondition(condition: Condition, facts: ConditionFa
 			if (value === "pending" || value === "unvouched") return "pending";
 			return truth(value === condition.value);
 		}
+		case "code-review-severity": {
+			const value = await facts.classifier(condition.name);
+			const missing = noAnswer(value);
+			if (missing) return missing;
+			const severity = await openSeverity(value, condition.name, facts);
+			if (severity === undefined) return "error";
+			return truth(compare(FINDING_SEVERITIES.indexOf(severity), condition.op, FINDING_SEVERITIES.indexOf(condition.value)));
+		}
+		case "finding-severity": {
+			if (!facts.finding) return "error";
+			return truth(compare(FINDING_SEVERITIES.indexOf(facts.finding.severity), condition.op, FINDING_SEVERITIES.indexOf(condition.value)));
+		}
 	}
 }
 
 /** The answer of `open-ship/diff`, as a condition reads it: one ordinal output, `diff`. */
 export function diffAnswer(value: DiffValue, payerLine?: string): ClassifierAnswer {
 	return { outputs: { diff: { type: "ordinal", value, values: DIFF_VALUES } }, ...(payerLine !== undefined && { payerLine }) };
+}
+
+/**
+ * The worst Severity of the Findings that are still open for the Rule: a Finding whose resolution counts for the Rule
+ * is not open. `undefined` for a value that has no Findings.
+ */
+async function openSeverity(value: ClassifierValue, name: ClassifierName, facts: ConditionFacts): Promise<FindingSeverity | undefined> {
+	if (value === "pass") return "none";
+	if (value === "fail") return "important";
+	if (typeof value !== "object" || !("findings" in value)) return undefined;
+	let worst = 0;
+	for (const finding of value.findings) {
+		const rank = FINDING_SEVERITIES.indexOf(finding.severity);
+		if (rank <= worst) continue;
+		if (finding.resolvedBy.length > 0 && (await facts.resolves?.(finding, name))) continue;
+		worst = rank;
+	}
+	return FINDING_SEVERITIES[worst];
 }
 
 /** What a comparison gives when the Classifier has no answer that counts: wait for it, or no result. */
@@ -321,9 +391,12 @@ function describe(token: Token | undefined): string {
 class Parser {
 	#i = 0;
 	readonly #tokens: Token[];
+	/** Whether `finding/severity` may be read: only in the `if` of a resolution set. */
+	readonly #finding: boolean;
 
-	constructor(tokens: Token[]) {
+	constructor(tokens: Token[], finding: boolean) {
 		this.#tokens = tokens;
+		this.#finding = finding;
 	}
 
 	#peek(): Token | undefined {
@@ -429,6 +502,19 @@ class Parser {
 			});
 			return { kind: "base", op: eq, patterns, matcher: compilePaths(patterns) };
 		}
+		if (fact === `${CODE_REVIEW}.severity` || fact === FINDING_SEVERITY) {
+			noQuantifier();
+			if (fact === FINDING_SEVERITY && !this.#finding) {
+				throw new ConditionError(`${FINDING_SEVERITY} is read only in the if of a findings.resolution set`);
+			}
+			const valueToken = this.#next();
+			const text = valueToken?.type === "word" || valueToken?.type === "quoted" ? valueToken.text.trim() : undefined;
+			if (!(FINDING_SEVERITIES as readonly (string | undefined)[]).includes(text)) {
+				throw new ConditionError(`${fact} is ${FINDING_SEVERITIES.join(", ").replace(/, (?=[^,]*$)/, " or ")}, not ${describe(valueToken)}`);
+			}
+			const value = text as FindingSeverity;
+			return fact === FINDING_SEVERITY ? { kind: "finding-severity", op, value } : { kind: "code-review-severity", name: CODE_REVIEW, op, value };
+		}
 		if (fact === CODE_REVIEW) {
 			noQuantifier();
 			const eq = equality();
@@ -470,7 +556,7 @@ class Parser {
 			return { kind: "repo", name: full, ...(output !== undefined && { output }), op, value: text };
 		}
 		throw new ConditionError(
-			`${fact} is an unknown fact (known: ${[...COUNT_FACTS, "pr/authors", "pr/approved_by", "pr/opened_by", "pr/base", CODE_REVIEW, DIFF, "repo/<name>"].join(", ")})`,
+			`${fact} is an unknown fact (known: ${[...COUNT_FACTS, "pr/authors", "pr/approved_by", "pr/opened_by", "pr/base", CODE_REVIEW, `${CODE_REVIEW}.severity`, DIFF, "repo/<name>", ...(this.#finding ? [FINDING_SEVERITY] : [])].join(", ")})`,
 		);
 	}
 

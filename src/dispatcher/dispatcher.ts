@@ -6,6 +6,8 @@
 import { changedPaths } from "../forge/diff.ts";
 import { canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
 import { APPROVALS_CHECK_NAME, type ApprovalsRequest, type MergeGroupRequest } from "../approvals/approvals.ts";
+import { listFindings, MAX_RESOLVE_IDS } from "../approvals/code-review.ts";
+import { FINDING_ID } from "../review/findings.ts";
 import type { ReviewLevel } from "../instance-config/instance-config.ts";
 import type {
 	CheckRerunEvent,
@@ -369,6 +371,11 @@ export function createDispatcher(options: {
 		if (!pr.open) return;
 		const [first, second, ...rest] = command.args.trim().split(/\s+/).filter((w) => w !== "");
 		const request = { repo: event.repo, number: event.number, headSha: pr.headSha, deliveryId: event.deliveryId };
+		if (command.name === "approvals" && first?.toLowerCase() === "resolve") {
+			const words = command.args.trim().split(/[\s,]+/).slice(1).filter((w) => w !== "");
+			await resolveFindings(event, ref, pr.headSha, words, request);
+			return;
+		}
 		if (command.name === "approve") {
 			if (second !== undefined || (first !== undefined && !SHA.test(first))) return;
 			const sha = (first ?? pr.headSha).toLowerCase();
@@ -380,6 +387,37 @@ export function createDispatcher(options: {
 	}
 
 	/** Editing or deleting an `@open-ship approve` comment takes the approval back. */
+	/**
+	 * `@open-ship approvals resolve <id> [<id>...]`: 1 to 8 Finding IDs of this pull request. A Command that names too
+	 * many IDs, or an ID that is no Finding here, resolves nothing and gets one reply that says why.
+	 */
+	async function resolveFindings(event: CommentEvent, ref: PullRequestRef, headSha: string, words: readonly string[], request: ApprovalsRequest): Promise<void> {
+		const ids = [...new Set(words.map((w) => w.toLowerCase()))];
+		let why: string | undefined;
+		if (words.length === 0 || words.length > MAX_RESOLVE_IDS) {
+			why = `\`resolve\` takes 1 to ${MAX_RESOLVE_IDS} Finding IDs, and this Command has ${words.length}.`;
+		} else {
+			const malformed = words.find((w) => !FINDING_ID.test(w.toLowerCase()));
+			if (malformed !== undefined) {
+				why = `\`${malformed}\` is not a Finding ID. A Finding ID is \`f-\` and 8 hex characters, as each Finding shows.`;
+			} else {
+				const known = new Set((await listFindings(forge, ref, headSha)).map((f) => f.id));
+				const unknown = ids.filter((id) => !known.has(id));
+				if (unknown.length > 0) {
+					const list = unknown.map((id) => `\`${id}\``).join(", ");
+					why = `${list} ${unknown.length === 1 ? "is" : "are"} no Finding of this pull request.`;
+				}
+			}
+		}
+		if (why === undefined) {
+			await targets.evaluateApprovals({ ...request, action: { type: "resolve", ids, author: event.comment.author } });
+			return;
+		}
+		const marker = `<!-- open-ship-resolve: ${event.comment.id} -->`;
+		if ((await forge.listComments(ref)).some((c) => c.body.includes(marker))) return;
+		await forge.postComment(ref, `**Open Ship** did not resolve any Finding: ${why}\n\n${marker}`);
+	}
+
 	async function dispatchCommentChange(event: CommentChangeEvent): Promise<void> {
 		if (!on("approvals")) return;
 		if (!event.isPullRequest || event.comment.authorIsBot) return;

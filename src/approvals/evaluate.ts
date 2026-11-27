@@ -12,6 +12,7 @@ import {
 	DIFF,
 	evaluateCondition,
 	REPO_CLASSIFIER_PREFIX,
+	type ReviewFinding,
 	type Truth,
 } from "./conditions.ts";
 import { compilePaths } from "./paths.ts";
@@ -28,6 +29,7 @@ import {
 	type Reuse,
 	reuseCondition,
 	ruleConditions,
+	type PeopleList as Resolvers,
 	type Rule,
 	type SeatGroup,
 	type Verdict,
@@ -240,7 +242,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	const cutoff = facts.now - maxAge;
 	const counts = (at: number | undefined) => at === undefined || at > cutoff;
 	const approvers = facts.approvers.filter((a) => counts(a.approvedAt));
-	const counted = (value: ClassifierValue): ClassifierValue => (typeof value === "object" && !counts(value.answeredAt) ? "expired" : value);
+	const counted = (value: ClassifierValue): ClassifierValue => (typeof value === "object" && "outputs" in value && !counts(value.answeredAt) ? "expired" : value);
 	// Approvals and Classifier answers that `reuse` keeps from the earlier head commit get old the same way.
 	const earlier: EarlierHead | undefined = facts.earlier && {
 		sha: facts.earlier.sha,
@@ -261,7 +263,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	const times = [
 		...approvers.map((a) => a.approvedAt),
 		...(earlier?.approvers.map((a) => a.approvedAt) ?? []),
-		...answers.map((v) => (typeof v === "object" ? v.answeredAt : undefined)),
+		...answers.map((v) => (typeof v === "object" && "outputs" in v ? v.answeredAt : undefined)),
 	]
 		.filter((at) => at !== undefined)
 		.map((at) => at + maxAge);
@@ -328,6 +330,7 @@ async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcom
 			baseRef: facts.baseRef,
 			inPeopleList: (person, list) => inPeopleList(person, list, facts),
 			classifier,
+			resolves: (finding, name) => resolutionCounts(rule, finding, name, conditionFacts, facts),
 		};
 		const waitOn = (value: Truth) => {
 			if (value !== "pending") return;
@@ -479,6 +482,35 @@ export function matchedClassifiers(policy: Policy, files: readonly DiffFile[], e
 		for (const name of rule.advisory) if (!(earlier && reuseCondition(rule.reuse, name))) names.add(name);
 	}
 	return [...names];
+}
+
+/**
+ * Whether a Finding resolution counts for a Rule: one of the people who resolved the Finding is in the People list that
+ * the Rule's `findings.resolution` gives for it. A Rule with no `findings.resolution` lets nobody resolve.
+ */
+async function resolutionCounts(
+	rule: Rule,
+	finding: ReviewFinding,
+	classifier: ClassifierName,
+	conditionFacts: ConditionFacts,
+	facts: PullRequestFacts,
+): Promise<boolean> {
+	const resolution = rule.findings?.resolution;
+	if (!resolution) return false;
+	let from: Resolvers | undefined;
+	if (resolution.kind === "people") from = resolution.from;
+	else if (resolution.kind === "by-classifier") from = resolution.from[classifier];
+	else {
+		for (const set of resolution.sets) {
+			if (set.if === undefined || (await evaluateCondition(set.if, { ...conditionFacts, finding })) === "true") {
+				from = set.from;
+				break;
+			}
+		}
+	}
+	if (!from) return false;
+	for (const login of finding.resolvedBy) if (await inPeopleList({ login, isBot: false }, from, facts)) return true;
+	return false;
 }
 
 /** A count fact: of the whole pull request (`pr/`) or of the files that the Rule's paths match (`rule/`). */
@@ -744,6 +776,14 @@ const CLASSIFIER_TEXT: Readonly<Record<Extract<ClassifierValue, string>, string>
 /** A Classifier result in a few words, for the Check summary and the results comment. */
 export function classifierText(value: ClassifierValue): string {
 	if (typeof value === "string") return CLASSIFIER_TEXT[value];
+	if ("findings" in value) {
+		// The answer before Finding resolution; each Rule then counts the resolutions that its findings.resolution allows.
+		const answer = value.findings.some((f) => f.severity === "important") ? "fail" : "pass";
+		const resolved = value.findings.filter((f) => f.resolvedBy.length > 0);
+		if (resolved.length === 0) return answer;
+		const list = resolved.map((f) => `\`${f.id}\` by ${f.resolvedBy.map((l) => `@${l}`).join(", ")}`).join("; ");
+		return `${answer} (resolved with a Command: ${list}; a resolution counts where the Rule's findings.resolution names the person)`;
+	}
 	const answers = Object.entries(value.outputs)
 		.map(([name, answer]) => `${name} = ${answer.value}`)
 		.join(", ");

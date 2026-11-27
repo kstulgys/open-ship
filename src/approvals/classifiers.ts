@@ -247,7 +247,7 @@ export function classifierReadErrors(policy: Policy, classifiers: ReadonlyMap<st
 	policy.rules.forEach((rule, i) => {
 		for (const [path, condition] of ruleConditions(rule, `rules[${i}]`)) {
 			for (const read of classifierReads(condition)) {
-				if (read.kind === "classifier" || read.kind === "diff") continue;
+				if (read.kind === "classifier" || read.kind === "diff" || read.kind === "code-review-severity") continue;
 				const loaded = classifiers.get(read.name);
 				if (!loaded || loaded.kind === "missing") {
 					missing(path, read.name);

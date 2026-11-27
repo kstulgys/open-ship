@@ -179,7 +179,7 @@ A Rule setting that keeps approvals and Classifier answers from an earlier head 
 _Avoid_: carry-over, sticky approval
 
 **Finding resolution**:
-A person closes an open Finding with a Command, with no code change. It counts for Approvals only when the Policy names that person.
+A person closes an open Finding with a Command, with no code change. The Command names the Finding by its ID, such as `f-1a2b3c4d`, which each Finding shows. It counts for Approvals only when the Policy names that person, in `findings.resolution` on the Rule.
 _Avoid_: dismissal, waiver
 
 **Merge queue stamp**:

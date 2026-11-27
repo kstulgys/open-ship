@@ -40,7 +40,14 @@ import {
 	withheldResult,
 } from "./evaluate.ts";
 import { errorText, withoutSecrets } from "../shared/errors.ts";
-import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
+import {
+	type CodeReviewResult,
+	type FindingResolutions,
+	hasOpenImportantFinding,
+	listFindings,
+	readCodeReview,
+	type RequestReview,
+} from "./code-review.ts";
 import {
 	type AnswerValue,
 	type ClassifierAnswer,
@@ -76,12 +83,14 @@ const RESULTS_MARKER = "<!-- open-ship-approvals-results -->";
  * What a Command or a comment change asks of an Approvals Run before it evaluates. `approve`: `@open-ship approve`
  * fills a Seat for its author on `sha` (a full or short SHA). `revoke`: the comment was edited or deleted. `rerun`:
  * `@open-ship approvals rerun [sha]` runs the Classifiers again; a full SHA from a maintainer also vouches for that
- * commit of a fork pull request.
+ * commit of a fork pull request. `resolve`: `@open-ship approvals resolve <ids>` records a Finding resolution by
+ * `author` for each Finding and resolves its thread.
  */
 export type ApprovalsAction =
 	| { readonly type: "approve"; readonly commentId: number; readonly author: string; readonly sha: string }
 	| { readonly type: "revoke"; readonly commentId: number }
-	| { readonly type: "rerun"; readonly sha?: string };
+	| { readonly type: "rerun"; readonly sha?: string }
+	| { readonly type: "resolve"; readonly ids: readonly string[]; readonly author: string };
 
 /** `wakeAt`: the Run sleeps until this time (epoch milliseconds) before it evaluates, as when a `max_age` runs out. */
 type ApprovalsInput = { owner: string; repo: string; number: number; headSha: string; action?: ApprovalsAction & Json; wakeAt?: number };
@@ -226,6 +235,23 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	async function applyAction(input: ApprovalsInput, run: RunContext): Promise<void> {
 		const key = prKey(input);
 		const action = input.action!;
+		if (action.type === "resolve") {
+			// The record comes first: the resolution counts even when a thread cannot be resolved.
+			await run.updateRecord(resolutionsKey(key), (value) => {
+				const resolutions = { ...((value ?? {}) as Record<string, string[]>) };
+				for (const id of action.ids) {
+					const by = resolutions[id] ?? [];
+					if (!by.some((login) => login.toLowerCase() === action.author.toLowerCase())) resolutions[id] = [...by, action.author];
+				}
+				return resolutions as Json;
+			});
+			const ref: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
+			for (const finding of await listFindings(forge, ref, input.headSha)) {
+				if (!action.ids.includes(finding.id) || finding.threadId === undefined || finding.threadResolved) continue;
+				await forge.resolveReviewThread(ref, finding.threadId);
+			}
+			return;
+		}
 		if (action.type === "approve" || action.type === "revoke") {
 			await run.updateRecord(`${key}/comment-approvals`, (value) => {
 				const approvals = { ...((value ?? {}) as CommentApprovals) };
@@ -368,7 +394,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const ask = async (name: ClassifierName): Promise<ClassifierValue> => {
 				if (!vouched) return "unvouched";
 				if (name === CODE_REVIEW) {
-					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
+					const resolutions = ((await run.readRecord(resolutionsKey(key))) ?? {}) as FindingResolutions;
+					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview, resolutions);
 					return (await codeReview).value;
 				}
 				if (name === DIFF) return readDiff(previous, lines, (definition) => runClassifier(name, definition));
@@ -414,7 +441,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				comments: [...gathered.head.comments, ...(result.kept && result.kept.seats !== "none" ? gathered.earlier.comments : [])],
 				answers: heldAnswers(result, loaded),
 			};
-			if (policy.policy.mode === "enforce" && codeReview && result.classifiers.get(CODE_REVIEW) === "fail" && result.conclusion !== "success") {
+			if (policy.policy.mode === "enforce" && codeReview && hasOpenImportantFinding(result.classifiers.get(CODE_REVIEW)) && result.conclusion !== "success") {
 				// The Check waits on an open Important Finding when a passing Review would change its result.
 				const passing = await evaluatePolicy(policy.policy, {
 					...facts,
@@ -457,7 +484,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const blocking: ClassifierWork[] = [];
 		for (const [name, value] of result.classifiers) {
 			const found = loaded.get(name);
-			if (!name.startsWith(REPO_CLASSIFIER_PREFIX) || typeof value !== "object" || found?.kind !== "ok") continue;
+			if (!name.startsWith(REPO_CLASSIFIER_PREFIX) || typeof value !== "object" || !("outputs" in value) || found?.kind !== "ok") continue;
 			for (const other of otherAnswers(found.definition, value)) {
 				const trial = await evaluatePolicy(policy, {
 					...facts,
@@ -830,6 +857,7 @@ async function readDiff(
 	if (previous.diff === null) return diffAnswer("different");
 	const value = await run(diffDefinition(previous as HeadRecord & { diff: string }));
 	if (typeof value !== "object") return value;
+	if (!("outputs" in value)) return "incomplete";
 	const answer = value.outputs.diff;
 	return answer?.type === "criteria" ? diffAnswer(answer.value as DiffValue, value.payerLine) : "incomplete";
 }
@@ -886,6 +914,11 @@ function heldAnswers(result: CheckResult, loaded: ReadonlyMap<string, LoadedClas
 
 function prKey(input: { owner: string; repo: string; number: number }): string {
 	return `${input.owner}/${input.repo}#${input.number}`;
+}
+
+/** The record of the Finding resolutions of a pull request: who resolved each Finding ID with a Command. */
+function resolutionsKey(key: string): string {
+	return `${key}/finding-resolutions`;
 }
 
 /** The record that lists the rerun requests for a head commit; the round of its Classifier runs is one more. */
