@@ -1,4 +1,6 @@
+import { readFile, writeFile } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse, stringify } from "yaml";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { rule } from "./harness/approvals.ts";
 import { DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
@@ -182,6 +184,59 @@ describe("Agent switches", () => {
 		expect(comments).toHaveLength(1);
 		expect(comments[0]!.body).toContain("Approvals is off");
 		expect(comments[0]!.body).toContain("agents.approvals");
+	});
+
+	/** Stop the Instance, turn `agent` off in its Instance config, and boot it again on the same storage. */
+	async function turnOff(t: TestInstance, agent: string): Promise<void> {
+		await t.stop();
+		const config = parse(await readFile(t.configPath, "utf8")) as Record<string, unknown>;
+		config.agents = { [agent]: "off" };
+		await writeFile(t.configPath, stringify(config));
+		await t.boot();
+	}
+
+	it("with Approvals turned off, an Approvals Run that sleeps for max_age wakes and writes nothing", async () => {
+		instance = await TestInstance.start();
+		const t = instance;
+		t.forge.setPolicy("acme/app", {
+			version: 1,
+			mode: "enforce",
+			rules: [{ purpose: "Code", paths: ["**"], verdict: { open_ship: "approves", seats: [{ count: 1, from: ["humans", "!pr/authors"] }], max_age: "1h" } }],
+		});
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 1 });
+		await t.sendPullRequest("opened", pr);
+		await t.sendReview(pr, { author: "maintainer", state: "approved" });
+		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+
+		await turnOff(t, "approvals");
+		t.clock.advance(61 * 60_000);
+		await t.settle();
+		await pause(300);
+
+		expect((await t.approvalsCheck(pr)).output?.title).toBe("Passed and approved by Open Ship");
+		expect(t.forge.approvals("acme/app", 1).map((a) => a.state)).toEqual(["approved"]);
+	});
+
+	it("with Approvals turned off, a closed pull request starts no evaluation of the pull requests withheld with it", async () => {
+		instance = await TestInstance.start();
+		const t = instance;
+		t.forge.setPolicy("acme/app", { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
+		const shared = "shared".padEnd(40, "0");
+		const first = t.forge.addPullRequest({ repo: "acme/app", number: 1, headSha: shared, headRef: "one" });
+		const second = t.forge.addPullRequest({ repo: "acme/app", number: 2, headSha: shared, headRef: "two" });
+		await t.sendPullRequest("opened", first);
+		await t.sendPullRequest("opened", second);
+		const withheld = "Withheld: another open pull request has the same head commit";
+		await t.approvalsCheck(first, withheld);
+		await t.approvalsCheck(second, withheld);
+
+		await turnOff(t, "approvals");
+		await t.sendPullRequest("closed", t.forge.close(first));
+		await t.settle();
+		await pause(300);
+
+		expect((await t.approvalsCheck(second)).output?.title).toBe(withheld);
+		expect(t.forge.approvals("acme/app", 2)).toEqual([]);
 	});
 
 	it("with Review off, starts no Review, and answers a review Command with one comment", async () => {

@@ -179,6 +179,11 @@ export interface ApprovalsEngineOptions {
 	readonly evaluate?: (request: ApprovalsRequest) => Promise<unknown>;
 	/** Start a custom Classifier run; false when none can start (for example at a Spend limit). */
 	readonly startClassifier?: (request: ClassifierRequest) => Promise<boolean>;
+	/**
+	 * Whether Approvals is on (the default). With `agents.approvals: off`, every Approvals Run that starts, resumes or
+	 * wakes from a `max_age` sleep ends at once and writes nothing.
+	 */
+	readonly on?: boolean;
 }
 
 export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOptions = {}) {
@@ -205,6 +210,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		initial: () => null,
 		steps: {
 			async evaluate(input, state, run) {
+				if (options.on === false) return { done: true };
 				if (input.wakeAt !== undefined && run.now() < input.wakeAt) return { next: "evaluate", state, sleep: { until: input.wakeAt } };
 				await oneAtATime(`${input.owner}/${input.repo}#${input.number}`, async () => {
 					if (input.action) await applyAction(input, run);
@@ -229,6 +235,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		initial: () => null,
 		steps: {
 			async stamp(input) {
+				if (options.on === false) return { done: true };
 				await stampMergeGroup(input);
 				return { done: true };
 			},

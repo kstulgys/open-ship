@@ -101,6 +101,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			config.agents.approvals ? approvals.afterClassifier(await opened, pr, headSha, runName) : undefined,
 	});
 	const approvals = createApprovalsEngine(forge, {
+		on: config.agents.approvals,
 		evaluate: async (request) => approvals.start(await opened, request),
 		wakeSteward: async (pr, requestId, event) => steward.signal(await opened, pr, requestId, event),
 		// A custom Classifier runs on the Approvals Spend limit; at the limit it has no result.
