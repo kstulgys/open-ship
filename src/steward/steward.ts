@@ -44,7 +44,7 @@ import { errorText } from "../shared/errors.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 import { mappedRole, type ModelRoleName, type SandboxSettings } from "../instance-config/instance-config.ts";
-import { loadRepoConfig, type UpdateBranchMode } from "../repo-config/repo-config.ts";
+import { loadRepoConfig, type RepoConfig, type UpdateBranchMode } from "../repo-config/repo-config.ts";
 
 /**
  * The label that starts a Steward session when a person adds it and ends it when a person removes it. Open Ship adds it
@@ -327,6 +327,8 @@ export function createStewardEngine(options: {
 	readonly log?: (message: string, error?: unknown) => void;
 	/** The Sandbox environments of the Instance config, and the default one. */
 	readonly sandbox: Pick<SandboxSettings, "environments" | "defaultEnvironment">;
+	/** The Default Repo config of the Instance config, for Repos with no Repo config file. */
+	readonly repoDefaults?: RepoConfig;
 }): StewardEngine {
 	const { forge, sandboxes, triggerPhrase } = options;
 	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
@@ -887,7 +889,7 @@ export function createStewardEngine(options: {
 
 	/** `steward.update_branch` of the Repo config on the base branch; `conflict` without a valid Repo config. */
 	async function updateBranchOf(repo: RepoRef, baseRef: string): Promise<UpdateBranchMode> {
-		const loaded = await loadRepoConfig(forge, repo, baseRef);
+		const loaded = await loadRepoConfig(forge, repo, baseRef, options.repoDefaults);
 		return loaded.kind === "ok" ? loaded.config.steward.updateBranch : "conflict";
 	}
 
@@ -896,7 +898,7 @@ export function createStewardEngine(options: {
 	 * missing or invalid selects none. `unknown`: the name that the Repo config selects and the Instance config lacks.
 	 */
 	async function environmentOf(repo: RepoRef, baseRef: string): Promise<{ name: string; unknown?: string }> {
-		const loaded = await loadRepoConfig(forge, repo, baseRef);
+		const loaded = await loadRepoConfig(forge, repo, baseRef, options.repoDefaults);
 		const name = (loaded.kind === "ok" && loaded.config.steward.environment) || options.sandbox.defaultEnvironment;
 		return options.sandbox.environments.has(name) ? { name } : { name, unknown: name };
 	}

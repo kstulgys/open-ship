@@ -1,11 +1,12 @@
 // The Repo config module reads `.open-ship/config.yml` from a Repo through the Forge and validates it. The file sets
-// how each Agent behaves in that Repo. A Repo without the file gets no automatic Runs.
+// how each Agent behaves in that Repo. A Repo without the file gets the Default Repo config of the Instance config, and
+// with no Default Repo config it gets no automatic Runs.
 import { parse } from "yaml";
 import type { Forge, RepoRef } from "../forge/forge.ts";
-import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
 import { oneOf } from "../shared/validation.ts";
 
-export { REVIEW_LEVELS, type ReviewLevel };
+export const REVIEW_LEVELS = ["quick", "standard", "deep"] as const;
+export type ReviewLevel = (typeof REVIEW_LEVELS)[number];
 
 export const REPO_CONFIG_PATH = ".open-ship/config.yml";
 
@@ -62,7 +63,12 @@ export type RepoConfigResult =
 export type LoadedRepoConfig =
 	| { readonly kind: "missing" }
 	| { readonly kind: "invalid"; readonly errors: readonly string[] }
-	| { readonly kind: "ok"; readonly config: RepoConfig };
+	| {
+			readonly kind: "ok";
+			readonly config: RepoConfig;
+			/** True when the Repo has no Repo config file and the config is the Default Repo config. */
+			readonly fromDefaults?: true;
+	  };
 
 /** What the Repo config is checked against besides its own schema. */
 export interface RepoConfigOptions {
@@ -73,10 +79,19 @@ export interface RepoConfigOptions {
 	readonly environments?: readonly string[];
 }
 
-/** Read and validate the Repo config at `ref`. */
-export async function loadRepoConfig(forge: Forge, repo: RepoRef, ref: string, options: RepoConfigOptions = {}): Promise<LoadedRepoConfig> {
+/**
+ * Read and validate the Repo config at `ref`. With no file, the Repo gets `defaults`, the Default Repo config of the
+ * Instance config, when there is one. A file replaces the Default Repo config completely.
+ */
+export async function loadRepoConfig(
+	forge: Forge,
+	repo: RepoRef,
+	ref: string,
+	defaults?: RepoConfig,
+	options: RepoConfigOptions = {},
+): Promise<LoadedRepoConfig> {
 	const text = await forge.readFile(repo, REPO_CONFIG_PATH, ref);
-	if (text === undefined) return { kind: "missing" };
+	if (text === undefined) return defaults ? { kind: "ok", config: defaults, fromDefaults: true } : { kind: "missing" };
 	const result = parseRepoConfig(text, options);
 	return result.ok ? { kind: "ok", config: result.config } : { kind: "invalid", errors: result.errors };
 }
@@ -89,6 +104,14 @@ export function parseRepoConfig(text: string, options: RepoConfigOptions = {}): 
 	} catch (error) {
 		return { ok: false, errors: [`The file is not valid YAML: ${(error as Error).message.split("\n")[0]}`] };
 	}
+	return readRepoConfig(raw, options);
+}
+
+/**
+ * Validate a Repo config that is already parsed from YAML: the content of a Repo config file, or the Default Repo
+ * config (`repo_defaults` in the Instance config).
+ */
+export function readRepoConfig(raw: unknown, options: RepoConfigOptions = {}): RepoConfigResult {
 	const errors: string[] = [];
 	const top = object(errors, "", raw ?? {}, ["version", "review", "steward", "spend_limits"]) ?? {};
 	if (top.version !== undefined && top.version !== 1) errors.push("`version`: must be 1");

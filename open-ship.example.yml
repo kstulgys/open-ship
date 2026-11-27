@@ -78,8 +78,35 @@ review:
 # spend_limit: 200
 
 # Only these Repos get Runs, even when the GitHub App is installed on more.
+# owner/* connects every Repo of that organization where the GitHub App is
+# installed, also Repos made later.
 repos:
   - acme/app
+  # - acme/*
+
+# The Default Repo config: the Repo config of each connected Repo that has no
+# .open-ship/config.yml on the base branch. It has the same keys as that file
+# (see repo-config.example.yml), and check-config checks it with the same
+# rules. A Repo config file replaces it completely; nothing is merged. Leave it
+# out, and a Repo with no file gets no automatic Runs.
+# repo_defaults:
+#   review:
+#     trigger: once
+#   steward:
+#     mode: manual
+
+# Turn an Agent off for the whole Instance, for example in an incident. An
+# Agent that is off starts no Runs, and it answers a Command with one comment.
+# With approvals off, Open Ship posts no Approvals Check and never approves.
+# Each one is on or off. Default: on.
+agents:
+  review: on
+  steward: on
+  approvals: on
+
+# Tip comments, such as why Open Ship did not review a draft or a fork pull
+# request: on or off. Default: on.
+tips: on
 
 # Where Steward sessions run commands. docker (the default) runs one container for
 # each round of a Steward session; the image needs git. local runs commands in a
