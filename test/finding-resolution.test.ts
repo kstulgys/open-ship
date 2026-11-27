@@ -179,4 +179,69 @@ describe("Finding IDs and Finding resolution", () => {
 		expect(thread(t, pr, 2)?.resolved).toBe(false);
 		expect(approvalsCheck(t, pr)?.output?.title).toBe(TWO_SEATS);
 	});
+	const severities: { findings: (typeof IMPORTANT | typeof NIT)[]; condition: string; title: string }[] = [
+		{ findings: [NIT], condition: "open-ship/code_review.severity = nit", title: ONE_SEAT },
+		{ findings: [IMPORTANT, NIT], condition: "open-ship/code_review.severity = nit", title: TWO_SEATS },
+		{ findings: [], condition: "open-ship/code_review.severity = none", title: ONE_SEAT },
+		{ findings: [IMPORTANT], condition: "open-ship/code_review.severity > nit", title: ONE_SEAT },
+		{ findings: [NIT], condition: "open-ship/code_review.severity <= nit", title: ONE_SEAT },
+	];
+	for (const [index, row] of severities.entries()) {
+		it(`reads "${row.condition}" as ${row.title === ONE_SEAT ? "true" : "false"} after ${row.findings.length} Findings`, async () => {
+			const t = await start(relaxOnCleanReview(undefined, row.condition));
+			t.lens.replyWithFindings(row.findings);
+			const pr = await open(t, 20 + index);
+
+			await t.approvalsCheck(pr, row.title);
+		});
+	}
+
+	it("gives each Finding the People list of the first resolution set whose finding/severity matches", async () => {
+		const t = await start(
+			relaxOnCleanReview(
+				{ resolution: [{ if: "finding/severity = nit", from: ["humans"] }, { from: ["lead"] }] },
+				"open-ship/code_review.severity = none",
+			),
+		);
+		t.lens.replyWithFindings([IMPORTANT, NIT]);
+		const pr = await open(t, 30);
+		await t.approvalsCheck(pr, TWO_SEATS);
+		const ids = findingIds(t, pr);
+
+		// Any person may resolve the Nit, but only @lead the Important Finding.
+		await t.sendComment(pr, `@open-ship approvals resolve ${ids.get(4)} ${ids.get(2)}`, { author: "dev" });
+		await t.forge.waitFor(() => thread(t, pr, 2)?.resolved === true && thread(t, pr, 4)?.resolved === true);
+		await t.settle();
+		expect(approvalsCheck(t, pr)?.output?.title).toBe(TWO_SEATS);
+
+		await t.sendComment(pr, `@open-ship approvals resolve ${ids.get(2)}`, { author: "lead" });
+
+		await t.approvalsCheck(pr, ONE_SEAT);
+	});
+
+	it("refuses a Policy whose findings.resolution or finding/severity is not valid", async () => {
+		const ruleWith = (extra: Record<string, unknown>) => ({ purpose: "Code", paths: ["**"], verdict: { open_ship: "comments", seats: 1 }, ...extra });
+		const t = await start({
+			version: 1,
+			mode: "enforce",
+			rules: [
+				ruleWith({ findings: { resolution: [{ from: ["lead"] }, { if: "finding/severity = nit", from: ["humans"] }] } }),
+				ruleWith({ if: "finding/severity = nit" }),
+				ruleWith({ findings: { resolution: { "other/thing": ["lead"] } } }),
+				ruleWith({ findings: { resolution: [{ if: "open-ship/code_review = pass", from: ["lead"] }, { from: ["humans"] }] } }),
+				ruleWith({ override: [{ if: "open-ship/code_review.severity = bad", verdict: { seats: 0 } }] }),
+			],
+		});
+		const pr = await open(t, 40);
+
+		const check = await t.approvalsCheck(pr, "The policy file on the default branch cannot be used");
+
+		const summary = check.output?.summary ?? "";
+		expect(summary).toContain("`rules[0].findings.resolution[0]`: only the last set may leave out if");
+		expect(summary).toContain("`rules[0].findings.resolution[1]`: the last set has no if");
+		expect(summary).toContain("`rules[1].if`: finding/severity is read only in the if of a findings.resolution set");
+		expect(summary).toContain("`rules[2].findings.resolution.other/thing`: \"other/thing\" is not a Classifier");
+		expect(summary).toContain("`rules[3].findings.resolution[0].if`: reads a Classifier");
+		expect(summary).toContain("`rules[4].override[0].if`: open-ship/code_review.severity is none, nit or important");
+	});
 });

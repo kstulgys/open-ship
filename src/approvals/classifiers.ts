@@ -250,7 +250,7 @@ export function classifierReadErrors(policy: Policy, classifiers: ReadonlyMap<st
 		rule.overrides.forEach((o, j) => conditions.push([`rules[${i}].override[${j}].if`, o.if]));
 		for (const [path, condition] of conditions) {
 			for (const read of classifierReads(condition)) {
-				if (read.kind === "classifier") continue;
+				if (read.kind === "classifier" || read.kind === "code-review-severity") continue;
 				const loaded = classifiers.get(read.name);
 				if (!loaded || loaded.kind === "missing") {
 					missing(path, read.name);

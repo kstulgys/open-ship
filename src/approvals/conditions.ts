@@ -93,10 +93,15 @@ export type Condition =
 	| { readonly kind: "base"; readonly op: "=" | "!="; readonly patterns: readonly string[]; readonly matcher: PathMatcher }
 	| { readonly kind: "classifier"; readonly name: ClassifierName; readonly op: "=" | "!="; readonly value: "pass" | "fail" }
 	| { readonly kind: "repo"; readonly name: ClassifierName; readonly output?: string; readonly op: CompareOp; readonly value: string }
-	| { readonly kind: "no-result"; readonly name: ClassifierName; readonly value: "error" | "incomplete" };
+	| { readonly kind: "no-result"; readonly name: ClassifierName; readonly value: "error" | "incomplete" }
+	| { readonly kind: "code-review-severity"; readonly name: typeof CODE_REVIEW; readonly op: CompareOp; readonly value: FindingSeverity }
+	| { readonly kind: "finding-severity"; readonly op: CompareOp; readonly value: FindingSeverity };
+
+/** The fact that a resolution set reads: the Severity of the one Finding that it gives a People list. */
+export const FINDING_SEVERITY = "finding/severity";
 
 /** A part of a condition that reads a Classifier. */
-export type ClassifierRead = Extract<Condition, { kind: "classifier" | "repo" | "no-result" }>;
+export type ClassifierRead = Extract<Condition, { kind: "classifier" | "repo" | "no-result" | "code-review-severity" }>;
 
 export type ConditionResult = { readonly ok: true; readonly condition: Condition } | { readonly ok: false; readonly error: string };
 
@@ -148,7 +153,9 @@ export function readsClassifier(condition: Condition): boolean {
 
 /** Every part of a condition that reads a Classifier, in order. */
 export function classifierReads(condition: Condition): ClassifierRead[] {
-	if (condition.kind === "classifier" || condition.kind === "repo" || condition.kind === "no-result") return [condition];
+	if (condition.kind === "classifier" || condition.kind === "repo" || condition.kind === "no-result" || condition.kind === "code-review-severity") {
+		return [condition];
+	}
 	if (condition.kind === "and" || condition.kind === "or") return condition.parts.flatMap(classifierReads);
 	return [];
 }
@@ -216,6 +223,18 @@ export async function evaluateCondition(condition: Condition, facts: ConditionFa
 			const value = await facts.classifier(condition.name);
 			if (value === "pending" || value === "unvouched") return "pending";
 			return truth(value === condition.value);
+		}
+		case "code-review-severity": {
+			const value = await facts.classifier(condition.name);
+			const missing = noAnswer(value);
+			if (missing) return missing;
+			const severity = await openSeverity(value, condition.name, facts);
+			if (severity === undefined) return "error";
+			return truth(compare(FINDING_SEVERITIES.indexOf(severity), condition.op, FINDING_SEVERITIES.indexOf(condition.value)));
+		}
+		case "finding-severity": {
+			if (!facts.finding) return "error";
+			return truth(compare(FINDING_SEVERITIES.indexOf(facts.finding.severity), condition.op, FINDING_SEVERITIES.indexOf(condition.value)));
 		}
 	}
 }
@@ -458,6 +477,19 @@ class Parser {
 			});
 			return { kind: "base", op: eq, patterns, matcher: compilePaths(patterns) };
 		}
+		if (fact === `${CODE_REVIEW}.severity` || fact === FINDING_SEVERITY) {
+			noQuantifier();
+			if (fact === FINDING_SEVERITY && !this.#finding) {
+				throw new ConditionError(`${FINDING_SEVERITY} is read only in the if of a findings.resolution set`);
+			}
+			const valueToken = this.#next();
+			const text = valueToken?.type === "word" || valueToken?.type === "quoted" ? valueToken.text.trim() : undefined;
+			if (!(FINDING_SEVERITIES as readonly (string | undefined)[]).includes(text)) {
+				throw new ConditionError(`${fact} is ${FINDING_SEVERITIES.join(", ").replace(/, (?=[^,]*$)/, " or ")}, not ${describe(valueToken)}`);
+			}
+			const value = text as FindingSeverity;
+			return fact === FINDING_SEVERITY ? { kind: "finding-severity", op, value } : { kind: "code-review-severity", name: CODE_REVIEW, op, value };
+		}
 		if (fact === CODE_REVIEW) {
 			noQuantifier();
 			const eq = equality();
@@ -490,7 +522,7 @@ class Parser {
 			return { kind: "repo", name: full, ...(output !== undefined && { output }), op, value: text };
 		}
 		throw new ConditionError(
-			`${fact} is an unknown fact (known: ${[...COUNT_FACTS, "pr/authors", "pr/approved_by", "pr/opened_by", "pr/base", CODE_REVIEW, "repo/<name>"].join(", ")})`,
+			`${fact} is an unknown fact (known: ${[...COUNT_FACTS, "pr/authors", "pr/approved_by", "pr/opened_by", "pr/base", CODE_REVIEW, `${CODE_REVIEW}.severity`, "repo/<name>", ...(this.#finding ? [FINDING_SEVERITY] : [])].join(", ")})`,
 		);
 	}
 
