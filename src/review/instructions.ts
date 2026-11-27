@@ -17,9 +17,11 @@ export interface InstructionLimits {
 	readonly totalChars: number;
 	/** Folders searched for instruction files, the root first. */
 	readonly folders: number;
+	/** Files that the root REVIEW.md includes. */
+	readonly includes: number;
 }
 
-export const INSTRUCTION_LIMITS: InstructionLimits = { fileChars: 20_000, totalChars: 60_000, folders: 30 };
+export const INSTRUCTION_LIMITS: InstructionLimits = { fileChars: 20_000, totalChars: 60_000, folders: 30, includes: 8 };
 
 /** An instruction file; `includedFrom` names the file whose `@<path>` line included it. */
 export type InstructionFile = { path: string; text: string; includedFrom?: string };
@@ -52,6 +54,14 @@ export function instructionFolders(diff: string): string[] {
 
 function count(n: number): string {
 	return n.toLocaleString("en-US");
+}
+
+function fileLimit(limits: InstructionLimits): string {
+	return `the limit of ${count(limits.fileChars)} characters for one file`;
+}
+
+function totalLimit(limits: InstructionLimits): string {
+	return `the limit of ${count(limits.totalChars)} characters for all instruction files`;
 }
 
 /** Read the Review instructions of a pull request from the base branch `ref`, within the size limits. */
@@ -87,20 +97,41 @@ export async function readReviewInstructions(
 		}
 		const keep = Math.min(text.length, limits.fileChars, room);
 		if (keep < text.length) {
-			const limit = keep === limits.fileChars ? `the limit of ${count(limits.fileChars)} characters for one file` : `the limit of ${count(limits.totalChars)} characters for all instruction files`;
+			const limit = keep === limits.fileChars ? fileLimit(limits) : totalLimit(limits);
 			notes.push(
 				`Review instructions: \`${path}\` has ${count(text.length)} characters. Open Ship read the first ${count(keep)} and left out the rest, because of ${limit}.`,
 			);
 		}
 		files.push({ path, text: text.slice(0, keep) });
 		total += keep;
-		if (path === ROOT_REVIEW) {
-			for (const include of includedPaths(text.slice(0, keep))) {
-				const included = await forge.readFile(repo, include, ref);
-				if (included === undefined || included.trim() === "") continue;
-				files.push({ path: include, text: included, includedFrom: ROOT_REVIEW });
-				total += included.length;
+		if (path !== ROOT_REVIEW) continue;
+		// An included file is read whole or not at all, and the files it includes are not read.
+		const includes = includedPaths(text.slice(0, keep)).filter((include) => !paths.includes(include));
+		const included = await Promise.all(
+			includes.slice(0, limits.includes).map((include) => forge.readFile(repo, include, ref)),
+		);
+		for (const [n, include] of includes.entries()) {
+			const from = `Review instructions: ${ROOT_REVIEW} includes \`${include}\``;
+			if (n >= limits.includes) {
+				notes.push(
+					`${from}. Open Ship left it out, because ${ROOT_REVIEW} can include at most ${count(limits.includes)} files.`,
+				);
+				continue;
 			}
+			const text = included[n];
+			if (text === undefined) {
+				notes.push(`${from}, but the base branch has no such file, so Open Ship left it out.`);
+				continue;
+			}
+			if (text.trim() === "") continue;
+			const limit =
+				text.length > limits.fileChars ? fileLimit(limits) : text.length > limits.totalChars - total ? totalLimit(limits) : null;
+			if (limit !== null) {
+				notes.push(`${from}, which has ${count(text.length)} characters. Open Ship left it out, because of ${limit}.`);
+				continue;
+			}
+			files.push({ path: include, text, includedFrom: ROOT_REVIEW });
+			total += text.length;
 		}
 	}
 	return { files, notes };

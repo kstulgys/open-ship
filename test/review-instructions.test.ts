@@ -34,7 +34,26 @@ index 0000000..3333333
 `;
 
 /** Text that only an instruction file carries; the scripted Lens reports each one it sees. */
-const MARKERS = ["Root agent rule.", "Source folder rule.", "Docs folder rule.", "END-OF-LONG-FILE", "ROOT-CLAUDE", "SRC-REVIEW", "SRC-AGENTS", "INCLUDED-RULE"];
+const MARKERS = [
+	"Root agent rule.",
+	"Source folder rule.",
+	"Docs folder rule.",
+	"END-OF-LONG-FILE",
+	"ROOT-CLAUDE",
+	"SRC-REVIEW",
+	"SRC-AGENTS",
+	"INCLUDED-RULE",
+	"INCLUDED-BASE",
+	"INCLUDED-HEAD",
+	"INCLUDE-1",
+	"INCLUDE-2",
+	"INCLUDE-3",
+	"INCLUDE-4",
+	"INCLUDE-5",
+	"INCLUDE-6",
+	"INCLUDE-NINTH",
+	"INCLUDE-LONG",
+];
 
 describe("Review instructions", () => {
 	let instance: TestInstance | undefined;
@@ -46,7 +65,7 @@ describe("Review instructions", () => {
 	/**
 	 * A Lens that follows the rule: it reports the starting value only when its request carries the rule outside the
 	 * diff. The diff of a pull request that adds REVIEW.md carries the rule too, as a change, not as an instruction.
-	 * It also reports one Finding for each instruction marker that its request carries, so a test reads from the
+	 * It also reports one Finding that lists each instruction marker that its request carries, so a test reads from the
 	 * posted review which instruction text reached the Lens.
 	 */
 	async function start() {
@@ -55,9 +74,8 @@ describe("Review instructions", () => {
 		t.lens.fallback((context) => {
 			const text = `${systemText(context)}\n${userText(context)}`.replace(/```diff[\s\S]*?```/g, "");
 			const findings = text.includes(RULE) ? [] : [{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }];
-			MARKERS.filter((marker) => text.includes(marker)).forEach((marker, index) => {
-				findings.push({ path: "src/sum.ts", line: 3 + index, body: `Instruction seen: ${marker}` });
-			});
+			const seen = MARKERS.filter((marker) => text.includes(marker));
+			if (seen.length > 0) findings.push({ path: "src/sum.ts", line: 3, body: `Instruction seen: ${seen.join("; ")}` });
 			return findingsMessage(findings);
 		});
 		return { t };
@@ -66,7 +84,7 @@ describe("Review instructions", () => {
 	/** The instruction markers that the Lens saw, as its posted review shows them. */
 	function markersSeen(t: TestInstance, number: number): string[] {
 		const [review] = t.forge.reviews("acme/app", number);
-		return review!.comments.flatMap((c) => /Instruction seen: (\S+(?: \S+)*?)(?:\s*<!--|$)/m.exec(c.body)?.[1] ?? []);
+		return review!.comments.flatMap((c) => /Instruction seen: (\S+(?: \S+)*?)(?:\s*<!--|$)/m.exec(c.body)?.[1]?.split("; ") ?? []);
 	}
 
 	it("follows a rule in REVIEW.md on the base branch", async () => {
@@ -166,5 +184,76 @@ describe("Review instructions", () => {
 		await t.reviewCompleted(pr);
 
 		expect(markersSeen(t, 6)).toEqual(["INCLUDED-RULE"]);
+	});
+
+	it("reads an included file from the base branch when the pull request changes it", async () => {
+		const { t } = await start();
+		t.forge.setFile("acme/app", "main", "REVIEW.md", "@docs/review/rules.md");
+		t.forge.setFile("acme/app", "main", "docs/review/rules.md", "INCLUDED-BASE");
+		const pr = t.forge.addPullRequest({
+			repo: "acme/app",
+			number: 7,
+			diff: `diff --git a/docs/review/rules.md b/docs/review/rules.md
+index 4444444..5555555 100644
+--- a/docs/review/rules.md
++++ b/docs/review/rules.md
+@@ -1 +1 @@
+-INCLUDED-BASE
++INCLUDED-HEAD
+${DEFAULT_DIFF}`,
+			files: { "docs/review/rules.md": "INCLUDED-HEAD", "src/sum.ts": SUM },
+		});
+		t.forge.setFile("acme/app", pr.headSha, "docs/review/rules.md", "INCLUDED-HEAD");
+		t.forge.setFile("acme/app", pr.headRef, "docs/review/rules.md", "INCLUDED-HEAD");
+
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(markersSeen(t, 7)).toEqual(["INCLUDED-BASE"]);
+	});
+
+	it("skips a missing included file, one past the limit of one file, and a ninth `@` line, with notes in the Check details", async () => {
+		const { t } = await start();
+		const lines = ["missing", "long", "r1", "r2", "r3", "r4", "r5", "r6", "ninth"].map((name) => `@docs/${name}.md`);
+		t.forge.setFile("acme/app", "main", "REVIEW.md", lines.join("\n"));
+		t.forge.setFile("acme/app", "main", "docs/long.md", `INCLUDE-LONG ${"y".repeat(20_000)}`);
+		for (let n = 1; n <= 6; n++) t.forge.setFile("acme/app", "main", `docs/r${n}.md`, `INCLUDE-${n}`);
+		t.forge.setFile("acme/app", "main", "docs/ninth.md", "INCLUDE-NINTH");
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 8 });
+
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(markersSeen(t, 8).sort()).toEqual(["INCLUDE-1", "INCLUDE-2", "INCLUDE-3", "INCLUDE-4", "INCLUDE-5", "INCLUDE-6"]);
+		const check = t.forge.checks("acme/app").find((c) => c.headSha === pr.headSha)!;
+		expect(check.output!.summary).toContain(
+			"Review instructions: REVIEW.md includes `docs/missing.md`, but the base branch has no such file, so Open Ship left it out.",
+		);
+		expect(check.output!.summary).toContain(
+			"Review instructions: REVIEW.md includes `docs/long.md`, which has 20,013 characters. Open Ship left it out, because of the limit of 20,000 characters for one file.",
+		);
+		expect(check.output!.summary).toContain(
+			"Review instructions: REVIEW.md includes `docs/ninth.md`. Open Ship left it out, because REVIEW.md can include at most 8 files.",
+		);
+	});
+
+	it("skips an included file whole when it does not fit in the limit of all instruction files", async () => {
+		const { t } = await start();
+		const big = (name: string) => `${name} ${"x".repeat(19_000)}`;
+		t.forge.setFile("acme/app", "main", "REVIEW.md", `@a.md\n@b.md\n@c.md\n@d.md\n${"x".repeat(19_000)}`);
+		t.forge.setFile("acme/app", "main", "a.md", big("INCLUDE-1"));
+		t.forge.setFile("acme/app", "main", "b.md", big("INCLUDE-2"));
+		t.forge.setFile("acme/app", "main", "c.md", `INCLUDE-3 ${"x".repeat(5_000)}`);
+		t.forge.setFile("acme/app", "main", "d.md", "INCLUDE-4");
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 9 });
+
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(markersSeen(t, 9).sort()).toEqual(["INCLUDE-1", "INCLUDE-2", "INCLUDE-4"]);
+		const check = t.forge.checks("acme/app").find((c) => c.headSha === pr.headSha)!;
+		expect(check.output!.summary).toContain(
+			"Review instructions: REVIEW.md includes `c.md`, which has 5,010 characters. Open Ship left it out, because of the limit of 60,000 characters for all instruction files.",
+		);
 	});
 });
