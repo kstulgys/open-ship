@@ -12,7 +12,7 @@ import {
 	type PeopleEntry,
 	type PeopleList,
 	type Policy,
-	POLICY_PATH,
+	POLICY_PATHS,
 	type PolicyMode,
 	type Rule,
 	type SeatGroup,
@@ -82,7 +82,7 @@ export function isProtected(file: DiffFile): boolean {
 	const special = (path: string) => {
 		const name = path.slice(path.lastIndexOf("/") + 1);
 		return (
-			path === POLICY_PATH ||
+			(POLICY_PATHS as readonly string[]).includes(path) ||
 			path.startsWith(".open-ship/classifiers/") ||
 			name === "REVIEW.md" ||
 			name === "CODEOWNERS" ||
@@ -241,13 +241,13 @@ export function breaksPolicyResult(mode: PolicyMode, errors: readonly string[]):
 	});
 }
 
-/** The result when the Policy on the default branch is not valid. */
-export function unusablePolicyResult(mode: PolicyMode, errors: readonly string[]): CheckResult {
+/** The result when the Policy on the default branch, at `path`, is not valid. */
+export function unusablePolicyResult(mode: PolicyMode, path: string, errors: readonly string[]): CheckResult {
 	return inMode(mode, {
 		status: "completed",
 		conclusion: "failure",
 		title: TITLES.unusablePolicy(),
-		summary: [`\`${POLICY_PATH}\` on the default branch has errors, so Open Ship cannot evaluate it:`, "", ...errors.map((e) => `- ${e}`)].join(
+		summary: [`\`${path}\` on the default branch has errors, so Open Ship cannot evaluate it:`, "", ...errors.map((e) => `- ${e}`)].join(
 			"\n",
 		),
 		approve: false,
@@ -334,6 +334,8 @@ async function matchesEntry(person: Person, entry: PeopleEntry, facts: PullReque
 	switch (entry.kind) {
 		case "everyone":
 			return true;
+		case "nobody":
+			return false;
 		case "humans":
 			return !person.isBot;
 		case "bots":
@@ -360,6 +362,8 @@ export function describePeople(list: PeopleList): string {
 				return "any person";
 			case "everyone":
 				return "anyone";
+			case "nobody":
+				return "nobody";
 			case "bots":
 				return "any bot";
 			case "login":

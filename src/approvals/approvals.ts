@@ -29,7 +29,7 @@ import {
 	CODE_REVIEW,
 	REPO_CLASSIFIER_PREFIX,
 } from "./conditions.ts";
-import { type Policy, parsePolicy, POLICY_PATH, policyClassifiers, rawPolicyMode } from "./policy.ts";
+import { type Policy, parsePolicy, POLICY_PATHS, policyClassifiers, rawPolicyMode } from "./policy.ts";
 import {
 	answerOf,
 	type ClassifierDefinition,
@@ -117,8 +117,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		},
 		async fail(input, _state, _run, error) {
 			const repo: RepoRef = { owner: input.owner, name: input.repo };
-			const text = await forge.readFile(repo, POLICY_PATH, await forge.getDefaultBranch(repo)).catch(() => undefined);
-			const result = unfinishedResult(text === undefined ? "enforce" : rawPolicyMode(text), errorText(error));
+			const found = await readPolicy(forge, repo, await forge.getDefaultBranch(repo)).catch(() => undefined);
+			const result = unfinishedResult(found === undefined ? "enforce" : rawPolicyMode(found.text), errorText(error));
 			await writeCheck(repo, { repo, number: input.number }, input.headSha, result);
 		},
 	});
@@ -163,8 +163,9 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 		// The rules that apply are the ones on the default branch, never the pull request's own.
 		const defaultBranch = await forge.getDefaultBranch(repo);
-		const text = await forge.readFile(repo, POLICY_PATH, defaultBranch);
-		if (text === undefined) return;
+		const found = await readPolicy(forge, repo, defaultBranch);
+		if (found === undefined) return;
+		const text = found.text;
 		const parsed = parsePolicy(text);
 		const loaded = parsed.ok ? await loadClassifiers(repo, parsed.policy, defaultBranch) : new Map<string, LoadedClassifier>();
 		const policyErrors = parsed.ok ? classifierReadErrors(parsed.policy, loaded) : parsed.errors;
@@ -173,7 +174,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		let result: CheckResult;
 		let wake = false;
 		let blocking: ClassifierWork[] = [];
-		if (!parsed.ok || policyErrors.length > 0) result = unusablePolicyResult(rawPolicyMode(text), policyErrors);
+		if (!parsed.ok || policyErrors.length > 0) result = unusablePolicyResult(rawPolicyMode(text), found.path, policyErrors);
 		else if (headErrors.length > 0) result = breaksPolicyResult(parsed.policy.mode, headErrors);
 		else {
 			const policy = parsed;
@@ -426,11 +427,11 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const paths = files.flatMap((f) => [f.path, f.oldPath]);
 		const changed: string[] = [];
 		const errors: string[] = [];
-		if (paths.includes(POLICY_PATH)) {
-			const text = await forge.readFile(ref.repo, POLICY_PATH, headSha);
-			if (text !== undefined) {
-				changed.push(POLICY_PATH);
-				const parsed = parsePolicy(text);
+		if (paths.some((p) => (POLICY_PATHS as readonly string[]).includes(p))) {
+			const found = await readPolicy(forge, ref.repo, headSha);
+			if (found !== undefined) {
+				changed.push(found.path);
+				const parsed = parsePolicy(found.text);
 				if (!parsed.ok) errors.push(...parsed.errors);
 				else errors.push(...classifierReadErrors(parsed.policy, await loadClassifiers(ref.repo, parsed.policy, headSha)));
 			}
@@ -477,8 +478,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		 * the Review. Other Repos get no Approvals Run.
 		 */
 		async afterReview(runtime: DurableRuntime, pr: PullRequestRef, headSha: string, runName: string): Promise<StartRunResult | undefined> {
-			const text = await forge.readFile(pr.repo, POLICY_PATH, await forge.getDefaultBranch(pr.repo));
-			if (text === undefined || !text.includes(CODE_REVIEW)) return undefined;
+			const found = await readPolicy(forge, pr.repo, await forge.getDefaultBranch(pr.repo));
+			if (found === undefined || !found.text.includes(CODE_REVIEW)) return undefined;
 			return this.start(runtime, { repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` });
 		},
 		/** Evaluate the Policy again after a custom Classifier run stored its result. */
@@ -500,6 +501,15 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			});
 		},
 	};
+}
+
+/** The Policy file at a ref: `.open-ship/approvals.yml`, or `.open-ship/approvals.yaml` when the first does not exist. */
+async function readPolicy(forge: Forge, repo: RepoRef, ref: string): Promise<{ path: string; text: string } | undefined> {
+	for (const path of POLICY_PATHS) {
+		const text = await forge.readFile(repo, path, ref);
+		if (text !== undefined) return { path, text };
+	}
+	return undefined;
 }
 
 function prKey(input: { owner: string; repo: string; number: number }): string {

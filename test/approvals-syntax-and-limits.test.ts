@@ -60,4 +60,59 @@ describe("Approvals path syntax and People lists", () => {
 			await t.approvalsCheck(pr, matches ? "Waiting on human review from @owner (0/1)" : "Nothing to check: no rule covers a changed file");
 		}
 	});
+
+	it("takes nobody as a People list entry that fills no Seat", async () => {
+		const t = await start([rule("Frozen", ["**"], "approves", [{ count: 1, from: ["nobody"] }])]);
+		const pr = await open(t, 1);
+		await t.sendReview(pr, { author: "maintainer", state: "approved" });
+
+		await t.approvalsCheck(pr, "Waiting on human review from nobody (0/1)");
+		expect(t.forge.approvals(REPO, 1)).toEqual([]);
+	});
+});
+
+describe("The Policy file name", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	const YAML = ".open-ship/approvals.yaml";
+
+	it("is read as approvals.yaml when approvals.yml does not exist", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setFile(REPO, "main", YAML, "version: 1\nmode: enforce\nrules: [{ purpose: All, paths: ['**'], verdict: { open_ship: blocks } }]\n");
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
+		await t.sendPullRequest("opened", pr);
+
+		await t.approvalsCheck(pr, "Held by a policy rule");
+	});
+
+	it("is approvals.yml when both files exist", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("All", ["**"], "approves")] });
+		t.forge.setFile(REPO, "main", YAML, "version: 1\nmode: enforce\nrules: [{ purpose: All, paths: ['**'], verdict: { open_ship: blocks } }]\n");
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 2 });
+		await t.sendPullRequest("opened", pr);
+
+		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+	});
+
+	it("treats approvals.yaml as a protected file and checks a change to it", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setFile(REPO, "main", YAML, "version: 1\nmode: enforce\nrules: [{ purpose: All, paths: ['**'], verdict: { open_ship: approves } }]\n");
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 3, diff: diffOf(YAML) });
+		t.forge.setFile(REPO, pr.headSha, YAML, "version: 2\n");
+		await t.sendPullRequest("opened", pr);
+
+		await t.approvalsCheck(pr, "This change breaks a policy file");
+		const [comment] = t.forge.comments(REPO, 3);
+		expect(comment!.body).toContain(YAML);
+
+		const fixed = t.forge.push(pr, { headSha: "fixed3".padEnd(40, "0") });
+		t.forge.setFile(REPO, fixed.headSha, YAML, "version: 1\nmode: enforce\nrules: [{ purpose: All, paths: ['**'], verdict: { open_ship: approves } }]\n");
+		await t.sendPullRequest("synchronize", fixed);
+		await t.approvalsCheck(fixed, "Waiting on human review from any person who is not an author (0/1)");
+	});
 });

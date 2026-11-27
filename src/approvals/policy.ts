@@ -1,11 +1,15 @@
-// The Policy parser and validator. A Policy is `.open-ship/approvals.yml`, version 1. Open Ship reads the Policy only
-// from the default branch, so a pull request cannot change the rules it is judged by. Unknown keys are refused.
+// The Policy parser and validator. A Policy is `.open-ship/approvals.yml` (or `.open-ship/approvals.yaml` when that file
+// does not exist), version 1. Open Ship reads the Policy only from the default branch, so a pull request cannot change
+// the rules it is judged by. Unknown keys are refused.
 import { parse } from "yaml";
 import { CLASSIFIER_NAME, type Condition, classifierReads, parseCondition, REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
 import { patternError } from "./paths.ts";
 import { oneOf } from "../shared/validation.ts";
 
 export const POLICY_PATH = ".open-ship/approvals.yml";
+/** The other name of the Policy file. Open Ship reads it only when `POLICY_PATH` does not exist. */
+export const POLICY_YAML_PATH = ".open-ship/approvals.yaml";
+export const POLICY_PATHS = [POLICY_PATH, POLICY_YAML_PATH] as const;
 
 export const POLICY_MODES = ["observe", "enforce"] as const;
 export type PolicyMode = (typeof POLICY_MODES)[number];
@@ -18,7 +22,7 @@ export type OpenShipAction = (typeof OPEN_SHIP_ACTIONS)[number];
  * One entry of a People list. `exclude` entries (written with a leading `!`) remove people that other entries let in.
  */
 export type PeopleEntry =
-	| { readonly kind: "humans" | "bots" | "everyone" | "pr/authors" | "pr/opened_by"; readonly exclude: boolean }
+	| { readonly kind: "humans" | "bots" | "everyone" | "nobody" | "pr/authors" | "pr/opened_by"; readonly exclude: boolean }
 	| { readonly kind: "login"; readonly login: string; readonly exclude: boolean }
 	| { readonly kind: "bot"; readonly name: string; readonly exclude: boolean }
 	| { readonly kind: "team"; readonly org: string; readonly team: string; readonly exclude: boolean };
@@ -70,7 +74,7 @@ export interface Policy {
 
 export type PolicyResult = { readonly ok: true; readonly policy: Policy } | { readonly ok: false; readonly errors: readonly string[] };
 
-const KEYWORDS = ["humans", "bots", "everyone", "pr/authors", "pr/opened_by"] as const;
+const KEYWORDS = ["humans", "bots", "everyone", "nobody", "pr/authors", "pr/opened_by"] as const;
 const LOGIN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
 const TEAM = /^([a-z\d][a-z\d-]*)\/([a-z\d][a-z\d_.-]*)$/i;
 
@@ -260,7 +264,7 @@ function parsePeople(errors: string[], path: string, value: unknown): PeopleList
 		const entry = typeof item === "string" ? parsePeopleEntry(item.trim()) : undefined;
 		if (!entry) {
 			errors.push(
-				`\`${path}[${i}]\`: ${JSON.stringify(item)} is not a People list entry (humans, bots, everyone, a login, org/team, bot:<name>, pr/authors, pr/opened_by, or one of these after !)`,
+				`\`${path}[${i}]\`: ${JSON.stringify(item)} is not a People list entry (humans, bots, everyone, nobody, a login, org/team, bot:<name>, pr/authors, pr/opened_by, or one of these after !)`,
 			);
 		} else list.push(entry);
 	});
@@ -268,7 +272,10 @@ function parsePeople(errors: string[], path: string, value: unknown): PeopleList
 	return list;
 }
 
-/** One People list entry, such as `humans`, `!pr/authors`, `acme/payments` or `bot:renovate`; `undefined` when it is not one. */
+/**
+ * One People list entry, such as `humans`, `!pr/authors`, `acme/payments` or `bot:renovate`; `undefined` when it is not
+ * one. `nobody` matches no one; a user with that login is written `@nobody`.
+ */
 export function parsePeopleEntry(text: string): PeopleEntry | undefined {
 	const exclude = text.startsWith("!");
 	const body = exclude ? text.slice(1) : text;

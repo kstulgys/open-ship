@@ -466,7 +466,7 @@ class Parser {
 			const entry = text === undefined ? undefined : parsePeopleEntry(text);
 			if (!entry) {
 				throw new ConditionError(
-					`${fact} compares with a People list entry (humans, bots, everyone, a login, org/team, bot:<name>, pr/authors, pr/opened_by), not ${describe(token)}`,
+					`${fact} compares with a People list entry (humans, bots, everyone, nobody, a login, org/team, bot:<name>, pr/authors, pr/opened_by), not ${describe(token)}`,
 				);
 			}
 			return entry;
