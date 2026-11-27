@@ -29,6 +29,7 @@ import {
 	type PlacedPolicy,
 	policyFolder,
 	maxAgeText,
+	overrideReuse,
 	type PolicyMode,
 	type Reuse,
 	reuseCondition,
@@ -381,10 +382,11 @@ async function decide(
 				if (value !== "pending") return;
 				for (const [name, result] of classifiers) if (result === "pending" || result === "unvouched") pending.add(name);
 			};
-			const conditionFacts: ConditionFacts = {
+			/** The facts for a condition whose Classifier answers `reuse` can keep from the earlier head commit. */
+			const keepingFacts = (reuse: Reuse | undefined): ConditionFacts => ({
 				...headFacts,
 				async classifier(name, inputs) {
-					const condition = earlier && name !== DIFF ? reuseCondition(rule.reuse, name) : undefined;
+					const condition = earlier && name !== DIFF ? reuseCondition(reuse, name) : undefined;
 					if (condition) {
 						const keep = await evaluateCondition(condition, headFacts);
 						// Wait for the answer that decides the keep, so that no new run starts that it would make useless.
@@ -397,7 +399,8 @@ async function decide(
 					}
 					return classifier(name, inputs);
 				},
-			};
+			});
+			const conditionFacts = keepingFacts(rule.reuse);
 			const own: Truth = rule.if ? await evaluateCondition(rule.if, conditionFacts) : "true";
 			if (own === "false") continue;
 			if (own === "error") noResult = true;
@@ -408,12 +411,13 @@ async function decide(
 			// Verdict holds until its Classifier answers.
 			if (own === "true") {
 				for (const override of rule.overrides) {
-					const value = await evaluateCondition(override.if, conditionFacts);
+					// The override's own `reuse` decides which answers its condition keeps.
+					const value = await evaluateCondition(override.if, override.reuse === undefined ? conditionFacts : keepingFacts(overrideReuse(rule.reuse, override.reuse)));
 					if (value === "false") continue;
 					if (value === "true") {
 						const maxAge = override.maxAge ?? verdict.maxAge;
 						verdict = { openShip: override.openShip ?? verdict.openShip, seats: override.seats ?? verdict.seats, ...(maxAge !== undefined && { maxAge }) };
-						if (override.reuse !== undefined) reuse = override.reuse;
+						reuse = overrideReuse(rule.reuse, override.reuse);
 					}
 					waitOn(value);
 					break;
@@ -523,11 +527,15 @@ export function matchedClassifiers(policies: readonly PlacedPolicy[], files: rea
 	const add = (name: ClassifierName, inputs?: CallInputs) => calls.set(callText(name, inputs), { name, ...(inputs && { inputs }) });
 	for (const { rule, policy } of matchingRules(policies, files)) {
 		if (policy.policy.run !== "parallel") continue;
-		const conditions = ruleConditions(rule, "").map(([, c]) => c);
-		for (const read of conditions.flatMap(classifierReads)) {
-			if (!read.name.startsWith(REPO_CLASSIFIER_PREFIX)) continue;
-			if (earlier && reuseCondition(rule.reuse, read.name)) continue;
-			add(read.name, "inputs" in read ? read.inputs : undefined);
+		for (const [path, condition] of ruleConditions(rule, "")) {
+			// The condition of an override keeps answers under the override's own `reuse`.
+			const override = /^\.override\[(\d+)\]\.if$/.exec(path);
+			const reuse = override ? overrideReuse(rule.reuse, rule.overrides[Number(override[1])]!.reuse) : rule.reuse;
+			for (const read of classifierReads(condition)) {
+				if (!read.name.startsWith(REPO_CLASSIFIER_PREFIX)) continue;
+				if (earlier && reuseCondition(reuse, read.name)) continue;
+				add(read.name, "inputs" in read ? read.inputs : undefined);
+			}
 		}
 		for (const name of rule.advisory) if (!(earlier && reuseCondition(rule.reuse, name))) add(name);
 	}

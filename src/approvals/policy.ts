@@ -68,7 +68,10 @@ export interface Override {
 	readonly if: Condition;
 	readonly openShip?: OpenShipAction;
 	readonly seats?: readonly SeatGroup[];
-	/** Replaces the Rule's `reuse` for its Seats; `null`: `unset`, nothing is kept. */
+	/**
+	 * Replaces the Rule's `reuse` key by key (see `overrideReuse`): for the Classifier answers that the override's
+	 * condition reads, and for the Seats when the override is chosen. `null`: `unset`, nothing is kept.
+	 */
 	readonly reuse?: Reuse | null;
 	readonly maxAge?: number;
 }
@@ -95,6 +98,22 @@ export interface Rule {
 /** The condition that keeps a Classifier's answer under a `reuse`, if any. */
 export function reuseCondition(reuse: Reuse | undefined, name: string): Condition | undefined {
 	return reuse?.classifiers[name] ?? reuse?.all;
+}
+
+/**
+ * The `reuse` that holds where an override's `reuse` (`over`) replaces the Rule's: key by key, so each key that the
+ * override writes (`seats`, a Classifier, or a bare condition for all of them) wins, and the Rule's keeps the rest.
+ * `false` and `unset` keep nothing. With no `reuse` in the override, the Rule's holds.
+ */
+export function overrideReuse(rule: Reuse | undefined, over: Reuse | null | undefined): Reuse | undefined {
+	if (over === undefined) return rule;
+	if (over === null || (!over.seats && !over.all && Object.keys(over.classifiers).length === 0)) return undefined;
+	const classifiers: Record<string, Condition> = { ...rule?.classifiers };
+	// A bare condition of the override is for every Classifier, so it wins over the Rule's own Classifier keys.
+	if (over.all) for (const name of Object.keys(classifiers)) delete classifiers[name];
+	const seats = over.seats ?? rule?.seats;
+	const all = over.all ?? rule?.all;
+	return { ...(seats && { seats }), ...(all && { all }), classifiers: { ...classifiers, ...over.classifiers } };
 }
 
 /** Every condition of a Rule with its key path: `if`, each override's `if`, and each `reuse` condition. */
@@ -603,8 +622,7 @@ const KEEP_NOTHING: Reuse = { classifiers: {} };
 
 /**
  * A `reuse` value: a condition (keeps approvals and Classifier answers), `false`, or a mapping from `seats` and
- * Classifier names to conditions. In an override it keeps only approvals, because the override is chosen after the
- * Classifier answers are read, and `unset` removes the Rule's `reuse`.
+ * Classifier names to conditions. An override takes the same forms, and `unset`, which removes the Rule's `reuse`.
  */
 function parseReuse(errors: string[], path: string, value: unknown, override: boolean): Reuse | null | undefined {
 	if (value === false) return KEEP_NOTHING;
@@ -616,7 +634,7 @@ function parseReuse(errors: string[], path: string, value: unknown, override: bo
 	if (value === true || typeof value === "string") {
 		const condition = parseIf(errors, path, value);
 		if (!condition) return undefined;
-		return override ? { seats: condition, classifiers: {} } : { seats: condition, all: condition, classifiers: {} };
+		return { seats: condition, all: condition, classifiers: {} };
 	}
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {
 		errors.push(`\`${path}\`: must be a condition, false, or a mapping such as {seats: "open-ship/diff <= same_intent"}`);
@@ -629,10 +647,6 @@ function parseReuse(errors: string[], path: string, value: unknown, override: bo
 		const at = `${path}.${key}`;
 		if (key === "seats") {
 			seats = parseIf(errors, at, raw);
-			continue;
-		}
-		if (override) {
-			errors.push(`\`${at}\`: an override keeps only seats; keep Classifier answers in the Rule's own reuse`);
 			continue;
 		}
 		if (key === DIFF) {
