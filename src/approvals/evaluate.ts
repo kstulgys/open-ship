@@ -4,9 +4,11 @@
 import { type CheckConclusion, type CheckRun, type CheckStatus, shortSha } from "../forge/forge.ts";
 import type { DiffFile } from "../forge/diff.ts";
 import {
+	type CallInputs,
 	type ClassifierName,
 	classifierReads,
 	type ClassifierValue,
+	callText,
 	type ConditionFacts,
 	type CountFact,
 	DIFF,
@@ -58,10 +60,10 @@ export interface PullRequestFacts {
 	readonly commits: number;
 	/** People with write access who approved the head commit, without the authors and bots: `pr/approved_by`. */
 	readonly approvedBy: readonly Person[];
-	/** A Classifier result for the head commit. The caller asks each Classifier once per evaluation. */
-	classifier(name: ClassifierName): Promise<ClassifierValue>;
-	/** Why a Classifier read by `classifier` has no result, when its run says why. The summary shows it. */
-	reason?(name: ClassifierName): string | undefined;
+	/** A Classifier result for the head commit. The caller asks each Classifier call once per evaluation. */
+	classifier(name: ClassifierName, inputs?: CallInputs): Promise<ClassifierValue>;
+	/** Why a Classifier call (as `callText` writes it) has no result, when its run says why. The summary shows it. */
+	reason?(call: string): string | undefined;
 	/** Lower-case logins of a team's members. The caller reads each team once per evaluation. */
 	members(org: string, team: string): Promise<ReadonlySet<string>>;
 	/** What held on the earlier head commit, for `reuse`. None on the first head commit that Approvals evaluates. */
@@ -76,7 +78,7 @@ export interface EarlierHead {
 	/** Approvals that counted on the earlier head commit, still stand, and are not approvals of the head commit. */
 	readonly approvers: readonly Person[];
 	/** The answer that a condition read on the earlier head commit; `undefined` when it has none to keep. */
-	classifier(name: ClassifierName): ClassifierValue | undefined;
+	classifier(name: ClassifierName, inputs?: CallInputs): ClassifierValue | undefined;
 }
 
 /** What a push kept from the earlier head commit. */
@@ -98,7 +100,7 @@ export interface CheckResult {
 	readonly summary: string;
 	/** Open Ship posts an approving review on the head commit. */
 	readonly approve: boolean;
-	/** Each Classifier that a condition read, with its result. */
+	/** Each Classifier call that a condition read, as `callText` writes it, with its result. */
 	readonly classifiers: ReadonlyMap<ClassifierName, ClassifierValue>;
 	/** Each advisory Classifier of a Rule whose paths matched, with its result. It decides nothing. */
 	readonly advisory: ReadonlyMap<ClassifierName, ClassifierValue>;
@@ -247,8 +249,8 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	const earlier: EarlierHead | undefined = facts.earlier && {
 		sha: facts.earlier.sha,
 		approvers: facts.earlier.approvers.filter((a) => counts(a.approvedAt)),
-		classifier: (name) => {
-			const value = facts.earlier!.classifier(name);
+		classifier: (name, inputs) => {
+			const value = facts.earlier!.classifier(name, inputs);
 			return value === undefined ? undefined : counted(value);
 		},
 	};
@@ -256,7 +258,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 		...facts,
 		approvers,
 		approvedBy: facts.approvedBy.filter((a) => counts(a.approvedAt)),
-		classifier: async (name) => counted(await facts.classifier(name)),
+		classifier: async (name, inputs) => counted(await facts.classifier(name, inputs)),
 		...(earlier && { earlier }),
 	});
 	const answers = [...aged.outcome.classifiers.values(), ...aged.outcome.advisory.values(), ...(aged.outcome.kept?.classifiers.values() ?? [])];
@@ -291,11 +293,12 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 /** The result in Enforce mode with every result counted, and the shortest `max_age` of the Verdicts that apply. */
 async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcome: CheckResult; maxAge: number | undefined }> {
 	const paths = (f: DiffFile) => (f.oldPath === f.path ? [f.path] : [f.path, f.oldPath]);
-	// Each Classifier that a condition reads is asked once, and its result is listed in the results comment.
-	const classifiers = new Map<ClassifierName, ClassifierValue>();
-	const classifier = async (name: ClassifierName) => {
-		let value = classifiers.get(name);
-		if (value === undefined) classifiers.set(name, (value = await facts.classifier(name)));
+	// Each Classifier call that a condition reads is asked once, and its result is listed in the results comment.
+	const classifiers = new Map<string, ClassifierValue>();
+	const classifier = async (name: ClassifierName, inputs?: CallInputs) => {
+		const call = callText(name, inputs);
+		let value = classifiers.get(call);
+		if (value === undefined) classifiers.set(call, (value = await facts.classifier(name, inputs)));
 		return value;
 	};
 	const authors = [...facts.authors].map((login) => ({
@@ -307,9 +310,9 @@ async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcom
 	const applicable: { rule: Rule; files: string[]; verdict: Verdict; keepsSeats: boolean }[] = [];
 	let keepWaits = false;
 	const earlier = facts.earlier;
-	const kept = new Map<ClassifierName, ClassifierValue>();
-	/** The Classifiers that a Rule waits on: a condition could not be read yet. */
-	const pending = new Set<ClassifierName>();
+	const kept = new Map<string, ClassifierValue>();
+	/** The Classifier calls that a Rule waits on: a condition could not be read yet. */
+	const pending = new Set<string>();
 	const advisory = new Map<ClassifierName, ClassifierValue>();
 	let noResult = false;
 	for (const rule of policy.rules) {
@@ -338,19 +341,19 @@ async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcom
 		};
 		const conditionFacts: ConditionFacts = {
 			...headFacts,
-			async classifier(name) {
+			async classifier(name, inputs) {
 				const condition = earlier && name !== DIFF ? reuseCondition(rule.reuse, name) : undefined;
 				if (condition) {
 					const keep = await evaluateCondition(condition, headFacts);
 					// Wait for the answer that decides the keep, so that no new run starts that it would make useless.
 					if (keep === "pending") return "pending";
-					const value = keep === "true" ? earlier!.classifier(name) : undefined;
+					const value = keep === "true" ? earlier!.classifier(name, inputs) : undefined;
 					if (value !== undefined) {
-						kept.set(name, value);
+						kept.set(callText(name, inputs), value);
 						return value;
 					}
 				}
-				return classifier(name);
+				return classifier(name, inputs);
 			},
 		};
 		const own: Truth = rule.if ? await evaluateCondition(rule.if, conditionFacts) : "true";
@@ -464,12 +467,13 @@ async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcom
 }
 
 /**
- * The custom Classifiers (`repo/<name>`) of the Rules whose paths match a changed file: in their conditions and as
+ * The custom Classifier calls (`repo/<name>`, with their inputs) of the Rules whose paths match a changed file: in their conditions and as
  * advisory. `run: parallel` starts them all at once. With an earlier head commit (`earlier`), a Classifier whose
  * answer the Rule's `reuse` can keep is left out: it is asked only when the keep is decided.
  */
-export function matchedClassifiers(policy: Policy, files: readonly DiffFile[], earlier = false): ClassifierName[] {
-	const names = new Set<ClassifierName>();
+export function matchedClassifiers(policy: Policy, files: readonly DiffFile[], earlier = false): ClassifierCall[] {
+	const calls = new Map<string, ClassifierCall>();
+	const add = (name: ClassifierName, inputs?: CallInputs) => calls.set(callText(name, inputs), { name, ...(inputs && { inputs }) });
 	for (const rule of policy.rules) {
 		const matcher = compilePaths(rule.paths);
 		if (!files.some((f) => matcher.matches(f.path) || matcher.matches(f.oldPath))) continue;
@@ -477,11 +481,17 @@ export function matchedClassifiers(policy: Policy, files: readonly DiffFile[], e
 		for (const read of conditions.flatMap(classifierReads)) {
 			if (!read.name.startsWith(REPO_CLASSIFIER_PREFIX)) continue;
 			if (earlier && reuseCondition(rule.reuse, read.name)) continue;
-			names.add(read.name);
+			add(read.name, "inputs" in read ? read.inputs : undefined);
 		}
-		for (const name of rule.advisory) if (!(earlier && reuseCondition(rule.reuse, name))) names.add(name);
+		for (const name of rule.advisory) if (!(earlier && reuseCondition(rule.reuse, name))) add(name);
 	}
-	return [...names];
+	return [...calls.values()];
+}
+
+/** A Classifier call: the Classifier name and the inputs that the call gives. */
+export interface ClassifierCall {
+	readonly name: ClassifierName;
+	readonly inputs?: CallInputs;
 }
 
 /**

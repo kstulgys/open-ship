@@ -171,8 +171,12 @@ A question about a pull request, with typed answers that Rules can read. A model
 _Avoid_: check, judge, LLM rule
 
 **Classifier run**:
-A Run that gets one Classifier answer for one head commit. A Classifier with the `findings` or `comment` tool can also post its Findings or one comment on the pull request, except on a fork pull request or for an author without write access.
+A Run that gets one Classifier answer for one head commit and one set of Classifier input values. A Classifier with the `findings` or `comment` tool can also post its Findings or one comment on the pull request, except on a fork pull request or for an author without write access.
 _Avoid_: classification
+
+**Classifier input**:
+A value that a Rule gives a Classifier in a call, such as `depth` in `repo/change_risk(depth=3)` or `level` in `open-ship/code_review(level=deep)`. Each different set of input values is its own Classifier run, unless the input's merge joins the calls into one run.
+_Avoid_: parameter, argument
 
 **Reuse**:
 A Rule setting that keeps approvals and Classifier answers from an earlier head commit after a push, when its condition is true.
