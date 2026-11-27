@@ -402,6 +402,18 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			return data.commit.sha;
 		},
 
+		async containsCommit(repo: RepoRef, sha: string, commit: string): Promise<boolean> {
+			const octokit = await client(repo);
+			// GitHub compares `commit` (the base of the comparison) with `sha`: "ahead" and "identical" mean that `sha` holds it.
+			const { data } = await octokit.rest.repos.compareCommitsWithBasehead({
+				owner: repo.owner,
+				repo: repo.name,
+				basehead: `${commit}...${sha}`,
+				per_page: 1,
+			});
+			return data.status === "ahead" || data.status === "identical";
+		},
+
 		async getPermission(repo: RepoRef, login: string): Promise<Permission> {
 			const octokit = await client(repo);
 			try {

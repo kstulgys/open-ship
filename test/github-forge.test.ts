@@ -22,6 +22,13 @@ async function startApi(contents: (path: string) => number): Promise<{ server: S
 		if (req.method === "POST" && url.pathname === "/app/installations/7/access_tokens") {
 			return send(201, { token: "installation-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() });
 		}
+		// A comparison of base...head: "behind" when the head does not hold the base, as GitHub answers.
+		const compare = /^\/repos\/acme\/app\/compare\/(\w+)\.\.\.(\w+)$/.exec(url.pathname);
+		if (req.method === "GET" && compare) {
+			const [, base, head] = compare as unknown as [string, string, string];
+			const status = base === head ? "identical" : base === "old" ? "ahead" : head === "old" ? "behind" : "diverged";
+			return send(200, { status, ahead_by: 0, behind_by: 0, total_commits: 0, commits: [], files: [] });
+		}
 		const file = /^\/repos\/acme\/app\/contents\/(.+)$/.exec(url.pathname);
 		if (req.method === "GET" && file) {
 			const status = contents(decodeURIComponent(file[1]!));
@@ -60,6 +67,13 @@ describe("the GitHub Forge log", () => {
 	it("still writes a line for an error that is not an expected 404", async () => {
 		await expect(forge.readFile(REPO, "broken.md", "main")).rejects.toMatchObject({ status: 500 });
 		expect(errors).toEqual([expect.stringMatching(/GET \/repos\/acme\/app\/contents\/broken\.md.* - 500 /)]);
+	});
+
+	it("reads from a comparison whether a commit holds another commit", async () => {
+		expect(await forge.containsCommit(REPO, "new", "old")).toBe(true);
+		expect(await forge.containsCommit(REPO, "same", "same")).toBe(true);
+		expect(await forge.containsCommit(REPO, "old", "new")).toBe(false);
+		expect(await forge.containsCommit(REPO, "left", "right")).toBe(false);
 	});
 
 	it("still writes a line for a 404 that the Forge does not expect", async () => {

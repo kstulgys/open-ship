@@ -336,3 +336,88 @@ describe("The Steward acts on Important Findings", () => {
 		expect(commit!.subject).toBe("Add a LICENSE file");
 	});
 });
+
+describe("`steward.update_branch` sets when the Steward merges the base branch in", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	/** A session on a pull request in a Repo whose Repo config sets `update_branch`. */
+	async function session(number: number, updateBranch?: string): Promise<{ instance: TestInstance; pr: FakePullRequest }> {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig("acme/app", { steward: { mode: "manual", ...(updateBranch !== undefined && { update_branch: updateBranch }) } });
+		const pr = await gitPullRequest(t, number);
+		await t.sendComment(pr, "@open-ship steward");
+		await waiting(t, pr);
+		return { instance: t, pr };
+	}
+
+	it("`behind`: a push to the base branch with no conflict makes the Steward push a merge commit, with no model call", async () => {
+		const { instance, pr } = await session(301, "behind");
+		const mainSha = await instance.forge.commitToBranch("acme/app", "main", { "README.md": "# app\n\nMore.\n" }, "Extend the README");
+		await instance.sendPush("acme/app", "main");
+		await instance.forge.waitFor((f) => f.pushes.length === 1);
+
+		const head = await instance.forge.branchHead("acme/app", pr.headRef);
+		const [merge] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(merge).toMatchObject({ sha: head, parents: [pr.headSha, mainSha] });
+		expect(await instance.forge.fileAt("acme/app", head, "README.md")).toBe("# app\n\nMore.");
+		await instance.forge.waitFor(() => commentsMatching(instance, pr, new RegExp(`git revert -m 1 ${head}`)) === 1);
+		expect(instance.steward.calls).toBe(0);
+
+		// The same base-branch push again, and a session that looks again: the head branch has it, so nothing more.
+		await instance.sendPush("acme/app", "main");
+		await instance.sendComment(pr, "@open-ship steward");
+		await pause(500);
+		expect(instance.forge.pushes).toHaveLength(1);
+	});
+
+	it("`behind`: merges the base branch in at most once for each base-branch push", async () => {
+		const { instance, pr } = await session(302, "behind");
+		const first = await instance.forge.commitToBranch("acme/app", "main", { "docs/a.md": "a\n" }, "Add a");
+		await instance.sendPush("acme/app", "main");
+		await instance.forge.waitFor((f) => f.pushes.length === 1);
+
+		const second = await instance.forge.commitToBranch("acme/app", "main", { "docs/b.md": "b\n" }, "Add b");
+		await instance.sendPush("acme/app", "main");
+		await instance.forge.waitFor((f) => f.pushes.length === 2);
+		await pause(500);
+
+		expect(instance.forge.pushes).toHaveLength(2);
+		const merges = (await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha)).filter((c) => c.parents.length === 2);
+		expect(merges.map((c) => c.parents[1])).toEqual([second, first]);
+	});
+
+	for (const c of [{ name: "`conflict`", value: "conflict" }, { name: "the default", value: undefined }]) {
+		it(`${c.name}: a push to the base branch with no conflict makes no commit`, async () => {
+			const { instance, pr } = await session(303, c.value);
+			await instance.forge.commitToBranch("acme/app", "main", { "README.md": "# app\n\nMore.\n" }, "Extend the README");
+			await instance.sendPush("acme/app", "main");
+			await pause(800);
+
+			expect(instance.forge.pushes).toEqual([]);
+			expect(await instance.forge.branchHead("acme/app", pr.headRef)).toBe(pr.headSha);
+			expect(instance.steward.calls).toBe(0);
+		});
+	}
+
+	it("`never`: a conflict gets one comment and no push, and a second wake on the same conflict posts no second comment", async () => {
+		const { instance, pr } = await session(304, "never");
+		await instance.forge.commitToBranch("acme/app", "main", { "src/sum.ts": MAIN_SUM }, "Take readonly values");
+		expect(await mergeable(instance, pr)).toBe(false);
+		await instance.sendPush("acme/app", "main");
+		await instance.forge.waitFor(() => commentsMatching(instance, pr, /conflicts with its base branch/) === 1);
+
+		await instance.sendPush("acme/app", "main");
+		await instance.sendComment(pr, "@open-ship steward");
+		await pause(800);
+
+		expect(commentsMatching(instance, pr, /conflicts with its base branch/)).toBe(1);
+		const [comment] = instance.forge.comments(pr.repo, pr.number).filter((c) => /conflicts with its base branch/.test(c.body));
+		expect(comment!.body).toContain("`steward.update_branch` is `never`");
+		expect(instance.forge.pushes).toEqual([]);
+		expect(instance.steward.calls).toBe(0);
+	});
+});
