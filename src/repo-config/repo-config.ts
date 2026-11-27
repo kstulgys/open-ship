@@ -25,6 +25,8 @@ export interface RepoConfig {
 		readonly mode: StewardMode;
 		/** Author filters, as GitHub logins in lower case. An empty `include` list lets every author in. */
 		readonly authors: { readonly include: readonly string[]; readonly exclude: readonly string[] };
+		/** The Sandbox environment of the Instance config that Steward rounds use; `undefined`: the default one. */
+		readonly environment: string | undefined;
 	};
 	/**
 	 * Spend limits in US dollars: per calendar month (UTC), except `stewardPerPullRequest`. `undefined` means no limit
@@ -48,16 +50,25 @@ export type LoadedRepoConfig =
 	| { readonly kind: "invalid"; readonly errors: readonly string[] }
 	| { readonly kind: "ok"; readonly config: RepoConfig };
 
+/** What the Repo config is checked against besides its own schema. */
+export interface RepoConfigOptions {
+	/**
+	 * The names of the Sandbox environments that the Instance config defines. With it, `steward.environment` must name
+	 * one of them; without it, any name is valid.
+	 */
+	readonly environments?: readonly string[];
+}
+
 /** Read and validate the Repo config at `ref`. */
-export async function loadRepoConfig(forge: Forge, repo: RepoRef, ref: string): Promise<LoadedRepoConfig> {
+export async function loadRepoConfig(forge: Forge, repo: RepoRef, ref: string, options: RepoConfigOptions = {}): Promise<LoadedRepoConfig> {
 	const text = await forge.readFile(repo, REPO_CONFIG_PATH, ref);
 	if (text === undefined) return { kind: "missing" };
-	const result = parseRepoConfig(text);
+	const result = parseRepoConfig(text, options);
 	return result.ok ? { kind: "ok", config: result.config } : { kind: "invalid", errors: result.errors };
 }
 
 /** Parse and validate the text of a Repo config. Each error names the key it is about. */
-export function parseRepoConfig(text: string): RepoConfigResult {
+export function parseRepoConfig(text: string, options: RepoConfigOptions = {}): RepoConfigResult {
 	let raw: unknown;
 	try {
 		raw = parse(text);
@@ -69,7 +80,7 @@ export function parseRepoConfig(text: string): RepoConfigResult {
 	if (top.version !== undefined && top.version !== 1) errors.push("`version`: must be 1");
 
 	const review = object(errors, "review", top.review ?? {}, ["trigger", "level"]) ?? {};
-	const steward = object(errors, "steward", top.steward ?? {}, ["mode", "authors"]) ?? {};
+	const steward = object(errors, "steward", top.steward ?? {}, ["mode", "authors", "environment"]) ?? {};
 	const authors = object(errors, "steward.authors", steward.authors ?? {}, ["include", "exclude"]) ?? {};
 	const limits =
 		object(errors, "spend_limits", top.spend_limits ?? {}, ["review", "steward", "steward_per_pull_request", "approvals"]) ??
@@ -86,6 +97,7 @@ export function parseRepoConfig(text: string): RepoConfigResult {
 				include: logins(errors, "steward.authors.include", authors.include),
 				exclude: logins(errors, "steward.authors.exclude", authors.exclude),
 			},
+			environment: environment(errors, steward.environment, options.environments),
 		},
 		spendLimits: {
 			review: amount(errors, "spend_limits.review", limits.review),
@@ -125,6 +137,21 @@ function logins(errors: string[], path: string, value: unknown): string[] {
 		return [];
 	}
 	return value.map((v: string) => v.trim().toLowerCase());
+}
+
+function environment(errors: string[], value: unknown, known: readonly string[] | undefined): string | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== "string" || value.trim() === "") {
+		errors.push(`${label("steward.environment")}: must be the name of a Sandbox environment`);
+		return undefined;
+	}
+	if (known !== undefined && !known.includes(value)) {
+		errors.push(
+			`${label("steward.environment")}: the Instance config defines no Sandbox environment \`${value}\` (defined: ${known.join(", ")})`,
+		);
+		return undefined;
+	}
+	return value;
 }
 
 function amount(errors: string[], path: string, value: unknown): number | undefined {

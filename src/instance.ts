@@ -89,7 +89,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		onDone: async (pr, headSha, runName) => approvals.afterReview(await opened, pr, headSha, runName),
 		onImportantFindings: async (pr, requestId) => steward.signal(await opened, pr, requestId, { type: "look" }),
 	});
-	const configCheck = createRepoConfigCheck(forge);
+	const configCheck = createRepoConfigCheck(forge, { environments: [...config.sandbox.environments.keys()] });
 	const classifiers = createClassifierEngine(forge, {
 		checkoutDir: join(config.dataDir, "checkouts"),
 		roles: new Set(config.modelRoles.keys()),
@@ -162,6 +162,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		dataDir: config.dataDir,
 		triggerPhrase: config.triggerPhrase,
 		roles: new Set(config.modelRoles.keys()),
+		sandbox: config.sandbox,
 	});
 	const ledger = SpendLedger.open(config.dataDir, options.now);
 	const spendGuard = createSpendGuard({
