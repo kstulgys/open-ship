@@ -215,9 +215,9 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		},
 		async fail(input, _state, _run, error) {
 			const repo: RepoRef = { owner: input.owner, name: input.repo };
-			const found = await readPolicy(forge, repo, await forge.getDefaultBranch(repo)).catch(() => undefined);
-			const result = unfinishedResult(found === undefined ? "enforce" : rawPolicyMode(found.text), errorText(error));
-			await writeCheck(repo, { repo, number: input.number }, input.headSha, result);
+			const ref: PullRequestRef = { repo, number: input.number };
+			const result = unfinishedResult(await modeAfterError(repo, async (defaultBranch, root) => [await pullRequestMode(ref, defaultBranch, root)]), errorText(error));
+			await writeCheck(repo, ref, input.headSha, result);
 		},
 	});
 
@@ -235,24 +235,68 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		},
 		async fail(input, _state, _run, error) {
 			const repo: RepoRef = { owner: input.owner, name: input.repo };
-			const found = await readPolicy(forge, repo, await forge.getDefaultBranch(repo)).catch(() => undefined);
-			const result = unfinishedResult(found === undefined ? "enforce" : rawPolicyMode(found.text), errorText(error));
-			await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), result);
+			const group: MergeGroupRef = { headSha: input.headSha, headRef: input.headRef, baseRef: input.baseRef };
+			const mode = await modeAfterError(repo, async (defaultBranch, root) => {
+				const numbers = await forge.listMergeGroupPullRequests(repo, group);
+				return Promise.all(numbers.map((number) => pullRequestMode({ repo, number }, defaultBranch, root)));
+			});
+			await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), unfinishedResult(mode, errorText(error)));
 		},
 	});
+
+	/**
+	 * The mode of a result after an error ended a Run: `enforce` when one of the `modes` is, or when Open Ship cannot
+	 * read them. With no mode to read, the root Policy decides; with no root Policy that Open Ship can read, `enforce`.
+	 */
+	async function modeAfterError(
+		repo: RepoRef,
+		modes: (defaultBranch: string, root: PolicyFile) => Promise<readonly PolicyMode[]>,
+	): Promise<PolicyMode> {
+		try {
+			const defaultBranch = await forge.getDefaultBranch(repo);
+			const root = await readPolicy(forge, repo, defaultBranch);
+			if (root === undefined) return "enforce";
+			const read = await modes(defaultBranch, root).catch(() => undefined);
+			if (read === undefined) return "enforce";
+			if (read.length === 0) return rawPolicyMode(root.text);
+			return read.includes("enforce") ? "enforce" : "observe";
+		} catch {
+			return "enforce";
+		}
+	}
+
+	/**
+	 * The mode of the Approvals Check of a pull request, by the rule of the Check itself: `enforce` when a Policy in
+	 * Enforce mode holds a changed file. Policy files that cannot all be used give `enforce` when one of them asks for
+	 * it. When the diff cannot be read (a change too large to fetch), only the root Policy counts.
+	 */
+	async function pullRequestMode(ref: PullRequestRef, defaultBranch: string, root: PolicyFile): Promise<PolicyMode> {
+		let files: DiffFile[];
+		try {
+			files = diffFiles(await forge.getPullRequestDiff(ref));
+		} catch {
+			return rawPolicyMode(root.text);
+		}
+		const policyFiles = await readPolicyFiles(forge, ref.repo, defaultBranch, files, root);
+		const parsed = parsePolicies(policyFiles);
+		return parsed.ok ? policiesMode(parsed.policies, files) : rawMode(policyFiles);
+	}
 
 	async function stampMergeGroup(input: StampInput): Promise<void> {
 		const repo: RepoRef = { owner: input.owner, name: input.repo };
 		// A Repo with no Policy gets no Approvals Check, so its merge groups get no stamp either.
-		const found = await readPolicy(forge, repo, await forge.getDefaultBranch(repo));
+		const defaultBranch = await forge.getDefaultBranch(repo);
+		const found = await readPolicy(forge, repo, defaultBranch);
 		if (found === undefined) return;
 		const group: MergeGroupRef = { headSha: input.headSha, headRef: input.headRef, baseRef: input.baseRef };
 		const numbers = await forge.listMergeGroupPullRequests(repo, group);
+		// Each pull request counts in the mode of its own Approvals Check.
 		const pulls = await Promise.all(
 			numbers.map(async (number) => {
 				const ref: PullRequestRef = { repo, number };
 				const { headSha } = await forge.getPullRequest(ref);
-				return { number, headSha, check: await forge.findCheck(repo, headSha, approvalsExternalId(ref, headSha)) };
+				const check = await forge.findCheck(repo, headSha, approvalsExternalId(ref, headSha));
+				return { number, headSha, check, mode: await pullRequestMode(ref, defaultBranch, found) };
 			}),
 		);
 		await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), mergeQueueStampResult(rawPolicyMode(found.text), pulls));
@@ -337,7 +381,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		if (pr.changedFiles >= MAX_CHANGED_FILES) {
 			const found = await readPolicy(forge, repo, defaultBranch);
 			if (found === undefined) return;
-			const result = tooLargeResult(rawPolicyMode(found.text), pr.changedFiles);
+			const result = tooLargeResult(await pullRequestMode(ref, defaultBranch, found), pr.changedFiles);
 			await writeApproval(ref, pr.headSha, false, reviews);
 			await writeResults(ref, pr.headSha, result);
 			await writeCheck(repo, ref, pr.headSha, result);

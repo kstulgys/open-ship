@@ -150,19 +150,29 @@ function pullRequestList(numbers: readonly number[]): string {
 	return shown.length === 1 ? shown[0]! : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
 }
 
-/** A pull request in a merge group, with the Approvals Check on its head commit (`undefined` when it has none). */
+/**
+ * A pull request in a merge group, with the Approvals Check on its head commit (`undefined` when it has none) and the
+ * mode of that Check.
+ */
 export interface QueuedPullRequest {
 	readonly number: number;
 	readonly headSha: string;
 	readonly check: CheckRun | undefined;
+	readonly mode: PolicyMode;
 }
 
 /**
- * The Merge queue stamp of a merge group: success when the Approvals Check of each pull request in the group passed,
- * failure otherwise. In Observe mode the stamp is neutral, as each Approvals Check is.
+ * The Merge queue stamp of a merge group: success when the Approvals Check of each pull request in Enforce mode
+ * passed, failure otherwise. A pull request whose Check is in Observe mode does not count. When no pull request is in
+ * Enforce mode, the stamp is neutral, as each Approvals Check is. `rootMode`: the mode of the root Policy, for a merge
+ * group with no pull request.
  */
-export function mergeQueueStampResult(mode: PolicyMode, pulls: readonly QueuedPullRequest[]): CheckResult {
-	const lines = pulls.map((p) => `- #${p.number} at ${shortSha(p.headSha)}: ${p.check?.output?.title ?? "no Approvals Check"}`).join("\n");
+export function mergeQueueStampResult(rootMode: PolicyMode, pulls: readonly QueuedPullRequest[]): CheckResult {
+	const lines = pulls
+		.map((p) => `- #${p.number} at ${shortSha(p.headSha)}: ${p.check?.output?.title ?? "no Approvals Check"}${p.mode === "observe" && pulls.some((q) => q.mode === "enforce") ? " (Observe mode: does not count)" : ""}`)
+		.join("\n");
+	const enforced = pulls.filter((p) => p.mode === "enforce");
+	const mode: PolicyMode = enforced.length > 0 || (pulls.length === 0 && rootMode === "enforce") ? "enforce" : "observe";
 	const result = (conclusion: CheckConclusion, title: string, summary: string): CheckResult => ({
 		status: "completed",
 		conclusion,
@@ -186,9 +196,9 @@ export function mergeQueueStampResult(mode: PolicyMode, pulls: readonly QueuedPu
 			"Open Ship found no pull request in this merge group, so it cannot read their Approvals Checks.",
 		);
 	}
-	const failing = pulls.filter((p) => p.check?.status !== "completed" || p.check.conclusion !== "success");
+	const failing = enforced.filter((p) => p.check?.status !== "completed" || p.check.conclusion !== "success");
 	if (failing.length === 0) {
-		return result("success", TITLES.stamped(), `The Approvals Check of each pull request in this merge group passes:\n\n${lines}`);
+		return result("success", TITLES.stamped(), `The Approvals Check of each pull request in Enforce mode in this merge group passes:\n\n${lines}`);
 	}
 	return result(
 		"failure",

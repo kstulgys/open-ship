@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { diffOf, rule } from "./harness/approvals.ts";
-import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const REPO = "acme/app";
@@ -170,6 +170,34 @@ describe("Nested Policies", () => {
 			const check = await t.approvalsCheck(pr, "Waiting on human review from any person who is not an author (0/1)");
 			expect(check.output?.summary).toContain("Protected files need a person");
 			expect(t.forge.comments(REPO, 1)).toEqual([]);
+		});
+	});
+
+	describe("The Check mode under a root Policy in Observe mode", () => {
+		function observeRootEnforcingBilling(t: TestInstance): void {
+			t.forge.setPolicy(REPO, { version: 1, mode: "observe", rules: [rule("Routine", ["**"], "approves")] });
+			setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [rule("Billing is routine", ["**"], "approves")] });
+		}
+
+		it("fails a change too large to evaluate when an enforcing Nested Policy holds a changed file", async () => {
+			const t = (instance = await TestInstance.start());
+			observeRootEnforcingBilling(t);
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf("services/billing/src/charge.ts"), changedFiles: 2000 });
+			await t.sendPullRequest("opened", pr);
+
+			const check = await t.approvalsCheck(pr, "Change too large to evaluate");
+			expect(check.conclusion).toBe("failure");
+		});
+
+		it("fails an evaluation that did not finish when an enforcing Nested Policy holds a changed file", async () => {
+			const t = (instance = await TestInstance.start());
+			observeRootEnforcingBilling(t);
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf("services/billing/src/charge.ts") });
+			t.forge.failNext("postApproval", forgeHttpError(422, "Unprocessable Entity"));
+			await t.sendPullRequest("opened", pr);
+
+			const check = await t.approvalsCheck(pr, "Approvals did not finish: 422 Unprocessable Entity");
+			expect(check.conclusion).toBe("failure");
 		});
 	});
 
