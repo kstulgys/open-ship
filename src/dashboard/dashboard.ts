@@ -1,6 +1,6 @@
 // The dashboard: an HTTP and WebSocket server in the Instance process. People sign in with GitHub OAuth through the
 // GitHub App; a member of the organization that the Instance config names sees the Runs of the Repos they can read, a
-// live view of each Run, Findings, Steward pushes and Spend. No route changes Instance state (ADR 0002), with one
+// live view of each Run, Findings, Steward pushes, Spend and Review numbers. No route changes Instance state (ADR 0002), with one
 // exception (ADR 0004): with Personal sign-ins on, a Member connects and disconnects their own Personal sign-in on "My sign-in". Those
 // writes need the session cookie and a CSRF token of that session.
 import { randomBytes } from "node:crypto";
