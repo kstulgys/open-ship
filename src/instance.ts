@@ -195,7 +195,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		models,
 		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows, ...approvals.workflows, ...classifiers.workflows],
 		outputs: [...review.outputs, ...steward.outputs, ...classifiers.outputs],
-		tools: steward.tools,
+		tools: [...steward.tools, ...classifiers.tools],
 		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
 		onError: (report) => log("Durable runtime report", report),
 		spend: { record: (entry) => ledger.record(entry), check: (account) => spendGuard.check(account) },

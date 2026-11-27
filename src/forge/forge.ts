@@ -285,6 +285,8 @@ export interface Forge {
 	replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void>;
 	/** Mark a review thread as resolved. Resolving a resolved thread does nothing. */
 	resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void>;
+	/** Mark a resolved review thread as open again. Opening an open thread does nothing. */
+	unresolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void>;
 	/**
 	 * The numbers of the pull requests that a merge group commit holds, first in the queue first. Empty when the Forge
 	 * finds none.

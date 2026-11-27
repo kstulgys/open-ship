@@ -31,6 +31,8 @@ export interface PullRequestFinding {
 	/** The thread that carries the Finding; none for a Finding outside the diff. */
 	readonly threadId?: string;
 	readonly threadResolved?: boolean;
+	/** The custom Classifier that posted the Finding; none for a Finding of a Review. */
+	readonly classifier?: string;
 }
 
 /** Every Finding of a pull request that has an ID, once each: the ones the Commands can name. */
@@ -39,7 +41,15 @@ export async function listFindings(forge: Forge, pr: PullRequestRef, headSha: st
 	for (const thread of await forge.listReviewThreads(pr)) {
 		const parsed = parseFindingComment(thread.comments[0]?.body ?? "");
 		if (parsed?.id === undefined || found.has(parsed.id)) continue;
-		found.set(parsed.id, { id: parsed.id, severity: parsed.severity, threadId: thread.id, threadResolved: thread.resolved });
+		// Another bot or a person can copy the marker of a Classifier's Finding, so only this Instance's own counts as one.
+		if (parsed.classifier !== undefined && thread.comments[0]?.mine !== true) continue;
+		found.set(parsed.id, {
+			id: parsed.id,
+			severity: parsed.severity,
+			threadId: thread.id,
+			threadResolved: thread.resolved,
+			...(parsed.classifier !== undefined && { classifier: parsed.classifier }),
+		});
 	}
 	const check = await forge.findCheck(pr.repo, headSha, reviewRunName(pr.repo, pr.number, headSha));
 	for (const listed of readFindingsLine(checkText(check)) ?? []) if (!found.has(listed.id)) found.set(listed.id, listed);
@@ -93,7 +103,8 @@ export async function readCodeReview(
 	// whose resolution does not count for the Rule cannot take a Finding away by resolving its thread.
 	for (const thread of await forge.listReviewThreads(pr)) {
 		const parsed = parseFindingComment(thread.comments[0]?.body ?? "");
-		if (!parsed) continue;
+		// A Finding of a custom Classifier counts for that Classifier (`repo/<name>.severity`), not for the Review.
+		if (!parsed || parsed.classifier !== undefined) continue;
 		const byCommand = parsed.id !== undefined && resolutions[parsed.id] !== undefined;
 		if (thread.resolved && !byCommand) continue;
 		add(parsed.id, parsed.severity);

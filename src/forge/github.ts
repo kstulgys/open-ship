@@ -105,6 +105,10 @@ const RESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
 	resolveReviewThread(input: { threadId: $threadId }) { thread { id } }
 }`;
 
+const UNRESOLVE_THREAD_MUTATION = `mutation($threadId: ID!) {
+	unresolveReviewThread(input: { threadId: $threadId }) { thread { id } }
+}`;
+
 type ReviewThreadsData = {
 	repository: {
 		pullRequest: {
@@ -623,6 +627,11 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		async resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void> {
 			const octokit = await client(pr.repo);
 			await octokit.graphql(RESOLVE_THREAD_MUTATION, { threadId });
+		},
+
+		async unresolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			await octokit.graphql(UNRESOLVE_THREAD_MUTATION, { threadId });
 		},
 
 		async listMergeGroupPullRequests(repo: RepoRef, group: MergeGroupRef): Promise<readonly number[]> {

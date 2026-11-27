@@ -205,13 +205,19 @@ export function parsePolicy(text: string): PolicyResult {
 	return errors.length === 0 ? { ok: true, policy } : { ok: false, errors: [...new Set(errors)] };
 }
 
-/** Every custom Classifier (`repo/<name>`) that a Policy reads in a condition or lists as advisory, once each. */
+/**
+ * Every custom Classifier (`repo/<name>`) that a Policy reads in a condition, lists as advisory or names in a Rule's
+ * `findings.resolution`, once each.
+ */
 export function policyClassifiers(policy: Policy): string[] {
 	const names = new Set<string>();
 	for (const rule of policy.rules) {
 		const conditions = ruleConditions(rule, "").map(([, c]) => c);
 		for (const read of conditions.flatMap(classifierReads)) if (read.name.startsWith(REPO_CLASSIFIER_PREFIX)) names.add(read.name);
 		for (const name of rule.advisory) names.add(name);
+		// A Classifier that `findings.resolution` names must exist, so it is read with the others.
+		const resolution = rule.findings?.resolution;
+		if (resolution?.kind === "by-classifier") for (const name of Object.keys(resolution.from)) if (name.startsWith(REPO_CLASSIFIER_PREFIX)) names.add(name);
 	}
 	return [...names];
 }

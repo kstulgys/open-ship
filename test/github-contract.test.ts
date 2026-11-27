@@ -124,7 +124,7 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		expect(await forge.listOpenPullRequestsWithHead(repo, headSha)).toEqual([pr.number]);
 	}, SLOW);
 
-	it("lists a review thread, replies in it and resolves it", async () => {
+	it("lists a review thread, replies in it, resolves it and opens it again", async () => {
 		await forge.postReview(pr, {
 			commitId: headSha,
 			body: "Open Ship contract test review",
@@ -154,6 +154,12 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		await forge.resolveReviewThread(pr, thread!.id);
 		const [resolved] = await forge.listReviewThreads(pr);
 		expect(resolved!.resolved).toBe(true);
+
+		// A Classifier with the findings tool opens its own resolved Finding again.
+		await forge.unresolveReviewThread(pr, thread!.id);
+		await forge.unresolveReviewThread(pr, thread!.id);
+		const [reopened] = await forge.listReviewThreads(pr);
+		expect(reopened!.resolved).toBe(false);
 	}, SLOW);
 
 	it.skipIf(!USER_TOKEN)("does not mark a thread that a person starts as mine", async () => {

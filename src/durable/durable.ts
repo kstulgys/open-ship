@@ -115,6 +115,8 @@ export interface AgentRequest<T> {
 	 * of this conversation read and update.
 	 */
 	readonly workspace?: { readonly sandboxId: string; readonly scope: Json };
+	/** The data that host tools of this conversation read and update, for an agent with no `workspace`. */
+	readonly scope?: Json;
 	/** Host tools the model may call besides `output`. Register each one with `openDurableRuntime`. */
 	readonly tools?: readonly HostTool[];
 }
@@ -852,6 +854,8 @@ function runContext(
 					const workspace = await tx.doc(WorkspaceDoc, child.id);
 					workspace.sandboxId = request.workspace.sandboxId;
 					workspace.scope = request.workspace.scope;
+				} else if (request.scope !== undefined) {
+					(await tx.doc(WorkspaceDoc, child.id)).scope = request.scope;
 				}
 				index.conversationId = child.id;
 				(await tx.doc(SubagentKeyDoc, child.id)).key = key;

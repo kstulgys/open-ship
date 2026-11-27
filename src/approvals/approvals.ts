@@ -65,12 +65,16 @@ import {
 	type ClassifierDefinition,
 	type ClassifierRequest,
 	type ClassifierResult,
+	type ClassifierFindingState,
+	classifierFindingsKey,
 	classifierOfPath,
 	classifierReadErrors,
 	classifierResultKey,
 	classifierRunName,
 	type LoadedClassifier,
 	loadClassifier,
+	openClassifierFindings,
+	type PostingTool,
 } from "./classifiers.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
@@ -363,7 +367,10 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				const stored = (await run.readRecord(classifierResultKey(runName))) as ClassifierResult | null;
 				if (stored) {
 					if (stored.status !== "answered") reasons.set(name, withoutSecrets(stored.reason.split("\n")[0]!.trim()));
-					return answerOf(definition, stored);
+					if (stored.status !== "answered" || stored.findingsTool !== true) return answerOf(definition, stored);
+					const posted = (await run.readRecord(classifierFindingsKey(ref, definition.name))) as ClassifierFindingState[] | null;
+					const resolutions = ((await run.readRecord(resolutionsKey(key))) ?? {}) as FindingResolutions;
+					return answerOf(definition, stored, openClassifierFindings(posted, resolutions));
 				}
 				// The next Classifier starts when the one that runs stored its result, which evaluates the Policy again.
 				if (policy.policy.run === "sequential" && (await oneRuns())) return "pending";
@@ -376,6 +383,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					definition,
 					round,
 					payer: openerOf(pr),
+					post: await postingTools(definition),
 				}) ?? Promise.resolve(false));
 				if (!started) return "error";
 				await run.updateRecord(startedKey, (value) => {
@@ -383,6 +391,15 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					return names.includes(runName) ? names : [...names, runName];
 				});
 				return "pending";
+			};
+			/**
+			 * The tools with which a Classifier run may post on the pull request. Outside text must not make Open Ship post:
+			 * none on a fork pull request or for an author without write access. Observe mode keeps only `findings`.
+			 */
+			const postingTools = async (definition: ClassifierDefinition): Promise<PostingTool[]> => {
+				const wanted = definition.tools.filter((t): t is PostingTool => t !== "code");
+				if (wanted.length === 0 || fork || !canWrite(await forge.getPermission(repo, pr.author))) return [];
+				return policy.policy.mode === "observe" ? wanted.filter((t) => t === "findings") : wanted;
 			};
 			const asked = new Map<ClassifierName, Promise<ClassifierValue>>();
 			// Each Classifier is asked once per evaluation, however often a condition or a trial reads it.
