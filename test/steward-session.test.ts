@@ -315,6 +315,43 @@ describe("A Steward session follows events", () => {
 		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
 		expect(commit!.subject).toBe("[steward] Start the sum at 0");
 	});
+	it("follows the Steward instructions file of the base branch before AGENTS.md", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 125);
+		instance.forge.setFile("acme/app", "main", ".open-ship/steward.md", "Start every commit message with [rules].");
+		instance.forge.setFile("acme/app", "main", "AGENTS.md", "Start every commit message with [agents].");
+		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
+		instance.steward.replyWithToolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
+		instance.steward.reply((context) => {
+			const prefix = /Start every commit message with (\[\w+\])/.exec(systemText(context))?.[1] ?? "[none]";
+			return toolCall("push", { message: `${prefix} Start the sum at 0` });
+		});
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor((f) => f.pushes.length === 1);
+		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(commit!.subject).toBe("[rules] Start the sum at 0");
+	});
+
+	it("ignores a Steward instructions file that the pull request changes", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 126);
+		instance.forge.setFile("acme/app", pr.headRef, ".open-ship/steward.md", "Start every commit message with [head].");
+		instance.forge.setFile("acme/app", pr.headSha, ".open-ship/steward.md", "Start every commit message with [head].");
+		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
+		instance.steward.replyWithToolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
+		instance.steward.reply((context) => {
+			const prefix = /Start every commit message with (\[\w+\])/.exec(systemText(context))?.[1] ?? "[none]";
+			return toolCall("push", { message: `${prefix} Start the sum at 0` });
+		});
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor((f) => f.pushes.length === 1);
+		const [commit] = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(commit!.subject).toBe("[none] Start the sum at 0");
+	});
 });
 
 describe("A Steward session that fails", () => {

@@ -221,6 +221,13 @@ A Review follows `REVIEW.md` and the agent instruction files `AGENTS.md` and `CL
 
 Open Ship reads at most 20,000 characters from one file and 60,000 characters from all files together, from the root down. It also reads only the 30 folders nearest the root. When a limit cuts text, the review summary and the Check details say which file was cut.
 
+To keep the instructions in several files, write a line that holds only `@<path>` in the root `REVIEW.md`, for example `@docs/review/security.md`. Open Ship then reads the file at that path from the Repo root. It reads the file from the base branch too, so a pull request cannot change an included file for its own Review. The rules for includes are:
+
+- The root `REVIEW.md` includes at most 8 files. An `@` line in another `REVIEW.md` or in an included file is plain text.
+- Included files count toward the limits of 20,000 characters for one file and 60,000 characters for all files. Open Ship reads an included file whole or not at all.
+- Open Ship leaves out a file that is missing on the base branch, a file past a limit, and each `@` line after the eighth. The Check details name each file that it left out.
+- Included files are not protected files. Approvals treats a change to one like a change to any other file.
+
 ### Earlier Findings
 
 Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again. The thread stays open, but later Reviews do not read it again until it gets a new reply.
@@ -333,7 +340,7 @@ People with write access can comment these Commands on a pull request:
 
 ### Protected files
 
-A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy, the Classifier definitions in `.open-ship/classifiers/`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
+A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy, the Classifier definitions in `.open-ship/classifiers/`, the Steward instructions file `.open-ship/steward.md`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
 
 GitHub counts Open Ship's approving review as one approval. In branch protection, require the "Open Ship Approvals" Check, require at most one approval, and turn on "Dismiss stale pull request approvals when new commits are pushed". Put larger Seat counts in the Policy.
 
@@ -371,7 +378,18 @@ A session wakes on a failing check, a push, a Command, a push to the base branch
 - A merge conflict with the base branch: it merges the base branch into the head branch, resolves the conflicts and pushes the merge commit. It refuses to push a file that still has a conflict marker.
 - An open Important Finding of Open Ship's Review: it pushes a fix, and the next Review resolves the thread. An Important Finding that is only in the Review body ("Findings outside the diff") counts too. Nit and Pre-existing Findings do not wake it.
 - A custom Classifier whose answer holds the Approvals Check in enforce mode (see "Custom Classifiers"): it pushes a change when a commit can change the answer, for example a missing test.
-- A review comment from a person with write access: for a small, specific change, it pushes the change and replies in the thread. For a large or design change, it replies and pushes nothing. Review comments from bots and from users without write access do not wake it.
+- A review comment from a person with write access: for a small, specific change, it pushes the change and replies in the thread. For a large or design change, it replies and pushes nothing. Review comments from users without write access do not wake it.
+- A review comment or the text of a review from a bot that `steward.bots` lists: it pushes a fix when one fits, and it never replies in the bot's thread. Comments from other bots do not wake it.
+
+`steward.bots` lists bot logins without the `[bot]` suffix, for example for a lint bot and a security bot:
+
+```yaml
+steward:
+  mode: manual
+  bots: [lintbot, securitybot]
+```
+
+A listed bot can steer what the session pushes, so list only bots that you trust.
 
 A GitHub App made before the Steward handled merge conflicts must also subscribe to the `push` event (app settings, Permissions & events), so that a push to a base branch reaches the session.
 
@@ -380,7 +398,11 @@ People with write access can steer it:
 - `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`. On a pull request with no running session, Open Ship replies that no session took the instruction and says how to start one.
 - `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused.
 
-A session also ends when the pull request closes, after 7 days with no activity, at a Spend limit (see Spend limits), and when a round fails with an error. It posts a comment that says why, except on a closed pull request. After an error, the comment gives the error message, and the session removes its Sandbox. Comment `@open-ship steward` to start a new session. The Steward follows `AGENTS.md` and `CLAUDE.md` from the base branch, so a pull request cannot change how the Steward works on it.
+A session also ends when the pull request closes, after 7 days with no activity, at a Spend limit (see Spend limits), and when a round fails with an error. It posts a comment that says why, except on a closed pull request. After an error, the comment gives the error message, and the session removes its Sandbox. Comment `@open-ship steward` to start a new session.
+
+### Steward instructions
+
+The Steward follows `.open-ship/steward.md`, `AGENTS.md` and `CLAUDE.md` from the base branch, in that order. Write in `.open-ship/steward.md` the rules that only the Steward needs, for example how to write commit messages or which tests to run before a push. The Review does not read this file. Open Ship reads these files only at the root of the Repo, and at most 20,000 characters from each file. A pull request that changes one of these files does not change how the Steward works on it. `.open-ship/steward.md` is a protected file (see "Protected files").
 
 ## Sandbox backend
 
