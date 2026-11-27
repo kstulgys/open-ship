@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Forge, PullRequestRef, RepoRef } from "../src/forge/forge.ts";
 import { createGitHubForge } from "../src/forge/github.ts";
 import { readWebhook, type ForgeEvent } from "../src/forge/webhooks.ts";
+import { STEWARD_WORKING_LABEL } from "../src/steward/steward.ts";
 
 const ENABLED = process.env.OPEN_SHIP_GITHUB_CONTRACT === "1";
 const APP_ID = process.env.OPEN_SHIP_CONTRACT_APP_ID ?? "5941680";
@@ -251,6 +252,42 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		expect(found).toMatchObject({ output: { title: "Held", text: "Details" } });
 
 		await forge.updateCheck(repo, moved.id, { status: "completed", conclusion: "neutral" });
+	}, SLOW);
+
+	it("adds and removes a label, each twice, and GitHub sends the App's label change with a Bot sender", async () => {
+		const label = STEWARD_WORKING_LABEL;
+		const onPullRequest = async () =>
+			(await octokit.rest.issues.listLabelsOnIssue({ owner, repo: name, issue_number: pr.number })).data.map((l) => l.name);
+
+		// GitHub makes the label in the Repo when it is missing; adding it again does nothing.
+		await forge.addLabel(pr, label);
+		await forge.addLabel(pr, label);
+		expect(await onPullRequest()).toEqual([label]);
+
+		// The Steward ignores label changes with a Bot sender, so its own label does not start a session.
+		const labeled = await eventually("the pull_request.labeled delivery", async () => {
+			const { data: list } = await app.octokit.request("GET /app/hook/deliveries", { per_page: 50 });
+			for (const d of list.filter((d) => d.event === "pull_request" && d.action === "labeled")) {
+				const { data: one } = await app.octokit.request("GET /app/hook/deliveries/{delivery_id}", { delivery_id: d.id as number });
+				const payload = one.request.payload as { pull_request?: { number?: number }; label?: { name?: string } } | null;
+				if (payload?.pull_request?.number !== pr.number || payload.label?.name !== label) continue;
+				const raw = JSON.stringify(payload);
+				const result = await readWebhook(
+					WEBHOOK_SECRET,
+					{ "x-hub-signature-256": await sign(WEBHOOK_SECRET, raw), "x-github-delivery": d.guid, "x-github-event": d.event },
+					raw,
+				);
+				if (!result.ok) throw new Error(result.reason);
+				return result.event;
+			}
+			return undefined;
+		});
+		expect(labeled).toMatchObject({ kind: "pull_request.labeled", label, sender: { isBot: true } });
+
+		// GitHub answers 404 when the label is not on the pull request; the Forge takes that as done.
+		await forge.removeLabel(pr, label);
+		await forge.removeLabel(pr, label);
+		expect(await onPullRequest()).toEqual([]);
 	}, SLOW);
 
 	it("parses the issue_comment.edited and .deleted deliveries that GitHub sends", async () => {

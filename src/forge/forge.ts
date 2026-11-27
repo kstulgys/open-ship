@@ -280,4 +280,8 @@ export interface Forge {
 	 * finds none.
 	 */
 	listMergeGroupPullRequests(repo: RepoRef, group: MergeGroupRef): Promise<readonly number[]>;
+	/** Add a label to a pull request. The Forge makes the label in the Repo when it is missing. Adding a label that is on the pull request does nothing. */
+	addLabel(pr: PullRequestRef, label: string): Promise<void>;
+	/** Remove a label from a pull request. Removing a label that is not on the pull request does nothing. */
+	removeLabel(pr: PullRequestRef, label: string): Promise<void>;
 }

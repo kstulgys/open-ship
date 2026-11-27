@@ -20,7 +20,7 @@ import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { botLogin, type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
 import type { ReviewRequest } from "../review/review.ts";
 import type { RepoSpendLimits, SpendAccount, SpendGuard } from "../spend/spend.ts";
-import { STEWARD_LABEL, type StewardEvent, type StewardRequest } from "../steward/steward.ts";
+import { STEWARD_LABEL, type StewardEvent, stewardOptedOut, type StewardRequest } from "../steward/steward.ts";
 
 export type CommentEvent = Extract<ForgeEvent, { kind: "issue_comment.created" }>;
 
@@ -86,8 +86,20 @@ const REVIEW_MODES: Readonly<Record<string, ReviewCommandMode>> = {
 	pause: "stop",
 };
 
-/** Command words that are never a Steward instruction. */
-const RESERVED_COMMANDS = new Set(["review", "steward", "stop", "approve", "approvals"]);
+/** Command words that are never a Steward instruction, aliases included. */
+const RESERVED_COMMANDS = new Set(["review", "steward", "stop", "approve", "approvals", "watch", "unwatch"]);
+
+/**
+ * The Command that an alias stands for. The Steward Command words of Claude Ship work here too: `steward stop`,
+ * `unwatch` and `watch stop` are `stop`, and `watch` is `steward`. Other Commands come back as they are.
+ */
+export function commandOfAlias(command: Command): Command {
+	const stop = command.args.trim().toLowerCase() === "stop";
+	if ((command.name === "steward" || command.name === "watch") && stop) return { name: "stop", args: "" };
+	if (command.name === "unwatch") return { name: "stop", args: command.args };
+	if (command.name === "watch") return { name: "steward", args: command.args };
+	return command;
+}
 
 /** A full or short commit SHA. */
 const SHA = /^[0-9a-f]{7,40}$/i;
@@ -224,8 +236,9 @@ export function createDispatcher(options: {
 
 	async function dispatchComment(event: CommentEvent): Promise<void> {
 		if (!event.isPullRequest || event.comment.authorIsBot) return;
-		const command = parseCommand(event.comment.body, options.triggerPhrase);
-		if (command === undefined || command.name === "") return;
+		const parsed = parseCommand(event.comment.body, options.triggerPhrase);
+		if (parsed === undefined || parsed.name === "") return;
+		const command = commandOfAlias(parsed);
 		const mode = command.name === "review" ? reviewCommandMode(command.args) : undefined;
 		if (command.name === "review" && mode === undefined) return;
 		if (!["review", "steward", "stop", "approve", "approvals"].includes(command.name) && RESERVED_COMMANDS.has(command.name)) return;
@@ -414,12 +427,13 @@ function repoRef(fullName: string): RepoRef {
 
 /**
  * Whether the Steward mode starts a session on this pull request event by itself: `on` for pull requests that are
- * ready for review, `on-drafts` for drafts too. The author filters apply. Forks, bots and authors without write
- * access are refused later, without a comment.
+ * ready for review, `on-drafts` for drafts too. The author filters apply, and the opt-out marker in the description
+ * stops the start. Forks, bots and authors without write access are refused later, without a comment.
  */
 function stewardStartsOn(config: RepoConfig, pr: PullRequestInfo): boolean {
 	const { mode, authors } = config.steward;
 	if (mode !== "on" && mode !== "on-drafts") return false;
+	if (stewardOptedOut(pr.body)) return false;
 	if (pr.draft && mode !== "on-drafts") return false;
 	const author = pr.author.toLowerCase();
 	if (authors.include.length > 0 && !authors.include.includes(author)) return false;

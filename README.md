@@ -375,11 +375,11 @@ The Steward keeps a pull request green and mergeable. It fixes failing checks, r
 `steward.mode` in the Repo config sets when a session starts:
 
 - `off` (default): never. A person who asks gets one comment that says the Steward is off.
-- `manual`: when a person with write access adds the `open-ship-steward` label or comments `@open-ship steward`.
+- `manual`: when a person with write access adds the `open-ship-steward` label or comments `@open-ship steward` (or its alias `@open-ship watch`).
 - `on`: as `manual`, and also when a pull request opens, reopens or is marked ready for review.
 - `on-drafts`: as `on`, and also on draft pull requests.
 
-`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. In a Repo without a Repo config, the label and the Command still start a session.
+`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. An author can opt one pull request out: with `<!-- open-ship-steward-disable -->` in the pull request description, `on` and `on-drafts` start no session on it. The label and the Command still start one. In a Repo without a Repo config, the label and the Command still start a session.
 
 A session wakes on a failing check, a push, a Command, a push to the base branch, a review comment, a Review with an Important Finding, and an Approvals Check that a custom Classifier holds. It works on each item once:
 
@@ -407,7 +407,14 @@ The Steward can run a failed GitHub Actions job again when the log shows a flaky
 People with write access can steer it:
 
 - `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`. On a pull request with no running session, Open Ship replies that no session took the instruction and says how to start one.
-- `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused.
+- `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused. `@open-ship steward stop`, `@open-ship unwatch` and `@open-ship watch stop` are aliases of `@open-ship stop`.
+
+Two labels show the session on the pull request:
+
+- `open-ship-steward`: Open Ship adds it when a session starts, by the Repo config, the label or a Command, and removes it when the session ends.
+- `open-ship-steward-working`: Open Ship adds it when a round starts and removes it when the round ends, also after an error. Do not push to the head branch while it is on.
+
+GitHub makes each label in the Repo the first time Open Ship adds it. Open Ship's own label changes do not start or end a session. When GitHub refuses a label change, Open Ship writes a log line and the session goes on.
 
 A session also ends when the pull request closes, after 7 days with no activity, at a Spend limit (see Spend limits), and when a round fails with an error. It posts a comment that says why, except on a closed pull request. After an error, the comment gives the error message, and the session removes its Sandbox. Comment `@open-ship steward` to start a new session.
 
@@ -671,7 +678,7 @@ With Docker, the tests also run the Steward in the Docker Sandbox. Without Docke
 
 ### Contract tests against real GitHub
 
-`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a failed check from another app that has no GitHub Actions job, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), and the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`). `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a failed check from another app that has no GitHub Actions job, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`), and `addLabel` and `removeLabel` with the `pull_request.labeled` delivery of the App's own label change, whose sender is a Bot. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
 
 ```sh
 OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
@@ -687,7 +694,7 @@ OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
 | `OPEN_SHIP_CONTRACT_ACTIONS_JOB` | (unset) | The ID of a failed GitHub Actions job in the scratch Repo, from a workflow job that always fails. With it, the test runs the failed job again and waits for a new attempt of its workflow run. This starts a GitHub Actions run in the scratch Repo. Without it, that test is skipped. |
 | `OPEN_SHIP_CONTRACT_USER_TOKEN` | (unset) | A token of a person with write access to the scratch Repo, for example `"$(gh auth token)"`. With it, the test also checks that a thread that a person starts is not `mine`. Without it, that test is skipped. |
 
-The test opens a pull request on a new branch. When it ends, it deletes its comments, closes the pull request and deletes the branch. GitHub keeps the closed pull request, its review and its check runs.
+The test opens a pull request on a new branch. When it ends, it deletes its comments, closes the pull request and deletes the branch. The `open-ship-steward-working` label stays in the scratch Repo. GitHub keeps the closed pull request, its review and its check runs.
 
 ## License
 

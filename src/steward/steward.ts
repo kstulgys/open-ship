@@ -43,8 +43,25 @@ import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 import { mappedRole, type ModelRoleName } from "../instance-config/instance-config.ts";
 
-/** The label that starts a Steward session when added and ends it when removed. */
+/**
+ * The label that starts a Steward session when a person adds it and ends it when a person removes it. Open Ship adds it
+ * when a session starts by any trigger and removes it when the session ends.
+ */
 export const STEWARD_LABEL = "open-ship-steward";
+
+/**
+ * `<!-- open-ship-steward-disable -->`: the marker in a pull request description that stops the Repo config from starting a Steward session on it. The
+ * label and `@open-ship steward` still start one.
+ */
+const OPT_OUT = /<!--\s*open-ship-steward-disable\s*-->/i;
+
+/** Whether a pull request description holds the opt-out marker. Spaces and letter case in the marker do not count. */
+export function stewardOptedOut(body: string): boolean {
+	return OPT_OUT.test(body);
+}
+
+/** The label that is on the pull request while a Steward round runs. */
+export const STEWARD_WORKING_LABEL = "open-ship-steward-working";
 
 export interface StewardRequest {
 	readonly pr: PullRequestRef;
@@ -294,8 +311,11 @@ export function createStewardEngine(options: {
 	readonly triggerPhrase: string;
 	/** The Model roles the Instance config maps. The steward role falls back to lens. */
 	readonly roles: ReadonlySet<ModelRoleName>;
+	/** Where a label change that the Forge refused is written. */
+	readonly log?: (message: string, error?: unknown) => void;
 }): StewardEngine {
 	const { forge, sandboxes, triggerPhrase } = options;
+	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
 	const role = mappedRole(options.roles, "steward");
 	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
 
@@ -503,12 +523,14 @@ export function createStewardEngine(options: {
 			free: ["start", "look", "wait", "wake", "end"],
 			async stop(input, state, run, stop) {
 				await unregister(run, input);
+				await clearLabels(input);
 				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			},
 		},
 		async fail(input, state, run, error) {
 			await unregister(run, input);
+			await clearLabels(input);
 			await postOnce(
 				run,
 				input,
@@ -522,6 +544,7 @@ export function createStewardEngine(options: {
 				const stopsAtStart = Number((await run.readRecord(stopsKey(repoOf(input), input.number))) ?? 0);
 				const baseRef = input.baseRef ?? (await forge.getPullRequest(prOf(input))).baseRef;
 				await run.updateRecord(sessionsKey(repoOf(input)), (value) => ({ ...asObject(value), [String(input.number)]: baseRef }));
+				await setLabel(input, STEWARD_LABEL, true);
 				return { next: "look", state: { ...state, stopsAtStart } };
 			},
 
@@ -616,6 +639,8 @@ export function createStewardEngine(options: {
 				const head = state.head ?? { ref: pull.headRef, sha: pull.headSha };
 				const roundName = `${run.runName} round ${state.round}`;
 				const sandboxId = sandboxIdOf(roundName);
+				// People see that a round runs, so they do not push at the same time. The error end removes it too.
+				await setLabel(input, STEWARD_WORKING_LABEL, true);
 				await ensureWorkspace(repo, head, sandboxId);
 				const conflict = state.conflict ?? null;
 				const conflictFiles = conflict ? await startMerge(repo, head, sandboxId, conflict) : [];
@@ -662,6 +687,7 @@ export function createStewardEngine(options: {
 					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}\n\n${payerLine(run.paidBy)}`);
 				}
 				await disposeWorkspace(run, sandboxId);
+				await setLabel(input, STEWARD_WORKING_LABEL, false);
 
 				// A failure whose job the round ran again is done only for that job: when the new run fails too, a round looks.
 				const attemptedFailures: string[] = [];
@@ -693,6 +719,7 @@ export function createStewardEngine(options: {
 
 			async end(input, state, run) {
 				await unregister(run, input);
+				await clearLabels(input);
 				const reason = state.end?.reason ?? "idle";
 				const text: Record<EndReason, string | undefined> = {
 					command: `**Open Ship Steward** stopped: \`${triggerPhrase} stop\` ended the session. It pushes nothing more. Comment \`${triggerPhrase} steward\` to start a new session.`,
@@ -731,6 +758,26 @@ export function createStewardEngine(options: {
 			const { [String(input.number)]: _, ...rest } = asObject(value);
 			return rest;
 		});
+	}
+
+	/**
+	 * Add or remove a label on the pull request of a session. The labels only show the session to people, so a label
+	 * change that the Forge refuses is logged and the session goes on.
+	 */
+	async function setLabel(input: StewardInput, label: string, on: boolean): Promise<void> {
+		const pr = prOf(input);
+		try {
+			if (on) await forge.addLabel(pr, label);
+			else await forge.removeLabel(pr, label);
+		} catch (error) {
+			log(`Steward: could not ${on ? "add" : "remove"} the ${label} label on ${repoFullName(pr.repo)}#${pr.number}`, error);
+		}
+	}
+
+	/** Remove both Steward labels: the session has ended. */
+	async function clearLabels(input: StewardInput): Promise<void> {
+		await setLabel(input, STEWARD_WORKING_LABEL, false);
+		await setLabel(input, STEWARD_LABEL, false);
 	}
 
 	async function postOnce(run: RunContext, input: StewardInput, key: string, body: string): Promise<void> {

@@ -59,7 +59,9 @@ export type HeldOperation =
 	| "postComment"
 	| "editComment"
 	| "postApproval"
-	| "dismissReview";
+	| "dismissReview"
+	| "addLabel"
+	| "removeLabel";
 
 /** The operations that `failNext` can make fail: each write that `holdNext` can hold, and the download of a commit. */
 export type FailingOperation = HeldOperation | "downloadCommit";
@@ -190,6 +192,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 	readonly #teams = new Map<string, readonly string[]>();
 	readonly #commitAuthors = new Map<string, readonly string[]>();
 	readonly #mergeGroups: FakeMergeGroup[] = [];
+	/** The labels of each pull request (`owner/repo#n`), in the order they were added. */
+	readonly #labels = new Map<string, string[]>();
 	/** How many times the Instance read the members of each team (`org/team`). */
 	readonly teamReads = new Map<string, number>();
 	#gitRoot: Promise<string> | undefined;
@@ -345,6 +349,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 	/** Every top-level comment the Instance posted on a pull request, in posting order. */
 	comments(repo: string, pullNumber: number): readonly FakeComment[] {
 		return this.#comments.filter((c) => c.repo === repo && c.pullNumber === pullNumber);
+	}
+
+	/** The labels on a pull request now, in the order they were added. */
+	labels(repo: string, pullNumber: number): readonly string[] {
+		return [...(this.#labels.get(`${repo}#${pullNumber}`) ?? [])];
 	}
 
 	/** Every review thread on a pull request, in posting order. */
@@ -919,6 +928,23 @@ export class FakeForge implements Forge, ForgeSignIn {
 		if (index < 0) throw new Error(`FakeForge: no thread ${threadId}`);
 		this.#threads[index] = { ...this.#threads[index]!, resolved: true };
 		this.#changed();
+	}
+
+	async addLabel(pr: PullRequestRef, label: string): Promise<void> {
+		this.#beforeWrite("addLabel");
+		const key = `${this.#pull(pr).repo}#${pr.number}`;
+		const labels = this.#labels.get(key) ?? [];
+		if (!labels.includes(label)) this.#labels.set(key, [...labels, label]);
+		this.#changed();
+		await this.#afterWrite("addLabel");
+	}
+
+	async removeLabel(pr: PullRequestRef, label: string): Promise<void> {
+		this.#beforeWrite("removeLabel");
+		const key = `${this.#pull(pr).repo}#${pr.number}`;
+		this.#labels.set(key, (this.#labels.get(key) ?? []).filter((l) => l !== label));
+		this.#changed();
+		await this.#afterWrite("removeLabel");
 	}
 
 	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
