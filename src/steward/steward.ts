@@ -971,11 +971,9 @@ export function createStewardEngine(options: {
 				return "refused";
 			}
 			const { repo, number } = request.pr;
-			if (request.onPush) {
-				const key = pushStartKey(repo, number);
-				if ((await runtime.readRecord(key)) !== null) return "refused";
-				await runtime.writeRecord(key, "started");
-			}
+			// A push starts a session once for each pull request. Only a session that really starts uses up that start: a
+			// Spend stop does not.
+			if (request.onPush && (await runtime.readRecord(pushStartKey(repo, number))) !== null) return "refused";
 			const name = stewardRunName(repo, number);
 			const started = await runtime.startRun(session, {
 				name,
@@ -985,6 +983,7 @@ export function createStewardEngine(options: {
 				payer: request.payer,
 				...(spendStopped && { spendStopped }),
 			});
+			if (request.onPush && started === "started") await runtime.writeRecord(pushStartKey(repo, number), "started");
 			if (started === "run-active") await runtime.signalRun(name, request.deliveryId, { type: "look" });
 			return started;
 		},
