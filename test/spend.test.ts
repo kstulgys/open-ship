@@ -163,6 +163,9 @@ describe("Spend limits", () => {
 		instance.lens.prices = HIGH_PRICES;
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" }, spend_limits: { review: 0.1 } });
 		const november = instance.forge.addPullRequest({ repo: "acme/app", number: 7 });
+		// The Lens spends past both limits, so the Review stops before its verify step. A stopped Review is not a
+		// completed Review, so it gives no expected cost of one Review that could skip the December Review.
+		instance.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
 		await instance.sendPullRequest("opened", november);
 		await instance.reviewCompleted(november);
 		expect(instance.spend.total({ month: "2026-11" }).cost).toBeGreaterThan(0.1);

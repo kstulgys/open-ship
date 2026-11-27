@@ -13,7 +13,7 @@ import { readWebhook } from "./forge/webhooks.ts";
 import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
-import { createReviewEngine } from "./review/review.ts";
+import { createReviewEngine, type ReviewRequest } from "./review/review.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import { loadRepoConfig } from "./repo-config/repo-config.ts";
 import { createSpendGuard, SpendLedger } from "./spend/spend.ts";
@@ -87,6 +87,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		roles: new Set(config.modelRoles.keys()),
 		// A finished Review can change the result of `open-ship/code_review`, so the Policy is evaluated again.
 		onDone: async (pr, headSha, runName) => approvals.afterReview(await opened, pr, headSha, runName),
+		onReviewed: (runName, repo, level) => ledger.recordReview(runName, repo, level),
 		onImportantFindings: async (pr, requestId) => steward.signal(await opened, pr, requestId, { type: "look" }),
 	});
 	const configCheck = createRepoConfigCheck(forge);
@@ -120,32 +121,35 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			const fork = pr.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase();
 			if (repoConfig.review.trigger === "manual" || pr.draft || fork) return false;
 			const account = { agent: "review" as const, repo: repoFullName(ref.repo), pullRequest: ref.number, baseRef: pr.baseRef };
-			const spendStopped = async () => (await spendGuard.check(account, repoConfig.spendLimits)) !== undefined;
-			const started = await review.start(
-				await opened,
-				{
-					repo: ref.repo,
-					pullRequest: {
-						number: pr.number,
-						title: pr.title,
-						body: pr.body,
-						draft: pr.draft,
-						fork,
-						author: pr.author,
-						authorIsBot: pr.authorIsBot,
-						headRef: pr.headRef,
-						headSha: pr.headSha,
-						baseRef: pr.baseRef,
-						baseSha: pr.baseSha,
-					},
-					deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}`,
-					level: repoConfig.review.level,
-					trigger: "automatic",
-					// The opener of the pull request pays, as for any automatic Review.
-					payer: openerOf(pr),
+			const request: ReviewRequest = {
+				repo: ref.repo,
+				pullRequest: {
+					number: pr.number,
+					title: pr.title,
+					body: pr.body,
+					draft: pr.draft,
+					fork,
+					author: pr.author,
+					authorIsBot: pr.authorIsBot,
+					headRef: pr.headRef,
+					headSha: pr.headSha,
+					baseRef: pr.baseRef,
+					baseSha: pr.baseSha,
 				},
-				spendStopped,
-			);
+				deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}`,
+				level: repoConfig.review.level,
+				trigger: "automatic",
+				// The opener of the pull request pays, as for any automatic Review.
+				payer: openerOf(pr),
+			};
+			// A Review that the Spend left cannot pay for is skipped with a Check that gives the Classifier no result.
+			const spendStopped = async () => {
+				const reviewLevel = repoConfig.review.level ?? config.review.level;
+				const stop = await spendGuard.check(account, repoConfig.spendLimits, { reviewLevel });
+				if (stop?.skip) await review.skip(request, stop);
+				return stop !== undefined;
+			};
+			const started = await review.start(await opened, request, spendStopped);
 			return started !== "spend-stopped";
 		},
 	});
@@ -194,8 +198,10 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		triggerPhrase: config.triggerPhrase,
 		forge,
 		spend: spendGuard,
+		reviewLevel: config.review.level,
 		targets: {
 			startReview: (request, spendStopped) => review.start(runtime, request, spendStopped),
+			skipReview: (request, stop) => review.skip(request, stop),
 			checkRepoConfig: (request) => configCheck.start(runtime, request),
 			evaluateApprovals: (request) => approvals.start(runtime, request),
 			stampMergeGroup: (request) => approvals.stampMergeGroup(runtime, request),
