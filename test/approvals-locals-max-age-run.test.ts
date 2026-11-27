@@ -2,10 +2,20 @@ import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { diffOf, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { classificationMessage } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const REPO = "acme/app";
 const POLICY = ".open-ship/approvals.yml";
+
+/** A Classifier that rates how risky a change is. */
+const CHANGE_RISK = {
+	version: 1,
+	description: "How risky is this change to ship?",
+	model: "classifier",
+	prompt: "Rate how risky this change is to ship.",
+	outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
+};
 
 describe("Policy locals and use", () => {
 	let instance: TestInstance | undefined;
@@ -213,6 +223,30 @@ describe("max_age", () => {
 
 		t.clock.advance(61 * MINUTE);
 		await t.approvalsCheck(pr, "Results are older than the policy allows");
+	});
+
+	it("stops counting a Classifier answer older than max_age, and a rerun counts again", async () => {
+		const t = await start([
+			{
+				purpose: "Code",
+				paths: ["**"],
+				verdict: { open_ship: "comments", seats: 1, max_age: "1h" },
+				override: [{ if: "repo/change_risk = low", verdict: { open_ship: "approves" } }],
+			},
+		]);
+		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
+		t.classifier.fallback(() => classificationMessage({ risk: "low" }));
+		const pr = await open(t, 1);
+		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+
+		t.clock.advance(61 * MINUTE);
+		const check = await t.approvalsCheck(pr, "Results are older than the policy allows");
+		expect(check.output?.summary).toContain("the answer of `repo/change_risk`");
+		expect(t.classifier.calls).toBe(1);
+
+		await t.sendComment(pr, "@open-ship approvals rerun");
+		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+		expect(t.classifier.calls).toBe(2);
 	});
 
 	for (const [index, value] of ["30s", "84d", "1h30m", "2w", "60"].entries()) {
