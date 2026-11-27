@@ -562,6 +562,8 @@ export function createStewardEngine(options: {
 				const head = state.head ?? { ref: pull.headRef, sha: pull.headSha };
 				const roundName = `${run.runName} round ${state.round}`;
 				const sandboxId = sandboxIdOf(roundName);
+				// People see that a round runs, so they do not push at the same time. The error end removes it too.
+				await setLabel(input, STEWARD_WORKING_LABEL, true);
 				await ensureWorkspace(repo, head, sandboxId);
 				const conflict = state.conflict ?? null;
 				const conflictFiles = conflict ? await startMerge(repo, head, sandboxId, conflict) : [];
@@ -607,6 +609,7 @@ export function createStewardEngine(options: {
 					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}\n\n${payerLine(run.paidBy)}`);
 				}
 				await disposeWorkspace(run, sandboxId);
+				await setLabel(input, STEWARD_WORKING_LABEL, false);
 
 				const next: StewardState = {
 					...state,

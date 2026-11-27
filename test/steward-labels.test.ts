@@ -1,6 +1,7 @@
 // Steward labels, the opt-out marker and the Command aliases (spec: ship-parity, gaps G11 to G13).
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
-import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
@@ -121,5 +122,117 @@ describe("The Steward labels after a session ends", () => {
 		await instance.sendComment(pr, "@open-ship add a CHANGELOG.md entry for this fix");
 		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /502 Bad Gateway/) === 1);
 		await instance.forge.waitFor(() => labels(instance!, pr).length === 0);
+	});
+});
+describe("The `open-ship-steward-working` label", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("is on the pull request while a round runs and gone after it", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 221);
+		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
+		let during: readonly string[] = [];
+		instance.steward.reply(() => {
+			during = labels(instance!, pr);
+			return fauxAssistantMessage([fauxToolCall("finish_steward", { summary: "Nothing to change." })], { stopReason: "toolUse" });
+		});
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /pushed no change/) === 1);
+		await instance.forge.waitFor(() => !labels(instance!, pr).includes(WORKING));
+
+		expect(during).toEqual([WATCHED, WORKING]);
+		expect(labels(instance, pr)).toEqual([WATCHED]);
+	});
+
+	it("is gone after a round whose model call fails, and the session goes on", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 222);
+		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
+		instance.steward.reply(fauxAssistantMessage("", { stopReason: "error", errorMessage: "529 Overloaded" }));
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /pushed no change/) === 1);
+		await instance.forge.waitFor(() => !labels(instance!, pr).includes(WORKING));
+		expect(labels(instance, pr)).toEqual([WATCHED]);
+	});
+
+	it("is gone when a round fails with an error", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 223);
+		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
+		// The round adds the label and creates its Sandbox, then fails to read the project instructions.
+		instance.forge.failReads("AGENTS.md", "Forge answered 502 Bad Gateway");
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /502 Bad Gateway/) === 1);
+		await instance.forge.waitFor(() => labels(instance!, pr).length === 0);
+		expect(instance.steward.calls).toBe(0);
+	});
+});
+describe("Open Ship's own label changes", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("neither start a second session nor stop the running one", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 231);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		// GitHub sends the label changes of the App with a Bot sender.
+		await instance.sendLabel("labeled", pr, WATCHED, BOT);
+		await instance.sendLabel("unlabeled", pr, WORKING, BOT);
+		await instance.sendLabel("unlabeled", pr, WATCHED, BOT);
+		await pause(300);
+		expect(commentsMatching(instance, pr, /waits for|ended the session|label was removed/)).toBe(1);
+
+		// The session still runs: `@open-ship stop` ends it.
+		await instance.sendComment(pr, "@open-ship stop");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /`@open-ship stop` ended the session/) === 1);
+	});
+
+	it("do not start a session after one ended", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 232);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+		await instance.sendComment(pr, "@open-ship stop");
+		await instance.forge.waitFor(() => labels(instance!, pr).length === 0);
+
+		await instance.sendLabel("unlabeled", pr, WATCHED, BOT);
+		await instance.sendLabel("labeled", pr, WATCHED, BOT);
+		await pause(500);
+		expect(commentsMatching(instance, pr, /waits for/)).toBe(1);
+		expect(labels(instance, pr)).toEqual([]);
+	});
+});
+
+describe("A label that the Forge refuses", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("is logged, and the session goes on", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 241);
+		instance.forge.failNext("addLabel", forgeHttpError(403, "Resource not accessible by integration"));
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+		expect(labels(instance, pr)).toEqual([]);
+		expect(instance.logs.some((line) => line.includes(`could not add the ${WATCHED} label`))).toBe(true);
+
+		await instance.sendComment(pr, "@open-ship stop");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /`@open-ship stop` ended the session/) === 1);
 	});
 });
