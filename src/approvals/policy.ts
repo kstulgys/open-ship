@@ -68,7 +68,7 @@ export const MAX_POLICY_CLASSIFIERS = 16;
 
 /**
  * The Claude Ship size limits of a Policy. Open Ship refuses a Policy past one of them, with an error that names it.
- * `locals`, `use`, Classifier runs and the Policy files of a Repo belong to features that read them when they land.
+ * Classifier runs and the Policy files of a Repo belong to features that read them when they land.
  */
 export const POLICY_LIMITS = {
 	/** Bytes in one Policy file: 448 KiB. */
@@ -118,15 +118,16 @@ export function parsePolicy(text: string): PolicyResult {
 		return { ok: false, errors: [`The file is not valid YAML: ${(error as Error).message.split("\n")[0]}`] };
 	}
 	const errors: string[] = [];
-	const top = mapping(errors, "", raw ?? {}, ["version", "mode", "rules"]) ?? {};
+	const top = mapping(errors, "", raw ?? {}, ["version", "mode", "locals", "rules"]) ?? {};
 	if (top.version !== 1) errors.push("`version`: must be 1");
 	const mode = oneOf(errors, "`mode`", top.mode, POLICY_MODES, "observe");
+	const locals = parseLocals(errors, top.locals);
 	const rules: Rule[] = [];
 	if (top.rules !== undefined && !Array.isArray(top.rules)) errors.push("`rules`: must be a list");
 	else if (top.rules !== undefined && top.rules.length > POLICY_LIMITS.rules) {
 		errors.push(`\`rules\`: has ${top.rules.length} Rules; a Policy may have at most ${count(POLICY_LIMITS.rules)}`);
 	} else (top.rules ?? []).forEach((value: unknown, index: number) => {
-		const rule = parseRule(errors, `rules[${index}]`, value);
+		const rule = parseRule(errors, `rules[${index}]`, value, locals);
 		if (rule) rules.push(rule);
 	});
 	const overrides = rules.reduce((n, rule) => n + rule.overrides.length, 0);
@@ -136,7 +137,8 @@ export function parsePolicy(text: string): PolicyResult {
 	if (classifiers.length > MAX_POLICY_CLASSIFIERS) {
 		errors.push(`\`rules\`: reads ${classifiers.length} custom Classifiers; a Policy may read at most ${MAX_POLICY_CLASSIFIERS}`);
 	}
-	return errors.length === 0 ? { ok: true, policy } : { ok: false, errors };
+	// A local that two Rules use gives its errors once.
+	return errors.length === 0 ? { ok: true, policy } : { ok: false, errors: [...new Set(errors)] };
 }
 
 /** Every custom Classifier (`repo/<name>`) that a Policy reads in a condition or lists as advisory, once each. */
@@ -160,36 +162,132 @@ export function rawPolicyMode(text: string): PolicyMode {
 	}
 }
 
-function parseRule(errors: string[], path: string, value: unknown): Rule | undefined {
-	const raw = mapping(errors, path, value, ["purpose", "paths", "if", "verdict", "override", "advisory"]);
-	if (!raw) return undefined;
+/** The Rule keys that a local can hold, and that `use` copies into a Rule. */
+const LOCAL_KEYS = ["paths", "if", "verdict", "override", "advisory"] as const;
+type LocalKey = (typeof LOCAL_KEYS)[number];
+const LOCAL_NAME = /^[A-Za-z_][\w-]*$/;
+
+/**
+ * The `locals` of a Policy: named parts of a Rule (`paths`, `if`, `verdict`, `override`, `advisory`) that a Rule
+ * copies with `use: ["@name"]`. Each local is checked here, whether a Rule uses it or not.
+ */
+function parseLocals(errors: string[], value: unknown): Map<string, Raw> {
+	const locals = new Map<string, Raw>();
+	if (value === undefined) return locals;
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		errors.push("`locals`: must be a mapping of names to Rule parts, such as { strict: { verdict: ... } }");
+		return locals;
+	}
+	const entries = Object.entries(value);
+	if (entries.length > POLICY_LIMITS.locals) {
+		errors.push(`\`locals\`: has ${count(entries.length)} locals; a Policy may have at most ${count(POLICY_LIMITS.locals)}`);
+		return locals;
+	}
+	for (const [name, part] of entries) {
+		const path = `locals.${name}`;
+		if (!LOCAL_NAME.test(name)) {
+			errors.push(`\`${path}\`: a local name has letters, digits, _ and -, and starts with a letter or _`);
+			continue;
+		}
+		const raw = mapping(errors, path, part, LOCAL_KEYS);
+		if (!raw) continue;
+		if (raw.paths !== undefined) parsePaths(errors, `${path}.paths`, raw.paths);
+		if (raw.if !== undefined) parseIf(errors, `${path}.if`, raw.if);
+		if (raw.verdict !== undefined) parseVerdict(errors, `${path}.verdict`, raw.verdict);
+		parseOverrides(errors, `${path}.override`, raw.override);
+		parseAdvisory(errors, `${path}.advisory`, raw.advisory);
+		locals.set(name, raw);
+	}
+	return locals;
+}
+
+/**
+ * The Rule with the parts of the locals that its `use` names. A key that the Rule writes itself wins over a local's.
+ * `at` gives, for each key, the path that error messages name: the Rule's or the local's.
+ */
+function applyUse(errors: string[], path: string, own: Raw, locals: ReadonlyMap<string, Raw>): { raw: Raw; at: Record<LocalKey, string> } {
+	const at = Object.fromEntries(LOCAL_KEYS.map((key) => [key, path])) as Record<LocalKey, string>;
+	if (own.use === undefined) return { raw: own, at };
+	if (!Array.isArray(own.use) || own.use.length === 0) {
+		errors.push(`\`${path}.use\`: must be a list of locals, such as ["@strict"]`);
+		return { raw: own, at };
+	}
+	if (own.use.length > POLICY_LIMITS.namesPerUse) {
+		errors.push(`\`${path}.use\`: has ${own.use.length} names; a use may have at most ${POLICY_LIMITS.namesPerUse}`);
+		return { raw: own, at };
+	}
+	const raw: Raw = { ...own };
+	const givenBy = new Map<LocalKey, string>();
+	own.use.forEach((item: unknown, i: number) => {
+		const name = typeof item === "string" && item.startsWith("@") ? item.slice(1) : "";
+		if (name === "") {
+			errors.push(`\`${path}.use[${i}]\`: must be @<name> of a local, such as "@strict"`);
+			return;
+		}
+		const local = locals.get(name);
+		if (!local) {
+			errors.push(`\`${path}.use[${i}]\`: @${name} is not a local (${localNames(locals)})`);
+			return;
+		}
+		for (const key of LOCAL_KEYS) {
+			if (local[key] === undefined || own[key] !== undefined) continue;
+			const earlier = givenBy.get(key);
+			if (earlier !== undefined) {
+				errors.push(`\`${path}.use\`: ${earlier} and @${name} both hold ${key}; write ${key} on the Rule, or use only one of them`);
+				continue;
+			}
+			givenBy.set(key, `@${name}`);
+			raw[key] = local[key];
+			at[key] = `locals.${name}`;
+		}
+	});
+	return { raw, at };
+}
+
+/** The local names, for an error about a name that is not one. */
+function localNames(locals: ReadonlyMap<string, Raw>): string {
+	if (locals.size === 0) return "this Policy has no locals";
+	const names = [...locals.keys()];
+	const shown = names.slice(0, 10).join(", ");
+	return `locals: ${names.length > 10 ? `${shown} and ${names.length - 10} more` : shown}`;
+}
+
+function parsePaths(errors: string[], path: string, value: unknown): string[] {
+	const paths: string[] = [];
+	if (!Array.isArray(value) || value.length === 0) {
+		errors.push(`\`${path}\`: must be a list of path patterns`);
+	} else if (value.length > POLICY_LIMITS.patternsPerRule) {
+		errors.push(`\`${path}\`: has ${value.length} patterns; a Rule may have at most ${count(POLICY_LIMITS.patternsPerRule)}`);
+	} else {
+		value.forEach((p: unknown, i: number) => {
+			const problem = typeof p === "string" ? patternError(p) : "must be a text";
+			if (problem) errors.push(`\`${path}[${i}]\`: ${problem}`);
+			else paths.push(p as string);
+		});
+	}
+	return paths;
+}
+
+function parseRule(errors: string[], path: string, value: unknown, locals: ReadonlyMap<string, Raw>): Rule | undefined {
+	const own = mapping(errors, path, value, ["purpose", "paths", "if", "verdict", "override", "advisory", "use"]);
+	if (!own) return undefined;
 	const before = errors.length;
+	const { raw, at } = applyUse(errors, path, own, locals);
 	if (typeof raw.purpose !== "string" || raw.purpose.trim() === "") errors.push(`\`${path}.purpose\`: must be a short text`);
 	else if (raw.purpose.length > POLICY_LIMITS.purposeCharacters) {
 		errors.push(`\`${path}.purpose\`: has ${raw.purpose.length} characters; a purpose may have at most ${count(POLICY_LIMITS.purposeCharacters)}`);
 	}
-	const paths: string[] = [];
-	if (!Array.isArray(raw.paths) || raw.paths.length === 0) {
-		errors.push(`\`${path}.paths\`: must be a list of path patterns`);
-	} else if (raw.paths.length > POLICY_LIMITS.patternsPerRule) {
-		errors.push(`\`${path}.paths\`: has ${raw.paths.length} patterns; a Rule may have at most ${count(POLICY_LIMITS.patternsPerRule)}`);
-	} else {
-		raw.paths.forEach((p: unknown, i: number) => {
-			const problem = typeof p === "string" ? patternError(p) : "must be a text";
-			if (problem) errors.push(`\`${path}.paths[${i}]\`: ${problem}`);
-			else paths.push(p as string);
-		});
-	}
+	const paths = parsePaths(errors, `${at.paths}.paths`, raw.paths);
 	let condition: Condition | undefined;
-	if (raw.if !== undefined) condition = parseIf(errors, `${path}.if`, raw.if);
-	const advisory = parseAdvisory(errors, `${path}.advisory`, raw.advisory);
+	if (raw.if !== undefined) condition = parseIf(errors, `${at.if}.if`, raw.if);
+	const advisory = parseAdvisory(errors, `${at.advisory}.advisory`, raw.advisory);
 	// A Rule with advisory Classifiers may leave out the Verdict: it then only runs them.
 	const advisoryOnly = raw.verdict === undefined && advisory.length > 0;
 	if (advisoryOnly && (raw.if !== undefined || raw.override !== undefined)) {
 		errors.push(`\`${path}\`: a Rule with no verdict only runs its advisory Classifiers; it takes no if and no override`);
 	}
-	const verdict = advisoryOnly ? undefined : parseVerdict(errors, `${path}.verdict`, raw.verdict);
-	const overrides = parseOverrides(errors, `${path}.override`, raw.override);
+	const verdict = advisoryOnly ? undefined : parseVerdict(errors, `${at.verdict}.verdict`, raw.verdict);
+	const overrides = parseOverrides(errors, `${at.override}.override`, raw.override);
 	if (errors.length > before || (!verdict && !advisoryOnly)) return undefined;
 	return { purpose: (raw.purpose as string).trim(), paths, ...(condition && { if: condition }), verdict, overrides, advisory };
 }

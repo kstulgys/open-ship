@@ -1,0 +1,143 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { stringify } from "yaml";
+import { diffOf, rule } from "./harness/approvals.ts";
+import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { TestInstance } from "./harness/test-instance.ts";
+
+const REPO = "acme/app";
+const POLICY = ".open-ship/approvals.yml";
+
+describe("Policy locals and use", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	async function open(t: TestInstance, number: number, fields: Partial<FakePullRequest> = {}): Promise<FakePullRequest> {
+		const pr = t.forge.addPullRequest({ repo: REPO, number, ...fields });
+		await t.sendPullRequest("opened", pr);
+		return pr;
+	}
+
+	/** The comment that lists the errors of a Policy that a pull request changes. */
+	async function policyErrors(t: TestInstance, number: number, policy: Record<string, unknown>): Promise<string> {
+		const pr = t.forge.addPullRequest({ repo: REPO, number, diff: diffOf(POLICY) });
+		t.forge.setFile(REPO, pr.headSha, POLICY, stringify(policy));
+		await t.sendPullRequest("opened", pr);
+		await t.forge.waitFor((f) => f.comments(REPO, number).length > 0);
+		return t.forge.comments(REPO, number)[0]!.body;
+	}
+
+	const strict = { verdict: { open_ship: "comments", seats: [{ count: 1, from: ["@owner"] }] } };
+
+	it("gives a Rule with use the Verdict of the local", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, {
+			version: 1,
+			mode: "enforce",
+			locals: { strict },
+			rules: [{ purpose: "Code", paths: ["src/**"], use: ["@strict"] }, rule("Docs", ["docs/**"], "approves")],
+		});
+		const pr = await open(t, 1, { diff: diffOf("src/a.ts") });
+
+		await t.approvalsCheck(pr, "Waiting on human review from @owner (0/1)");
+		await t.sendReview(pr, { author: "owner", state: "approved" });
+		const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		expect(check.conclusion).toBe("success");
+	});
+
+	it("keeps what the Rule writes itself over what the local holds", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, {
+			version: 1,
+			mode: "enforce",
+			locals: { strict: { ...strict, paths: ["src/**"] } },
+			rules: [{ purpose: "Docs", paths: ["docs/**"], use: ["@strict"] }],
+		});
+
+		await t.approvalsCheck(await open(t, 1, { diff: diffOf("docs/a.md") }), "Waiting on human review from @owner (0/1)");
+		await t.approvalsCheck(await open(t, 2, { diff: diffOf("src/a.ts") }), "Nothing to check: no rule covers a changed file");
+	});
+
+	it("refuses a Rule that uses an unknown local", async () => {
+		const t = (instance = await TestInstance.start());
+		const body = await policyErrors(t, 1, {
+			version: 1,
+			mode: "enforce",
+			locals: { strict },
+			rules: [{ purpose: "Code", paths: ["**"], use: ["@strct"] }],
+		});
+
+		expect(body).toMatch(/`rules\[0\]\.use\[0\]`: @strct is not a local \(locals: strict\)/);
+	});
+
+	it("refuses an unknown local on the default branch, and the Check says so", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [{ purpose: "Code", paths: ["**"], use: ["@strict"] }] });
+		const check = await t.approvalsCheck(await open(t, 1), "The policy file on the default branch cannot be used");
+
+		expect(check.output?.summary).toMatch(/@strict is not a local \(this Policy has no locals\)/);
+	});
+
+	const many = <T,>(n: number, item: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => item(i));
+	const rows: { name: string; policy: Record<string, unknown>; error: RegExp }[] = [
+		{
+			name: "513 locals",
+			policy: { version: 1, locals: Object.fromEntries(many(513, (i) => [`l${i}`, { verdict: { open_ship: "approves" } }])), rules: [] },
+			error: /`locals`: has 513 locals; a Policy may have at most 512/,
+		},
+		{
+			name: "9 names under one use",
+			policy: {
+				version: 1,
+				locals: Object.fromEntries(many(9, (i) => [`l${i}`, {}])),
+				rules: [{ purpose: "Code", paths: ["**"], verdict: { open_ship: "approves" }, use: many(9, (i) => `@l${i}`) }],
+			},
+			error: /`rules\[0\]\.use`: has 9 names; a use may have at most 8/,
+		},
+		{
+			name: "a local with a key that use cannot copy",
+			policy: { version: 1, locals: { strict: { ...strict, purpose: "Code" } }, rules: [] },
+			error: /`locals\.strict\.purpose`: unknown key/,
+		},
+		{
+			name: "an error inside a local",
+			policy: { version: 1, locals: { strict: { verdict: { open_ship: "sometimes" } } }, rules: [] },
+			error: /`locals\.strict\.verdict\.open_ship`/,
+		},
+		{
+			name: "two locals in one use that hold the same key",
+			policy: {
+				version: 1,
+				locals: { a: strict, b: strict },
+				rules: [{ purpose: "Code", paths: ["**"], use: ["@a", "@b"] }],
+			},
+			error: /`rules\[0\]\.use`: @a and @b both hold verdict/,
+		},
+		{
+			name: "a use name without @",
+			policy: { version: 1, locals: { strict }, rules: [{ purpose: "Code", paths: ["**"], use: ["strict"] }] },
+			error: /`rules\[0\]\.use\[0\]`: must be @<name> of a local/,
+		},
+	];
+
+	for (const [index, row] of rows.entries()) {
+		it(`refuses a Policy with ${row.name}`, async () => {
+			const t = (instance = await TestInstance.start());
+			expect(await policyErrors(t, index + 1, row.policy)).toMatch(row.error);
+		});
+	}
+
+	it("accepts a Policy with 512 locals and 8 names under one use", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, {
+			version: 1,
+			mode: "enforce",
+			locals: { strict, ...Object.fromEntries(many(511, (i) => [`l${i}`, {}])) },
+			rules: [{ purpose: "Code", paths: ["**"], use: ["@strict", ...many(7, (i) => `@l${i}`)] }],
+		});
+
+		await t.approvalsCheck(await open(t, 1), "Waiting on human review from @owner (0/1)");
+	});
+});
