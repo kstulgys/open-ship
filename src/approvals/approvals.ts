@@ -64,6 +64,7 @@ import {
 	type RunInputs,
 } from "./classifiers.ts";
 import { compilePaths } from "./paths.ts";
+import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
@@ -294,6 +295,9 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					return files.some((f) => matcher.matches(f.path) || matcher.matches(f.oldPath));
 				}),
 			);
+			// The Review level is the deepest that a call of `open-ship/code_review` asks for; none when no call names one.
+			const levels = (calls.get(CODE_REVIEW) ?? []).map((call) => call?.level).filter((l) => typeof l === "string") as ReviewLevel[];
+			const reviewLevel = levels.length === 0 ? undefined : REVIEW_LEVELS[Math.max(...levels.map((l) => REVIEW_LEVELS.indexOf(l)))];
 			/** One read of each run: calls whose inputs merge into the same run share it. */
 			const runs = new Map<string, Promise<{ value: ClassifierValue; reason?: string }>>();
 			const readRun = async (definition: ClassifierDefinition, runName: string, inputs: RunInputs): Promise<{ value: ClassifierValue; reason?: string }> => {
@@ -318,7 +322,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const classifier = async (name: ClassifierName, inputs?: CallInputs): Promise<ClassifierValue> => {
 				if (!vouched) return "unvouched";
 				if (name === CODE_REVIEW) {
-					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
+					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview, reviewLevel && { level: reviewLevel, readRecord: (key) => run.readRecord(key) });
 					return (await codeReview).value;
 				}
 				const found = loaded.get(name);

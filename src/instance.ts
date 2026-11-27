@@ -10,10 +10,10 @@ import { type Clock, type DurableRuntime, openDurableRuntime } from "./durable/d
 import { type Forge, type ForgeSignIn, openerOf, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readWebhook } from "./forge/webhooks.ts";
-import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
+import { type Env, type InstanceConfig, loadInstanceConfig, REVIEW_LEVELS, type ReviewLevel } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
-import { createReviewEngine } from "./review/review.ts";
+import { createReviewEngine, reviewRunName } from "./review/review.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import { loadRepoConfig } from "./repo-config/repo-config.ts";
 import { createSpendGuard, SpendLedger } from "./spend/spend.ts";
@@ -110,8 +110,10 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		},
 		// A Policy that reads `open-ship/code_review` starts the Review it needs, but only where the Repo config allows an
 		// automatic Review (a Repo config, a trigger other than manual, no draft, no fork) and no Spend limit is reached.
-		// Otherwise the Classifier has no result until a person asks for a Review.
-		async requestReview(ref, headSha) {
+		// Otherwise the Classifier has no result until a person asks for a Review. A Policy that asks for a Review level
+		// gets a Review at that level, or at the Repo config level when that is deeper, and it replaces a Review that ran
+		// below it on the same Check.
+		async requestReview(ref, headSha, asked) {
 			const pr = await forge.getPullRequest(ref);
 			if (!pr.open || pr.headSha !== headSha) return false;
 			const loaded = await loadRepoConfig(forge, ref.repo, pr.baseRef);
@@ -138,9 +140,11 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 						baseRef: pr.baseRef,
 						baseSha: pr.baseSha,
 					},
-					deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}`,
-					level: repoConfig.review.level,
-					trigger: "automatic",
+					deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}${asked ? `/${asked.level}${asked.replaces ? `/after-${asked.replaces}` : ""}` : ""}`,
+					level: asked ? deeper(asked.level, repoConfig.review.level ?? config.review.level) : repoConfig.review.level,
+					// A Review at an asked level starts even when one of the head commit ran, and writes the same Check.
+					trigger: asked ? "command" : "automatic",
+					...(asked && { check: reviewRunName(ref.repo, ref.number, headSha) }),
 					// The opener of the pull request pays, as for any automatic Review.
 					payer: openerOf(pr),
 				},
@@ -305,4 +309,9 @@ async function readBody(req: IncomingMessage): Promise<string> {
 	const chunks: Buffer[] = [];
 	for await (const chunk of req) chunks.push(chunk as Buffer);
 	return Buffer.concat(chunks).toString("utf8");
+}
+
+/** The deeper of two Review levels. */
+function deeper(a: ReviewLevel, b: ReviewLevel): ReviewLevel {
+	return REVIEW_LEVELS.indexOf(a) >= REVIEW_LEVELS.indexOf(b) ? a : b;
 }

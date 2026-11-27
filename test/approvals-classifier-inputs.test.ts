@@ -186,4 +186,55 @@ describe("Classifier inputs", () => {
 		await t.approvalsCheck(pushed, "Passed with no approval from Open Ship");
 		expect(t.classifier.calls).toBe(1);
 	});
+
+	it("starts a Deep Review for open-ship/code_review(level=deep) when the Repo config level is Standard", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once", level: "standard" } });
+		t.forge.setPolicy(REPO, {
+			version: 1,
+			mode: "enforce",
+			rules: [
+				{
+					purpose: "Code changes",
+					paths: ["**"],
+					verdict: { open_ship: "comments", seats: 2 },
+					override: [{ if: "open-ship/code_review(level=deep) = pass", verdict: { seats: 1 } }],
+				},
+			],
+		});
+		const lenses = t.lens.findingsByLens({});
+		const pr = await open(t, 6);
+
+		const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+
+		expect(lenses).toEqual(expect.arrayContaining(["performance", "concurrency", "tests"]));
+		expect(check.output?.summary).toContain("`open-ship/code_review(level=deep)`: pass");
+		const reviewChecks = t.forge.checks(REPO).filter((c) => c.headSha === pr.headSha && c.name === "Open Ship Review");
+		expect(reviewChecks).toHaveLength(1);
+		expect(reviewChecks[0]).toMatchObject({ status: "completed", output: { title: "No findings" } });
+	});
+
+	it("replaces a Standard Review of the head commit with a Deep one when the Policy starts to ask for Deep", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once", level: "standard" } });
+		const relaxOn = (call: string) => ({
+			version: 1,
+			mode: "enforce",
+			rules: [{ purpose: "Code changes", paths: ["**"], verdict: { open_ship: "comments", seats: 2 }, override: [{ if: `${call} = pass`, verdict: { seats: 1 } }] }],
+		});
+		t.forge.setPolicy(REPO, relaxOn("open-ship/code_review"));
+		const lenses = t.lens.findingsByLens({});
+		const pr = await open(t, 7);
+		await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		expect([...lenses].sort()).toEqual(["correctness", "general", "security"]);
+
+		t.forge.setPolicy(REPO, relaxOn("open-ship/code_review(level=deep)"));
+		await t.sendComment(pr, "@open-ship approvals rerun");
+
+		await t.forge.waitFor((f) =>
+			f.checks(REPO).some((c) => c.name === "Open Ship Approvals" && c.output?.summary?.includes("`open-ship/code_review(level=deep)`: pass") === true),
+		);
+		expect(lenses).toEqual(expect.arrayContaining(["performance", "concurrency", "tests"]));
+		expect(t.forge.checks(REPO).filter((c) => c.headSha === pr.headSha && c.name === "Open Ship Review")).toHaveLength(1);
+	});
 });
