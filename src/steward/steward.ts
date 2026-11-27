@@ -43,7 +43,7 @@ import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
-import { mappedRole, type ModelRoleName } from "../instance-config/instance-config.ts";
+import { mappedRole, type ModelRoleName, type SandboxSettings } from "../instance-config/instance-config.ts";
 import { loadRepoConfig, type UpdateBranchMode } from "../repo-config/repo-config.ts";
 
 /**
@@ -111,6 +111,8 @@ export interface StewardEngine {
 
 /** Each comment the Steward posts ends with a marker, so a Run that resumes edits nothing twice. */
 const MARKER = "open-ship-steward";
+/** The end of the output of a failed setup script that the Steward's comment shows. */
+const SETUP_OUTPUT_CHARS = 4_000;
 /** The end of each failing check log that the Steward reads. */
 const LOG_TAIL_CHARS = 20_000;
 /** A session with no activity for this long ends. */
@@ -323,6 +325,8 @@ export function createStewardEngine(options: {
 	readonly roles: ReadonlySet<ModelRoleName>;
 	/** Where a label change that the Forge refused is written. */
 	readonly log?: (message: string, error?: unknown) => void;
+	/** The Sandbox environments of the Instance config, and the default one. */
+	readonly sandbox: Pick<SandboxSettings, "environments" | "defaultEnvironment">;
 }): StewardEngine {
 	const { forge, sandboxes, triggerPhrase } = options;
 	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
@@ -330,7 +334,12 @@ export function createStewardEngine(options: {
 	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
 
 	/** The Sandbox and the host mirror for a round, made again when a restart or a crash lost them. */
-	async function ensureWorkspace(repo: RepoRef, head: { ref: string; sha: string }, sandboxId: string): Promise<void> {
+	async function ensureWorkspace(
+		repo: RepoRef,
+		head: { ref: string; sha: string },
+		sandboxId: string,
+		environment: string,
+	): Promise<void> {
 		const mirror = mirrorOf(sandboxId);
 		const sandbox = await sandboxes.open(sandboxId);
 		if (sandbox && (await git(["rev-parse", "--verify", "-q", `${head.sha}^{commit}`], { cwd: mirror }).catch(() => ""))) {
@@ -342,7 +351,7 @@ export function createStewardEngine(options: {
 		await withFile(mirror, bundle, (file) =>
 			git(["fetch", "-q", "--no-tags", file, "+refs/open-ship/*:refs/open-ship/*"], { cwd: mirror }),
 		);
-		await sandboxes.create({ id: sandboxId, bundle, branch: head.ref, sha: head.sha });
+		await sandboxes.create({ id: sandboxId, bundle, branch: head.ref, sha: head.sha, environment });
 	}
 
 	async function disposeWorkspace(run: RunContext, sandboxId: string): Promise<void> {
@@ -722,9 +731,31 @@ export function createStewardEngine(options: {
 				const head = state.head ?? { ref: pull.headRef, sha: pull.headSha };
 				const roundName = `${run.runName} round ${state.round}`;
 				const sandboxId = sandboxIdOf(roundName);
+				const environment = await environmentOf(repo, pull.baseRef);
+				if (environment.unknown !== undefined) {
+					await postOnce(
+						run,
+						input,
+						`round ${state.round} environment`,
+						`**Open Ship Steward** did not run round ${state.round}: the Repo config on \`${pull.baseRef}\` selects the Sandbox environment \`${environment.unknown}\`, and the Instance config defines no environment with that name (defined: ${environmentNames()}). Fix \`steward.environment\` in \`.open-ship/config.yml\`, or ask the Operator to add the environment.\n\n${payerLine(run.paidBy)}`,
+					);
+					return { next: "look", state: afterRound(state, skippedFailures(state, head), state.conflict ?? null) };
+				}
 				// People see that a round runs, so they do not push at the same time. The error end removes it too.
 				await setLabel(input, STEWARD_WORKING_LABEL, true);
-				await ensureWorkspace(repo, head, sandboxId);
+				await ensureWorkspace(repo, head, sandboxId, environment.name);
+				const setupFailure = await runSetup(sandboxId);
+				if (setupFailure !== undefined) {
+					await postOnce(
+						run,
+						input,
+						`round ${state.round} setup`,
+						`**Open Ship Steward** stopped round ${state.round}: the setup script of the Sandbox environment \`${environment.name}\` failed with exit code ${setupFailure.exitCode}, so the model did not run. End of its output:\n\n\`\`\`\n${setupFailure.output.replaceAll("\`\`\`", "'''")}\n\`\`\`\n\n${payerLine(run.paidBy)}`,
+					);
+					await disposeWorkspace(run, sandboxId);
+					await setLabel(input, STEWARD_WORKING_LABEL, false);
+					return { next: "look", state: afterRound(state, skippedFailures(state, head), state.conflict ?? null) };
+				}
 				const conflict = state.conflict ?? null;
 				const conflictFiles = conflict ? await startMerge(repo, head, sandboxId, conflict) : [];
 				const scope: StewardScope = {
@@ -779,25 +810,7 @@ export function createStewardEngine(options: {
 					const again = f.jobId !== undefined && reran === f.jobId;
 					attemptedFailures.push(again ? failureKey(head.sha, f.name, f.jobId) : failureKey(head.sha, f.name));
 				}
-				const next: StewardState = {
-					...state,
-					round: state.round + 1,
-					attempted: [
-						...state.attempted,
-						...attemptedFailures,
-						...(conflict ? [mergeKey(conflict)] : []),
-						...(state.findings ?? []).map((f) => findingKey(f.threadId)),
-						...(state.classifiers ?? []).map(classifierKey),
-					],
-					instructions: [],
-					head: null,
-					failures: [],
-					conflict: null,
-					reviewComments: [],
-					findings: [],
-					classifiers: [],
-				};
-				return { next: "look", state: next };
+				return { next: "look", state: afterRound(state, attemptedFailures, conflict) };
 			},
 
 			async end(input, state, run) {
@@ -876,6 +889,42 @@ export function createStewardEngine(options: {
 		return loaded.kind === "ok" ? loaded.config.steward.updateBranch : "conflict";
 	}
 
+	/**
+	 * The Sandbox environment that the Repo config on the base branch selects, or the default one. A Repo config that is
+	 * missing or invalid selects none. `unknown`: the name that the Repo config selects and the Instance config lacks.
+	 */
+	async function environmentOf(repo: RepoRef, baseRef: string): Promise<{ name: string; unknown?: string }> {
+		const loaded = await loadRepoConfig(forge, repo, baseRef);
+		const name = (loaded.kind === "ok" && loaded.config.steward.environment) || options.sandbox.defaultEnvironment;
+		return options.sandbox.environments.has(name) ? { name } : { name, unknown: name };
+	}
+
+	function environmentNames(): string {
+		return [...options.sandbox.environments.keys()].map((n) => `\`${n}\``).join(", ");
+	}
+
+	/**
+	 * Run the setup script of the Sandbox environment in the workspace, before the model's first command. The files that
+	 * it adds stay out of the Steward's commits. Returns the exit code and the end of the output when it fails.
+	 */
+	async function runSetup(sandboxId: string): Promise<{ exitCode: number; output: string } | undefined> {
+		const sandbox = await sandboxes.open(sandboxId);
+		if (!sandbox) throw new Error(`The Sandbox ${sandboxId} is gone`);
+		const script = sandbox.environment.setup;
+		if (script === undefined) return undefined;
+		const result = await sandbox.run(["sh", "-c", `exec 2>&1\n${script}`]);
+		if (result.exitCode !== 0) {
+			const output = `${result.stdout}${result.stderr}`.trimEnd();
+			return { exitCode: result.exitCode, output: output.length > SETUP_OUTPUT_CHARS ? output.slice(-SETUP_OUTPUT_CHARS) : output };
+		}
+		const added = await sandbox.run(["git", "ls-files", "--others", "--exclude-standard", "--directory"]);
+		const paths = added.stdout.split("\n").filter(Boolean);
+		if (paths.length > 0) {
+			await sandbox.run(["sh", "-c", 'mkdir -p .git/info && printf "%s\\n" "$@" >> .git/info/exclude', "sh", ...paths.map((p) => `/${p}`)]);
+		}
+		return undefined;
+	}
+
 	/** The project instruction files of the base branch. A pull request cannot change how the Steward works on it. */
 	async function projectInstructions(repo: RepoRef, baseRef: string): Promise<string> {
 		const parts: string[] = [];
@@ -935,6 +984,33 @@ export function createStewardEngine(options: {
 				await runtime.signalRun(stewardRunName(repo, Number(number)), `${deliveryId}/${number}`, { type: "look" });
 			}
 		},
+	};
+}
+
+/** The keys of the failures of a round that stopped before the model ran: each counts as tried, so no round loops on it. */
+function skippedFailures(state: StewardState, head: { ref: string; sha: string }): string[] {
+	return state.failures.map((f) => failureKey(head.sha, f.name));
+}
+
+/** The state after a round: what it worked on counts as tried, so the next `look` does not start the same round again. */
+function afterRound(state: StewardState, attemptedFailures: readonly string[], conflict: Conflict | null): StewardState {
+	return {
+		...state,
+		round: state.round + 1,
+		attempted: [
+			...state.attempted,
+			...attemptedFailures,
+			...(conflict ? [mergeKey(conflict)] : []),
+			...(state.findings ?? []).map((f) => findingKey(f.threadId)),
+			...(state.classifiers ?? []).map(classifierKey),
+		],
+		instructions: [],
+		head: null,
+		failures: [],
+		conflict: null,
+		reviewComments: [],
+		findings: [],
+		classifiers: [],
 	};
 }
 

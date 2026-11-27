@@ -90,7 +90,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		onReviewed: (runName, repo, level) => ledger.recordReview(runName, repo, level),
 		onImportantFindings: async (pr, requestId) => steward.signal(await opened, pr, requestId, { type: "look" }),
 	});
-	const configCheck = createRepoConfigCheck(forge);
+	const configCheck = createRepoConfigCheck(forge, { environments: [...config.sandbox.environments.keys()] });
 	const classifiers = createClassifierEngine(forge, {
 		checkoutDir: join(config.dataDir, "checkouts"),
 		roles: new Set(config.modelRoles.keys()),
@@ -159,6 +159,10 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 				`That code can read the data folder (${config.dataDir}) and the Instance environment, including the GitHub App private key. ` +
 				"Use the docker backend outside development and tests.",
 		);
+		const offline = [...config.sandbox.environments.values()].filter((e) => e.network === "off").map((e) => e.name);
+		if (offline.length > 0) {
+			log(`WARNING: The local backend cannot turn the network off (Sandbox environment ${offline.join(", ")}). Its commands keep the network of the host.`);
+		}
 	}
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
 	const steward = createStewardEngine({
@@ -168,6 +172,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		triggerPhrase: config.triggerPhrase,
 		roles: new Set(config.modelRoles.keys()),
 		log,
+		sandbox: config.sandbox,
 	});
 	const ledger = SpendLedger.open(config.dataDir, options.now);
 	const spendGuard = createSpendGuard({

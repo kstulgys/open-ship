@@ -26,6 +26,10 @@ steward:
   authors:
     include: []
     exclude: []
+  # The Sandbox environment of the Instance config that Steward rounds use:
+  # its image, setup script, variables and network. Default: the default
+  # environment of the Instance config.
+  # environment: node-private
   # Bots whose review comments and reviews wake the session, as GitHub logins
   # without the [bot] suffix (lintbot for lintbot[bot]). The Steward pushes a
   # fix when one fits and never replies to a bot. Other bots are ignored.
