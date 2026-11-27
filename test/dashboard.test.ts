@@ -415,3 +415,51 @@ describe("read-only server", () => {
 		expect(await state()).toEqual(before);
 	});
 });
+
+/** The calendar month (UTC) of the Instance clock, as `YYYY-MM`. */
+function clockMonth(open: TestInstance): string {
+	return new Date(open.clock.now()).toISOString().slice(0, 7);
+}
+
+/** The cost of the model calls of both Review roles so far. */
+function reviewCost(open: TestInstance): number {
+	return [...open.lens.usages, ...open.verifier.usages].reduce((sum, u) => sum + u.cost.total, 0);
+}
+
+describe("Review page", () => {
+	it("counts the Reviews, the Findings by Severity and the average cost of one Review of a Repo in a month", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		open.lens.prices = PRICES;
+		open.verifier.prices = PRICES;
+		open.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1." },
+			{ path: "src/sum.ts", line: 3, body: "Name the loop variable value.", severity: "nit" },
+		]);
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 1 }));
+		const first = reviewCost(open);
+		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 2 }));
+		const second = reviewCost(open) - first;
+		expect(first).toBeGreaterThan(0);
+		expect(second).toBeGreaterThan(0);
+
+		const { browser } = await signIn(open, "alice");
+		const month = clockMonth(open);
+		const data = await browser.json(`/review?month=${month}`);
+		expect(data.month).toBe(month);
+		expect(data.repos).toEqual([
+			{
+				repo: "acme/app",
+				reviews: 2,
+				findings: { important: 2, nit: 1, pre_existing: 0 },
+				resolved: 0,
+				averageCost: expect.closeTo((first + second) / 2, 10),
+			},
+		]);
+		const page = await browser.page(`/review?month=${month}`);
+		expect(page.status).toBe(200);
+		expect(page.body).toContain("acme/app");
+		expect(page.body).toContain('<a href="/review">Review</a>');
+	});
+});

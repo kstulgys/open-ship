@@ -4,6 +4,7 @@ import type { Json, RunSummary } from "../durable/durable.ts";
 import type { PersonalSignInSettings } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
 import type { FlowView } from "./connect-flows.ts";
+import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../review/findings.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { monthOf, type SpendTotal } from "../spend/spend.ts";
 
@@ -30,7 +31,7 @@ export function simplePage(title: string, body: string): string {
 
 export function layout(user: PageUser, title: string, body: string, script = ""): string {
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)} · Open Ship</title><style>${STYLE}</style></head>
-<body><header><b>Open Ship</b><a href="/">Runs</a><a href="/spend">Spend</a>${user.mySignIn ? '<a href="/me/sign-in">My sign-in</a>' : ""}<span class="muted">Signed in as ${escapeHtml(user.login)}</span><a href="/auth/logout">Sign out</a></header>
+<body><header><b>Open Ship</b><a href="/">Runs</a><a href="/spend">Spend</a><a href="/review">Review</a>${user.mySignIn ? '<a href="/me/sign-in">My sign-in</a>' : ""}<span class="muted">Signed in as ${escapeHtml(user.login)}</span><a href="/auth/logout">Sign out</a></header>
 <main><h1>${escapeHtml(title)}</h1>${body}</main>${script}</body></html>`;
 }
 
@@ -48,7 +49,11 @@ function agentName(run: RunSummary): string {
 
 export function usd(total: SpendTotal): string {
 	if (total.cost === null) return total.totalTokens > 0 ? "tokens only" : "$0.00";
-	return total.cost > 0 && total.cost < 0.01 ? `$${total.cost.toFixed(4)}` : `$${total.cost.toFixed(2)}`;
+	return dollars(total.cost);
+}
+
+function dollars(cost: number): string {
+	return cost > 0 && cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`;
 }
 
 function time(ms: number | undefined): string {
@@ -189,12 +194,6 @@ export function renderSpend(
 		mine?: SpendBreakdown;
 	},
 ): string {
-	const start = new Date(`${data.month}-01T00:00:00Z`);
-	const shift = (months: number) => {
-		const d = new Date(start);
-		d.setUTCMonth(d.getUTCMonth() + months);
-		return monthOf(d);
-	};
 	const agents = Object.keys(data.agents);
 	const cell = (t: SpendTotal) => `<td class="n">${usd(t)}</td><td class="n">${t.totalTokens}</td>`;
 	const head = `<tr><th></th>${agents.map((a) => `<th class="n">${escapeHtml(a)}</th><th class="n">tokens</th>`).join("")}<th class="n">Total</th><th class="n">tokens</th></tr>`;
@@ -205,9 +204,50 @@ export function renderSpend(
 	return layout(
 		user,
 		`Spend ${data.month}`,
-		`<p><a href="/spend?month=${shift(-1)}">Earlier month</a> · <a href="/spend?month=${shift(1)}">Later month</a></p>
+		`${monthLinks("/spend", data.month)}
 <p>Total of the Repos you can read for ${escapeHtml(data.month)} (UTC): <b id="total">${usd(data.total)}</b>, ${data.total.totalTokens} tokens. Calls on a Subscription sign-in count tokens only.</p>
 <table><thead>${head}</thead><tbody>${rows}${all}</tbody></table>${data.mine ? mySpend(data.month, data.mine) : ""}`,
+	);
+}
+
+/** The month selector of a page by month: links to the earlier and the later month. */
+function monthLinks(path: string, month: string): string {
+	const shift = (months: number) => {
+		const d = new Date(`${month}-01T00:00:00Z`);
+		d.setUTCMonth(d.getUTCMonth() + months);
+		return monthOf(d);
+	};
+	return `<p><a href="${path}?month=${shift(-1)}">Earlier month</a> · <a href="${path}?month=${shift(1)}">Later month</a></p>`;
+}
+
+/** The Review numbers of one Repo in one month. */
+export interface ReviewStats {
+	readonly repo: string;
+	/** The Reviews that started in the month. */
+	readonly reviews: number;
+	/** The Findings that these Reviews posted, by Severity. */
+	readonly findings: Readonly<Record<Severity, number>>;
+	/** The Finding threads of earlier Reviews that these Reviews resolved. */
+	readonly resolved: number;
+	/** The average cost in US dollars of one Review with a cost; `null` when no Review has a cost. */
+	readonly averageCost: number | null;
+}
+
+export function renderReview(user: PageUser, data: { month: string; repos: readonly ReviewStats[] }): string {
+	const head = `<tr><th>Repo</th><th class="n">Reviews</th>${SEVERITIES.map((s) => `<th class="n">${escapeHtml(SEVERITY_LABELS[s])}</th>`).join("")}<th class="n">Resolved by a later Review</th><th class="n">Average cost of one Review</th></tr>`;
+	const rows = data.repos
+		.map(
+			(r) =>
+				`<tr><td>${escapeHtml(r.repo)}</td><td class="n">${r.reviews}</td>${SEVERITIES.map((s) => `<td class="n">${r.findings[s]}</td>`).join("")}<td class="n">${r.resolved}</td><td class="n">${r.averageCost === null ? '<span class="muted">no cost</span>' : dollars(r.averageCost)}</td></tr>`,
+		)
+		.join("");
+	const table = data.repos.length === 0 ? `<p class="muted">You cannot read a connected Repo.</p>` : `<table><thead>${head}</thead><tbody>${rows}</tbody></table>`;
+	return layout(
+		user,
+		`Review ${data.month}`,
+		`${monthLinks("/review", data.month)}
+<p>The Reviews that started in ${escapeHtml(data.month)} (UTC), in the Repos you can read. "Resolved by a later Review" counts the Finding threads of earlier Reviews that these Reviews resolved. The average cost counts only the Reviews with a cost: a reused Review and a Review on a Subscription sign-in have none.</p>
+${table}`,
 	);
 }
 
