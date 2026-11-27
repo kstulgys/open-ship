@@ -7,10 +7,10 @@ import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
 import { type CommandOutput, checkConfigCommand, listPersonalSignInsCommand, removePersonalSignInCommand } from "../../src/operator-commands.ts";
 import type { SubmittedReviewState } from "../../src/forge/forge.ts";
-import { type FakeCheck, FakeForge, type FakePullRequest, type FakeReviewComment } from "./fake-forge.ts";
+import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakeReviewComment } from "./fake-forge.ts";
 import { TestClock } from "./test-clock.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
-import { checkRunPayload, issueCommentPayload, labelPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
+import { checkRunPayload, checkRunRerequestedPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
@@ -89,6 +89,8 @@ export class TestInstance {
 		dataDir: string,
 	) {
 		this.forge = forge;
+		// Reviews get their time from the Instance clock, so `max_age` follows `clock.advance`.
+		forge.now = () => this.clock.now();
 		this.folder = folder;
 		this.dataDir = dataDir;
 		this.configPath = configPath;
@@ -302,6 +304,15 @@ export class TestInstance {
 		return this.sendWebhook("check_run", checkRunPayload(pr, check), options);
 	}
 
+	/**
+	 * A person clicks the re-run button on a check that the Instance wrote on the pull request: send the
+	 * `check_run.rerequested` webhook. The sender defaults to `maintainer`.
+	 */
+	async sendCheckRerun(pr: FakePullRequest, check: FakeCheck, options: CommentOptions = {}): Promise<{ status: number }> {
+		const sender = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		return this.sendWebhook("check_run", checkRunRerequestedPayload(pr, check, sender), options);
+	}
+
 	/** Send a `pull_request` webhook that adds or removes a label; the sender defaults to `maintainer`. */
 	async sendLabel(
 		action: "labeled" | "unlabeled",
@@ -318,6 +329,11 @@ export class TestInstance {
 		return this.sendWebhook("pull_request_review_comment", reviewCommentPayload(pr, comment), options);
 	}
 
+	/** Send a `merge_group` webhook (default action `checks_requested`) for a merge group that `forge.addMergeGroup` made. */
+	async sendMergeGroup(group: FakeMergeGroup, options: SendOptions & { readonly action?: string } = {}): Promise<{ status: number }> {
+		return this.sendWebhook("merge_group", mergeGroupPayload(group, options.action), options);
+	}
+
 	/** Send a `push` webhook for a branch of a fake git repository, at the commit the branch points at now. */
 	async sendPush(repo: string, branch: string, options: SendOptions = {}): Promise<{ status: number }> {
 		const after = await this.forge.branchHead(repo, branch);
@@ -327,7 +343,7 @@ export class TestInstance {
 	/** A person (or bot) submits a review on the head commit: the fake Forge records it and the Instance gets the webhook. */
 	async sendReview(
 		pr: FakePullRequest,
-		review: { author: string; state: SubmittedReviewState; authorType?: "User" | "Bot" },
+		review: { author: string; state: SubmittedReviewState; authorType?: "User" | "Bot"; body?: string },
 		options: SendOptions = {},
 	): Promise<{ status: number }> {
 		const added = this.forge.addSubmittedReview(pr, review);
@@ -339,6 +355,7 @@ export class TestInstance {
 			authorType,
 			state,
 			commitId: added.commitId,
+			...(review.body !== undefined && { body: review.body }),
 		});
 		return this.sendWebhook("pull_request_review", payload, options);
 	}
@@ -348,8 +365,11 @@ export class TestInstance {
 	 * (any title when it is left out), and return the check. An evaluation writes the check last.
 	 */
 	async approvalsCheck(pr: FakePullRequest, title?: string | RegExp): Promise<FakeCheck> {
+		// Two pull requests can share a head commit; the external ID names the pull request.
 		const find = (f: FakeForge) =>
-			f.checks(pr.repo).find((c) => c.headSha === pr.headSha && c.name === APPROVALS_CHECK_NAME);
+			f
+				.checks(pr.repo)
+				.find((c) => c.headSha === pr.headSha && c.name === APPROVALS_CHECK_NAME && c.externalId?.startsWith(`${pr.repo}#${pr.number}/`) !== false);
 		const matches = (c: FakeCheck | undefined) => {
 			const t = c?.output?.title;
 			if (t === undefined) return false;
@@ -360,6 +380,28 @@ export class TestInstance {
 			await this.forge.waitFor((f) => matches(find(f)));
 		} catch (error) {
 			throw new Error(`No Approvals check titled ${String(title)}; the check is ${JSON.stringify(find(this.forge)?.output?.title)}`, {
+				cause: error,
+			});
+		}
+		return find(this.forge)!;
+	}
+
+	/**
+	 * Wait until the Open Ship Approvals check on the head commit of a merge group (the Merge queue stamp) has a title
+	 * that matches `title` (any title when it is left out), and return the check.
+	 */
+	async mergeQueueStamp(group: FakeMergeGroup, title?: string | RegExp): Promise<FakeCheck> {
+		const find = (f: FakeForge) => f.checks(group.repo).find((c) => c.headSha === group.headSha && c.name === APPROVALS_CHECK_NAME);
+		const matches = (c: FakeCheck | undefined) => {
+			const t = c?.output?.title;
+			if (t === undefined) return false;
+			if (title === undefined) return true;
+			return typeof title === "string" ? t === title : title.test(t);
+		};
+		try {
+			await this.forge.waitFor((f) => matches(find(f)));
+		} catch (error) {
+			throw new Error(`No Merge queue stamp titled ${String(title)}; the stamp is ${JSON.stringify(find(this.forge)?.output?.title)}`, {
 				cause: error,
 			});
 		}

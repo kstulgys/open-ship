@@ -1,6 +1,6 @@
 // The dashboard: an HTTP and WebSocket server in the Instance process. People sign in with GitHub OAuth through the
 // GitHub App; a member of the organization that the Instance config names sees the Runs of the Repos they can read, a
-// live view of each Run, Findings, Steward pushes and Spend. No route changes Instance state (ADR 0002), with one
+// live view of each Run, Findings, Steward pushes, Spend and Review numbers. No route changes Instance state (ADR 0002), with one
 // exception (ADR 0004): with Personal sign-ins on, a Member connects and disconnects their own Personal sign-in on "My sign-in". Those
 // writes need the session cookie and a CSRF token of that session.
 import { randomBytes } from "node:crypto";
@@ -8,13 +8,26 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { type Clock, type Json, type RunSummary, type RunView, type RunWatch, SYSTEM_CLOCK } from "../durable/durable.ts";
 import type { Forge, ForgeSignIn } from "../forge/forge.ts";
-import type { DashboardSettings, PersonalSignInSettings } from "../instance-config/instance-config.ts";
+import { connectsRepo, type DashboardSettings, type PersonalSignInSettings } from "../instance-config/instance-config.ts";
 import type { PersonalSignIns } from "../models/models.ts";
-import { reviewFindingsKey } from "../review/review.ts";
-import { SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
+import { SEVERITIES, type Severity } from "../review/findings.ts";
+import { reviewFindingsKey, reviewResolvedKey } from "../review/review.ts";
+import { monthOf, SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { ConnectFlows } from "./connect-flows.ts";
-import { layout, type MySignInData, type PageUser, renderMySignIn, renderPull, renderRun, renderRuns, renderSpend, simplePage } from "./pages.ts";
+import {
+	layout,
+	type MySignInData,
+	type PageUser,
+	type ReviewStats,
+	renderMySignIn,
+	renderPull,
+	renderReview,
+	renderRun,
+	renderRuns,
+	renderSpend,
+	simplePage,
+} from "./pages.ts";
 import { cookie, readCookies, SESSION_COOKIE, SESSION_SECONDS, SessionKeys, type SessionUser, STATE_COOKIE } from "./session.ts";
 import { acceptWebSocket, refuseUpgrade, type WebSocketConnection } from "./websocket.ts";
 
@@ -28,7 +41,7 @@ export interface DashboardRuns {
 export interface DashboardOptions {
 	readonly settings: DashboardSettings;
 	readonly dataDir: string;
-	/** Connected Repos, `owner/name` in lower case. */
+	/** Connected Repos, `owner/name` or `owner/*` in lower case. */
 	readonly repos: readonly string[];
 	readonly forge: Pick<Forge, "getPermission" | "listComments">;
 	readonly signIn: ForgeSignIn;
@@ -85,7 +98,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	async function canRead(user: SessionUser, repo: string | undefined): Promise<boolean> {
 		if (repo === undefined) return false;
 		const full = repo.toLowerCase();
-		if (!options.repos.includes(full)) return false;
+		if (!connectsRepo(options.repos, full)) return false;
 		const key = `${user.login.toLowerCase()}:${full}`;
 		const cached = permissions.get(key);
 		if (cached && Date.now() - cached.at < PERMISSION_TTL_MS) return cached.readable;
@@ -97,8 +110,20 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 
 	async function readableRepos(user: SessionUser): Promise<string[]> {
 		const result: string[] = [];
-		for (const repo of options.repos) if (await canRead(user, repo)) result.push(repo);
+		for (const repo of await connectedRepos()) if (await canRead(user, repo)) result.push(repo);
 		return result;
+	}
+
+	/**
+	 * The connected Repos by name. An `owner/*` entry stands for each Repo of that organization that has a Run, because
+	 * only those Repos have something to show.
+	 */
+	async function connectedRepos(): Promise<string[]> {
+		const named = options.repos.filter((repo) => !repo.endsWith("/*"));
+		if (named.length === options.repos.length) return named;
+		const withRuns = (await runs.listRuns()).flatMap((r) => (r.repo === undefined ? [] : [r.repo.toLowerCase()]));
+		const matched = withRuns.filter((repo) => connectsRepo(options.repos, repo));
+		return [...new Set([...named, ...matched.sort()])];
 	}
 
 	async function visibleRuns(user: SessionUser): Promise<RunSummary[]> {
@@ -121,6 +146,31 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 
 	async function findingsOf(run: RunSummary): Promise<Json> {
 		return run.workflow === "openship.review" ? await runs.readRecord(reviewFindingsKey(run.name)) : null;
+	}
+
+	/** The Review numbers of one Repo, from its Review Runs. The average cost counts only the Reviews with a cost. */
+	async function reviewStats(repo: string, reviews: readonly RunSummary[]): Promise<ReviewStats> {
+		const findings = Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as Record<Severity, number>;
+		let resolved = 0;
+		let cost = 0;
+		let costed = 0;
+		for (const run of reviews) {
+			const recorded = await runs.readRecord(reviewFindingsKey(run.name));
+			if (Array.isArray(recorded)) {
+				for (const finding of recorded) {
+					const severity = (finding as { severity?: Json } | null)?.severity;
+					if (typeof severity === "string" && severity in findings) findings[severity as Severity] += 1;
+				}
+			}
+			const threads = await runs.readRecord(reviewResolvedKey(run.name));
+			if (Array.isArray(threads)) resolved += threads.length;
+			const spent = spend.run(run.name).cost;
+			if (spent !== null) {
+				cost += spent;
+				costed += 1;
+			}
+		}
+		return { repo, reviews: reviews.length, findings, resolved, averageCost: costed === 0 ? null : cost / costed };
 	}
 
 	async function pushesOf(repo: string, number: number): Promise<StewardPush[]> {
@@ -266,7 +316,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			return;
 		}
 		if (path === "/spend") {
-			const month = /^\d{4}-\d{2}$/.test(url.searchParams.get("month") ?? "") ? url.searchParams.get("month")! : spend.month();
+			const month = monthParam(url);
 			// Totals sum only the Repos this person can read, so the page tells nothing about the others.
 			const readable = await readableRepos(user);
 			const agents = Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repos: readable, agent })]));
@@ -290,7 +340,25 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			send(200, data, () => renderSpend(page, data));
 			return;
 		}
+		if (path === "/review") {
+			const month = monthParam(url);
+			// A Review counts in the month (UTC) when it started, and only in the Repos this person can read.
+			const reviews = (await runs.listRuns()).filter(
+				(r) => r.workflow === "openship.review" && r.startedAt !== undefined && monthOf(new Date(r.startedAt)) === month,
+			);
+			const readable = await readableRepos(user);
+			const repos = await Promise.all(readable.map((repo) => reviewStats(repo, reviews.filter((r) => r.repo?.toLowerCase() === repo))));
+			const data = { month, repos };
+			send(200, data, () => renderReview(page, data));
+			return;
+		}
 		notFound();
+	}
+
+	/** The month (UTC, `YYYY-MM`) that the `month` parameter names; the current month when it names none. */
+	function monthParam(url: URL): string {
+		const month = url.searchParams.get("month") ?? "";
+		return /^\d{4}-\d{2}$/.test(month) ? month : spend.month();
 	}
 
 	/**

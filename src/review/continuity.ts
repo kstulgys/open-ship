@@ -2,7 +2,7 @@
 // open thread of an earlier Finding: the thread of a Finding that a push fixed is resolved, and the replies in a thread
 // are input to the next Review, so a Finding that a reply disproves is not reported again.
 import type { ReviewThread } from "../forge/forge.ts";
-import { FINDING_MARKER } from "./findings.ts";
+import { FINDING_MARKER, isClassifierFindingComment, parseFindingComment } from "./findings.ts";
 
 export type FollowUpStatus = "fixed" | "disproved" | "open";
 
@@ -16,6 +16,8 @@ export type EarlierFinding = {
 	body: string;
 	replies: ThreadReply[];
 	status: FollowUpStatus;
+	/** The Finding ID that the thread shows; none for a thread that a Review posted before IDs. */
+	findingId?: string;
 };
 
 /** Replies a follow-up reads from one thread: the last ones, each cut to a length. */
@@ -23,28 +25,34 @@ const MAX_REPLIES = 20;
 const MAX_REPLY_CHARS = 4_000;
 
 /**
- * The open threads that Open Ship started for its Findings. The first comment must come from this Instance: another bot
- * or a person can copy the Finding marker.
+ * The open threads that Open Ship's Reviews started for their Findings. The first comment must come from this Instance:
+ * another bot or a person can copy the Finding marker. A Finding of a custom Classifier belongs to that Classifier.
  */
 export function openFindingThreads(threads: readonly ReviewThread[]): ReviewThread[] {
 	return threads.filter((t) => {
 		const first = t.comments[0];
-		return !t.resolved && first !== undefined && first.mine && first.body.includes(FINDING_MARKER);
+		return !t.resolved && first !== undefined && first.mine && first.body.includes(FINDING_MARKER) && !isClassifierFindingComment(first.body);
 	});
 }
 
 /** The earlier Finding in a thread that Open Ship started, with its replies. Its status is `open` until a follow-up. */
 export function earlierFinding(thread: ReviewThread): EarlierFinding {
 	const [first, ...rest] = thread.comments;
-	const body = (first?.body ?? "")
-		.replace(FINDING_MARKER, "")
-		.replace(/^\S+ \*\*(Important|Nit|Pre-existing)\*\*\s*/u, "")
-		.trim();
+	const parsed = parseFindingComment(first?.body ?? "");
+	const body = parsed?.text ?? (first?.body ?? "").replace(FINDING_MARKER, "").trim();
 	const replies = rest
 		.filter((c) => !c.body.includes(FINDING_MARKER))
 		.slice(-MAX_REPLIES)
 		.map((c) => ({ author: c.author, body: c.body.length > MAX_REPLY_CHARS ? `${c.body.slice(0, MAX_REPLY_CHARS)} [cut]` : c.body }));
-	return { threadId: thread.id, path: thread.path, line: thread.line, body, replies, status: "open" };
+	return {
+		threadId: thread.id,
+		path: thread.path,
+		line: thread.line,
+		body,
+		replies,
+		status: "open",
+		...(parsed?.id !== undefined && { findingId: parsed.id }),
+	};
 }
 
 function repliesText(replies: readonly ThreadReply[]): string {

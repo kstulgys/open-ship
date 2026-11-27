@@ -205,6 +205,28 @@ describe("The Payer of a review always subscription is the person who commented 
 	});
 });
 
+describe("The Payer of a Review from the re-run button is the person who clicked it", () => {
+	it("the re-run uses the clicker's sign-in, and the Check names the clicker as Payer", async () => {
+		const open = await start();
+		await connect(open, "alice");
+		await connect(open, "bob");
+		open.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		open.subscription.fallback(() => findingsMessage([]));
+		const pr = open.forge.addPullRequest({ repo: REPO, number: 22, author: "bob" });
+		await open.sendPullRequest("opened", pr);
+		await open.reviewCompleted(pr);
+		await open.settle();
+		const check = open.forge.checks(REPO).find((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha)!;
+		expect(check.output?.summary).toContain("Paid by @bob");
+
+		await open.sendCheckRerun(pr, check, { author: "alice" });
+		await open.forge.waitFor((f) => f.reviews(REPO, 22).length === 2 && f.checks(REPO).find((c) => c.id === check.id)?.status === "completed");
+
+		expect(open.subscription.accessTokens).toEqual(["access-bob", "access-alice"]);
+		expect(open.forge.checks(REPO).find((c) => c.id === check.id)?.output?.summary).toContain("Paid by @alice");
+	});
+});
+
 describe("The Payer of a Steward session is the person who started it", () => {
 	it("a session started with the label uses that Member's sign-in in every round, after another Member's instruction and after a restart", async () => {
 		const open = await start();

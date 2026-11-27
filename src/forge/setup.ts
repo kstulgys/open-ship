@@ -11,8 +11,13 @@ import { Octokit } from "@octokit/rest";
 import { parseDocument } from "yaml";
 import { escapeHtml } from "../shared/html.ts";
 
-/** Repository permissions that Open Ship needs, plus `members` (organization) for Seats in team rules. */
+/**
+ * Repository permissions that Open Ship needs, plus `members` (organization) for Seats in team rules. `merge_queues`
+ * lets the Merge queue stamp read which pull requests a merge group holds. `actions` lets the Steward run a failed
+ * GitHub Actions job again.
+ */
 export const APP_PERMISSIONS = {
+	actions: "write",
 	contents: "write",
 	pull_requests: "write",
 	checks: "write",
@@ -20,6 +25,7 @@ export const APP_PERMISSIONS = {
 	members: "read",
 	metadata: "read",
 	statuses: "read",
+	merge_queues: "read",
 } as const;
 
 /** Webhook events that Open Ship handles. */
@@ -33,6 +39,7 @@ export const APP_EVENTS = [
 	"check_suite",
 	"status",
 	"push",
+	"merge_group",
 ] as const;
 
 export const WEBHOOK_PATH = "/webhooks/github";

@@ -17,7 +17,7 @@ A person who signs in to the dashboard of an Instance. Only members of the organ
 _Avoid_: user, account, developer
 
 **Instance config**:
-The settings file of an Instance: the GitHub App, Credentials, Model roles, connected Repos, Sandbox choice, the default Review level, the Instance Spend limit, the dashboard and Personal sign-ins.
+The settings file of an Instance: the GitHub App, Credentials, Model roles, connected Repos, the Default Repo config, the Agents that are on, Sandbox environments, the default Review level, the Instance Spend limit, the dashboard and Personal sign-ins.
 _Avoid_: server settings, env
 
 **Forge**:
@@ -31,6 +31,10 @@ _Avoid_: project
 **Repo config**:
 The settings file in a Repo that sets Review, Steward and Spend limit behavior for that Repo. It is read from the base branch.
 _Avoid_: repo settings, .yml
+
+**Default Repo config**:
+The Repo config that the Instance config gives to each connected Repo that has no Repo config file. A Repo config file replaces it completely.
+_Avoid_: org defaults, fallback config
 
 ## Models
 
@@ -99,7 +103,7 @@ A problem that a Lens reports before verification.
 _Avoid_: raw finding, suspect
 
 **Finding**:
-A Candidate finding that verification did not disprove. It has one Severity and points at a file and line.
+A Candidate finding that verification did not disprove. It has one Severity and points at a file and line. A custom Classifier with the `findings` tool can also post Findings, and only that Classifier resolves or reopens them.
 _Avoid_: issue, comment, bug, defect
 
 **Severity**:
@@ -107,7 +111,7 @@ How much a Finding matters: Important, Nit or Pre-existing.
 _Avoid_: priority, level
 
 **Review instructions**:
-The text that tells a Review what to look for and what to skip. It comes from REVIEW.md and from the project's agent instruction files on the base branch.
+The text that tells a Review what to look for and what to skip. It comes from REVIEW.md, from the files that the root REVIEW.md includes with `@<path>` lines, and from the project's agent instruction files on the base branch.
 _Avoid_: rules, prompt
 
 ## Steward
@@ -124,19 +128,35 @@ _Avoid_: fix commit, auto-commit
 The isolated workspace where a Steward session runs commands on a copy of the pull request branch.
 _Avoid_: container, VM, environment
 
+**Sandbox environment**:
+A named set of things that a Sandbox starts with: an image, a setup script, environment variables and network access. The Instance config defines it, and a Repo config selects one by name.
+_Avoid_: env, runtime, bundle
+
+**Steward instructions**:
+The text that tells the Steward how to work in one Repo. It comes from the Steward instructions file `.open-ship/steward.md` and the project's agent instruction files `AGENTS.md` and `CLAUDE.md` on the base branch.
+_Avoid_: steward skill, house rules
+
 ## Approvals
 
 **Policy**:
-The approvals file in a Repo that says who must approve a change to which paths.
+The approvals file in a Repo that says who must approve a change to which paths. A Repo can have one Policy in its root and Nested Policies in folders.
 _Avoid_: CODEOWNERS, approval config
+
+**Nested Policy**:
+A Policy in a folder below the Repo root. For a file in that folder, the nearest Policy decides, and a Rule of a higher Policy counts only when it inherits.
+_Avoid_: sub-policy, folder policy
 
 **Rule**:
 One entry in a Policy: a purpose, the paths it matches, an optional condition, a Verdict and optional overrides. A Rule that only runs advisory Classifiers has no Verdict.
 _Avoid_: policy entry, clause
 
 **Verdict**:
-What a Rule asks for: what Open Ship may do (approve, comment or block) and the Seats that people must fill.
+What a Rule asks for: what Open Ship may do (approve, comment or block), the Seats that people must fill, and how old an approval or a Classifier answer may be before it stops counting (`max_age`).
 _Avoid_: decision, outcome
+
+**Local**:
+A named part of a Rule (its paths, condition, Verdict, overrides or advisory Classifiers) that a Policy writes once and that Rules copy with `use`.
+_Avoid_: variable, template, anchor
 
 **Seat**:
 One approval that a Rule requires, taken from a People list.
@@ -147,12 +167,28 @@ The set of people and bots who can fill a Seat.
 _Avoid_: group, team list
 
 **Classifier**:
-A question about a pull request, with typed answers that Rules can read. A model answers a custom Classifier. The built-in Classifier `open-ship/code_review` reads the Review result.
+A question about a pull request, with typed answers that Rules can read. A model answers a custom Classifier. The built-in Classifier `open-ship/code_review` reads the Review result, and the built-in Diff Classifier `open-ship/diff` compares the diff of a push with the diff of the earlier head commit.
 _Avoid_: check, judge, LLM rule
 
 **Classifier run**:
-A Run that gets one Classifier answer for one head commit.
+A Run that gets one Classifier answer for one head commit and one set of Classifier input values. A Classifier with the `findings` or `comment` tool can also post its Findings or one comment on the pull request, except on a fork pull request or for an author without write access.
 _Avoid_: classification
+
+**Classifier input**:
+A value that a Rule gives a Classifier in a call, such as `depth` in `repo/change_risk(depth=3)` or `level` in `open-ship/code_review(level=deep)`. Each different set of input values is its own Classifier run, unless the input's merge joins the calls into one run.
+_Avoid_: parameter, argument
+
+**Reuse**:
+A Rule setting that keeps approvals and Classifier answers from an earlier head commit after a push, when its condition is true.
+_Avoid_: carry-over, sticky approval
+
+**Finding resolution**:
+A person closes an open Finding with a Command, with no code change. The Command names the Finding by its ID, such as `f-1a2b3c4d`, which each Finding shows. It counts for Approvals only when the Policy names that person, in `findings.resolution` on the Rule.
+_Avoid_: dismissal, waiver
+
+**Merge queue stamp**:
+The Approvals Check that Open Ship posts on a merge queue commit, from the Approvals Checks of the pull requests in that commit.
+_Avoid_: queue approval
 
 **Observe mode**:
 A Policy state in which Approvals reports what it would ask for, but its Check never blocks and Open Ship never approves.
@@ -161,3 +197,7 @@ _Avoid_: dry run, shadow mode
 **Enforce mode**:
 A Policy state in which the Approvals Check passes or fails on the Policy result.
 _Avoid_: live mode
+
+**Withheld**:
+The Approvals Check result of a pull request whose head commit is also the head commit of another open pull request. One approval of a commit would count for each of them, so Open Ship does not evaluate the Policy and does not approve until only one open pull request has that head commit.
+_Avoid_: blocked, duplicate

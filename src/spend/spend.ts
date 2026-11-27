@@ -4,6 +4,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { ReviewLevel } from "../instance-config/instance-config.ts";
 
 export const SPEND_AGENTS = ["review", "steward", "approvals"] as const;
 /** The Agent that a Spend belongs to. */
@@ -73,15 +74,36 @@ export interface RepoSpendLimits {
 /** A Spend limit is reached. `message` says which one and how to raise it, as a clause after "Open Ship stopped: ". */
 export interface SpendStop {
 	readonly message: string;
+	/**
+	 * `true` when the limit is not reached, but the Spend left under it is below the expected cost of one Review:
+	 * the Review is skipped before it starts.
+	 */
+	readonly skip?: boolean;
+}
+
+/** The number of earlier Reviews whose mean cost is the expected cost of one Review. */
+export const EXPECTED_COST_REVIEWS = 10;
+
+/** The expected cost of one Review in US dollars, and the number of earlier Reviews it is the mean of. */
+export interface ExpectedReviewCost {
+	readonly cost: number;
+	readonly reviews: number;
+}
+
+/** The marker of the comment that says a Spend limit stopped an Agent on a head commit, so it is posted once. */
+export function spendMarker(agent: SpendAgent, headSha: string): string {
+	return `<!-- open-ship-spend: ${agent} ${headSha} -->`;
 }
 
 /** Answers "may this Run start?" and "may this Run continue?" against the Repo and Instance Spend limits. */
 export interface SpendGuard {
 	/**
 	 * `undefined` when the account may spend. `limits` are the Repo limits when the caller has read the Repo config
-	 * already; without them the guard reads them from `account.baseRef`.
+	 * already; without them the guard reads them from `account.baseRef`. `reviewLevel`: the Review level of a Review
+	 * that is about to start. Then a limit whose Spend left is below the expected cost of one Review also stops it,
+	 * with `skip` set.
 	 */
-	check(account: SpendAccount, limits?: RepoSpendLimits): Promise<SpendStop | undefined>;
+	check(account: SpendAccount, limits?: RepoSpendLimits, options?: { readonly reviewLevel?: ReviewLevel }): Promise<SpendStop | undefined>;
 }
 
 const AGENT_LABELS: Readonly<Record<SpendAgent, string>> = { review: "Review", steward: "Steward", approvals: "Approvals" };
@@ -96,29 +118,42 @@ export function createSpendGuard(options: {
 }): SpendGuard {
 	const { ledger } = options;
 	return {
-		async check(account, limits) {
+		async check(account, limits, checkOptions) {
 			const month = ledger.month();
 			const when = `for ${monthName(month)}`;
 			const resets = `Spend starts again on ${nextMonthName(month)} (UTC).`;
+			const level = account.agent === "review" ? checkOptions?.reviewLevel : undefined;
+			// A Repo with no earlier Review at the level has no estimate, so its Review starts as long as no limit is reached.
+			const expected = level === undefined ? undefined : ledger.expectedReviewCost(account.repo, level);
+			const belowExpected = (left: number): string | undefined =>
+				expected !== undefined && level !== undefined && left < expected.cost
+					? `has ${usd(left)} left, below the expected cost of one Review (${usd(expected.cost)}, the mean cost of the last ${expected.reviews} ${levelName(level)} Reviews in this Repo)`
+					: undefined;
 			const instanceLimit = options.instanceLimit;
 			if (instanceLimit !== undefined) {
 				const spent = ledger.total({ month }).cost ?? 0;
+				const raise = `An Operator can raise \`spend_limit\` in the Instance config.`;
 				if (spent >= instanceLimit) {
 					return {
-						message: `the Instance Spend limit ${when} is reached (${usd(spent)} of ${usd(instanceLimit)}). ${resets} An Operator can raise \`spend_limit\` in the Instance config.`,
+						message: `the Instance Spend limit ${when} is reached (${usd(spent)} of ${usd(instanceLimit)}). ${resets} ${raise}`,
 					};
 				}
+				const below = belowExpected(instanceLimit - spent);
+				if (below) return { skip: true, message: `the Instance Spend limit ${when} ${below}. ${resets} ${raise}` };
 			}
 			const repoLimits =
 				limits ?? (account.baseRef === undefined ? undefined : await options.repoLimits(account.repo, account.baseRef));
 			const agentLimit = repoLimits?.[account.agent];
 			if (agentLimit !== undefined) {
 				const spent = ledger.total({ month, repo: account.repo, agent: account.agent }).cost ?? 0;
+				const raise = `A maintainer can raise \`spend_limits.${account.agent}\` in \`.open-ship/config.yml\`.`;
 				if (spent >= agentLimit) {
 					return {
-						message: `the ${AGENT_LABELS[account.agent]} Spend limit of this Repo ${when} is reached (${usd(spent)} of ${usd(agentLimit)}). ${resets} A maintainer can raise \`spend_limits.${account.agent}\` in \`.open-ship/config.yml\`.`,
+						message: `the ${AGENT_LABELS[account.agent]} Spend limit of this Repo ${when} is reached (${usd(spent)} of ${usd(agentLimit)}). ${resets} ${raise}`,
 					};
 				}
+				const below = belowExpected(agentLimit - spent);
+				if (below) return { skip: true, message: `the ${AGENT_LABELS[account.agent]} Spend limit of this Repo ${when} ${below}. ${resets} ${raise}` };
 			}
 			const perPullRequest = repoLimits?.stewardPerPullRequest;
 			if (account.agent === "steward" && account.pullRequest !== undefined && perPullRequest !== undefined) {
@@ -137,6 +172,10 @@ export function createSpendGuard(options: {
 
 function usd(amount: number): string {
 	return `$${amount < 0.01 && amount > 0 ? amount.toFixed(4) : amount.toFixed(2)}`;
+}
+
+function levelName(level: ReviewLevel): string {
+	return level[0]!.toUpperCase() + level.slice(1);
 }
 
 function monthName(month: string): string {
@@ -188,6 +227,12 @@ export class SpendLedger {
 			);
 			CREATE INDEX IF NOT EXISTS spend_run ON spend (run);
 			CREATE INDEX IF NOT EXISTS spend_month ON spend (month, repo, agent);
+			CREATE TABLE IF NOT EXISTS reviews (
+				run TEXT PRIMARY KEY,
+				repo TEXT NOT NULL,
+				level TEXT NOT NULL
+			);
+			CREATE INDEX IF NOT EXISTS reviews_level ON reviews (repo, level);
 		`);
 		// A ledger from before Personal sign-ins has no payer column: its entries are the Instance's.
 		const columns = db.prepare("PRAGMA table_info(spend)").all() as { name: string }[];
@@ -228,6 +273,33 @@ export class SpendLedger {
 				entry.cost,
 				entry.payer?.toLowerCase() ?? null,
 			);
+	}
+
+	/**
+	 * Record a Review that completed: it ran its Lenses and posted its Findings. Its Spend is the Spend of its Run.
+	 * Recording the same Run again changes nothing.
+	 */
+	recordReview(runName: string, repo: string, level: ReviewLevel): void {
+		this.#db.prepare("INSERT OR IGNORE INTO reviews (run, repo, level) VALUES (?, ?, ?)").run(runName, repo.toLowerCase(), level);
+	}
+
+	/**
+	 * The expected cost of one Review: the mean cost of the last 10 (`EXPECTED_COST_REVIEWS`) completed Reviews of the Review
+	 * level in the Repo. A Review with no cost (a Personal or Subscription sign-in paid for all of it) does not count.
+	 * `undefined` when the Repo has no such Review.
+	 */
+	expectedReviewCost(repo: string, level: ReviewLevel): ExpectedReviewCost | undefined {
+		const row = this.#db
+			.prepare(
+				`SELECT AVG(cost) AS cost, COUNT(*) AS reviews FROM (
+					SELECT cost FROM (
+						SELECT reviews.rowid AS id, (SELECT SUM(spend.cost) FROM spend WHERE spend.run = reviews.run) AS cost
+						FROM reviews WHERE reviews.repo = ? AND reviews.level = ?
+					) WHERE cost IS NOT NULL ORDER BY id DESC LIMIT ?
+				)`,
+			)
+			.get(repo.toLowerCase(), level, EXPECTED_COST_REVIEWS) as { cost: number | null; reviews: number };
+		return row.cost === null || Number(row.reviews) === 0 ? undefined : { cost: Number(row.cost), reviews: Number(row.reviews) };
 	}
 
 	/** The Spend of one Run. */

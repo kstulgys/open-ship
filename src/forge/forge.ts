@@ -25,6 +25,15 @@ export function shortSha(sha: string): string {
 	return sha.slice(0, 7);
 }
 
+/** A merge queue commit that GitHub asks checks for: the base branch with the changes of each pull request in the group. */
+export interface MergeGroupRef {
+	readonly headSha: string;
+	/** The temporary branch, such as `gh-readonly-queue/main/pr-12-<base sha>`. */
+	readonly headRef: string;
+	/** The branch that the merge queue merges into. */
+	readonly baseRef: string;
+}
+
 export type CheckStatus = "queued" | "in_progress" | "completed";
 export type CheckConclusion = "neutral" | "success" | "failure" | "cancelled" | "skipped" | "action_required";
 
@@ -91,6 +100,8 @@ export interface SubmittedReview {
 	/** The commit the review was submitted on. */
 	readonly commitId: string;
 	readonly body: string;
+	/** When the review was submitted (ISO 8601), for `max_age`. */
+	readonly submittedAt?: string;
 }
 
 export interface PostApproval {
@@ -131,6 +142,10 @@ export interface PullRequest {
 	 * still computes it, `undefined` when the Forge did not say.
 	 */
 	readonly mergeable?: boolean | null;
+	/** How many files the pull request changes, as the Forge counts them. */
+	readonly changedFiles: number;
+	/** How many commits the pull request has, as the Forge counts them. */
+	readonly commits: number;
 }
 
 /** A check on a head commit that ended in failure, with the end of its log. */
@@ -138,6 +153,8 @@ export interface CheckFailure {
 	readonly name: string;
 	readonly summary: string;
 	readonly log: string;
+	/** The CI job that ran the check, when the Forge can run it again (a GitHub Actions job); see `rerunJob`. */
+	readonly jobId?: number;
 }
 
 /** One comment of a review thread. */
@@ -230,10 +247,14 @@ export interface Forge {
 	getPermission(repo: RepoRef, login: string): Promise<Permission>;
 	/** The checks on a head commit whose latest run failed, each with the end of its log. */
 	listCheckFailures(repo: RepoRef, headSha: string): Promise<readonly CheckFailure[]>;
+	/** Run a failed CI job again (`CheckFailure.jobId`), and on GitHub the jobs that depend on it, with the Forge credentials. */
+	rerunJob(repo: RepoRef, jobId: number): Promise<void>;
 	listComments(pr: PullRequestRef): Promise<readonly IssueComment[]>;
 	postComment(pr: PullRequestRef, body: string): Promise<IssueComment>;
 	/** The commit that a branch of the Repo points at now. */
 	getBranchSha(repo: RepoRef, branch: string): Promise<string>;
+	/** Whether the history of the commit `sha` holds the commit `commit`, as after a merge of `commit` into it. */
+	containsCommit(repo: RepoRef, sha: string, commit: string): Promise<boolean>;
 	/** A git bundle with the history of `sha`, a commit on `branch`. Its refs are under `refs/open-ship/`. */
 	exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array>;
 	/**
@@ -252,6 +273,8 @@ export interface Forge {
 	postApproval(pr: PullRequestRef, approval: PostApproval): Promise<SubmittedReview>;
 	/** Dismiss a review, with a message that says why. */
 	dismissReview(pr: PullRequestRef, reviewId: number, message: string): Promise<void>;
+	/** The numbers of the open pull requests in the Repo whose head commit is `sha`. */
+	listOpenPullRequestsWithHead(repo: RepoRef, sha: string): Promise<readonly number[]>;
 	/** The logins of the authors of the pull request's commits. Commits whose author has no account are left out. */
 	listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]>;
 	/** The logins of the members of a team (`org`, `team slug`), child teams included. */
@@ -262,4 +285,15 @@ export interface Forge {
 	replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void>;
 	/** Mark a review thread as resolved. Resolving a resolved thread does nothing. */
 	resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void>;
+	/** Mark a resolved review thread as open again. Opening an open thread does nothing. */
+	unresolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void>;
+	/**
+	 * The numbers of the pull requests that a merge group commit holds, first in the queue first. Empty when the Forge
+	 * finds none.
+	 */
+	listMergeGroupPullRequests(repo: RepoRef, group: MergeGroupRef): Promise<readonly number[]>;
+	/** Add a label to a pull request. The Forge makes the label in the Repo when it is missing. Adding a label that is on the pull request does nothing. */
+	addLabel(pr: PullRequestRef, label: string): Promise<void>;
+	/** Remove a label from a pull request. Removing a label that is not on the pull request does nothing. */
+	removeLabel(pr: PullRequestRef, label: string): Promise<void>;
 }

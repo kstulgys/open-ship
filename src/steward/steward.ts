@@ -1,8 +1,10 @@
 // The Steward: it keeps one pull request green. A Steward session is one long-lived Run for each pull request. It
 // sleeps between events with no model calls; Forge events and Commands wake it. Each time it has work (a failing check
 // it has not tried, a merge conflict with the base branch, or an instruction from `@open-ship <instruction>`), it runs one round: a model fixes the pull
-// request in a fresh Sandbox and asks the Instance to push. The session ends at `@open-ship stop`, when the label is
-// removed, when the pull request closes, at its Spend limit, or after 7 days with no activity.
+// request in a fresh Sandbox and asks the Instance to push. `steward.update_branch` in the Repo config sets whether it
+// merges the base branch in only for a conflict, also when the head branch is behind (with no model call), or never.
+// The session ends at `@open-ship stop`, when the label is removed, when the pull request closes, at its Spend limit,
+// or after 7 days with no activity.
 //
 // The Sandbox never holds the Forge token (ADR 0003). The push tool runs on the Instance: it takes the Sandbox commits
 // as a git bundle, checks them in a host mirror, and pushes them to the head branch only, as a fast-forward.
@@ -41,10 +43,28 @@ import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
-import { mappedRole, type ModelRoleName } from "../instance-config/instance-config.ts";
+import { mappedRole, type ModelRoleName, type SandboxSettings } from "../instance-config/instance-config.ts";
+import { loadRepoConfig, type RepoConfig, type UpdateBranchMode } from "../repo-config/repo-config.ts";
 
-/** The label that starts a Steward session when added and ends it when removed. */
+/**
+ * The label that starts a Steward session when a person adds it and ends it when a person removes it. Open Ship adds it
+ * when a session starts by any trigger and removes it when the session ends.
+ */
 export const STEWARD_LABEL = "open-ship-steward";
+
+/**
+ * `<!-- open-ship-steward-disable -->`: the marker in a pull request description that stops the Repo config from starting a Steward session on it. The
+ * label and `@open-ship steward` still start one.
+ */
+const OPT_OUT = /<!--\s*open-ship-steward-disable\s*-->/i;
+
+/** Whether a pull request description holds the opt-out marker. Spaces and letter case in the marker do not count. */
+export function stewardOptedOut(body: string): boolean {
+	return OPT_OUT.test(body);
+}
+
+/** The label that is on the pull request while a Steward round runs. */
+export const STEWARD_WORKING_LABEL = "open-ship-steward-working";
 
 export interface StewardRequest {
 	readonly pr: PullRequestRef;
@@ -57,6 +77,11 @@ export interface StewardRequest {
 	 * The session keeps its first Payer for every round, also when another person asks again or gives an instruction.
 	 */
 	readonly payer?: string;
+	/**
+	 * The Repo config starts the session at a push to a pull request with no session. This happens at most once for
+	 * each pull request, and never after a person stopped a session on it.
+	 */
+	readonly onPush?: boolean;
 }
 
 export type StewardRequestResult = StartRunResult | "refused";
@@ -69,7 +94,11 @@ export type StewardEvent =
 	| { readonly type: "check-failed"; readonly name: string }
 	| { readonly type: "push" }
 	| { readonly type: "look"; readonly classifiers?: readonly ClassifierWork[] }
-	| { readonly type: "instruction"; readonly text: string; readonly author: string }
+	/**
+	 * `@open-ship <instruction>`, or a person's reply in a review thread that a bot in `steward.bots` started
+	 * (`inBotThread`): the Steward never replies in a bot's thread, so the reply comes as an instruction.
+	 */
+	| { readonly type: "instruction"; readonly text: string; readonly author: string; readonly inBotThread?: boolean }
 	| ({ readonly type: "review-comment" } & ReviewCommentWork)
 	| { readonly type: "stop"; readonly reason: StewardStop };
 
@@ -91,12 +120,14 @@ export interface StewardEngine {
 
 /** Each comment the Steward posts ends with a marker, so a Run that resumes edits nothing twice. */
 const MARKER = "open-ship-steward";
+/** The end of the output of a failed setup script that the Steward's comment shows. */
+const SETUP_OUTPUT_CHARS = 4_000;
 /** The end of each failing check log that the Steward reads. */
 const LOG_TAIL_CHARS = 20_000;
 /** A session with no activity for this long ends. */
 export const STEWARD_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
-/** Base-branch files whose text the Steward follows as project instructions. */
-const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
+/** Base-branch files whose text the Steward follows as project instructions, in prompt order. The Steward instructions file comes first. */
+const INSTRUCTION_FILES = [".open-ship/steward.md", "AGENTS.md", "CLAUDE.md"];
 const INSTRUCTION_FILE_CHARS = 20_000;
 
 type StewardInput = {
@@ -107,9 +138,10 @@ type StewardInput = {
 	baseRef?: string;
 };
 
-type Failure = { name: string; summary: string; log: string };
+/** `jobId`: the GitHub Actions job that ran the check, which `rerun_failed_job` can run again. */
+type Failure = { name: string; summary: string; log: string; jobId?: number };
 
-/** A person's review comment that the next round answers. */
+/** A person's review comment that the next round answers, or a comment or review from a bot that `steward.bots` lists. */
 type ReviewCommentWork = {
 	readonly id: number;
 	/** The first comment of its thread: the Forge takes replies to that one. */
@@ -118,6 +150,8 @@ type ReviewCommentWork = {
 	readonly body: string;
 	readonly path: string;
 	readonly line: number | null;
+	/** From a bot that `steward.bots` lists: the round pushes a fix when one fits and never replies. A review has the path "". */
+	readonly bot?: boolean;
 };
 
 /** A custom Classifier whose answer holds the Approvals Check of a head commit, which the next round may change. */
@@ -158,7 +192,10 @@ type EndReason = StewardStop | "idle";
 type StewardState = {
 	/** The number of the next round. */
 	round: number;
-	/** `<head sha>:<check name>` of each failure a round worked on, so a round does not repeat. */
+	/**
+	 * `<head sha>:<check name>` of each failure a round worked on, so a round does not repeat; `<head sha>:<check name>@<job>`
+	 * when the round ran the job again.
+	 */
 	attempted: string[];
 	/** Instructions that the next round follows. */
 	instructions: { text: string; author: string }[];
@@ -183,6 +220,8 @@ type StewardState = {
 	findings?: FindingWork[];
 	/** The custom Classifiers that hold the Approvals Check, for the next round. */
 	classifiers?: ClassifierWork[];
+	/** The base branch commit that the `update` step merges into a head branch that is behind it (`update_branch: behind`). */
+	update?: Conflict | null;
 };
 
 /** What the push tool reads and updates: the pull request and the head commit that the next push builds on. */
@@ -218,7 +257,9 @@ Your working folder is a git checkout of the pull request head branch. Use read,
 
 When your change is ready, call push with a short commit message. The push tool commits your changes and pushes them to the pull request head branch. It is the only way to push: the checkout has no Forge credentials. It pushes only to the head branch, and it refuses force-pushes, tag pushes and pushes to any other branch. You cannot approve or merge the pull request.
 
-When a review comment from a person asks for a large change, a design change, or a decision that the author should make, do not change code for it: reply in its thread with reply_to_review_comment and leave the decision to the people on the pull request.
+When the log of a failing GitHub Actions check shows a flaky failure (a timeout, a network error, a lost runner) and not a fault in the code, call rerun_failed_job with the check name instead of changing code. The Instance runs the failed job again with its own credentials. Each job runs again at most once for each head commit.
+
+When a review comment from a person asks for a large change, a design change, or a decision that the author should make, do not change code for it: reply in its thread with reply_to_review_comment and leave the decision to the people on the pull request. Never reply to a review comment from a bot.
 
 At the end, call finish_steward once with a short summary.`;
 
@@ -230,6 +271,14 @@ export function stewardRunName(repo: RepoRef, number: number): string {
 /** How many times a session of this pull request was stopped. The push tool refuses after a stop. */
 function stopsKey(repo: RepoRef, number: number): string {
 	return `${repoFullName(repo)}#${number}/steward-stops`;
+}
+
+/**
+ * Why a push no longer starts a session on a pull request: `started` when a push started one already, `stopped`
+ * when a person stopped a session with the Command or the label. `null` when a push may start one.
+ */
+function pushStartKey(repo: RepoRef, number: number): string {
+	return `${repoFullName(repo)}#${number}/steward-push-start`;
 }
 
 /** The running sessions of a Repo: pull request number to base branch, so a push to a base branch reaches them. */
@@ -265,8 +314,23 @@ function classifierKey(work: ClassifierWork): string {
 	return `classifier:${work.headSha}:${work.name}`;
 }
 
+/** A failing check that a round worked on. `jobId`: the round ran that job again, so a later failed run is new work. */
+function failureKey(headSha: string, checkName: string, jobId?: number): string {
+	return jobId === undefined ? `${headSha}:${checkName}` : `${headSha}:${checkName}@${jobId}`;
+}
+
+/** The job that the Steward re-ran for a check on a head commit. It re-runs each job once per head commit. */
+function rerunKey(repo: RepoRef, headSha: string, checkName: string): string {
+	return `${repoFullName(repo)}@${headSha}/steward-rerun/${checkName}`;
+}
+
 function mergeKey(conflict: Conflict): string {
 	return `merge:${conflict.headSha}:${conflict.baseSha}`;
+}
+
+/** `update_branch: behind` merges each base branch commit in at most once, also when the head branch moves. */
+function updateKey(baseSha: string): string {
+	return `update:${baseSha}`;
 }
 
 export function createStewardEngine(options: {
@@ -276,13 +340,25 @@ export function createStewardEngine(options: {
 	readonly triggerPhrase: string;
 	/** The Model roles the Instance config maps. The steward role falls back to lens. */
 	readonly roles: ReadonlySet<ModelRoleName>;
+	/** Where a label change that the Forge refused is written. */
+	readonly log?: (message: string, error?: unknown) => void;
+	/** The Sandbox environments of the Instance config, and the default one. */
+	readonly sandbox: Pick<SandboxSettings, "environments" | "defaultEnvironment">;
+	/** The Default Repo config of the Instance config, for Repos with no Repo config file. */
+	readonly repoDefaults?: RepoConfig;
 }): StewardEngine {
 	const { forge, sandboxes, triggerPhrase } = options;
+	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
 	const role = mappedRole(options.roles, "steward");
 	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
 
 	/** The Sandbox and the host mirror for a round, made again when a restart or a crash lost them. */
-	async function ensureWorkspace(repo: RepoRef, head: { ref: string; sha: string }, sandboxId: string): Promise<void> {
+	async function ensureWorkspace(
+		repo: RepoRef,
+		head: { ref: string; sha: string },
+		sandboxId: string,
+		environment: string,
+	): Promise<void> {
 		const mirror = mirrorOf(sandboxId);
 		const sandbox = await sandboxes.open(sandboxId);
 		if (sandbox && (await git(["rev-parse", "--verify", "-q", `${head.sha}^{commit}`], { cwd: mirror }).catch(() => ""))) {
@@ -294,7 +370,7 @@ export function createStewardEngine(options: {
 		await withFile(mirror, bundle, (file) =>
 			git(["fetch", "-q", "--no-tags", file, "+refs/open-ship/*:refs/open-ship/*"], { cwd: mirror }),
 		);
-		await sandboxes.create({ id: sandboxId, bundle, branch: head.ref, sha: head.sha });
+		await sandboxes.create({ id: sandboxId, bundle, branch: head.ref, sha: head.sha, environment });
 	}
 
 	async function disposeWorkspace(run: RunContext, sandboxId: string): Promise<void> {
@@ -327,60 +403,73 @@ export function createStewardEngine(options: {
 			if (stops > (scope.stopsAtStart ?? 0) || !(await forge.getPullRequest(pr)).open) {
 				throw new Error("Refused: the Steward session has ended. Nothing was pushed. Call finish_steward.");
 			}
-			const sandbox = await sandboxes.open(scope.sandboxId);
-			if (!sandbox) throw new Error("The Sandbox is gone. Nothing was pushed.");
-			const conflictFiles = scope.conflictFiles ?? [];
-			if (conflictFiles.length > 0) {
-				const found = await sandbox.run(["git", "grep", "-l", "-E", CONFLICT_MARKER, "--", ...conflictFiles]);
-				if (found.exitCode === 0) throw markersLeft(found.stdout.split("\n").filter(Boolean));
+			let pushed: { newSha: string; commits: number } | undefined;
+			try {
+				pushed = await pushSandbox(scope, args.message?.trim() || "Fix failing checks");
+			} catch (error) {
+				if (error instanceof PushRejected) throw new Error(`The Forge refused the push: ${error.message}`);
+				throw error;
 			}
-			await sandbox.commitAll(args.message?.trim() || "Fix failing checks");
-			const bundle = await sandbox.exportCommits(scope.headSha);
-			if (!bundle) return `Nothing to push: there are no new commits after ${scope.headSha}.`;
-
-			// Check the commits on the host. The Sandbox's own answers are not trusted.
-			const mirror = mirrorOf(scope.sandboxId);
-			const newSha = await importBundle(mirror, bundle);
-			if (newSha === scope.headSha) return `Nothing to push: there are no new commits after ${scope.headSha}.`;
-			if (!(await isAncestor(scope.headSha, newSha, { cwd: mirror }))) {
-				throw new Error(
-					`Refused: this push would rewrite the history of \`${scope.headRef}\` (a force-push). Make new commits on top of ${scope.headSha} instead.`,
-				);
-			}
-			// Checked again on the host, because the Sandbox's own answers are not trusted.
-			if (conflictFiles.length > 0) {
-				const left = await markersIn(mirror, newSha, conflictFiles);
-				if (left.length > 0) throw markersLeft(left);
-			}
-			// A merge commit brings the base branch commits; the push comment lists only the commits on the head branch.
-			const commits = (
-				await git(["log", "--first-parent", "--format=%H%x09%P%x09%s", `${scope.headSha}..${newSha}`], { cwd: mirror })
-			)
-				.split("\n")
-				.filter(Boolean)
-				.map((line) => {
-					const [sha, parents = "", subject = ""] = line.split("\t") as [string, string?, string?];
-					return { sha, subject, merge: parents.split(" ").filter(Boolean).length > 1 };
-				});
-			const files = (await git(["diff", "--numstat", scope.headSha, newSha], { cwd: mirror })).split("\n").filter(Boolean);
-
-			// A call that a restart cut off may have pushed already.
-			if ((await forge.getPullRequest(pr)).headSha !== newSha) {
-				try {
-					await forge.pushCommits(repo, { branch: scope.headRef, bundle, oldSha: scope.headSha, newSha });
-				} catch (error) {
-					if (error instanceof PushRejected) throw new Error(`The Forge refused the push: ${error.message}`);
-					throw error;
-				}
-			}
-			const marker = `<!-- ${MARKER}: ${scope.runName} push ${newSha} -->`;
-			if (!(await forge.listComments(pr)).some((c) => c.body.includes(marker))) {
-				await forge.postComment(pr, `${pushComment(scope, commits, files, newSha)}\n\n${marker}`);
-			}
-			await call.update({ ...scope, headSha: newSha } satisfies StewardScope);
-			return `Pushed ${commits.length} commit(s) to ${scope.headRef}. The head branch is now at ${newSha}.`;
+			if (!pushed) return `Nothing to push: there are no new commits after ${scope.headSha}.`;
+			await call.update({ ...scope, headSha: pushed.newSha } satisfies StewardScope);
+			return `Pushed ${pushed.commits} commit(s) to ${scope.headRef}. The head branch is now at ${pushed.newSha}.`;
 		},
 	});
+
+	/**
+	 * Commit the changes in the Sandbox of `scope`, check the new commits on the host, push them to the head branch and
+	 * post the push comment. `undefined` when there is nothing to push. Throws `PushRejected` when the Forge refuses.
+	 */
+	async function pushSandbox(scope: StewardScope, message: string): Promise<{ newSha: string; commits: number } | undefined> {
+		const repo = { owner: scope.owner, name: scope.repo };
+		const pr = { repo, number: scope.number };
+		const sandbox = await sandboxes.open(scope.sandboxId);
+		if (!sandbox) throw new Error("The Sandbox is gone. Nothing was pushed.");
+		const conflictFiles = scope.conflictFiles ?? [];
+		if (conflictFiles.length > 0) {
+			const found = await sandbox.run(["git", "grep", "-l", "-E", CONFLICT_MARKER, "--", ...conflictFiles]);
+			if (found.exitCode === 0) throw markersLeft(found.stdout.split("\n").filter(Boolean));
+		}
+		await sandbox.commitAll(message);
+		const bundle = await sandbox.exportCommits(scope.headSha);
+		if (!bundle) return undefined;
+
+		// Check the commits on the host. The Sandbox's own answers are not trusted.
+		const mirror = mirrorOf(scope.sandboxId);
+		const newSha = await importBundle(mirror, bundle);
+		if (newSha === scope.headSha) return undefined;
+		if (!(await isAncestor(scope.headSha, newSha, { cwd: mirror }))) {
+			throw new Error(
+				`Refused: this push would rewrite the history of \`${scope.headRef}\` (a force-push). Make new commits on top of ${scope.headSha} instead.`,
+			);
+		}
+		// Checked again on the host, because the Sandbox's own answers are not trusted.
+		if (conflictFiles.length > 0) {
+			const left = await markersIn(mirror, newSha, conflictFiles);
+			if (left.length > 0) throw markersLeft(left);
+		}
+		// A merge commit brings the base branch commits; the push comment lists only the commits on the head branch.
+		const commits = (
+			await git(["log", "--first-parent", "--format=%H%x09%P%x09%s", `${scope.headSha}..${newSha}`], { cwd: mirror })
+		)
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => {
+				const [sha, parents = "", subject = ""] = line.split("\t") as [string, string?, string?];
+				return { sha, subject, merge: parents.split(" ").filter(Boolean).length > 1 };
+			});
+		const files = (await git(["diff", "--numstat", scope.headSha, newSha], { cwd: mirror })).split("\n").filter(Boolean);
+
+		// A call that a restart cut off may have pushed already.
+		if ((await forge.getPullRequest(pr)).headSha !== newSha) {
+			await forge.pushCommits(repo, { branch: scope.headRef, bundle, oldSha: scope.headSha, newSha });
+		}
+		const marker = `<!-- ${MARKER}: ${scope.runName} push ${newSha} -->`;
+		if (!(await forge.listComments(pr)).some((c) => c.body.includes(marker))) {
+			await forge.postComment(pr, `${pushComment(scope, commits, files, newSha)}\n\n${marker}`);
+		}
+		return { newSha, commits: commits.length };
+	}
 
 	const reply = defineHostTool<{ comment_id: number; body: string }>({
 		name: "reply_to_review_comment",
@@ -412,6 +501,52 @@ export function createStewardEngine(options: {
 		},
 	});
 
+	const rerun = defineHostTool<{ check_name: string }>({
+		name: "rerun_failed_job",
+		description:
+			"Run the failed GitHub Actions job of a failing check on the head commit again, when its log shows a flaky failure (a timeout, a network error, a lost runner) and not a fault in the code. The Instance runs it again; you have no credentials. Each job runs again at most once for each head commit, and only GitHub Actions jobs can run again.",
+		parameters: obj({
+			check_name: str({ description: "The name of the failing check, as the prompt gives it" }),
+		}),
+		async execute(args, call) {
+			const scope = call.scope as StewardScope;
+			const repo = { owner: scope.owner, name: scope.repo };
+			const pr = { repo, number: scope.number };
+			const stops = Number((await call.readRecord(stopsKey(repo, scope.number))) ?? 0);
+			const pull = await forge.getPullRequest(pr);
+			if (stops > (scope.stopsAtStart ?? 0) || !pull.open) {
+				throw new Error("Refused: the Steward session has ended. Nothing ran again. Call finish_steward.");
+			}
+			const name = args.check_name?.trim() ?? "";
+			const key = rerunKey(repo, pull.headSha, name);
+			if ((await call.readRecord(key)) !== null) {
+				throw new Error(
+					`Refused: the job of \`${name}\` ran again once on ${shortSha(pull.headSha)} already. A job runs again only once for each head commit. Fix the cause, or call finish_steward.`,
+				);
+			}
+			const failure = (await forge.listCheckFailures(repo, pull.headSha)).find((f) => f.name === name);
+			if (!failure) throw new Error(`Refused: no check named \`${name}\` fails on the head commit ${shortSha(pull.headSha)}.`);
+			if (failure.jobId === undefined) {
+				throw new Error(`Refused: \`${name}\` is not a GitHub Actions job. Only GitHub Actions jobs can run again.`);
+			}
+			// The record comes first: a call that a restart cut off never runs the job a second time.
+			const jobId = failure.jobId;
+			let earlier: Json = null;
+			await call.updateRecord(key, (value) => {
+				earlier = value;
+				return value ?? jobId;
+			});
+			if (earlier !== null) throw new Error(`Refused: the job of \`${name}\` ran again once on ${shortSha(pull.headSha)} already.`);
+			try {
+				await forge.rerunJob(repo, jobId);
+			} catch (error) {
+				await call.updateRecord(key, () => null);
+				throw new Error(`The Forge did not run the job again: ${errorText(error)}`);
+			}
+			return `The failed job of \`${name}\` runs again on ${shortSha(pull.headSha)}. It cannot run again a second time on this head commit.`;
+		},
+	});
+
 	const session = defineWorkflow<StewardInput, StewardState>({
 		name: "openship.steward",
 		version: 2,
@@ -436,15 +571,17 @@ export function createStewardEngine(options: {
 			}),
 			roles: () => [role],
 			// Only a round makes model calls.
-			free: ["start", "look", "wait", "wake", "end"],
+			free: ["start", "look", "update", "wait", "wake", "end"],
 			async stop(input, state, run, stop) {
 				await unregister(run, input);
+				await clearLabels(input);
 				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			},
 		},
 		async fail(input, state, run, error) {
 			await unregister(run, input);
+			await clearLabels(input);
 			await postOnce(
 				run,
 				input,
@@ -458,6 +595,7 @@ export function createStewardEngine(options: {
 				const stopsAtStart = Number((await run.readRecord(stopsKey(repoOf(input), input.number))) ?? 0);
 				const baseRef = input.baseRef ?? (await forge.getPullRequest(prOf(input))).baseRef;
 				await run.updateRecord(sessionsKey(repoOf(input)), (value) => ({ ...asObject(value), [String(input.number)]: baseRef }));
+				await setLabel(input, STEWARD_LABEL, true);
 				return { next: "look", state: { ...state, stopsAtStart } };
 			},
 
@@ -469,13 +607,31 @@ export function createStewardEngine(options: {
 				const pull = await forge.getPullRequest(prOf(input));
 				if (!pull.open) return { next: "end", state: { ...state, end: { reason: "closed", detail: null } } };
 				const failures = (await forge.listCheckFailures(repoOf(input), pull.headSha))
-					.filter((f) => !state.attempted.includes(`${pull.headSha}:${f.name}`))
+					.filter((f) => !state.attempted.includes(failureKey(pull.headSha, f.name)))
+					// A job that a round ran again and that failed again is new work; the same job, still listed, is not.
+					.filter((f) => f.jobId === undefined || !state.attempted.includes(failureKey(pull.headSha, f.name, f.jobId)))
 					.map(tail);
 				const head = { ref: pull.headRef, sha: pull.headSha };
+				const updateBranch = await updateBranchOf(repoOf(input), pull.baseRef);
 				let conflict: Conflict | null = null;
 				if (pull.mergeable === false) {
 					const found = { baseRef: pull.baseRef, baseSha: await forge.getBranchSha(repoOf(input), pull.baseRef), headSha: pull.headSha };
-					if (!state.attempted.includes(mergeKey(found))) conflict = found;
+					if (updateBranch === "never") {
+						await postOnce(
+							run,
+							input,
+							`conflict ${pull.headSha}`,
+							`**Open Ship Steward** pushed nothing: this pull request at ${shortSha(pull.headSha)} conflicts with its base branch \`${pull.baseRef}\`. \`steward.update_branch\` is \`never\` in the Repo config, so the Steward does not merge \`${pull.baseRef}\` in. Merge it into the head branch and resolve the conflicts, then push.`,
+						);
+					} else if (!state.attempted.includes(mergeKey(found))) conflict = found;
+				}
+				// `behind`: a head branch that does not hold the newest base branch commit gets a merge, with no model call.
+				if (updateBranch === "behind" && pull.mergeable !== false) {
+					const baseSha = await forge.getBranchSha(repoOf(input), pull.baseRef);
+					if (!state.attempted.includes(updateKey(baseSha)) && !(await forge.containsCommit(repoOf(input), pull.headSha, baseSha))) {
+						const update = { baseRef: pull.baseRef, baseSha, headSha: pull.headSha };
+						return { next: "update", state: { ...state, head, update, recheckAt: null, mergeChecks: 0 } };
+					}
 				}
 				// The Forge computes the mergeable state after a push; ask again a few times while it does not know.
 				const checks = state.mergeChecks ?? 0;
@@ -515,6 +671,52 @@ export function createStewardEngine(options: {
 				return { next: "wait", state: { ...state, classifiers, announced: true, idleUntil: run.now() + STEWARD_IDLE_MS, recheckAt, mergeChecks } };
 			},
 
+			/**
+			 * Merge the base branch into a head branch that is behind it, and push the merge, with no model call. When git
+			 * finds a conflict that the Forge did not report, a round resolves it as a merge conflict.
+			 */
+			async update(input, state, run) {
+				const update = state.update ?? null;
+				const head = state.head;
+				if (update === null || head === null) return { next: "look", state: { ...state, update: null } };
+				const next: StewardState = { ...state, update: null, attempted: [...state.attempted, updateKey(update.baseSha)] };
+				const repo = repoOf(input);
+				const pull = await forge.getPullRequest(prOf(input));
+				const stops = Number((await run.readRecord(stopsKey(repo, input.number))) ?? 0);
+				// A new head commit or a stop since `look`: there is nothing to merge into, or no one wants it.
+				if (!pull.open || pull.headSha !== head.sha || stops > state.stopsAtStart) return { next: "look", state: next };
+				const name = `${run.runName} update ${update.baseSha}`;
+				const sandboxId = sandboxIdOf(name);
+				// The merge runs only git, so the setup script does not run. An unknown name falls back to the default; the round reports it.
+				const environment = await environmentOf(repo, pull.baseRef);
+				await ensureWorkspace(repo, head, sandboxId, environment.unknown === undefined ? environment.name : options.sandbox.defaultEnvironment);
+				try {
+					const conflictFiles = await startMerge(repo, head, sandboxId, update);
+					if (conflictFiles.length > 0) {
+						return { next: "fix", state: { ...next, conflict: update, failures: [], findings: [], classifiers: [], announced: true } };
+					}
+					const scope: StewardScope = {
+						owner: input.owner,
+						repo: input.repo,
+						number: input.number,
+						headRef: head.ref,
+						headSha: head.sha,
+						sandboxId,
+						runName: name,
+						stopsAtStart: state.stopsAtStart,
+					};
+					try {
+						await pushSandbox(scope, `Merge branch '${update.baseRef}' into ${head.ref}`);
+					} catch (error) {
+						// The head branch moved while the merge was made: `look` sees the new head commit.
+						if (!(error instanceof PushRejected)) throw error;
+					}
+					return { next: "look", state: next };
+				} finally {
+					await disposeWorkspace(run, sandboxId);
+				}
+			},
+
 			async wait(_input, state) {
 				const until = state.recheckAt ? Math.min(state.idleUntil, state.recheckAt) : state.idleUntil;
 				return { next: "wake", state, sleep: { until } };
@@ -550,7 +752,31 @@ export function createStewardEngine(options: {
 				const head = state.head ?? { ref: pull.headRef, sha: pull.headSha };
 				const roundName = `${run.runName} round ${state.round}`;
 				const sandboxId = sandboxIdOf(roundName);
-				await ensureWorkspace(repo, head, sandboxId);
+				const environment = await environmentOf(repo, pull.baseRef);
+				if (environment.unknown !== undefined) {
+					await postOnce(
+						run,
+						input,
+						`round ${state.round} environment`,
+						`**Open Ship Steward** did not run round ${state.round}: the Repo config on \`${pull.baseRef}\` selects the Sandbox environment \`${environment.unknown}\`, and the Instance config defines no environment with that name (defined: ${environmentNames()}). Fix \`steward.environment\` in \`.open-ship/config.yml\`, or ask the Operator to add the environment.\n\n${payerLine(run.paidBy)}`,
+					);
+					return { next: "look", state: afterRound(state, skippedFailures(state, head), state.conflict ?? null) };
+				}
+				// People see that a round runs, so they do not push at the same time. The error end removes it too.
+				await setLabel(input, STEWARD_WORKING_LABEL, true);
+				await ensureWorkspace(repo, head, sandboxId, environment.name);
+				const setupFailure = await runSetup(sandboxId);
+				if (setupFailure !== undefined) {
+					await postOnce(
+						run,
+						input,
+						`round ${state.round} setup`,
+						`**Open Ship Steward** stopped round ${state.round}: the setup script of the Sandbox environment \`${environment.name}\` failed with exit code ${setupFailure.exitCode}, so the model did not run. End of its output:\n\n\`\`\`\n${setupFailure.output.replaceAll("\`\`\`", "'''")}\n\`\`\`\n\n${payerLine(run.paidBy)}`,
+					);
+					await disposeWorkspace(run, sandboxId);
+					await setLabel(input, STEWARD_WORKING_LABEL, false);
+					return { next: "look", state: afterRound(state, skippedFailures(state, head), state.conflict ?? null) };
+				}
 				const conflict = state.conflict ?? null;
 				const conflictFiles = conflict ? await startMerge(repo, head, sandboxId, conflict) : [];
 				const scope: StewardScope = {
@@ -563,7 +789,8 @@ export function createStewardEngine(options: {
 					runName: roundName,
 					stopsAtStart: state.stopsAtStart,
 					conflictFiles,
-					replyTo: Object.fromEntries((state.reviewComments ?? []).map((c) => [String(c.id), c.replyTo])),
+					// The Steward never replies to a bot.
+					replyTo: Object.fromEntries((state.reviewComments ?? []).filter((c) => !c.bot).map((c) => [String(c.id), c.replyTo])),
 					payerLine: payerLine(run.paidBy),
 				};
 				const key = `steward/round-${state.round}`;
@@ -578,7 +805,7 @@ export function createStewardEngine(options: {
 					}),
 					output: StewardDone,
 					workspace: { sandboxId, scope: scope as unknown as Json },
-					tools: [push, reply],
+					tools: [push, reply, rerun],
 					maxTurns: 60,
 				});
 
@@ -595,30 +822,21 @@ export function createStewardEngine(options: {
 					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}\n\n${payerLine(run.paidBy)}`);
 				}
 				await disposeWorkspace(run, sandboxId);
+				await setLabel(input, STEWARD_WORKING_LABEL, false);
 
-				const next: StewardState = {
-					...state,
-					round: state.round + 1,
-					attempted: [
-						...state.attempted,
-						...state.failures.map((f) => `${head.sha}:${f.name}`),
-						...(conflict ? [mergeKey(conflict)] : []),
-						...(state.findings ?? []).map((f) => findingKey(f.threadId)),
-						...(state.classifiers ?? []).map(classifierKey),
-					],
-					instructions: [],
-					head: null,
-					failures: [],
-					conflict: null,
-					reviewComments: [],
-					findings: [],
-					classifiers: [],
-				};
-				return { next: "look", state: next };
+				// A failure whose job the round ran again is done only for that job: when the new run fails too, a round looks.
+				const attemptedFailures: string[] = [];
+				for (const f of state.failures) {
+					const reran = await run.readRecord(rerunKey(repo, head.sha, f.name));
+					const again = f.jobId !== undefined && reran === f.jobId;
+					attemptedFailures.push(again ? failureKey(head.sha, f.name, f.jobId) : failureKey(head.sha, f.name));
+				}
+				return { next: "look", state: afterRound(state, attemptedFailures, conflict) };
 			},
 
 			async end(input, state, run) {
 				await unregister(run, input);
+				await clearLabels(input);
 				const reason = state.end?.reason ?? "idle";
 				const text: Record<EndReason, string | undefined> = {
 					command: `**Open Ship Steward** stopped: \`${triggerPhrase} stop\` ended the session. It pushes nothing more. Comment \`${triggerPhrase} steward\` to start a new session.`,
@@ -659,11 +877,73 @@ export function createStewardEngine(options: {
 		});
 	}
 
+	/**
+	 * Add or remove a label on the pull request of a session. The labels only show the session to people, so a label
+	 * change that the Forge refuses is logged and the session goes on.
+	 */
+	async function setLabel(input: StewardInput, label: string, on: boolean): Promise<void> {
+		const pr = prOf(input);
+		try {
+			if (on) await forge.addLabel(pr, label);
+			else await forge.removeLabel(pr, label);
+		} catch (error) {
+			log(`Steward: could not ${on ? "add" : "remove"} the ${label} label on ${repoFullName(pr.repo)}#${pr.number}`, error);
+		}
+	}
+
+	/** Remove both Steward labels: the session has ended. */
+	async function clearLabels(input: StewardInput): Promise<void> {
+		await setLabel(input, STEWARD_WORKING_LABEL, false);
+		await setLabel(input, STEWARD_LABEL, false);
+	}
+
 	async function postOnce(run: RunContext, input: StewardInput, key: string, body: string): Promise<void> {
 		const pr = prOf(input);
 		const marker = `<!-- ${MARKER}: ${run.runName} ${key} -->`;
 		if ((await forge.listComments(pr)).some((c) => c.body.includes(marker))) return;
 		await forge.postComment(pr, `${body}\n\n${marker}`);
+	}
+
+	/** `steward.update_branch` of the Repo config on the base branch; `conflict` without a valid Repo config. */
+	async function updateBranchOf(repo: RepoRef, baseRef: string): Promise<UpdateBranchMode> {
+		const loaded = await loadRepoConfig(forge, repo, baseRef, options.repoDefaults);
+		return loaded.kind === "ok" ? loaded.config.steward.updateBranch : "conflict";
+	}
+
+	/**
+	 * The Sandbox environment that the Repo config on the base branch selects, or the default one. A Repo config that is
+	 * missing or invalid selects none. `unknown`: the name that the Repo config selects and the Instance config lacks.
+	 */
+	async function environmentOf(repo: RepoRef, baseRef: string): Promise<{ name: string; unknown?: string }> {
+		const loaded = await loadRepoConfig(forge, repo, baseRef, options.repoDefaults);
+		const name = (loaded.kind === "ok" && loaded.config.steward.environment) || options.sandbox.defaultEnvironment;
+		return options.sandbox.environments.has(name) ? { name } : { name, unknown: name };
+	}
+
+	function environmentNames(): string {
+		return [...options.sandbox.environments.keys()].map((n) => `\`${n}\``).join(", ");
+	}
+
+	/**
+	 * Run the setup script of the Sandbox environment in the workspace, before the model's first command. The files that
+	 * it adds stay out of the Steward's commits. Returns the exit code and the end of the output when it fails.
+	 */
+	async function runSetup(sandboxId: string): Promise<{ exitCode: number; output: string } | undefined> {
+		const sandbox = await sandboxes.open(sandboxId);
+		if (!sandbox) throw new Error(`The Sandbox ${sandboxId} is gone`);
+		const script = sandbox.environment.setup;
+		if (script === undefined) return undefined;
+		const result = await sandbox.run(["sh", "-c", `exec 2>&1\n${script}`]);
+		if (result.exitCode !== 0) {
+			const output = `${result.stdout}${result.stderr}`.trimEnd();
+			return { exitCode: result.exitCode, output: output.length > SETUP_OUTPUT_CHARS ? output.slice(-SETUP_OUTPUT_CHARS) : output };
+		}
+		const added = await sandbox.run(["git", "ls-files", "--others", "--exclude-standard", "--directory"]);
+		const paths = added.stdout.split("\n").filter(Boolean);
+		if (paths.length > 0) {
+			await sandbox.run(["sh", "-c", 'mkdir -p .git/info && printf "%s\\n" "$@" >> .git/info/exclude', "sh", ...paths.map((p) => `/${p}`)]);
+		}
+		return undefined;
 	}
 
 	/** The project instruction files of the base branch. A pull request cannot change how the Steward works on it. */
@@ -680,7 +960,7 @@ export function createStewardEngine(options: {
 	return {
 		workflows: [session],
 		outputs: [StewardDone],
-		tools: [push, reply],
+		tools: [push, reply, rerun],
 		async request(runtime, request, spendStopped) {
 			const pull = await forge.getPullRequest(request.pr);
 			if (!pull.open) return "refused";
@@ -691,6 +971,9 @@ export function createStewardEngine(options: {
 				return "refused";
 			}
 			const { repo, number } = request.pr;
+			// A push starts a session once for each pull request. Only a session that really starts uses up that start: a
+			// Spend stop does not.
+			if (request.onPush && (await runtime.readRecord(pushStartKey(repo, number))) !== null) return "refused";
 			const name = stewardRunName(repo, number);
 			const started = await runtime.startRun(session, {
 				name,
@@ -700,6 +983,7 @@ export function createStewardEngine(options: {
 				payer: request.payer,
 				...(spendStopped && { spendStopped }),
 			});
+			if (request.onPush && started === "started") await runtime.writeRecord(pushStartKey(repo, number), "started");
 			if (started === "run-active") await runtime.signalRun(name, request.deliveryId, { type: "look" });
 			return started;
 		},
@@ -707,10 +991,13 @@ export function createStewardEngine(options: {
 			if (event.type === "stop") {
 				const key = stopsKey(pr.repo, pr.number);
 				await runtime.writeRecord(key, Number((await runtime.readRecord(key)) ?? 0) + 1);
+				// A person stopped it, so a later push does not start a session again.
+				if (event.reason !== "closed") await runtime.writeRecord(pushStartKey(pr.repo, pr.number), "stopped");
 			}
 			const result = await runtime.signalRun(stewardRunName(pr.repo, pr.number), deliveryId, event as unknown as Json);
 			// An instruction reaches only a running session; without one, the person learns that nothing took it.
-			if (event.type === "instruction" && result === "no-run" && (await runtime.claimRequest(`${deliveryId}/no-steward-session`))) {
+			// A reply in a bot's thread is a review comment for the person, so it gets no such comment.
+			if (event.type === "instruction" && !event.inBotThread && result === "no-run" && (await runtime.claimRequest(`${deliveryId}/no-steward-session`))) {
 				await forge.postComment(
 					pr,
 					`**Open Ship Steward** did not take this instruction: there is no Steward session on this pull request. Comment \`${triggerPhrase} steward\` or add the \`${STEWARD_LABEL}\` label to start one, then give the instruction again.`,
@@ -725,6 +1012,33 @@ export function createStewardEngine(options: {
 				await runtime.signalRun(stewardRunName(repo, Number(number)), `${deliveryId}/${number}`, { type: "look" });
 			}
 		},
+	};
+}
+
+/** The keys of the failures of a round that stopped before the model ran: each counts as tried, so no round loops on it. */
+function skippedFailures(state: StewardState, head: { ref: string; sha: string }): string[] {
+	return state.failures.map((f) => failureKey(head.sha, f.name));
+}
+
+/** The state after a round: what it worked on counts as tried, so the next `look` does not start the same round again. */
+function afterRound(state: StewardState, attemptedFailures: readonly string[], conflict: Conflict | null): StewardState {
+	return {
+		...state,
+		round: state.round + 1,
+		attempted: [
+			...state.attempted,
+			...attemptedFailures,
+			...(conflict ? [mergeKey(conflict)] : []),
+			...(state.findings ?? []).map((f) => findingKey(f.threadId)),
+			...(state.classifiers ?? []).map(classifierKey),
+		],
+		instructions: [],
+		head: null,
+		failures: [],
+		conflict: null,
+		reviewComments: [],
+		findings: [],
+		classifiers: [],
 	};
 }
 
@@ -760,9 +1074,9 @@ function sandboxIdOf(runName: string): string {
 	return `steward-${createHash("sha256").update(runName).digest("hex").slice(0, 24)}`;
 }
 
-function tail(failure: CheckFailure): { name: string; summary: string; log: string } {
+function tail(failure: CheckFailure): Failure {
 	const log = failure.log.length > LOG_TAIL_CHARS ? failure.log.slice(-LOG_TAIL_CHARS) : failure.log;
-	return { name: failure.name, summary: failure.summary, log };
+	return { name: failure.name, summary: failure.summary, log, ...(failure.jobId !== undefined && { jobId: failure.jobId }) };
 }
 
 function roundPrompt(
@@ -782,7 +1096,10 @@ function roundPrompt(
 	const parts = [`Pull request #${pull.number}: ${pull.title}`, `Head branch: ${head.ref} at ${head.sha}`];
 	if (failures.length > 0) {
 		parts.push(`\n${failures.length === 1 ? "This check fails" : "These checks fail"}:`);
-		for (const f of failures) parts.push(`\n## ${f.name}\n${f.summary}\n\nEnd of the log:\n\`\`\`\n${f.log}\n\`\`\``);
+		for (const f of failures) {
+			const actions = f.jobId === undefined ? "" : "\n\nGitHub Actions ran this check: rerun_failed_job can run its failed job again once.";
+			parts.push(`\n## ${f.name}\n${f.summary}${actions}\n\nEnd of the log:\n\`\`\`\n${f.log}\n\`\`\``);
+		}
 	} else {
 		parts.push("\nNo check that you have not looked at fails now.");
 	}
@@ -814,26 +1131,41 @@ function roundPrompt(
 		);
 		for (const c of classifiers) parts.push(`\n### ${c.name}\nQuestion: ${c.question}\nAnswer: ${c.answer}`);
 	}
-	if (reviewComments.length > 0) {
+	const fromPeople = reviewComments.filter((c) => !c.bot);
+	const fromBots = reviewComments.filter((c) => c.bot);
+	if (fromPeople.length > 0) {
 		parts.push(
-			`\n## Review comments\nPeople with write access left ${reviewComments.length === 1 ? "this review comment" : "these review comments"}. Answer each one with reply_to_review_comment and its comment ID:\n- When it asks for a small, specific change, make the change and call push, then reply with what you changed.\n- When it asks for a large change, a design change, or a decision that the author should make, change nothing for it. Reply with your view and what the author could decide.\n- When it asks a question, answer it in the reply.`,
+			`\n## Review comments\nPeople with write access left ${fromPeople.length === 1 ? "this review comment" : "these review comments"}. Answer each one with reply_to_review_comment and its comment ID:\n- When it asks for a small, specific change, make the change and call push, then reply with what you changed.\n- When it asks for a large change, a design change, or a decision that the author should make, change nothing for it. Reply with your view and what the author could decide.\n- When it asks a question, answer it in the reply.`,
 		);
-		for (const c of reviewComments) {
+		for (const c of fromPeople) {
 			const where = c.line === null ? c.path : `${c.path} line ${c.line}`;
-			const text = c.body.length > REVIEW_COMMENT_CHARS ? `${c.body.slice(0, REVIEW_COMMENT_CHARS)} [cut]` : c.body;
-			parts.push(`\n### Comment ${c.id} by @${c.author} on ${where}\n${text.split("\n").map((l) => `> ${l}`).join("\n")}`);
+			parts.push(`\n### Comment ${c.id} by @${c.author} on ${where}\n${quote(c.body)}`);
+		}
+	}
+	if (fromBots.length > 0) {
+		parts.push(
+			`\n## Bot review comments\nBots that this repository lists in \`steward.bots\` left ${fromBots.length === 1 ? "this review comment" : "these review comments"}. When one points to a real problem in code that this pull request touches, fix it with a small, specific change and call push. When it is wrong, or the fix is a large or design change, change nothing for it. Do not reply to these comments: reply_to_review_comment refuses them.`,
+		);
+		for (const c of fromBots) {
+			const what = c.path === "" ? `Review ${c.id} by @${c.author}` : `Comment ${c.id} by @${c.author} on ${c.line === null ? c.path : `${c.path} line ${c.line}`}`;
+			parts.push(`\n### ${what}\n${quote(c.body)}`);
 		}
 	}
 	if (instructions.length > 0) {
 		parts.push(`\nA maintainer gave you ${instructions.length === 1 ? "an instruction" : "instructions"} with \`${triggerPhrase}\`. Do what ${instructions.length === 1 ? "it asks" : "they ask"} in this round:`);
-		for (const i of instructions) parts.push(`\nFrom @${i.author}:\n${i.text.split("\n").map((l) => `> ${l}`).join("\n")}`);
+		for (const i of instructions) parts.push(`\nFrom @${i.author}:\n${quoteLines(i.text)}`);
 	}
 	return parts.join("\n");
 }
 
+/** A review comment as a Markdown quote, cut at `REVIEW_COMMENT_CHARS`. */
 function quote(text: string): string {
-	const cut = text.length > REVIEW_COMMENT_CHARS ? `${text.slice(0, REVIEW_COMMENT_CHARS)} [cut]` : text;
-	return cut
+	return quoteLines(text.length > REVIEW_COMMENT_CHARS ? `${text.slice(0, REVIEW_COMMENT_CHARS)} [cut]` : text);
+}
+
+/** Every line of a text as a Markdown quote. */
+function quoteLines(text: string): string {
+	return text
 		.split("\n")
 		.map((l) => `> ${l}`)
 		.join("\n");

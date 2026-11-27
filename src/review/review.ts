@@ -18,6 +18,7 @@ import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forg
 import type { PullRequestInfo } from "../forge/webhooks.ts";
 import { mappedRole, type ModelRoleName, type ReviewLevel } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
+import { type SpendStop, spendMarker } from "../spend/spend.ts";
 import { errorText } from "../shared/errors.ts";
 import { exists } from "../shared/files.ts";
 import { commentableLines, fileDiff } from "./diff.ts";
@@ -25,6 +26,7 @@ import {
 	type Candidate,
 	checkOutput,
 	type Finding,
+	findingId,
 	inlineComment,
 	type LensFinding,
 	mergeDuplicates,
@@ -47,6 +49,10 @@ import { instructionsPrompt, readReviewInstructions, type ReviewInstructions } f
 import { FOLLOW_UP_INSTRUCTIONS, LEVEL_LENSES, lensInstructions, VERIFIER_INSTRUCTIONS } from "./lenses.ts";
 
 export const REVIEW_CHECK_NAME = "Open Ship Review";
+/** The title of the Review Check when the Spend left under a limit cannot pay for one Review. */
+export const SKIPPED_REVIEW_TITLE = "Skipped: Spend left is below the cost of one Review";
+/** The end of the external ID of the Skipped Check: the external ID of the Review Check of the head commit, then this. */
+export const SKIPPED_SUFFIX = "/skipped";
 
 export type { Finding, Severity } from "./findings.ts";
 
@@ -105,6 +111,8 @@ type ReviewInput = {
 	level: ReviewLevel;
 	/** Reuse the last Review of the pull request when the diff is the same. */
 	reuse: boolean;
+	/** The external ID of the Check that a person asked to run again; the Review writes that Check, not a new one. */
+	check?: string;
 };
 
 type CheckText = { title: string; summary: string; text?: string };
@@ -149,6 +157,11 @@ export interface ReviewRequest {
 	readonly trigger: "automatic" | "command";
 	/** The GitHub login of the Payer; none when no Member causes the Review. */
 	readonly payer?: string;
+	/**
+	 * The external ID of the Review Check that a person asked to run again with its re-run button. The Review writes
+	 * that Check again instead of a new one.
+	 */
+	readonly check?: string;
 }
 
 export interface ReviewEngineOptions {
@@ -158,6 +171,11 @@ export interface ReviewEngineOptions {
 	readonly level: ReviewLevel;
 	/** The Model roles the Instance config maps. The verifier roles fall back to the next one that is mapped. */
 	readonly roles: ReadonlySet<ModelRoleName>;
+	/**
+	 * Called when a Review ran its Lenses and posted its Findings, before its Check completes. The Spend ledger records
+	 * it for the expected cost of one Review. A restart can repeat the call.
+	 */
+	readonly onReviewed?: (runName: string, repo: string, level: ReviewLevel) => unknown;
 	/** Called when a Review has completed its Check, so that a Policy that reads the Review is evaluated again. */
 	readonly onDone?: (pr: PullRequestRef, headSha: string, runName: string) => Promise<unknown>;
 	/**
@@ -172,10 +190,29 @@ export interface ReviewEngine {
 	readonly outputs: readonly (typeof LensFindings | typeof VerifierVerdict | typeof FollowUpOutput)[];
 	/** Start a Review. `spendStopped`: the Spend check before the start, as `DurableRuntime.startRun` takes it. */
 	start(runtime: DurableRuntime, request: ReviewRequest, spendStopped?: () => Promise<boolean>): Promise<StartRunResult>;
+	/**
+	 * Skip a Review that the Spend left cannot pay for: complete a Review Check of the head commit as neutral and post
+	 * one comment per head commit that names the limit. The Check has no Severity line, so `open-ship/code_review` has
+	 * no result. It has its own external ID, so it never replaces the Check of a Review that ran.
+	 */
+	skip(request: ReviewRequest, stop: SpendStop): Promise<void>;
 }
 
 export function reviewRunName(repo: RepoRef, number: number, headSha: string): string {
 	return `${repo.owner}/${repo.name}#${number}/review/${headSha}`;
+}
+
+/**
+ * The record that holds when the Review that last wrote the Review Check with this external ID completed with a result,
+ * in epoch milliseconds: the time of the `open-ship/code_review` answer, for `max_age`.
+ */
+export function reviewAnsweredKey(externalId: string): string {
+	return `${externalId}/answered-at`;
+}
+
+/** The record that holds the Review level of the Review that last wrote the Review Check with this external ID. */
+export function reviewLevelKey(externalId: string): string {
+	return `${externalId}/level`;
 }
 
 export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): ReviewEngine {
@@ -242,15 +279,16 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			await removeCheckout(state);
 			const output = {
 				title: `Review did not finish: ${errorText(error)}`,
-				summary: `Open Ship could not finish this Review: ${errorText(error)}\n\nComment \`@open-ship review\` to start it again.\n\n${payerLine(run.paidBy)}`,
+				summary: `Open Ship could not finish this Review: ${errorText(error)}\n\nComment \`@open-ship review\` or re-run this Check to start it again.\n\n${payerLine(run.paidBy)}`,
 			};
-			const checkId = state.checkId ?? (await forge.findCheck(repo, input.headSha, run.runName))?.id;
+			await run.writeRecord(reviewLevelKey(input.check ?? run.runName), input.level);
+			const checkId = state.checkId ?? (await forge.findCheck(repo, input.headSha, input.check ?? run.runName))?.id;
 			if (checkId !== undefined) await forge.updateCheck(repo, checkId, { status: "completed", conclusion: "neutral", output });
 			else {
 				await forge.createCheck(repo, {
 					name: REVIEW_CHECK_NAME,
 					headSha: input.headSha,
-					externalId: run.runName,
+					externalId: input.check ?? run.runName,
 					status: "completed",
 					conclusion: "neutral",
 					output,
@@ -261,18 +299,20 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		steps: {
 			async start(input, state, run) {
 				const repo = { owner: input.owner, name: input.repo };
+				const externalId = input.check ?? run.runName;
+				const output = {
+					title: "Review queued",
+					summary: `Open Ship queued a Review of this commit at the ${levelName(input.level)} Review level.\n\n${payerLine(run.paidBy)}`,
+				};
+				await run.writeRecord(reviewLevelKey(externalId), input.level);
+				const found = await forge.findCheck(repo, input.headSha, externalId);
+				// A re-run finds its Check completed, and writes it again from the start.
 				const check =
-					(await forge.findCheck(repo, input.headSha, run.runName)) ??
-					(await forge.createCheck(repo, {
-						name: REVIEW_CHECK_NAME,
-						headSha: input.headSha,
-						externalId: run.runName,
-						status: "in_progress",
-						output: {
-							title: `Reviewing (${levelName(input.level)})`,
-							summary: `Open Ship is reviewing this commit at the ${levelName(input.level)} Review level.\n\n${payerLine(run.paidBy)}`,
-						},
-					}));
+					found === undefined
+						? await forge.createCheck(repo, { name: REVIEW_CHECK_NAME, headSha: input.headSha, externalId, status: "queued", output })
+						: found.status === "completed"
+							? await forge.updateCheck(repo, found.id, { status: "queued", output })
+							: found;
 				return { next: "checkout", state: { ...state, checkId: check.id } };
 			},
 
@@ -330,6 +370,14 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				);
 				// A follow-up that gives no status leaves the Finding open.
 				const earlier = found.map((finding, index) => ({ ...finding, status: results[index]?.status ?? "open" }));
+				const fixed = earlier.filter((f) => f.status === "fixed").map((f) => f.threadId);
+				if (fixed.length > 0) {
+					// The record comes before the threads close: a step that runs again after a restart no longer sees the
+					// threads it closed as open, so it keeps the thread IDs that the record has.
+					const before = await run.readRecord(reviewResolvedKey(run.runName));
+					const kept = Array.isArray(before) ? before.filter((id): id is string => typeof id === "string") : [];
+					await run.writeRecord(reviewResolvedKey(run.runName), [...new Set([...kept, ...fixed])]);
+				}
 				for (const [index, finding] of earlier.entries()) {
 					if (finding.status === "fixed") await forge.resolveReviewThread(pr, finding.threadId);
 					if (finding.status === "disproved") {
@@ -342,6 +390,17 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 
 			async find(input, state, run) {
 				const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
+				let checkId = state.checkId;
+				if (checkId !== null) {
+					const check = await forge.updateCheck(pr.repo, checkId, {
+						status: "in_progress",
+						output: {
+							title: "Review in progress",
+							summary: `Open Ship is reviewing this commit at the ${levelName(input.level)} Review level.\n\n${payerLine(run.paidBy)}`,
+						},
+					});
+					checkId = check.id;
+				}
 				const diff = await forge.getPullRequestDiff(pr);
 				const diffHash = hashDiff(diff);
 				const reports = await Promise.all(
@@ -361,12 +420,12 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				if (answered.length === 0) {
 					const errors = await Promise.all(LEVEL_LENSES[input.level].map((lens) => run.agentError(`lens/${lens}`)));
 					const lensErrors = [...new Set(errors.filter((e) => e !== undefined))];
-					return { next: "post", state: { ...state, diffHash, candidates: null, findings: null, lensErrors } };
+					return { next: "post", state: { ...state, checkId, diffHash, candidates: null, findings: null, lensErrors } };
 				}
 				const candidates = mergeDuplicates(answered);
 				// With no Candidate finding, there is nothing to verify: go to post without a Spend check.
-				if (candidates.length === 0) return { next: "post", state: { ...state, diffHash, candidates, findings: [] } };
-				return { next: "verify", state: { ...state, diffHash, candidates } };
+				if (candidates.length === 0) return { next: "post", state: { ...state, checkId, diffHash, candidates, findings: [] } };
+				return { next: "verify", state: { ...state, checkId, diffHash, candidates } };
 			},
 
 			async verify(input, state, run) {
@@ -420,6 +479,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				const pr: PullRequestRef = { repo, number: input.number };
 				if (state.reused) {
 					const commit = shortSha(state.reused.headSha);
+					await run.writeRecord(reviewAnsweredKey(input.check ?? run.runName), run.now());
 					if (state.checkId !== null) {
 						await forge.updateCheck(repo, state.checkId, {
 							status: "completed",
@@ -434,7 +494,12 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await options.onDone?.(pr, input.headSha, run.runName);
 					return { done: true };
 				}
-				const findings = state.findings;
+				// Each Finding gets its ID here; a Finding that repeats the open thread of an earlier Review keeps that thread's ID.
+				const findings =
+					state.findings?.map((f) => ({
+						...f,
+						id: f.id ?? state.earlier?.find((e) => e.threadId === f.earlierThread)?.findingId ?? findingId(run.runName, f),
+					})) ?? null;
 				const notes = [...(state.instructions?.notes ?? []), ...resolvedNotes(state.earlier)];
 				if (findings !== null) {
 					const marker = `<!-- open-ship-run: ${run.runName} -->`;
@@ -460,11 +525,13 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
 				const errors = findings === null ? state.lensErrors : state.verifierErrors;
 				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy), errors);
+				if (findings !== null) await options.onReviewed?.(run.runName, `${input.owner}/${input.repo}`, input.level);
 				if (findings !== null && state.diffHash !== null) {
 					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
 					await run.writeRecord(lastReviewKey(pr), last);
 				}
 				await removeCheckout(state);
+				if (findings !== null) await run.writeRecord(reviewAnsweredKey(input.check ?? run.runName), run.now());
 				if (state.checkId !== null) {
 					await forge.updateCheck(repo, state.checkId, { status: "completed", conclusion: "neutral", output });
 				}
@@ -477,10 +544,12 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 	return {
 		workflows: [review],
 		outputs: [LensFindings, VerifierVerdict, FollowUpOutput],
-		start(runtime, request, spendStopped) {
+		async start(runtime, request, spendStopped) {
 			const { repo, pullRequest: pr } = request;
+			// A Review that Reuse answers costs nothing, so no Spend limit stops it.
+			const free = spendStopped !== undefined && (await reusable(forge, runtime, request));
 			return runtime.startRun(review, {
-				...(spendStopped && { spendStopped }),
+				...(spendStopped && !free && { spendStopped }),
 				name: reviewRunName(repo, pr.number, pr.headSha),
 				requestId: `${request.deliveryId}/review`,
 				again: request.trigger === "command" ? "when-idle" : "never",
@@ -495,8 +564,34 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					baseRef: pr.baseRef,
 					level: request.level ?? options.level,
 					reuse: request.trigger === "automatic",
+					...(request.check !== undefined && { check: request.check }),
 				},
 			});
+		},
+		async skip(request, stop) {
+			const { repo, pullRequest: pr } = request;
+			const ref: PullRequestRef = { repo, number: pr.number };
+			const marker = spendMarker("review", pr.headSha);
+			if (!(await forge.listComments(ref)).some((c) => c.body.includes(marker))) {
+				await forge.postComment(ref, `**Open Ship** did not start a Review: ${stop.message}\n\n${marker}`);
+			}
+			const externalId = `${reviewRunName(repo, pr.number, pr.headSha)}${SKIPPED_SUFFIX}`;
+			const output = {
+				title: SKIPPED_REVIEW_TITLE,
+				summary: `Open Ship did not start this Review: ${stop.message}\n\nComment \`@open-ship review\` to ask again when more Spend is left.`,
+			};
+			const check = await forge.findCheck(repo, pr.headSha, externalId);
+			if (check) await forge.updateCheck(repo, check.id, { status: "completed", conclusion: "neutral", output });
+			else {
+				await forge.createCheck(repo, {
+					name: REVIEW_CHECK_NAME,
+					headSha: pr.headSha,
+					externalId,
+					status: "completed",
+					conclusion: "neutral",
+					output,
+				});
+			}
 		},
 	};
 }
@@ -504,6 +599,11 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 /** The record that holds the Findings a Review posted, for the dashboard. */
 export function reviewFindingsKey(runName: string): string {
 	return `${runName}/findings`;
+}
+
+/** The record that holds the IDs of the Finding threads of earlier Reviews that a Review resolved, for the dashboard. */
+export function reviewResolvedKey(runName: string): string {
+	return `${runName}/resolved`;
 }
 
 /**
@@ -519,6 +619,15 @@ type Disproved = { comments: number };
 
 function disprovedKey(pr: PullRequestRef, threadId: string): string {
 	return `${pr.repo.owner}/${pr.repo.name}#${pr.number}/disproved/${threadId}`;
+}
+
+/** Whether the `checkout` step would reuse the last Review of the pull request: an automatic Review of an unchanged diff. */
+async function reusable(forge: Forge, runtime: DurableRuntime, request: ReviewRequest): Promise<boolean> {
+	if (request.trigger !== "automatic") return false;
+	const pr: PullRequestRef = { repo: request.repo, number: request.pullRequest.number };
+	const last = (await runtime.readRecord(lastReviewKey(pr))) as LastReview | null;
+	if (!last || last.headSha === request.pullRequest.headSha) return false;
+	return last.diffHash === hashDiff(await forge.getPullRequestDiff(pr));
 }
 
 function lastReviewKey(pr: PullRequestRef): string {
@@ -591,4 +700,3 @@ function verifierPrompt(
 		earlierFindingsPrompt(earlier),
 	].join("\n");
 }
-

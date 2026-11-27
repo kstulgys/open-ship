@@ -10,10 +10,10 @@ import { type Clock, type DurableRuntime, openDurableRuntime } from "./durable/d
 import { type Forge, type ForgeSignIn, openerOf, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readWebhook } from "./forge/webhooks.ts";
-import { type Env, type InstanceConfig, loadInstanceConfig } from "./instance-config/instance-config.ts";
+import { type Env, type InstanceConfig, loadInstanceConfig, REVIEW_LEVELS, type ReviewLevel } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
-import { createReviewEngine } from "./review/review.ts";
+import { createReviewEngine, type ReviewRequest, reviewRunName } from "./review/review.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import { loadRepoConfig } from "./repo-config/repo-config.ts";
 import { createSpendGuard, SpendLedger } from "./spend/spend.ts";
@@ -85,22 +85,28 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		checkoutDir: join(config.dataDir, "checkouts"),
 		level: config.review.level,
 		roles: new Set(config.modelRoles.keys()),
-		// A finished Review can change the result of `open-ship/code_review`, so the Policy is evaluated again.
-		onDone: async (pr, headSha, runName) => approvals.afterReview(await opened, pr, headSha, runName),
+		// A finished Review can change the result of `open-ship/code_review`, so the Policy is evaluated again, unless the
+		// Instance config turns Approvals off.
+		onDone: async (pr, headSha, runName) =>
+			config.agents.approvals ? approvals.afterReview(await opened, pr, headSha, runName) : undefined,
+		onReviewed: (runName, repo, level) => ledger.recordReview(runName, repo, level),
 		onImportantFindings: async (pr, requestId) => steward.signal(await opened, pr, requestId, { type: "look" }),
 	});
-	const configCheck = createRepoConfigCheck(forge);
+	const configCheck = createRepoConfigCheck(forge, { environments: [...config.sandbox.environments.keys()] });
 	const classifiers = createClassifierEngine(forge, {
 		checkoutDir: join(config.dataDir, "checkouts"),
 		roles: new Set(config.modelRoles.keys()),
 		// A stored Classifier result can change the Approvals Check, so the Policy is evaluated again.
-		onDone: async (pr, headSha, runName) => approvals.afterClassifier(await opened, pr, headSha, runName),
+		onDone: async (pr, headSha, runName) =>
+			config.agents.approvals ? approvals.afterClassifier(await opened, pr, headSha, runName) : undefined,
 	});
 	const approvals = createApprovalsEngine(forge, {
+		on: config.agents.approvals,
+		evaluate: async (request) => approvals.start(await opened, request),
 		wakeSteward: async (pr, requestId, event) => steward.signal(await opened, pr, requestId, event),
 		// A custom Classifier runs on the Approvals Spend limit; at the limit it has no result.
 		async startClassifier(request) {
-			const loaded = await loadRepoConfig(forge, request.pr.repo, request.baseRef);
+			const loaded = await loadRepoConfig(forge, request.pr.repo, request.baseRef, config.repoDefaults);
 			const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 			const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
 			// The Durable runtime checks the Spend only when the Instance Credential may pay for the run.
@@ -109,42 +115,50 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		},
 		// A Policy that reads `open-ship/code_review` starts the Review it needs, but only where the Repo config allows an
 		// automatic Review (a Repo config, a trigger other than manual, no draft, no fork) and no Spend limit is reached.
-		// Otherwise the Classifier has no result until a person asks for a Review.
-		async requestReview(ref, headSha) {
+		// Otherwise the Classifier has no result until a person asks for a Review. With Review off in the Instance config,
+		// it has no result. A Policy that asks for a Review level gets a Review at that level, or at the Repo config level
+		// when that is deeper, and it replaces a Review that ran below it on the same Check.
+		async requestReview(ref, headSha, asked) {
+			if (!config.agents.review) return false;
 			const pr = await forge.getPullRequest(ref);
 			if (!pr.open || pr.headSha !== headSha) return false;
-			const loaded = await loadRepoConfig(forge, ref.repo, pr.baseRef);
+			const loaded = await loadRepoConfig(forge, ref.repo, pr.baseRef, config.repoDefaults);
 			if (loaded.kind !== "ok") return false;
 			const repoConfig = loaded.config;
 			const fork = pr.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase();
 			if (repoConfig.review.trigger === "manual" || pr.draft || fork) return false;
 			const account = { agent: "review" as const, repo: repoFullName(ref.repo), pullRequest: ref.number, baseRef: pr.baseRef };
-			const spendStopped = async () => (await spendGuard.check(account, repoConfig.spendLimits)) !== undefined;
-			const started = await review.start(
-				await opened,
-				{
-					repo: ref.repo,
-					pullRequest: {
-						number: pr.number,
-						title: pr.title,
-						body: pr.body,
-						draft: pr.draft,
-						fork,
-						author: pr.author,
-						authorIsBot: pr.authorIsBot,
-						headRef: pr.headRef,
-						headSha: pr.headSha,
-						baseRef: pr.baseRef,
-						baseSha: pr.baseSha,
-					},
-					deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}`,
-					level: repoConfig.review.level,
-					trigger: "automatic",
-					// The opener of the pull request pays, as for any automatic Review.
-					payer: openerOf(pr),
+			const request: ReviewRequest = {
+				repo: ref.repo,
+				pullRequest: {
+					number: pr.number,
+					title: pr.title,
+					body: pr.body,
+					draft: pr.draft,
+					fork,
+					author: pr.author,
+					authorIsBot: pr.authorIsBot,
+					headRef: pr.headRef,
+					headSha: pr.headSha,
+					baseRef: pr.baseRef,
+					baseSha: pr.baseSha,
 				},
-				spendStopped,
-			);
+				deliveryId: `${repoFullName(ref.repo)}#${ref.number}/approvals/${headSha}${asked ? `/${asked.level}${asked.replaces ? `/after-${asked.replaces}` : ""}` : ""}`,
+				level: asked ? deeper(asked.level, repoConfig.review.level ?? config.review.level) : repoConfig.review.level,
+				// A Review at an asked level starts even when one of the head commit ran, and writes the same Check.
+				trigger: asked ? "command" : "automatic",
+				...(asked && { check: reviewRunName(ref.repo, ref.number, headSha) }),
+				// The opener of the pull request pays, as for any automatic Review.
+				payer: openerOf(pr),
+			};
+			// A Review that the Spend left cannot pay for is skipped with a Check that gives the Classifier no result.
+			const spendStopped = async () => {
+				const reviewLevel = request.level ?? config.review.level;
+				const stop = await spendGuard.check(account, repoConfig.spendLimits, { reviewLevel });
+				if (stop?.skip) await review.skip(request, stop);
+				return stop !== undefined;
+			};
+			const started = await review.start(await opened, request, spendStopped);
 			return started !== "spend-stopped";
 		},
 	});
@@ -154,6 +168,10 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 				`That code can read the data folder (${config.dataDir}) and the Instance environment, including the GitHub App private key. ` +
 				"Use the docker backend outside development and tests.",
 		);
+		const offline = [...config.sandbox.environments.values()].filter((e) => e.network === "off").map((e) => e.name);
+		if (offline.length > 0) {
+			log(`WARNING: The local backend cannot turn the network off (Sandbox environment ${offline.join(", ")}). Its commands keep the network of the host.`);
+		}
 	}
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
 	const steward = createStewardEngine({
@@ -162,6 +180,9 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		dataDir: config.dataDir,
 		triggerPhrase: config.triggerPhrase,
 		roles: new Set(config.modelRoles.keys()),
+		log,
+		sandbox: config.sandbox,
+		repoDefaults: config.repoDefaults,
 	});
 	const ledger = SpendLedger.open(config.dataDir, options.now);
 	const spendGuard = createSpendGuard({
@@ -169,7 +190,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		instanceLimit: config.spendLimit,
 		async repoLimits(repo, ref) {
 			const [owner = "", name = ""] = repo.split("/");
-			const loaded = await loadRepoConfig(forge, { owner, name }, ref);
+			const loaded = await loadRepoConfig(forge, { owner, name }, ref, config.repoDefaults);
 			return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 		},
 	});
@@ -178,7 +199,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		models,
 		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows, ...approvals.workflows, ...classifiers.workflows],
 		outputs: [...review.outputs, ...steward.outputs, ...classifiers.outputs],
-		tools: steward.tools,
+		tools: [...steward.tools, ...classifiers.tools],
 		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
 		onError: (report) => log("Durable runtime report", report),
 		spend: { record: (entry) => ledger.record(entry), check: (account) => spendGuard.check(account) },
@@ -189,13 +210,19 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
 		repos: config.repos,
+		repoDefaults: config.repoDefaults,
+		agents: config.agents,
+		tips: config.tips,
 		triggerPhrase: config.triggerPhrase,
 		forge,
 		spend: spendGuard,
+		reviewLevel: config.review.level,
 		targets: {
 			startReview: (request, spendStopped) => review.start(runtime, request, spendStopped),
+			skipReview: (request, stop) => review.skip(request, stop),
 			checkRepoConfig: (request) => configCheck.start(runtime, request),
 			evaluateApprovals: (request) => approvals.start(runtime, request),
+			stampMergeGroup: (request) => approvals.stampMergeGroup(runtime, request),
 			async reviewSubscription(pr) {
 				// The record holds the login of the commenter; `true` is a subscription from before the Payer existed.
 				const value = await runtime.readRecord(subscriptionKey(pr));
@@ -302,4 +329,9 @@ async function readBody(req: IncomingMessage): Promise<string> {
 	const chunks: Buffer[] = [];
 	for await (const chunk of req) chunks.push(chunk as Buffer);
 	return Buffer.concat(chunks).toString("utf8");
+}
+
+/** The deeper of two Review levels. */
+function deeper(a: ReviewLevel, b: ReviewLevel): ReviewLevel {
+	return REVIEW_LEVELS.indexOf(a) >= REVIEW_LEVELS.indexOf(b) ? a : b;
 }

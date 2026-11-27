@@ -115,6 +115,8 @@ export interface AgentRequest<T> {
 	 * of this conversation read and update.
 	 */
 	readonly workspace?: { readonly sandboxId: string; readonly scope: Json };
+	/** The data that host tools of this conversation read and update, for an agent with no `workspace`. */
+	readonly scope?: Json;
 	/** Host tools the model may call besides `output`. Register each one with `openDurableRuntime`. */
 	readonly tools?: readonly HostTool[];
 }
@@ -272,6 +274,20 @@ function dayOf(time: number): string {
 }
 
 /** Mark `requestId` handled in this commit: false when it was handled before. */
+/**
+ * Why a request to start a Run would start nothing, read without a change: its request ID was handled, or the Run
+ * exists (`again: "never"`) or runs (`again: "when-idle"`). `undefined` when it would start.
+ */
+async function startBlocked(tx: any, run: { readonly name: string; readonly requestId: string; readonly again?: string }): Promise<StartRunResult | undefined> {
+	if ((await tx.doc(Requests, run.requestId, null)).handled) return "duplicate-request";
+	const index = await tx.doc(RunIndex, run.name, null);
+	if (index.conversationId === null) return undefined;
+	if (run.again !== "when-idle") return "run-exists";
+	const series = await tx.doc(RunSeries, run.name, null);
+	const tasks = await tx.scanTasks({ conversationId: series.latest ?? index.conversationId }, 10);
+	return tasks.items.some((t: any) => t.state.status !== "terminal" && t.state.status !== "completing") ? "run-active" : undefined;
+}
+
 async function claim(tx: any, requestId: string, now: number): Promise<boolean> {
 	const request = await tx.doc(Requests, requestId, null);
 	if (request.handled) return false;
@@ -517,7 +533,13 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			// The one Payer decision of the Run: the Spend checks and every step use it.
 			const roles = workflow.spend?.roles(run.input) ?? [];
 			const paidBy = await models.paidBy(run.payer, roles);
-			if (run.spendStopped && models.instanceMayPay(paidBy, roles) && (await run.spendStopped())) return "spend-stopped";
+			if (run.spendStopped && models.instanceMayPay(paidBy, roles)) {
+				// A request that starts nothing (a duplicate, a Run that exists or runs) never checks the Spend, so it never
+				// says that a Spend limit stopped it.
+				const blocked = await harness.commit((tx) => startBlocked(tx, run), ctx);
+				if (blocked !== undefined) return blocked;
+				if (await run.spendStopped()) return "spend-stopped";
+			}
 			return harness.commit(async (tx): Promise<StartRunResult> => {
 				if (!(await claim(tx, run.requestId, clock.now()))) return "duplicate-request";
 				let name = run.name;
@@ -852,6 +874,8 @@ function runContext(
 					const workspace = await tx.doc(WorkspaceDoc, child.id);
 					workspace.sandboxId = request.workspace.sandboxId;
 					workspace.scope = request.workspace.scope;
+				} else if (request.scope !== undefined) {
+					(await tx.doc(WorkspaceDoc, child.id)).scope = request.scope;
 				}
 				index.conversationId = child.id;
 				(await tx.doc(SubagentKeyDoc, child.id)).key = key;

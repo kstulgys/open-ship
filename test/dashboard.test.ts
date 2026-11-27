@@ -415,3 +415,180 @@ describe("read-only server", () => {
 		expect(await state()).toEqual(before);
 	});
 });
+
+const FIXED_DIFF = `diff --git a/src/sum.ts b/src/sum.ts
+index 1111111..5555555 100644
+--- a/src/sum.ts
++++ b/src/sum.ts
+@@ -1,3 +1,4 @@
+ export function sum(values: number[]): number {
+-	return values.reduce((a, b) => a + b, 0);
++	let total = 0;
++	for (const v of values) total += v;
++	return total;
+ }
+`;
+
+/** The calendar month (UTC) of the Instance clock, as `YYYY-MM`. */
+function clockMonth(open: TestInstance): string {
+	return new Date(open.clock.now()).toISOString().slice(0, 7);
+}
+
+/** The cost of the model calls of both Review roles so far. */
+function reviewCost(open: TestInstance): number {
+	return [...open.lens.usages, ...open.verifier.usages].reduce((sum, u) => sum + u.cost.total, 0);
+}
+
+describe("Review page", () => {
+	it("counts the Reviews, the Findings by Severity and the average cost of one Review of a Repo in a month", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		open.lens.prices = PRICES;
+		open.verifier.prices = PRICES;
+		open.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1." },
+			{ path: "src/sum.ts", line: 3, body: "Name the loop variable value.", severity: "nit" },
+		]);
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 1 }));
+		const first = reviewCost(open);
+		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 2 }));
+		const second = reviewCost(open) - first;
+		expect(first).toBeGreaterThan(0);
+		expect(second).toBeGreaterThan(0);
+
+		const { browser } = await signIn(open, "alice");
+		const month = clockMonth(open);
+		const data = await browser.json(`/review?month=${month}`);
+		expect(data.month).toBe(month);
+		expect(data.repos).toEqual([
+			{
+				repo: "acme/app",
+				reviews: 2,
+				findings: { important: 2, nit: 1, pre_existing: 0 },
+				resolved: 0,
+				averageCost: expect.closeTo((first + second) / 2, 10),
+			},
+		]);
+		const page = await browser.page(`/review?month=${month}`);
+		expect(page.status).toBe(200);
+		expect(page.body).toContain("acme/app");
+		expect(page.body).toContain('<a href="/review">Review</a>');
+	});
+
+	it("counts a Finding as resolved when a later Review resolved its thread", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 3 });
+		open.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1." },
+			{ path: "src/sum.ts", line: 3, body: "The loop skips no value, but it hides the reduce." },
+		]);
+		await open.sendPullRequest("opened", pr);
+		await open.reviewCompleted(pr);
+		expect(open.forge.threads("acme/app", 3)).toHaveLength(2);
+		// The later Review finds only the Finding on line 2 fixed, so the thread on line 3 stays open.
+		open.verifier.followUps((earlier) => (earlier.line === 2 ? "fixed" : "open"));
+		const pushed = open.forge.push(pr, { headSha: "fixed3".padEnd(40, "0"), diff: FIXED_DIFF });
+		await open.sendPullRequest("synchronize", pushed);
+		await open.reviewCompleted(pushed);
+		expect(open.forge.threads("acme/app", 3).map((t) => t.resolved)).toEqual([true, false]);
+
+		const { browser } = await signIn(open, "alice");
+		const data = await browser.json(`/review?month=${clockMonth(open)}`);
+		expect(data.repos).toMatchObject([{ repo: "acme/app", reviews: 2, findings: { important: 2 }, resolved: 1 }]);
+	});
+
+	it("counts only the Reviews with a cost in the average cost", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
+		open.lens.prices = PRICES;
+		open.verifier.prices = PRICES;
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 4 });
+		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await open.sendPullRequest("opened", pr);
+		await open.reviewCompleted(pr);
+		const cost = reviewCost(open);
+		expect(cost).toBeGreaterThan(0);
+		// An empty commit leaves the diff the same, so the second Review reuses the first one and makes no model call.
+		const pushed = open.forge.push(pr, { headSha: "empty4".padEnd(40, "0") });
+		await open.sendPullRequest("synchronize", pushed);
+		await open.reviewCompleted(pushed);
+		expect(reviewCost(open)).toBe(cost);
+
+		const { browser } = await signIn(open, "alice");
+		const data = await browser.json(`/review?month=${clockMonth(open)}`);
+		expect(data.repos).toEqual([
+			{ repo: "acme/app", reviews: 2, findings: { important: 1, nit: 0, pre_existing: 0 }, resolved: 0, averageCost: expect.closeTo(cost, 10) },
+		]);
+	});
+
+	it("shows and counts only the Repos the signed-in person can read", async () => {
+		instance = await TestInstance.start({
+			config: (c) => {
+				withDashboard(c);
+				c.repos = ["acme/app", "acme/secret"];
+			},
+			env: DASHBOARD_ENV,
+		});
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.addOrgMember("acme", "bob");
+		open.forge.setPermission("acme/secret", "alice", "none");
+		open.lens.prices = PRICES;
+		open.verifier.prices = PRICES;
+		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 1 }));
+		const appCost = reviewCost(open);
+		open.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1." },
+			{ path: "src/sum.ts", line: 3, body: "Name the loop variable value.", severity: "nit" },
+		]);
+		await review(open, open.forge.addPullRequest({ repo: "acme/secret", number: 2 }));
+		const secretCost = reviewCost(open) - appCost;
+		const month = clockMonth(open);
+		const app = { repo: "acme/app", reviews: 1, findings: { important: 1, nit: 0, pre_existing: 0 }, resolved: 0, averageCost: expect.closeTo(appCost, 10) };
+
+		const { browser: alice } = await signIn(open, "alice");
+		expect((await alice.json(`/review?month=${month}`)).repos).toEqual([app]);
+		const page = await alice.page(`/review?month=${month}`);
+		expect(page.body).toContain("acme/app");
+		expect(page.body).not.toContain("acme/secret");
+
+		const { browser: bob } = await signIn(open, "bob");
+		expect((await bob.json(`/review?month=${month}`)).repos).toEqual([
+			app,
+			{ repo: "acme/secret", reviews: 1, findings: { important: 1, nit: 1, pre_existing: 0 }, resolved: 0, averageCost: expect.closeTo(secretCost, 10) },
+		]);
+	});
+
+	it("shows the Reviews of the month that the month selector names", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 5 }));
+		const earlier = clockMonth(open);
+		// Move the Instance clock one hour into the next month (UTC).
+		const start = new Date(`${earlier}-01T00:00:00Z`);
+		start.setUTCMonth(start.getUTCMonth() + 1);
+		open.clock.advance(start.getTime() + 3_600_000 - open.clock.now());
+		open.now = new Date(open.clock.now());
+		const later = clockMonth(open);
+		expect(later).not.toBe(earlier);
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 6 }));
+		await review(open, open.forge.addPullRequest({ repo: "acme/app", number: 7 }));
+
+		const { browser } = await signIn(open, "alice");
+		expect((await browser.json(`/review?month=${earlier}`)).repos).toMatchObject([{ repo: "acme/app", reviews: 1 }]);
+		expect((await browser.json(`/review?month=${later}`)).repos).toMatchObject([{ repo: "acme/app", reviews: 2 }]);
+		const current = await browser.json("/review");
+		expect(current.month).toBe(later);
+		expect(current.repos).toMatchObject([{ repo: "acme/app", reviews: 2 }]);
+		const page = await browser.page(`/review?month=${later}`);
+		expect(page.body).toContain(`<a href="/review?month=${earlier}">Earlier month</a>`);
+		const next = new Date(start);
+		next.setUTCMonth(next.getUTCMonth() + 1);
+		expect(page.body).toContain(`<a href="/review?month=${next.toISOString().slice(0, 7)}">Later month</a>`);
+	});
+});

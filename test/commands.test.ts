@@ -174,7 +174,8 @@ describe("Review Commands", () => {
 
 		await t.sendComment(pr, "@open-ship review", { author: MAINTAINER });
 		await lens.reached;
-		expect(reviewChecks(t, pr)).toMatchObject([{ status: "in_progress", output: { title: "Reviewing (Deep)" } }]);
+		expect(reviewChecks(t, pr)).toMatchObject([{ status: "in_progress", output: { title: "Review in progress" } }]);
+		expect(reviewChecks(t, pr)[0]?.output?.summary).toContain("Deep Review level");
 		lens.release([]);
 		await t.reviewCompleted(pr);
 	});

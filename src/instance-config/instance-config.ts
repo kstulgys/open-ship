@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join as joinPath, resolve } from "node:path";
 import { parse } from "yaml";
+import { readRepoConfig, type RepoConfig, REVIEW_LEVELS, type ReviewLevel } from "../repo-config/repo-config.ts";
+
+export { REVIEW_LEVELS, type ReviewLevel };
 
 /** `deep_verifier` is optional: Deep Reviews verify with it when it is mapped, and with `verifier` when not. */
 export const MODEL_ROLE_NAMES = ["lens", "verifier", "deep_verifier", "steward", "classifier"] as const;
@@ -28,9 +31,6 @@ export function mappedRole(roles: ReadonlySet<ModelRoleName>, role: ModelRoleNam
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
-
-export const REVIEW_LEVELS = ["quick", "standard", "deep"] as const;
-export type ReviewLevel = (typeof REVIEW_LEVELS)[number];
 
 export const PROVIDER_APIS = ["openai-completions", "openai-responses", "anthropic-messages"] as const;
 export type ProviderApi = (typeof PROVIDER_APIS)[number];
@@ -117,6 +117,28 @@ export interface GitHubSettings {
 export const SANDBOX_BACKENDS = ["docker", "local"] as const;
 export type SandboxBackendName = (typeof SANDBOX_BACKENDS)[number];
 
+export const SANDBOX_NETWORKS = ["on", "off"] as const;
+export type SandboxNetwork = (typeof SANDBOX_NETWORKS)[number];
+
+/**
+ * A Sandbox environment: what a Sandbox starts with. Its variables carry secrets that the Operator names on purpose
+ * (ADR 0005); model-written commands can read them and send them out.
+ */
+export interface SandboxEnvironment {
+	readonly name: string;
+	/** Docker image of the Sandbox; it needs git. The `local` backend does not use it. */
+	readonly image: string;
+	/** A shell script that runs in the workspace at the start of each round, before the model's first command. */
+	readonly setup: string | undefined;
+	/** The variables that each command in the Sandbox gets, by name, with values from the Instance environment. */
+	readonly env: Readonly<Record<string, string>>;
+	/** `off`: the Sandbox has no network. The `local` backend cannot turn it off. */
+	readonly network: SandboxNetwork;
+}
+
+/** The name of the environment that the old `sandbox.image` key defines, and the default `default_environment`. */
+export const DEFAULT_SANDBOX_ENVIRONMENT = "default";
+
 /**
  * Where Steward sessions run commands. `local` is for development and tests only: it does not isolate anything, so the
  * Instance config must set `allow_unsafe_local: true` to use it.
@@ -125,8 +147,10 @@ export interface SandboxSettings {
 	readonly backend: SandboxBackendName;
 	/** The Operator accepts that the `local` backend runs model commands on the Instance host with no isolation. */
 	readonly allowUnsafeLocal: boolean;
-	/** Docker image for each Steward session; it needs git. */
-	readonly image: string;
+	/** The Sandbox environments by name. It always has the default environment. */
+	readonly environments: ReadonlyMap<string, SandboxEnvironment>;
+	/** The environment of a Repo whose Repo config selects none. */
+	readonly defaultEnvironment: string;
 	/** Docker memory limit, as `docker run --memory` takes it (for example `4g`). */
 	readonly memory: string | undefined;
 	/** Docker CPU limit, as `docker run --cpus` takes it. */
@@ -156,8 +180,14 @@ export interface InstanceConfig {
 	readonly signIns: SignInSettings;
 	readonly providers: ReadonlyMap<string, CustomProvider>;
 	readonly modelRoles: ReadonlyMap<ModelRoleName, ModelRole>;
-	/** Connected Repos as `owner/name`, lower case. */
+	/** Connected Repos as `owner/name`, or `owner/*` for every Repo of an organization, lower case. */
 	readonly repos: readonly string[];
+	/** The Default Repo config: the Repo config of each connected Repo that has no Repo config file; `undefined` for none. */
+	readonly repoDefaults: RepoConfig | undefined;
+	/** Which Agents are on for the whole Instance. An Agent that is off starts no Runs and answers a Command with one comment. */
+	readonly agents: AgentSwitches;
+	/** Whether Open Ship posts tip comments, such as why it did not review a draft or a fork pull request. */
+	readonly tips: boolean;
 	readonly sandbox: SandboxSettings;
 	/** Review defaults. Until the Repo config exists, every Repo uses them. */
 	readonly review: { readonly level: ReviewLevel };
@@ -168,6 +198,11 @@ export interface InstanceConfig {
 	/** The Personal sign-in settings; `undefined` when Personal sign-ins are off. */
 	readonly personalSignIns: PersonalSignInSettings | undefined;
 }
+
+export const AGENT_NAMES = ["review", "steward", "approvals"] as const;
+export type AgentName = (typeof AGENT_NAMES)[number];
+/** `true` when the Agent is on. */
+export type AgentSwitches = Readonly<Record<AgentName, boolean>>;
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -227,9 +262,15 @@ class Validator {
 		return undefined;
 	}
 
-	object(path: string, value: unknown, allowed: readonly string[]): Raw | undefined {
+	/** A mapping whose keys are names that the caller checks, such as the Sandbox environments. */
+	mapping(path: string, value: unknown): Raw | undefined {
 		if (typeof value !== "object" || value === null || Array.isArray(value)) return this.fail(path, "must be a mapping");
-		for (const key of Object.keys(value)) {
+		return value as Raw;
+	}
+
+	object(path: string, value: unknown, allowed: readonly string[]): Raw | undefined {
+		if (this.mapping(path, value) === undefined) return undefined;
+		for (const key of Object.keys(value as Raw)) {
 			if (!allowed.includes(key)) this.fail(join(path, key), `unknown key (allowed: ${allowed.join(", ")})`);
 		}
 		return value as Raw;
@@ -291,6 +332,10 @@ class Validator {
 	}
 }
 
+function isRaw(value: unknown): value is Raw {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function join(path: string, key: string | number): string {
 	return typeof key === "number" ? `${path}[${key}]` : path ? `${path}.${key}` : key;
 }
@@ -305,6 +350,9 @@ const TOP_KEYS = [
 	"providers",
 	"model_roles",
 	"repos",
+	"repo_defaults",
+	"agents",
+	"tips",
 	"review",
 	"sandbox",
 	"spend_limit",
@@ -326,8 +374,12 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const providers = readProviders(v, top.providers ?? {});
 	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers);
 	const repos = readRepos(v, top.repos);
+	const switches = v.object("agents", top.agents ?? {}, AGENT_NAMES) ?? {};
+	const agents = Object.fromEntries(AGENT_NAMES.map((name) => [name, readOnOff(v, `agents.${name}`, switches[name])])) as Record<AgentName, boolean>;
+	const tips = readOnOff(v, "tips", top.tips);
 	const review = readReview(v, top.review ?? {});
-	const sandbox = readSandbox(v, top.sandbox ?? {});
+	const sandbox = readSandbox(v, top.sandbox ?? {}, instanceSecretNames(top, credentials, signIns));
+	const repoDefaults = readRepoDefaults(v, top.repo_defaults, [...sandbox.environments.keys()]);
 	const spendLimit = readSpendLimit(v, top.spend_limit);
 	const dashboard = readDashboard(v, top.dashboard, baseDir);
 	if (personalSignIns && top.dashboard === undefined) {
@@ -344,6 +396,9 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 		providers,
 		modelRoles,
 		repos,
+		repoDefaults,
+		agents,
+		tips,
 		review,
 		sandbox,
 		spendLimit,
@@ -386,8 +441,11 @@ function readSpendLimit(v: Validator, raw: unknown): number | undefined {
 	return raw;
 }
 
-function readSandbox(v: Validator, raw: unknown): SandboxSettings {
-	const sandbox = v.object("sandbox", raw, ["backend", "allow_unsafe_local", "image", "memory", "cpus"]) ?? {};
+/** `secrets`: the variables that hold the Instance's own secrets, which no Sandbox environment may name. */
+function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, string>): SandboxSettings {
+	const sandbox =
+		v.object("sandbox", raw, ["backend", "allow_unsafe_local", "image", "memory", "cpus", "environments", "default_environment"]) ??
+		{};
 	const cpus = sandbox.cpus;
 	if (cpus !== undefined && (typeof cpus !== "number" || !(cpus > 0))) v.fail("sandbox.cpus", "must be a number above 0");
 	const backend = v.oneOf("sandbox.backend", sandbox.backend ?? "docker", SANDBOX_BACKENDS) ?? "docker";
@@ -399,13 +457,106 @@ function readSandbox(v: Validator, raw: unknown): SandboxSettings {
 			"local runs model commands on this host with no isolation; set sandbox.allow_unsafe_local: true to use it (development and tests only)",
 		);
 	}
+	const environments = readEnvironments(v, sandbox, secrets);
+	const defaultEnvironment =
+		v.string("sandbox.default_environment", sandbox.default_environment ?? DEFAULT_SANDBOX_ENVIRONMENT) ?? DEFAULT_SANDBOX_ENVIRONMENT;
+	if (sandbox.default_environment !== undefined && !environments.has(defaultEnvironment)) {
+		v.fail("sandbox.default_environment", `names no Sandbox environment (defined: ${[...environments.keys()].join(", ")})`);
+	}
 	return {
 		backend,
 		allowUnsafeLocal: allowUnsafeLocal === true,
-		image: v.string("sandbox.image", sandbox.image ?? DEFAULT_SANDBOX_IMAGE) ?? DEFAULT_SANDBOX_IMAGE,
+		environments,
+		defaultEnvironment,
 		memory: v.optionalString("sandbox.memory", sandbox.memory),
 		cpus: typeof cpus === "number" && cpus > 0 ? cpus : undefined,
 	};
+}
+
+/**
+ * The Sandbox environments. The old `sandbox.image` key defines the environment `default`, which always exists: from
+ * `sandbox.image`, from `environments.default`, or with the default image and nothing else.
+ */
+function readEnvironments(v: Validator, sandbox: Raw, secrets: ReadonlyMap<string, string>): Map<string, SandboxEnvironment> {
+	const result = new Map<string, SandboxEnvironment>();
+	// The keys are the environment names, which have no fixed list: each name is checked below.
+	const all = sandbox.environments === undefined ? {} : (v.mapping("sandbox.environments", sandbox.environments) ?? {});
+	if (sandbox.image !== undefined && all[DEFAULT_SANDBOX_ENVIRONMENT] !== undefined) {
+		v.fail("sandbox.image", `set sandbox.image or sandbox.environments.${DEFAULT_SANDBOX_ENVIRONMENT}, not both`);
+	}
+	const image = v.string("sandbox.image", sandbox.image ?? DEFAULT_SANDBOX_IMAGE) ?? DEFAULT_SANDBOX_IMAGE;
+	result.set(DEFAULT_SANDBOX_ENVIRONMENT, { name: DEFAULT_SANDBOX_ENVIRONMENT, image, setup: undefined, env: {}, network: "on" });
+	for (const [name, value] of Object.entries(all)) {
+		const path = join("sandbox.environments", name);
+		if (!/^[a-z0-9][a-z0-9_-]*$/.test(name)) {
+			v.fail(path, "the name must use lower-case letters, digits, - and _");
+			continue;
+		}
+		const entry = v.object(path, value ?? {}, ["image", "setup", "env", "network"]);
+		if (!entry) continue;
+		result.set(name, {
+			name,
+			image: v.string(join(path, "image"), entry.image ?? DEFAULT_SANDBOX_IMAGE) ?? DEFAULT_SANDBOX_IMAGE,
+			setup: v.optionalString(join(path, "setup"), entry.setup),
+			env: readEnvironmentVariables(v, join(path, "env"), entry.env, secrets),
+			network: readNetwork(v, join(path, "network"), entry.network),
+		});
+	}
+	return result;
+}
+
+/** The Instance's own secrets never enter a Sandbox (ADR 0003, ADR 0005), so a name in `secrets` is refused. */
+function readEnvironmentVariables(v: Validator, path: string, raw: unknown, secrets: ReadonlyMap<string, string>): Record<string, string> {
+	const result: Record<string, string> = {};
+	if (raw === undefined) return result;
+	if (!Array.isArray(raw)) {
+		v.fail(path, "must be a list of environment variable names");
+		return result;
+	}
+	raw.forEach((value, index) => {
+		const name = v.string(join(path, index), value);
+		if (name === undefined) return;
+		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+			v.fail(join(path, index), "must be an environment variable name");
+			return;
+		}
+		const what = secrets.get(name);
+		if (what !== undefined) {
+			v.fail(join(path, index), `${name} holds ${what}; an Instance secret never enters a Sandbox`);
+			return;
+		}
+		const secret = v.secret(join(path, index), name);
+		if (secret) result[name] = secret.value;
+	});
+	return result;
+}
+
+/** The network of a Sandbox environment: `on` (the default) or `off`. */
+function readNetwork(v: Validator, path: string, raw: unknown): SandboxNetwork {
+	return readOnOff(v, path, raw) ? "on" : "off";
+}
+
+/**
+ * The environment variables that hold the Instance's own secrets, with what each one holds: the GitHub App keys, the
+ * dashboard client secret, the sign-in key and the API key of each Credential. No Sandbox environment may name them.
+ */
+function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credential>, signIns: SignInSettings): Map<string, string> {
+	const names = new Map<string, string>();
+	const add = (name: unknown, what: string) => {
+		if (typeof name === "string" && name !== "" && !names.has(name)) names.set(name, what);
+	};
+	const github = (isRaw(top.github) ? top.github : {}) as Raw;
+	add(github.private_key_env, "the GitHub App private key");
+	add(github.webhook_secret_env, "the webhook secret");
+	// The names that the README and the example environment file use, also when the Instance config reads key files.
+	add("GITHUB_APP_PRIVATE_KEY", "the GitHub App private key");
+	add("GITHUB_WEBHOOK_SECRET", "the webhook secret");
+	add(signIns.keyEnv, "the sign-in key");
+	if (isRaw(top.dashboard)) add(top.dashboard.client_secret_env, "the dashboard client secret");
+	for (const credential of credentials.values()) {
+		if (credential.type === "api_key") add(credential.env, `the API key of Credential ${credential.name}`);
+	}
+	return names;
 }
 
 function readServer(v: Validator, raw: unknown): InstanceConfig["server"] {
@@ -564,8 +715,41 @@ function readRepos(v: Validator, raw: unknown): string[] {
 	raw.forEach((value, index) => {
 		const repo = v.string(join("repos", index), value);
 		if (repo === undefined) return;
-		if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) v.fail(join("repos", index), "must look like owner/name");
+		if (!/^[\w.-]+\/([\w.-]+|\*)$/.test(repo)) v.fail(join("repos", index), "must look like owner/name or owner/*");
 		else repos.push(repo.toLowerCase());
 	});
 	return repos;
+}
+
+/**
+ * `on` (the default, true) or `off` (false). A YAML 1.1 reader turns those words into booleans, so true and false
+ * work too.
+ */
+function readOnOff(v: Validator, path: string, raw: unknown): boolean {
+	if (raw === undefined || raw === true) return true;
+	if (raw === false) return false;
+	return (v.oneOf(path, raw, ["on", "off"]) ?? "on") === "on";
+}
+
+/**
+ * The Default Repo config, checked with the rules of a Repo config file. `environments`: the names of the Sandbox
+ * environments, which `steward.environment` must name.
+ */
+function readRepoDefaults(v: Validator, raw: unknown, environments: readonly string[]): RepoConfig | undefined {
+	if (raw === undefined) return undefined;
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return v.fail("repo_defaults", "must be a mapping");
+	const result = readRepoConfig(raw, { environments });
+	if (result.ok) return result.config;
+	for (const error of result.errors) v.fail("repo_defaults", error);
+	return undefined;
+}
+
+/**
+ * Whether `repos` connects the Repo `fullName` (`owner/name`): the list names it, or names `owner/*`, which connects
+ * every Repo of that organization where the GitHub App is installed.
+ */
+export function connectsRepo(repos: readonly string[], fullName: string): boolean {
+	const full = fullName.toLowerCase();
+	const owner = full.split("/", 1)[0];
+	return repos.includes(full) || repos.includes(`${owner}/*`);
 }

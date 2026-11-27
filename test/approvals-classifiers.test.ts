@@ -97,7 +97,7 @@ describe("Custom Classifiers", () => {
 					risk: { type: "ordinal", values: ["low", "true", "false", "error", "incomplete"] },
 				},
 				budget: { time: 0 },
-				tools: ["comment"],
+				tools: ["labels"],
 				color: "red",
 			}),
 		);
@@ -246,6 +246,23 @@ describe("Custom Classifiers", () => {
 
 		t.classifier.replyWithClassification({ risk: "high" });
 		await t.sendComment(pr, "@open-ship approvals rerun");
+
+		await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+		expect(t.classifier.calls).toBe(2);
+	});
+
+	it("the re-run button on the Approvals Check runs the Classifier again, as `@open-ship approvals rerun` does", async () => {
+		const t = await start(relaxOn("repo/change_risk <= medium"));
+		t.classifier.replyWithClassification({ risk: "low" });
+		const pr = await open(t, 30);
+		const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		t.forge.setPermission(REPO, "visitor", "read");
+		await t.sendCheckRerun(pr, check, { author: "visitor" });
+		await t.settle();
+		expect(t.classifier.calls).toBe(1);
+
+		t.classifier.replyWithClassification({ risk: "high" });
+		await t.sendCheckRerun(pr, check);
 
 		await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
 		expect(t.classifier.calls).toBe(2);

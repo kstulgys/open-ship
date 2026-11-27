@@ -22,6 +22,13 @@ async function startApi(contents: (path: string) => number): Promise<{ server: S
 		if (req.method === "POST" && url.pathname === "/app/installations/7/access_tokens") {
 			return send(201, { token: "installation-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() });
 		}
+		// A comparison of base...head: "behind" when the head does not hold the base, as GitHub answers.
+		const compare = /^\/repos\/acme\/app\/compare\/(\w+)\.\.\.(\w+)$/.exec(url.pathname);
+		if (req.method === "GET" && compare) {
+			const [, base, head] = compare as unknown as [string, string, string];
+			const status = base === head ? "identical" : base === "old" ? "ahead" : head === "old" ? "behind" : "diverged";
+			return send(200, { status, ahead_by: 0, behind_by: 0, total_commits: 0, commits: [], files: [] });
+		}
 		const file = /^\/repos\/acme\/app\/contents\/(.+)$/.exec(url.pathname);
 		if (req.method === "GET" && file) {
 			const status = contents(decodeURIComponent(file[1]!));
@@ -33,6 +40,67 @@ async function startApi(contents: (path: string) => number): Promise<{ server: S
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
+
+/** The checks API of a head commit with two failed checks, and the GitHub Actions job API. Records each job re-run. */
+async function startChecksApi(reruns: string[]): Promise<{ server: Server; url: string }> {
+	const server = createServer((req, res) => {
+		const send = (status: number, body: unknown) =>
+			res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+		const url = new URL(req.url ?? "/", "http://localhost");
+		if (req.method === "GET" && url.pathname === "/repos/acme/app/installation") return send(200, { id: 7 });
+		if (req.method === "POST" && url.pathname === "/app/installations/7/access_tokens") {
+			return send(201, { token: "installation-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+		}
+		if (req.method === "GET" && url.pathname === "/repos/acme/app/commits/abc123/check-runs") {
+			const run = (id: number, name: string, slug: string) => ({
+				id,
+				name,
+				status: "completed",
+				conclusion: "failure",
+				app: { slug },
+				output: { title: `${name} failed`, summary: null, text: "check output" },
+			});
+			return send(200, { total_count: 2, check_runs: [run(901, "test", "github-actions"), run(902, "deploy", "other-ci")] });
+		}
+		if (req.method === "GET" && url.pathname === "/repos/acme/app/actions/jobs/901/logs") {
+			return res.writeHead(200, { "content-type": "text/plain" }).end("connect ETIMEDOUT");
+		}
+		const rerun = /^\/repos\/acme\/app\/actions\/jobs\/(\d+)\/rerun$/.exec(url.pathname);
+		if (req.method === "POST" && rerun) {
+			reruns.push(rerun[1]!);
+			return send(201, {});
+		}
+		send(404, { message: "Not Found" });
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+describe("the GitHub Forge and GitHub Actions jobs", () => {
+	let api: { server: Server; url: string };
+	let forge: Forge;
+	const reruns: string[] = [];
+	beforeEach(async () => {
+		reruns.length = 0;
+		api = await startChecksApi(reruns);
+		forge = createGitHubForge({ appId: "1", privateKey, webhookSecret: "unused", baseUrl: api.url }, { log: () => {} });
+	});
+	afterEach(async () => {
+		await new Promise<void>((resolve) => api.server.close(() => resolve()));
+	});
+
+	it("gives the job of a failed GitHub Actions check, and no job for a check from another app", async () => {
+		expect(await forge.listCheckFailures(REPO, "abc123")).toEqual([
+			{ name: "test", summary: "test failed", log: "connect ETIMEDOUT", jobId: 901 },
+			{ name: "deploy", summary: "deploy failed", log: "check output" },
+		]);
+	});
+
+	it("re-runs a failed job through the GitHub Actions job API", async () => {
+		await forge.rerunJob(REPO, 901);
+		expect(reruns).toEqual(["901"]);
+	});
+});
 
 describe("the GitHub Forge log", () => {
 	let api: { server: Server; url: string };
@@ -60,6 +128,13 @@ describe("the GitHub Forge log", () => {
 	it("still writes a line for an error that is not an expected 404", async () => {
 		await expect(forge.readFile(REPO, "broken.md", "main")).rejects.toMatchObject({ status: 500 });
 		expect(errors).toEqual([expect.stringMatching(/GET \/repos\/acme\/app\/contents\/broken\.md.* - 500 /)]);
+	});
+
+	it("reads from a comparison whether a commit holds another commit", async () => {
+		expect(await forge.containsCommit(REPO, "new", "old")).toBe(true);
+		expect(await forge.containsCommit(REPO, "same", "same")).toBe(true);
+		expect(await forge.containsCommit(REPO, "old", "new")).toBe(false);
+		expect(await forge.containsCommit(REPO, "left", "right")).toBe(false);
 	});
 
 	it("still writes a line for a 404 that the Forge does not expect", async () => {
