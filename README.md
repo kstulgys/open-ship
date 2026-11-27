@@ -610,7 +610,7 @@ agents:
 tips: on
 ```
 
-Each Agent is `on` by default. An Agent that is off starts no Runs. A Command for it (`@open-ship review`, `@open-ship steward` or the `open-ship-steward` label, `@open-ship approve`, `@open-ship approvals ...`) gets one comment per pull request that says the Operator turned it off. With `approvals: off`, Open Ship posts no Approvals Check and no Merge queue stamp, and never approves. With `review: off`, a Policy that reads `open-ship/code_review` gets no Review, so that Classifier has no result. A Steward session that runs when you turn the Steward off is not stopped: comment `@open-ship stop` on its pull request.
+Each Agent is `on` by default. An Agent that is off starts no Runs. A Command for it (`@open-ship review`, `@open-ship steward` or the `open-ship-steward` label, `@open-ship stop` and its aliases, a Steward instruction, `@open-ship approve`, `@open-ship approvals ...`) gets one comment per pull request that says the Operator turned it off. With `approvals: off`, Open Ship posts no Approvals Check and no Merge queue stamp, and never approves; an Approvals Run that waits for `max_age` ends when it wakes, and a closed pull request starts no evaluation. With `review: off`, a Policy that reads `open-ship/code_review` gets no Review, so that Classifier has no result. A Steward session that runs when you turn the Steward off is not stopped: comment `@open-ship stop` on its pull request. That Command still ends the session, and the one comment says so.
 
 `tips: off` stops the tip comments on draft and fork pull requests. Answers to a person, such as the comment for an Agent that is off, are not tips and still post.
 

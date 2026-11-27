@@ -329,10 +329,13 @@ export function createDispatcher(options: {
 			return;
 		}
 		if (command.name === "stop") {
+			// With the Steward off, `stop` gets the one comment, and still ends a session that started before.
+			await agentOff(ref, "steward");
 			await targets.signalSteward(ref, event.deliveryId, { type: "stop", reason: "command" });
 			return;
 		}
 		if (command.name !== "review") {
+			if (await agentOff(ref, "steward")) return;
 			// Any other Command steers the Steward session, when one runs. The whole comment is the instruction.
 			const text = event.comment.body.trimStart().slice(options.triggerPhrase.length).trim();
 			await targets.signalSteward(ref, event.deliveryId, { type: "instruction", text, author: event.comment.author });
@@ -542,9 +545,14 @@ export function createDispatcher(options: {
 		if (on(agent)) return false;
 		const marker = `<!-- open-ship-off: ${agent} -->`;
 		if (!(await forge.listComments(ref)).some((c) => c.body.includes(marker))) {
+			// Turning the Steward off stops no session that runs, so `stop` still works for one.
+			const running =
+				agent === "steward"
+					? ` A Steward session that started before runs on until it ends, and \`${options.triggerPhrase} stop\` ends it.`
+					: "";
 			await forge.postComment(
 				ref,
-				`Open Ship ${AGENT_TITLES[agent]} is off on this Open Ship: the Operator turned it off with \`agents.${agent}: off\` in the Instance config.\n\n${marker}`,
+				`Open Ship ${AGENT_TITLES[agent]} is off on this Open Ship: the Operator turned it off with \`agents.${agent}: off\` in the Instance config.${running}\n\n${marker}`,
 			);
 		}
 		return true;

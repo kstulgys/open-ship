@@ -287,6 +287,41 @@ describe("Agent switches", () => {
 		expect(t.steward.calls).toBe(0);
 	});
 
+	it("with the Steward off, answers stop, its aliases and an instruction with the one comment", async () => {
+		instance = await TestInstance.start({ config: (c) => (c.agents = { steward: "off" }) });
+		const t = instance;
+		t.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "manual" } });
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 6 });
+
+		for (const command of ["stop", "steward stop", "unwatch", "watch stop", "watch", "fix the failing test"]) {
+			await t.sendComment(pr, `@open-ship ${command}`);
+		}
+		await pause(300);
+
+		const comments = t.forge.comments("acme/app", 6).filter((c) => !c.body.startsWith("@open-ship"));
+		expect(comments).toHaveLength(1);
+		expect(comments[0]!.body).toContain("Steward is off");
+		expect(t.steward.calls).toBe(0);
+	});
+
+	it("with the Steward turned off, stop still ends a session that started before, and the one comment says so", async () => {
+		instance = await TestInstance.start();
+		const t = instance;
+		t.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "manual" } });
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 7 });
+		await t.sendComment(pr, "@open-ship steward");
+		await t.forge.waitFor((f) => f.comments("acme/app", 7).some((c) => /waits for/i.test(c.body)));
+		await pause(200);
+
+		await turnOff(t, "steward");
+		await t.sendComment(pr, "@open-ship stop");
+		await t.forge.waitFor((f) => f.comments("acme/app", 7).some((c) => /ended the session/.test(c.body)));
+
+		const off = t.forge.comments("acme/app", 7).filter((c) => c.body.includes("Steward is off"));
+		expect(off).toHaveLength(1);
+		expect(off[0]!.body).toContain("`@open-ship stop` ends it");
+	});
+
 	it("refuses an Agent switch other than on or off", async () => {
 		await expect(TestInstance.start({ config: (c) => (c.agents = { review: "maybe" }) })).rejects.toThrow(
 			"agents.review: must be one of: on, off",
