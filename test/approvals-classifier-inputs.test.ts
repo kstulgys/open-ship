@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { stringify } from "yaml";
+import { diffOf } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { classificationMessage, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
@@ -91,5 +93,97 @@ describe("Classifier inputs", () => {
 
 		expect(t.classifier.calls).toBe(1);
 		expect(asked).toEqual(["depth: 4"]);
+	});
+
+	it("cannot use a Policy whose call gives an input the Classifier does not declare, or a value outside the input's set", async () => {
+		const t = await start(
+			{
+				version: 1,
+				mode: "enforce",
+				rules: [
+					{
+						purpose: "Code changes",
+						paths: ["**"],
+						verdict: { open_ship: "comments", seats: 2 },
+						override: [
+							{ if: "repo/change_risk(speed=2) <= medium", verdict: { seats: 1 } },
+							{ if: "repo/change_risk(depth=9) <= medium", verdict: { seats: 1 } },
+							{ if: "repo/scope_check(area=billing) = yes", verdict: { seats: 1 } },
+						],
+					},
+				],
+			},
+			{
+				change_risk: changeRisk("max"),
+				scope_check: {
+					version: 1,
+					description: "Does the change stay inside one area?",
+					model: "classifier",
+					prompt: "Say yes when the change stays inside the area.",
+					inputs: { area: { values: ["web", "api"], default: "web" } },
+					outputs: { inside: { type: "criteria", values: ["yes", "no"] } },
+				},
+			},
+		);
+		const pr = await open(t, 3);
+
+		const check = await t.approvalsCheck(pr, "The policy file on the default branch cannot be used");
+
+		expect(check.output?.summary).toContain("repo/change_risk has no input speed (inputs: depth)");
+		expect(check.output?.summary).toContain("the input depth of repo/change_risk is a whole number from 1 to 5, not 9");
+		expect(check.output?.summary).toContain("billing is not a value of the input area of repo/scope_check (values: web, api)");
+		expect(t.classifier.calls).toBe(0);
+	});
+
+	it("lists the errors of the inputs of a Classifier definition that a pull request changes", async () => {
+		const t = await start(twoDepths(2, 4), { change_risk: changeRisk("max") });
+		const def = ".open-ship/classifiers/change_risk/def.yml";
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 4, diff: diffOf(def) });
+		t.forge.setFile(
+			REPO,
+			pr.headSha,
+			def,
+			stringify({
+				...changeRisk(),
+				inputs: {
+					depth: { min: 1, max: 5, default: 7, merge: "max" },
+					rigor: { values: ["quick", "thorough"], default: "quick", merge: "max" },
+					area: { values: ["web"] },
+				},
+			}),
+		);
+		await t.sendPullRequest("opened", pr);
+
+		await t.approvalsCheck(pr, "This change breaks a policy file");
+		const [comment] = t.forge.comments(REPO, 4);
+		for (const key of ["inputs.depth.default", "inputs.rigor.merge", "inputs.area.default"]) expect(comment!.body).toContain(`\`${key}\``);
+		expect(comment!.body).toMatch(/3 errors/);
+	});
+
+	it("cannot use a Policy that asks for more than 32 Classifier runs, and counts merged calls as one run", async () => {
+		/** One Rule per 11 depths, each depth in its own override. */
+		const manyDepths = (rules: number) => ({
+			version: 1,
+			mode: "enforce",
+			rules: Array.from({ length: rules }, (_, r) => ({
+				purpose: `Rule ${r}`,
+				paths: ["**"],
+				verdict: { open_ship: "comments", seats: 2 },
+				override: Array.from({ length: 11 }, (_, o) => ({ if: `repo/change_risk(depth=${r * 11 + o + 1}) <= medium`, verdict: { seats: 1 } })),
+			})),
+		});
+		const wide = (merge?: string) => ({ ...changeRisk(), inputs: { depth: { min: 1, max: 40, default: 1, ...(merge && { merge }) } } });
+
+		const t = await start(manyDepths(3), { change_risk: wide() });
+		const pr = await open(t, 5);
+		const check = await t.approvalsCheck(pr, "The policy file on the default branch cannot be used");
+		expect(check.output?.summary).toContain("asks for 33 Classifier runs; a Policy may ask for at most 32");
+
+		t.forge.setClassifier(REPO, "change_risk", wide("max"));
+		t.classifier.fallback(() => classificationMessage({ risk: "low" }));
+		const pushed = t.forge.push(pr, { headSha: "second5".padEnd(40, "0") });
+		await t.sendPullRequest("synchronize", pushed);
+		await t.approvalsCheck(pushed, "Passed with no approval from Open Ship");
+		expect(t.classifier.calls).toBe(1);
 	});
 });
