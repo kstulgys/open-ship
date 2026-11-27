@@ -6,6 +6,7 @@
 import { changedPaths } from "../forge/diff.ts";
 import { canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
 import type { ApprovalsRequest } from "../approvals/approvals.ts";
+import type { ReviewLevel } from "../instance-config/instance-config.ts";
 import type {
 	CheckRunEvent,
 	CommentChangeEvent,
@@ -19,7 +20,7 @@ import type {
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
 import type { ReviewRequest } from "../review/review.ts";
-import type { RepoSpendLimits, SpendAccount, SpendGuard } from "../spend/spend.ts";
+import { type RepoSpendLimits, type SpendAccount, type SpendGuard, type SpendStop, spendMarker } from "../spend/spend.ts";
 import { STEWARD_LABEL, type StewardEvent, type StewardRequest } from "../steward/steward.ts";
 
 export type CommentEvent = Extract<ForgeEvent, { kind: "issue_comment.created" }>;
@@ -30,6 +31,8 @@ export type SpendStopped = () => Promise<boolean>;
 export interface DispatchTargets {
 	/** Start a Review. The Durable runtime calls `spendStopped` only when the Instance Credential may pay for it. */
 	startReview(request: ReviewRequest, spendStopped: SpendStopped): Promise<unknown>;
+	/** Skip a Review that the Spend left cannot pay for: a neutral Review Check and one comment that names the limit. */
+	skipReview(request: ReviewRequest, stop: SpendStop): Promise<unknown>;
 	/** Validate the Repo config that a pull request changes, and comment on the errors. */
 	checkRepoConfig(request: RepoConfigCheckRequest): Promise<unknown>;
 	/**
@@ -105,6 +108,8 @@ export function createDispatcher(options: {
 	readonly targets: DispatchTargets;
 	/** Checks the Spend limits before a Run starts. Without it, nothing is checked. */
 	readonly spend?: SpendGuard;
+	/** The Review level of a Review whose request names none, for the expected cost of one Review. */
+	readonly reviewLevel: ReviewLevel;
 }): Dispatcher {
 	const { forge, targets } = options;
 	const connected = new Set(options.repos.map((r) => r.toLowerCase()));
@@ -309,11 +314,17 @@ export function createDispatcher(options: {
 		});
 	}
 
-	/** Start a Review unless a Spend limit is reached. */
+	/** Start a Review unless a Spend limit is reached, or the Spend left under a limit cannot pay for one Review. */
 	async function startReview(request: ReviewRequest, limits: RepoSpendLimits): Promise<void> {
 		const { repo, pullRequest: pr } = request;
 		const account: SpendAccount = { agent: "review", repo: repoFullName(repo), pullRequest: pr.number, baseRef: pr.baseRef };
-		await targets.startReview(request, () => spendStopped(account, limits, pr.headSha, "a Review"));
+		const reviewLevel = request.level ?? options.reviewLevel;
+		await targets.startReview(request, async () => {
+			const stop = await options.spend?.check(account, limits, { reviewLevel });
+			if (!stop?.skip) return announceStop(account, stop, pr.headSha, "a Review");
+			await targets.skipReview(request, stop);
+			return true;
+		});
 	}
 
 	/** Start a Steward session unless a Spend limit is reached. A session that runs looks at the pull request again. */
@@ -337,10 +348,14 @@ export function createDispatcher(options: {
 		headSha: string,
 		what: string,
 	): Promise<boolean> {
-		const stop = await options.spend?.check(account, limits);
+		return announceStop(account, await options.spend?.check(account, limits), headSha, what);
+	}
+
+	/** When there is a Spend stop, say so once per head commit and Agent on the pull request, and return true. */
+	async function announceStop(account: SpendAccount, stop: SpendStop | undefined, headSha: string, what: string): Promise<boolean> {
 		if (!stop || account.pullRequest === undefined) return false;
 		const ref: PullRequestRef = { repo: repoRef(account.repo), number: account.pullRequest };
-		const marker = `<!-- open-ship-spend: ${account.agent} ${headSha} -->`;
+		const marker = spendMarker(account.agent, headSha);
 		if ((await forge.listComments(ref)).some((c) => c.body.includes(marker))) return true;
 		await forge.postComment(ref, `**Open Ship** did not start ${what}: ${stop.message}\n\n${marker}`);
 		return true;

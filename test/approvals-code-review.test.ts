@@ -180,6 +180,42 @@ describe("The built-in Review Classifier open-ship/code_review", () => {
 	});
 });
 
+describe("open-ship/code_review when the Spend left is below the expected cost of one Review", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("has no result: the Review that the Policy starts is skipped", async () => {
+		const t = (instance = await TestInstance.start());
+		t.now = new Date("2026-11-20T10:00:00Z");
+		t.lens.prices = { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000 };
+		t.forge.setPolicy(REPO, RELAX_ON_CLEAN_REVIEW);
+		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
+		const opened = t.forge.addPullRequest({ repo: REPO, number: 40 });
+		await t.sendPullRequest("opened", opened);
+		await t.approvalsCheck(opened, "Passed with no approval from Open Ship");
+		// One Review cost `spent`, so half of it left is below the cost of one.
+		const spent = t.spend.total({ month: "2026-11", repo: REPO, agent: "review" }).cost ?? 0;
+		t.forge.setRepoConfig(REPO, { ...AUTOMATIC_REVIEW, spend_limits: { review: spent * 1.5 } });
+
+		const pr = t.forge.push(opened, { headSha: "second40".padEnd(40, "0") });
+		const lensCalls = t.lens.calls;
+		await t.sendPullRequest("synchronize", pr);
+
+		const check = await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+		expect(check.output?.summary).toContain("`open-ship/code_review`: no result");
+		expect(t.lens.calls).toBe(lensCalls);
+		expect(t.forge.checks(REPO).filter((c) => c.headSha === pr.headSha && c.name === REVIEW_CHECK)).toMatchObject([
+			{ status: "completed", conclusion: "neutral", output: { title: "Skipped: Spend left is below the cost of one Review" } },
+		]);
+		const skips = t.forge.comments(REPO, 40).filter((c) => c.body.includes("did not start a Review"));
+		expect(skips).toHaveLength(1);
+		expect(skips[0]!.body).toContain("`spend_limits.review`");
+	});
+});
+
 describe("open-ship/code_review where the Repo config allows no automatic Review", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
