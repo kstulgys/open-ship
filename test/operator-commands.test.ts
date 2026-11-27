@@ -117,6 +117,21 @@ describe("open-ship check-config", () => {
 		expect(run.stdout).not.toContain("Instance Credential");
 	});
 
+	it("makes no test call on a Credential under fallback: none, and exits 0", async () => {
+		const open = await start((c) => {
+			withDashboard(c);
+			c.personal_sign_ins = { fallback: "none" };
+			c.model_roles.lens.personal = { "scripted-sub": "scripted-pro" };
+		});
+
+		const run = await open.checkConfigOutput();
+
+		expect(run.code).toBe(0);
+		expect(run.stdout).toContain("Credential scripted (api_key): not tested, fallback: none, so it pays for nothing\n");
+		expect(run.stdout).not.toContain("failing");
+		expect(open.lens.calls).toBe(0);
+	});
+
 	it("says that Personal sign-ins are off, and prints no personal map then", async () => {
 		const open = await start((c) => {
 			withDashboard(c);

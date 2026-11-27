@@ -18,7 +18,8 @@ export interface CommandOutput {
 
 /**
  * `check-config`: one test call for each Credential, then the Personal sign-in settings. It makes no call on a
- * Personal sign-in. Exit code 1 when a Credential fails, or when the Models module refuses the config.
+ * Personal sign-in, and no call on a Credential with `fallback: none`. Exit code 1 when a Credential fails, or when
+ * the Models module refuses the config.
  */
 export async function checkConfigCommand(
 	config: InstanceConfig,
@@ -36,6 +37,7 @@ export async function checkConfigCommand(
 	for (const check of report) {
 		const name = `Credential ${check.credential} (${check.type})`;
 		if (check.status === "unused") lines.push(`${name}: unused, no Model role names it`);
+		else if (check.status === "not-tested") lines.push(`${name}: not tested, fallback: none, so it pays for nothing`);
 		else if (check.status === "working") lines.push(`${name} on ${check.model}: working`);
 		else lines.push(`${name} on ${check.model}: failing: ${check.error}`);
 	}
