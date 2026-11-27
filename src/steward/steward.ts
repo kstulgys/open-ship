@@ -95,8 +95,8 @@ const MARKER = "open-ship-steward";
 const LOG_TAIL_CHARS = 20_000;
 /** A session with no activity for this long ends. */
 export const STEWARD_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
-/** Base-branch files whose text the Steward follows as project instructions. */
-const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
+/** Base-branch files whose text the Steward follows as project instructions, in prompt order. The Steward instructions file comes first. */
+const INSTRUCTION_FILES = [".open-ship/steward.md", "AGENTS.md", "CLAUDE.md"];
 const INSTRUCTION_FILE_CHARS = 20_000;
 
 type StewardInput = {

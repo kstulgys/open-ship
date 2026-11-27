@@ -84,6 +84,7 @@ export function isProtected(file: DiffFile): boolean {
 		return (
 			path === POLICY_PATH ||
 			path.startsWith(".open-ship/classifiers/") ||
+			path === ".open-ship/steward.md" ||
 			name === "REVIEW.md" ||
 			name === "CODEOWNERS" ||
 			name === ".gitattributes" ||
