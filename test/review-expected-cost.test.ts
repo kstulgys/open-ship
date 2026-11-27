@@ -44,6 +44,23 @@ async function setInstanceSpendLimit(t: TestInstance, limit: number): Promise<vo
 	await t.boot();
 }
 
+function pause(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Review pull request #1 and earlier ones, then leave half the expected cost of one Review under the Repo Review limit. */
+async function nearTheLimit(trigger: string): Promise<{ t: TestInstance; pr: FakePullRequest }> {
+	const t = await start();
+	t.forge.setRepoConfig(REPO, { review: { trigger } });
+	const mean = await earlierReviews(t, 10);
+	const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
+	await t.sendPullRequest("opened", pr, { deliveryId: "pr-1-opened" });
+	await t.reviewCompleted(pr);
+	const spent = t.spend.total({ month: "2026-11", repo: REPO, agent: "review" }).cost ?? 0;
+	t.forge.setRepoConfig(REPO, { review: { trigger }, spend_limits: { review: spent + mean / 2 } });
+	return { t, pr };
+}
+
 function reviewChecks(t: TestInstance, pr: FakePullRequest) {
 	return t.forge.checks(REPO).filter((c) => c.headSha === pr.headSha && c.name === "Open Ship Review");
 }
@@ -135,5 +152,93 @@ describe("A Review that the Spend left cannot pay for", () => {
 		expect(t.lens.calls).toBe(lensCalls + 3);
 		expect(reviewChecks(t, second)).toMatchObject([{ output: { title: "No findings" } }]);
 		expect(t.forge.comments(REPO, 2)).toEqual([]);
+	});
+});
+
+describe("The expected-cost skip comes after the checks that start nothing", () => {
+	it("posts no Skipped Check and no comment for a duplicate webhook or a pull request event whose Review already ran", async () => {
+		const { t, pr } = await nearTheLimit("once");
+
+		await t.sendPullRequest("opened", pr, { deliveryId: "pr-1-opened" });
+		await t.sendPullRequest("reopened", pr);
+		await t.settle();
+
+		expect(reviewChecks(t, pr).map((c) => c.output?.title)).toEqual(["No findings"]);
+		expect(t.forge.comments(REPO, 1)).toEqual([]);
+	});
+
+	it("posts no Skipped Check and no comment for a review Command while the Review runs", async () => {
+		const t = await start();
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		const mean = await earlierReviews(t, 10);
+		const spent = t.spend.total({ month: "2026-11", repo: REPO, agent: "review" }).cost ?? 0;
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
+		const held = t.lens.hold();
+		await t.sendPullRequest("opened", pr);
+		await held.reached;
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" }, spend_limits: { review: spent + mean / 2 } });
+
+		await t.sendComment(pr, "@open-ship review");
+		await pause(200);
+		held.release([]);
+		await t.reviewCompleted(pr);
+
+		expect(reviewChecks(t, pr).map((c) => c.output?.title)).toEqual(["No findings"]);
+		expect(t.forge.comments(REPO, 1).filter((c) => !c.body.startsWith("@open-ship"))).toEqual([]);
+	});
+
+	it("reuses the earlier Review of an unchanged diff, with no Skipped Check and no comment", async () => {
+		const { t, pr } = await nearTheLimit("every-push");
+		const lensCalls = t.lens.calls;
+
+		const pushed = t.forge.push(pr, { headSha: "rebased1".padEnd(40, "0"), diff: pr.diff });
+		await t.sendPullRequest("synchronize", pushed);
+		await t.reviewCompleted(pushed);
+
+		expect(reviewChecks(t, pushed).map((c) => c.output?.title)).toEqual([`Same diff as ${pr.headSha.slice(0, 7)}: earlier Review reused`]);
+		expect(t.forge.comments(REPO, 1)).toEqual([]);
+		expect(t.lens.calls).toBe(lensCalls);
+	});
+});
+
+describe("A re-run of the Skipped Check", () => {
+	it("starts a normal Review that completes the Review Check of the head commit", async () => {
+		const t = await start();
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		const mean = await earlierReviews(t, 10);
+		const spent = t.spend.total({ month: "2026-11", repo: REPO, agent: "review" }).cost ?? 0;
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" }, spend_limits: { review: spent + mean / 2 } });
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+		const [skipped] = reviewChecks(t, pr);
+		expect(skipped?.output?.title).toBe(SKIPPED);
+
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		await t.sendCheckRerun(pr, skipped!);
+		const reviewCheck = (f: typeof t.forge) =>
+			f.checks(REPO).find((c) => c.externalId === `${REPO}#1/review/${pr.headSha}` && c.status === "completed");
+		await t.forge.waitFor((f) => reviewCheck(f) !== undefined);
+
+		expect(reviewCheck(t.forge)?.output?.title).toBe("No findings");
+	});
+
+	it("checks the expected cost again, and skips again when the Spend left still cannot pay for a Review", async () => {
+		const t = await start();
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		const mean = await earlierReviews(t, 10);
+		const spent = t.spend.total({ month: "2026-11", repo: REPO, agent: "review" }).cost ?? 0;
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" }, spend_limits: { review: spent + mean / 2 } });
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+		const lensCalls = t.lens.calls;
+
+		await t.sendCheckRerun(pr, reviewChecks(t, pr)[0]!);
+		await t.settle();
+
+		expect(t.lens.calls).toBe(lensCalls);
+		expect(reviewChecks(t, pr).map((c) => c.output?.title)).toEqual([SKIPPED]);
+		expect(t.forge.comments(REPO, 1)).toHaveLength(1);
 	});
 });

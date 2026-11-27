@@ -24,7 +24,7 @@ import type { SignalRunResult } from "../durable/durable.ts";
 import { type AgentName, type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { botLogin, type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
-import { REVIEW_CHECK_NAME, type ReviewRequest } from "../review/review.ts";
+import { REVIEW_CHECK_NAME, type ReviewRequest, SKIPPED_SUFFIX } from "../review/review.ts";
 import { type RepoSpendLimits, type SpendAccount, type SpendGuard, type SpendStop, spendMarker } from "../spend/spend.ts";
 import { STEWARD_LABEL, type StewardEvent, stewardOptedOut, type StewardRequest } from "../steward/steward.ts";
 
@@ -248,7 +248,9 @@ export function createDispatcher(options: {
 				trigger: "command",
 				// The person who clicked pays for the Review they asked for.
 				payer: event.sender.login,
-				check: event.externalId,
+				// A re-run of the Skipped Check starts the Review that was skipped, on the Review Check of the head commit,
+				// which `open-ship/code_review` reads. The expected cost is checked again.
+				check: event.externalId.endsWith(SKIPPED_SUFFIX) ? event.externalId.slice(0, -SKIPPED_SUFFIX.length) : event.externalId,
 			},
 			config.kind === "ok" ? config.config.spendLimits : {},
 		);
