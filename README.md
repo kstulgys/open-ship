@@ -261,9 +261,9 @@ rules:
 - `verdict.open_ship`: `approves` (Open Ship may approve), `comments` (Open Ship never approves) or `blocks` (the Check fails). The strictest Verdict of the Rules that apply wins.
 - `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, `nobody` (no one; the Seat is never filled), a login (write `@nobody` for a user with that login), `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`. A bot's approval fills only a Seat whose People list names bots with `bots` or `bot:<name>`; `everyone` does not let a bot fill a Seat.
 
-Only approvals of the head commit count, and only from people with write access. A person with write access who opens a pull request fills one Seat, unless the People list excludes the authors. One approval fills at most one Seat of a Rule.
+Only approvals of the head commit count, and only from people with write access. A Rule can keep the approvals of the earlier head commit after a push with `reuse` (see [Reuse after a push](#reuse-after-a-push)). A person with write access who opens a pull request fills one Seat, unless the People list excludes the authors. One approval fills at most one Seat of a Rule.
 
-A file that no Rule covers asks nobody, and Open Ship does not approve a pull request that has one. When every Rule that applies says `approves` and every Seat is filled, Open Ship posts an approving review. Open Ship dismisses that review when a new commit is pushed.
+A file that no Rule covers asks nobody, and Open Ship does not approve a pull request that has one. When every Rule that applies says `approves` and every Seat is filled, Open Ship posts an approving review. Open Ship dismisses that review when a new commit is pushed, unless each Rule that applies keeps its approvals with `reuse`.
 
 ### Conditions and overrides
 
@@ -286,6 +286,7 @@ A condition is `true`, `false` or a text. It compares a fact with `=`, `!=`, `<`
 - `ANY pr/authors`, `ALL pr/authors`: every commit author and the opener. `ANY pr/approved_by`, `ALL pr/approved_by`: the people with write access who approved the head commit; an author or a bot never counts. Compare with `=` or `!=` and a People list entry, or a list in brackets: `ALL pr/authors = [acme/payments, 'renovate[bot]']`. Put a login with special characters, and an entry that starts with `!`, in single quotes. On an empty list, `ANY` and `ALL` are false with `=` and true with `!=`. `pr/approved_by = empty` is true when nobody approved.
 - `pr/opened_by`: the person who opened the pull request, compared with a People list entry.
 - `pr/base`: the base branch, compared with a pattern in single quotes or a list of them: `pr/base = 'release/**'`.
+- `open-ship/diff`: the built-in Diff Classifier. It compares the diff of the head commit with the diff of the last head commit that Approvals evaluated, and answers `trivial`, `same_intent` or `different`, least first, so all six operators compare: `open-ship/diff <= same_intent`. See [Reuse after a push](#reuse-after-a-push).
 - `open-ship/code_review`: the built-in Classifier. It is `pass` when the Review of the head commit left no Important Finding open, and `fail` otherwise. A condition that reads it starts that Review when none exists, but only where the Repo config allows an automatic Review: the Repo has a Repo config, its `review.trigger` is not `manual`, and the pull request is not a draft and not from a fork. Elsewhere the Classifier has no result until a person comments `@open-ship review`. The Policy is evaluated again when the Review ends. A Review counts against the Review Spend limit.
 
 Parts that read only facts are evaluated first, so a fact that settles a condition starts no Review. While the Review runs, the Check waits with the title "Waiting on open-ship/code_review", and Open Ship does not approve. An override that reads a Review that is still running, or that ended with no result, stops the reading of the overrides: the Rule's own Verdict holds. A Rule whose own `if` needs a Review that ended with no result fails the Check with the title "A classifier had no result".
@@ -334,12 +335,38 @@ A pull request that changes a Classifier definition gets a comment that lists it
 
 On a pull request from a fork, no Classifier answer counts, `open-ship/code_review` included, until a person with write access vouches for the head commit with `@open-ship approvals rerun <full sha>`. Until then the Check waits with the title "Waiting on a maintainer to vouch for this commit", and no custom Classifier runs.
 
+### Reuse after a push
+
+A push gives the pull request a new head commit, and only approvals of the head commit count. `reuse` on a Rule keeps approvals and Classifier answers of the earlier head commit when its condition is true. The earlier head commit is the last head commit that Approvals evaluated.
+
+```yaml
+  - purpose: Code needs two people; a rebase keeps their approvals
+    paths: ["src/**"]
+    verdict: { open_ship: approves, seats: 2 }
+    reuse:
+      seats: "open-ship/diff <= same_intent"
+      repo/change_risk: "open-ship/diff = trivial"
+```
+
+- `seats: <condition>`: the approvals that counted on the earlier head commit fill the Rule's Seats again. This includes `@open-ship approve` comments and approvals that the earlier push kept.
+- `<classifier>: <condition>`: the answer of `open-ship/code_review` or `repo/<name>` on the earlier head commit counts again, and the Classifier does not run. A changed Classifier definition keeps no answer.
+- A condition with no key, such as `reuse: "open-ship/diff = trivial"`, keeps both the approvals and the answers of every Classifier that the Rule reads.
+- `reuse: false` keeps nothing.
+
+`open-ship/diff` answers `trivial` when the new diff adds and removes the same lines as the earlier one, for example after a clean rebase. This needs no model call. Otherwise the `classifier` Model role compares the two diffs and answers `same_intent` (the same change, for example a rebase that fixed a conflict) or `different`. This Diff Classifier run counts against the Approvals Spend limit, as a custom Classifier run does, and its answer shows in the Check summary. On the first head commit that Approvals evaluates there is nothing to compare, and the answer is `different`. An earlier diff longer than 200,000 characters is not kept, and the answer is `different` unless the lines are the same.
+
+A `reuse` condition with no answer keeps nothing: at the Approvals Spend limit, or when the Diff Classifier run has no result, the approvals of the earlier head commit do not count. While the Diff Classifier runs, the Check waits with the title "Waiting on open-ship/diff". A dismissed approval is never kept, and neither is an approval that the same person replaced with a later review.
+
+An override can have `reuse` too. When the override is chosen, its `reuse` replaces the Rule's for the Seats: a condition, `seats: <condition>`, `false`, or `unset`, which removes the Rule's `reuse`. An override cannot keep Classifier answers, because Open Ship chooses the override after it reads them. An override can have `reuse` and no `verdict`.
+
+Open Ship's own approving review follows `reuse` too. After a push, Open Ship keeps its approval of the earlier head commit when the Policy still lets it approve and each Rule that applies keeps its approvals. While a `reuse` condition waits on the Diff Classifier, Open Ship neither keeps nor dismisses its approval. After a push that is not kept, Open Ship dismisses its approval.
+
 ### Approvals Commands
 
 People with write access can comment these Commands on a pull request:
 
 - `@open-ship approve`: fills a Seat for you on the latest commit, as an approving review would. `@open-ship approve <sha>` fills it on the named commit only. Edit or delete the comment to take the approval back.
-- `@open-ship approvals rerun`: runs the custom Classifiers of the head commit again, and evaluates the Policy again. `@open-ship approvals rerun <full sha>` also vouches for that commit of a fork pull request.
+- `@open-ship approvals rerun`: runs the custom Classifiers and the Diff Classifier of the head commit again, and evaluates the Policy again. `@open-ship approvals rerun <full sha>` also vouches for that commit of a fork pull request.
 - The re-run button on the "Open Ship Approvals" Check: works as `@open-ship approvals rerun` on the head commit. It does not vouch for a fork commit.
 
 ### Protected files

@@ -2,6 +2,8 @@
 // the Policy from the default branch, gathers the pull request facts, evaluates, and writes the result: the
 // "Open Ship Approvals" Check, an approving review when the Policy allows it, and the dismissal of Open Ship's earlier
 // approvals that no longer hold. A pull request that changes the Policy also gets a comment that lists its errors.
+// After a push, a Rule's `reuse` can keep the approvals and Classifier answers of the last head commit evaluated, and
+// `open-ship/diff` says how the push changed the diff.
 //
 // Runs of one pull request evaluate one at a time, so the last evaluation reads the latest Forge state. Every write
 // first looks for what an earlier attempt wrote, so a Run that resumes after a restart writes nothing twice.

@@ -163,7 +163,7 @@ The set of people and bots who can fill a Seat.
 _Avoid_: group, team list
 
 **Classifier**:
-A question about a pull request, with typed answers that Rules can read. A model answers a custom Classifier. The built-in Classifier `open-ship/code_review` reads the Review result.
+A question about a pull request, with typed answers that Rules can read. A model answers a custom Classifier. The built-in Classifier `open-ship/code_review` reads the Review result, and the built-in Diff Classifier `open-ship/diff` compares the diff of a push with the diff of the earlier head commit.
 _Avoid_: check, judge, LLM rule
 
 **Classifier run**:
