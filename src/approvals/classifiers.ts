@@ -900,14 +900,14 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 						? ((await run.readRecord(classifierFindingsKey(prOf(input), definition.name, input.inputs))) as ClassifierFindingState[] | null)
 						: null;
 					const scope: ToolScope = {
-							runName: run.runName,
-							owner: input.owner,
-							repo: input.repo,
-							number: input.number,
-							name: definition.name,
-							...(input.inputs !== undefined && { inputs: input.inputs }),
-							post,
-						};
+						runName: run.runName,
+						owner: input.owner,
+						repo: input.repo,
+						number: input.number,
+						name: definition.name,
+						...(input.inputs !== undefined && { inputs: input.inputs }),
+						post,
+					};
 					const answer = await run.agentWithin(
 						"classifier",
 						{
