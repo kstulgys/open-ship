@@ -647,7 +647,7 @@ A session wakes on a failing check, a push, a Command, a push to the base branch
 - An open Important Finding of Open Ship's Review: it pushes a fix, and the next Review resolves the thread. An Important Finding that is only in the Review body ("Findings outside the diff") counts too. Nit and Pre-existing Findings do not wake it.
 - A custom Classifier whose answer holds the Approvals Check in enforce mode (see "Custom Classifiers"): it pushes a change when a commit can change the answer, for example a missing test.
 - A review comment from a person with write access: for a small, specific change, it pushes the change and replies in the thread. For a large or design change, it replies and pushes nothing. Review comments from users without write access do not wake it.
-- A review comment or the text of a review from a bot that `steward.bots` lists: it pushes a fix when one fits, and it never replies in the bot's thread. Comments from other bots do not wake it.
+- A review comment or the text of a review from a bot that `steward.bots` lists: it pushes a fix when one fits, and it never replies in the bot's thread. Comments from other bots do not wake it. A person's reply in a thread that such a bot started reaches the session as an instruction, so the Steward does not reply in that thread either.
 
 `steward.bots` lists bot logins without the `[bot]` suffix, for example for a lint bot and a security bot:
 

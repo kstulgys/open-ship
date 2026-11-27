@@ -448,6 +448,17 @@ export function createDispatcher(options: {
 		if (comment.authorIsBot) {
 			if (!(await listedBot(event.repo, (await forge.getPullRequest(ref)).baseRef, comment.author))) return;
 		} else if (!canWrite(await forge.getPermission(event.repo, comment.author))) return;
+		else if (comment.inReplyTo !== undefined) {
+			// The Steward never replies in a thread that a listed bot started: a person's reply there is an instruction.
+			const thread = (await forge.listReviewThreads(ref)).find((t) => t.comments.some((c) => c.id === comment.inReplyTo));
+			const first = thread?.comments[0];
+			if (first && (await listedBot(event.repo, (await forge.getPullRequest(ref)).baseRef, first.author))) {
+				const where = comment.line === null ? comment.path : `${comment.path} line ${comment.line}`;
+				const text = `(A reply in the review thread that @${first.author} started on ${where}.)\n${comment.body}`;
+				await targets.signalSteward(ref, event.deliveryId, { type: "instruction", text, author: comment.author, inBotThread: true });
+				return;
+			}
+		}
 		await targets.signalSteward(ref, event.deliveryId, {
 			type: "review-comment",
 			id: comment.id,

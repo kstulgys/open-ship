@@ -94,7 +94,11 @@ export type StewardEvent =
 	| { readonly type: "check-failed"; readonly name: string }
 	| { readonly type: "push" }
 	| { readonly type: "look"; readonly classifiers?: readonly ClassifierWork[] }
-	| { readonly type: "instruction"; readonly text: string; readonly author: string }
+	/**
+	 * `@open-ship <instruction>`, or a person's reply in a review thread that a bot in `steward.bots` started
+	 * (`inBotThread`): the Steward never replies in a bot's thread, so the reply comes as an instruction.
+	 */
+	| { readonly type: "instruction"; readonly text: string; readonly author: string; readonly inBotThread?: boolean }
 	| ({ readonly type: "review-comment" } & ReviewCommentWork)
 	| { readonly type: "stop"; readonly reason: StewardStop };
 
@@ -993,7 +997,8 @@ export function createStewardEngine(options: {
 			}
 			const result = await runtime.signalRun(stewardRunName(pr.repo, pr.number), deliveryId, event as unknown as Json);
 			// An instruction reaches only a running session; without one, the person learns that nothing took it.
-			if (event.type === "instruction" && result === "no-run" && (await runtime.claimRequest(`${deliveryId}/no-steward-session`))) {
+			// A reply in a bot's thread is a review comment for the person, so it gets no such comment.
+			if (event.type === "instruction" && !event.inBotThread && result === "no-run" && (await runtime.claimRequest(`${deliveryId}/no-steward-session`))) {
 				await forge.postComment(
 					pr,
 					`**Open Ship Steward** did not take this instruction: there is no Steward session on this pull request. Comment \`${triggerPhrase} steward\` or add the \`${STEWARD_LABEL}\` label to start one, then give the instruction again.`,
