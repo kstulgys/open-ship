@@ -141,3 +141,89 @@ describe("Policy locals and use", () => {
 		await t.approvalsCheck(await open(t, 1), "Waiting on human review from @owner (0/1)");
 	});
 });
+
+describe("max_age", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	const MINUTE = 60_000;
+	const notAuthor = [{ count: 1, from: ["humans", "!pr/authors"] }];
+
+	async function start(rules: Record<string, unknown>[]): Promise<TestInstance> {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules });
+		return t;
+	}
+
+	async function open(t: TestInstance, number: number, fields: Partial<FakePullRequest> = {}): Promise<FakePullRequest> {
+		const pr = t.forge.addPullRequest({ repo: REPO, number, ...fields });
+		await t.sendPullRequest("opened", pr);
+		return pr;
+	}
+
+	it("stops counting an approval older than max_age, and the Check changes with no new event", async () => {
+		const t = await start([{ purpose: "Code", paths: ["**"], verdict: { open_ship: "approves", seats: notAuthor, max_age: "1h" } }]);
+		const pr = await open(t, 1);
+		await t.sendReview(pr, { author: "maintainer", state: "approved" });
+		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+
+		t.clock.advance(59 * MINUTE);
+		await t.settle();
+		expect((await t.approvalsCheck(pr)).output?.title).toBe("Passed and approved by Open Ship");
+
+		t.clock.advance(2 * MINUTE);
+		const check = await t.approvalsCheck(pr, "Results are older than the policy allows");
+		expect(check.conclusion).toBe("failure");
+		expect(check.output?.summary).toContain("@maintainer");
+		await t.forge.waitFor((f) => f.approvals(REPO, 1).every((a) => a.state === "dismissed"));
+
+		// A new approval counts again.
+		await t.sendReview(pr, { author: "reviewer", state: "approved" });
+		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+	});
+
+	it("takes the shortest max_age of the Rules that apply", async () => {
+		const t = await start([
+			{ purpose: "Code", paths: ["src/**"], verdict: { open_ship: "approves", seats: notAuthor, max_age: "1d" } },
+			{ purpose: "Docs", paths: ["docs/**"], verdict: { open_ship: "approves", seats: notAuthor, max_age: "1h" } },
+		]);
+		const pr = await open(t, 1, { diff: diffOf("src/a.ts", "docs/a.md") });
+		await t.sendReview(pr, { author: "maintainer", state: "approved" });
+		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+
+		t.clock.advance(61 * MINUTE);
+		await t.approvalsCheck(pr, "Results are older than the policy allows");
+	});
+
+	it("takes the max_age of the override that is chosen", async () => {
+		const t = await start([
+			{
+				purpose: "Code",
+				paths: ["**"],
+				verdict: { open_ship: "approves", seats: notAuthor },
+				override: [{ if: "pr/files_changed >= 1", verdict: { max_age: "1h" } }],
+			},
+		]);
+		const pr = await open(t, 1);
+		await t.sendReview(pr, { author: "maintainer", state: "approved" });
+		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+
+		t.clock.advance(61 * MINUTE);
+		await t.approvalsCheck(pr, "Results are older than the policy allows");
+	});
+
+	for (const [index, value] of ["30s", "84d", "1h30m", "2w", "60"].entries()) {
+		it(`refuses max_age: ${value}`, async () => {
+			const t = (instance = await TestInstance.start());
+			const pr = t.forge.addPullRequest({ repo: REPO, number: index + 1, diff: diffOf(POLICY) });
+			t.forge.setFile(REPO, pr.headSha, POLICY, stringify({ version: 1, rules: [rule("All", ["**"], "approves")].map((r) => ({ ...r, verdict: { open_ship: "approves", max_age: value } })) }));
+			await t.sendPullRequest("opened", pr);
+			await t.forge.waitFor((f) => f.comments(REPO, index + 1).length > 0);
+
+			expect(t.forge.comments(REPO, index + 1)[0]!.body).toMatch(/`rules\[0\]\.verdict\.max_age`: must be a whole number and one unit \(s, m, h or d\), from 1m to 83d/);
+		});
+	}
+});

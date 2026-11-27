@@ -89,6 +89,8 @@ export class TestInstance {
 		dataDir: string,
 	) {
 		this.forge = forge;
+		// Reviews get their time from the Instance clock, so `max_age` follows `clock.advance`.
+		forge.now = () => this.clock.now();
 		this.folder = folder;
 		this.dataDir = dataDir;
 		this.configPath = configPath;

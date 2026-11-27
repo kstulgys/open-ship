@@ -38,6 +38,8 @@ export interface SeatGroup {
 export interface Verdict {
 	readonly openShip: OpenShipAction;
 	readonly seats: readonly SeatGroup[];
+	/** Milliseconds. Approvals and Classifier answers older than this stop counting. No value: they never get too old. */
+	readonly maxAge?: number;
 }
 
 /** An override of a Rule: when its condition is true, each Verdict field it writes replaces the Rule's. */
@@ -45,6 +47,7 @@ export interface Override {
 	readonly if: Condition;
 	readonly openShip?: OpenShipAction;
 	readonly seats?: readonly SeatGroup[];
+	readonly maxAge?: number;
 }
 
 export interface Rule {
@@ -337,15 +340,16 @@ function parseOverrides(errors: string[], path: string, value: unknown): Overrid
 			errors.push(`\`${at}.verdict\`: is required`);
 			return;
 		}
-		const verdict = mapping(errors, `${at}.verdict`, raw.verdict, ["open_ship", "seats"]);
+		const verdict = mapping(errors, `${at}.verdict`, raw.verdict, ["open_ship", "seats", "max_age"]);
 		if (!verdict) return;
-		if (verdict.open_ship === undefined && verdict.seats === undefined) {
-			errors.push(`\`${at}.verdict\`: must write open_ship, seats or both`);
+		if (verdict.open_ship === undefined && verdict.seats === undefined && verdict.max_age === undefined) {
+			errors.push(`\`${at}.verdict\`: must write open_ship, seats, max_age or more than one of them`);
 			return;
 		}
 		const openShip = verdict.open_ship === undefined ? undefined : oneOf(errors, `\`${at}.verdict.open_ship\``, verdict.open_ship, OPEN_SHIP_ACTIONS, "blocks");
 		const seats = verdict.seats === undefined ? undefined : parseSeats(errors, `${at}.verdict.seats`, verdict.seats);
-		if (condition) overrides.push({ if: condition, ...(openShip && { openShip }), ...(seats && { seats }) });
+		const maxAge = verdict.max_age === undefined ? undefined : parseMaxAge(errors, `${at}.verdict.max_age`, verdict.max_age);
+		if (condition) overrides.push({ if: condition, ...(openShip && { openShip }), ...(seats && { seats }), ...(maxAge !== undefined && { maxAge }) });
 	});
 	return overrides;
 }
@@ -355,13 +359,33 @@ function parseVerdict(errors: string[], path: string, value: unknown): Verdict |
 		errors.push(`\`${path}\`: is required`);
 		return undefined;
 	}
-	const raw = mapping(errors, path, value, ["open_ship", "seats"]);
+	const raw = mapping(errors, path, value, ["open_ship", "seats", "max_age"]);
 	if (!raw) return undefined;
 	if (raw.open_ship === undefined) errors.push(`\`${path}.open_ship\`: is required (one of ${OPEN_SHIP_ACTIONS.join(", ")})`);
 	const openShip = oneOf(errors, `\`${path}.open_ship\``, raw.open_ship, OPEN_SHIP_ACTIONS, "blocks");
 	// No Seats: nobody has to approve.
 	const seats = raw.seats === undefined ? [] : parseSeats(errors, `${path}.seats`, raw.seats);
-	return { openShip, seats };
+	const maxAge = raw.max_age === undefined ? undefined : parseMaxAge(errors, `${path}.max_age`, raw.max_age);
+	return { openShip, seats, ...(maxAge !== undefined && { maxAge }) };
+}
+
+const MAX_AGE_UNITS: Readonly<Record<string, number>> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+/** The shortest and the longest `max_age`: 1 minute and 83 days. */
+const MAX_AGE_RANGE = [60_000, 83 * 86_400_000] as const;
+
+/** A `max_age` such as `24h`, in milliseconds: a whole number and one unit (`s`, `m`, `h` or `d`), from 1m to 83d. */
+function parseMaxAge(errors: string[], path: string, value: unknown): number | undefined {
+	const match = typeof value === "string" ? /^(\d+)([smhd])$/.exec(value.trim()) : null;
+	const ms = match ? Number(match[1]) * MAX_AGE_UNITS[match[2]!]! : Number.NaN;
+	if (ms >= MAX_AGE_RANGE[0] && ms <= MAX_AGE_RANGE[1]) return ms;
+	errors.push(`\`${path}\`: must be a whole number and one unit (s, m, h or d), from 1m to 83d, such as 24h`);
+	return undefined;
+}
+
+/** A `max_age` in milliseconds as people write it: `7d`, `36h`, `90m` or `30s`. */
+export function maxAgeText(ms: number): string {
+	for (const unit of ["d", "h", "m"]) if (ms % MAX_AGE_UNITS[unit]! === 0) return `${ms / MAX_AGE_UNITS[unit]!}${unit}`;
+	return `${Math.round(ms / 1000)}s`;
 }
 
 function parseSeats(errors: string[], path: string, s: unknown): SeatGroup[] {

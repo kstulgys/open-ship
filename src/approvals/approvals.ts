@@ -75,7 +75,8 @@ export type ApprovalsAction =
 	| { readonly type: "revoke"; readonly commentId: number }
 	| { readonly type: "rerun"; readonly sha?: string };
 
-type ApprovalsInput = { owner: string; repo: string; number: number; headSha: string; action?: ApprovalsAction & Json };
+/** `wakeAt`: the Run sleeps until this time (epoch milliseconds) before it evaluates, as when a `max_age` runs out. */
+type ApprovalsInput = { owner: string; repo: string; number: number; headSha: string; action?: ApprovalsAction & Json; wakeAt?: number };
 
 export interface ApprovalsRequest {
 	readonly repo: RepoRef;
@@ -83,6 +84,8 @@ export interface ApprovalsRequest {
 	readonly headSha: string;
 	readonly deliveryId: string;
 	readonly action?: ApprovalsAction;
+	/** Evaluate at this time (epoch milliseconds), not now. */
+	readonly wakeAt?: number;
 }
 
 /** A `merge_group` event: GitHub asks for the checks of a merge queue commit. */
@@ -94,8 +97,8 @@ export interface MergeGroupRequest {
 
 type StampInput = { owner: string; repo: string; headSha: string; headRef: string; baseRef: string };
 
-/** A Seat filled by `@open-ship approve`, by comment ID. */
-type CommentApprovals = Record<string, { author: string; sha: string }>;
+/** A Seat filled by `@open-ship approve`, by comment ID. `at`: when Open Ship took the Command, for `max_age`. */
+type CommentApprovals = Record<string, { author: string; sha: string; at?: number }>;
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
@@ -104,7 +107,7 @@ export interface ApprovalsEngineOptions {
 	readonly requestReview?: RequestReview;
 	/** Send an event to the running Steward session of a pull request, if one runs. */
 	readonly wakeSteward?: (pr: PullRequestRef, requestId: string, event: StewardEvent) => Promise<unknown>;
-	/** Start an Approvals Run for another pull request, as an event would. */
+	/** Start an Approvals Run, as an event would: for another pull request, or for this one at a later time. */
 	readonly evaluate?: (request: ApprovalsRequest) => Promise<unknown>;
 	/** Start a custom Classifier run; false when none can start (for example at a Spend limit). */
 	readonly startClassifier?: (request: ClassifierRequest) => Promise<boolean>;
@@ -133,7 +136,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		start: "evaluate",
 		initial: () => null,
 		steps: {
-			async evaluate(input, _state, run) {
+			async evaluate(input, state, run) {
+				if (input.wakeAt !== undefined && run.now() < input.wakeAt) return { next: "evaluate", state, sleep: { until: input.wakeAt } };
 				await oneAtATime(`${input.owner}/${input.repo}#${input.number}`, async () => {
 					if (input.action) await applyAction(input, run);
 					await evaluate(input, run);
@@ -193,7 +197,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		if (action.type === "approve" || action.type === "revoke") {
 			await run.updateRecord(`${key}/comment-approvals`, (value) => {
 				const approvals = { ...((value ?? {}) as CommentApprovals) };
-				if (action.type === "approve") approvals[String(action.commentId)] = { author: action.author, sha: action.sha.toLowerCase() };
+				if (action.type === "approve") approvals[String(action.commentId)] = { author: action.author, sha: action.sha.toLowerCase(), at: run.now() };
 				else delete approvals[String(action.commentId)];
 				return approvals as Json;
 			});
@@ -315,7 +319,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				classifier,
 				((await run.readRecord(`${key}/comment-approvals`)) ?? {}) as CommentApprovals,
 			);
-			const facts: PullRequestFacts = { ...gathered, reason: (name) => reasons.get(name) };
+			const facts: PullRequestFacts = { ...gathered, reason: (name) => reasons.get(name), now: run.now() };
 			result = await evaluatePolicy(policy.policy, facts);
 			if (policy.policy.mode === "enforce" && codeReview && result.classifiers.get(CODE_REVIEW) === "fail" && result.conclusion !== "success") {
 				// The Check waits on an open Important Finding when a passing Review would change its result.
@@ -333,6 +337,11 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		await writeApproval(ref, pr.headSha, result.approve, reviews);
 		await writeResults(ref, pr.headSha, result);
 		await writeCheck(repo, ref, pr.headSha, result);
+		// A result that `max_age` makes too old changes the Check with no event: evaluate again at that time.
+		if (result.expiresAt !== undefined) {
+			const wakeAt = result.expiresAt;
+			await options.evaluate?.({ repo, number: ref.number, headSha: pr.headSha, deliveryId: `max-age/${key}/${pr.headSha}/${wakeAt}`, wakeAt });
+		}
 		if (wake) await wakeSteward(ref, pr.headSha);
 		if (blocking.length > 0) {
 			const requestId = `${ref.repo.owner}/${ref.repo.name}#${ref.number}/approvals-wake/${pr.headSha}/classifiers`;
@@ -410,7 +419,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const counts = review.authorIsBot || canWrite(await permission(review.author));
 			if (!counts) continue;
 			if (review.state === "approved" && review.commitId === pr.headSha) {
-				approvers.push({ login: review.author, isBot: review.authorIsBot });
+				const at = review.submittedAt === undefined ? Number.NaN : Date.parse(review.submittedAt);
+				approvers.push({ login: review.author, isBot: review.authorIsBot, ...(!Number.isNaN(at) && { approvedAt: at }) });
 			} else if (review.state === "changes_requested") changesRequestedBy.push(review.author);
 		}
 		// `@open-ship approve` fills a Seat for its author on the commit it names, while the comment stands unchanged.
@@ -418,7 +428,9 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			if (!pr.headSha.toLowerCase().startsWith(approval.sha)) continue;
 			if (approvers.some((a) => a.login.toLowerCase() === approval.author.toLowerCase())) continue;
 			if (changesRequestedBy.some((l) => l.toLowerCase() === approval.author.toLowerCase())) continue;
-			if (canWrite(await permission(approval.author))) approvers.push({ login: approval.author, isBot: false });
+			if (canWrite(await permission(approval.author))) {
+				approvers.push({ login: approval.author, isBot: false, ...(approval.at !== undefined && { approvedAt: approval.at }) });
+			}
 		}
 		// `pr/approved_by` holds the people who approved; an author or a bot never counts there.
 		const approvedBy = approvers.filter((a) => !a.isBot && !authors.has(a.login.toLowerCase()));
@@ -621,6 +633,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					number: request.number,
 					headSha: request.headSha,
 					...(request.action && { action: request.action as ApprovalsAction & Json }),
+					...(request.wakeAt !== undefined && { wakeAt: request.wakeAt }),
 				},
 			});
 		},
