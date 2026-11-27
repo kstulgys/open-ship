@@ -119,7 +119,14 @@ export type ReviewEvent = {
 	readonly deliveryId: string;
 	readonly repo: RepoRef;
 	readonly pullRequest: PullRequestInfo;
-	readonly review: { readonly id: number; readonly author: string; readonly authorIsBot: boolean; readonly state: string };
+	readonly review: {
+		readonly id: number;
+		readonly author: string;
+		readonly authorIsBot: boolean;
+		readonly state: string;
+		/** The text of the review; empty when it has none. */
+		readonly body: string;
+	};
 };
 
 export interface CommentInfo {
@@ -292,6 +299,7 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 				author: review.user?.login ?? "",
 				authorIsBot: review.user?.type === "Bot",
 				state: String(review.state ?? "").toLowerCase(),
+				body: String(review.body ?? ""),
 			},
 		};
 	}

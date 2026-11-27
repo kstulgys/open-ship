@@ -124,13 +124,20 @@ export function reviewCommentPayload(pr: FakePullRequest, comment: FakeReviewCom
 export function pullRequestReviewPayload(
 	action: "submitted" | "dismissed",
 	pr: FakePullRequest,
-	review: { readonly id: number; readonly author: string; readonly authorType: "User" | "Bot"; readonly state: string; readonly commitId: string },
+	review: {
+		readonly id: number;
+		readonly author: string;
+		readonly authorType: "User" | "Bot";
+		readonly state: string;
+		readonly commitId: string;
+		readonly body?: string;
+	},
 ): Record<string, unknown> {
 	const { pull_request, repository } = pullRequestPayload("opened", pr) as { pull_request: unknown; repository: unknown };
 	const user = { login: review.author, type: review.authorType };
 	return {
 		action,
-		review: { id: review.id, user, state: review.state, commit_id: review.commitId, body: "" },
+		review: { id: review.id, user, state: review.state, commit_id: review.commitId, body: review.body ?? "" },
 		pull_request,
 		repository,
 		installation: { id: 42 },

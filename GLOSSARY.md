@@ -111,7 +111,7 @@ How much a Finding matters: Important, Nit or Pre-existing.
 _Avoid_: priority, level
 
 **Review instructions**:
-The text that tells a Review what to look for and what to skip. It comes from REVIEW.md and from the project's agent instruction files on the base branch.
+The text that tells a Review what to look for and what to skip. It comes from REVIEW.md, from the files that the root REVIEW.md includes with `@<path>` lines, and from the project's agent instruction files on the base branch.
 _Avoid_: rules, prompt
 
 ## Steward
@@ -133,7 +133,7 @@ A named set of things that a Sandbox starts with: an image, a setup script, envi
 _Avoid_: env, runtime, bundle
 
 **Steward instructions**:
-The text that tells the Steward how to work in one Repo. It comes from the Steward instructions file and the project's agent instruction files on the base branch.
+The text that tells the Steward how to work in one Repo. It comes from the Steward instructions file `.open-ship/steward.md` and the project's agent instruction files `AGENTS.md` and `CLAUDE.md` on the base branch.
 _Avoid_: steward skill, house rules
 
 ## Approvals
