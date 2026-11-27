@@ -15,6 +15,14 @@ export type ReviewTrigger = (typeof REVIEW_TRIGGERS)[number];
 export const STEWARD_MODES = ["off", "manual", "on", "on-drafts"] as const;
 export type StewardMode = (typeof STEWARD_MODES)[number];
 
+/**
+ * When the Steward merges the base branch into the head branch. `conflict`: only to resolve a merge conflict.
+ * `behind`: also when the head branch is behind the base branch, at most once for each base-branch push. `never`: it
+ * posts one comment for each conflict and pushes no merge.
+ */
+export const UPDATE_BRANCH_MODES = ["conflict", "behind", "never"] as const;
+export type UpdateBranchMode = (typeof UPDATE_BRANCH_MODES)[number];
+
 export interface RepoConfig {
 	readonly review: {
 		readonly trigger: ReviewTrigger;
@@ -25,6 +33,7 @@ export interface RepoConfig {
 		readonly mode: StewardMode;
 		/** Author filters, as GitHub logins in lower case. An empty `include` list lets every author in. */
 		readonly authors: { readonly include: readonly string[]; readonly exclude: readonly string[] };
+		readonly updateBranch: UpdateBranchMode;
 	};
 	/**
 	 * Spend limits in US dollars: per calendar month (UTC), except `stewardPerPullRequest`. `undefined` means no limit
@@ -69,7 +78,7 @@ export function parseRepoConfig(text: string): RepoConfigResult {
 	if (top.version !== undefined && top.version !== 1) errors.push("`version`: must be 1");
 
 	const review = object(errors, "review", top.review ?? {}, ["trigger", "level"]) ?? {};
-	const steward = object(errors, "steward", top.steward ?? {}, ["mode", "authors"]) ?? {};
+	const steward = object(errors, "steward", top.steward ?? {}, ["mode", "authors", "update_branch"]) ?? {};
 	const authors = object(errors, "steward.authors", steward.authors ?? {}, ["include", "exclude"]) ?? {};
 	const limits =
 		object(errors, "spend_limits", top.spend_limits ?? {}, ["review", "steward", "steward_per_pull_request", "approvals"]) ??
@@ -86,6 +95,7 @@ export function parseRepoConfig(text: string): RepoConfigResult {
 				include: logins(errors, "steward.authors.include", authors.include),
 				exclude: logins(errors, "steward.authors.exclude", authors.exclude),
 			},
+			updateBranch: oneOf(errors, label("steward.update_branch"), steward.update_branch, UPDATE_BRANCH_MODES, "conflict"),
 		},
 		spendLimits: {
 			review: amount(errors, "spend_limits.review", limits.review),

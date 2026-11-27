@@ -26,6 +26,13 @@ steward:
   authors:
     include: []
     exclude: []
+  # When the Steward merges the base branch into the head branch.
+  # conflict: only to resolve a merge conflict.
+  # behind: also when the head branch is behind the base branch, at most
+  #   once for each push to the base branch. A merge with no conflict needs
+  #   no model call.
+  # never: never. A merge conflict gets one comment and no push.
+  update_branch: conflict
 
 # Spend limits in US dollars. review, steward and approvals count one calendar
 # month (UTC). steward_per_pull_request counts the whole life of one pull
