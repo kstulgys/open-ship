@@ -716,6 +716,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 		const updated: FakeCheck = {
 			...this.#checks[index]!,
 			...(change.status !== undefined && { status: change.status }),
+			// A check that leaves `completed` has no conclusion, as on GitHub, where a new run takes its place.
+			...(change.status !== undefined && change.status !== "completed" && { conclusion: undefined }),
 			...(change.conclusion !== undefined && { conclusion: change.conclusion }),
 			...(change.output !== undefined && { output: change.output }),
 		};
