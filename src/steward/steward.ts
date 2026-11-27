@@ -74,6 +74,11 @@ export interface StewardRequest {
 	 * The session keeps its first Payer for every round, also when another person asks again or gives an instruction.
 	 */
 	readonly payer?: string;
+	/**
+	 * The Repo config starts the session at a push to a pull request with no session. This happens at most once for
+	 * each pull request, and never after a person stopped a session on it.
+	 */
+	readonly onPush?: boolean;
 }
 
 export type StewardRequestResult = StartRunResult | "refused";
@@ -255,6 +260,14 @@ export function stewardRunName(repo: RepoRef, number: number): string {
 /** How many times a session of this pull request was stopped. The push tool refuses after a stop. */
 function stopsKey(repo: RepoRef, number: number): string {
 	return `${repoFullName(repo)}#${number}/steward-stops`;
+}
+
+/**
+ * Why a push no longer starts a session on a pull request: `started` when a push started one already, `stopped`
+ * when a person stopped a session with the Command or the label. `null` when a push may start one.
+ */
+function pushStartKey(repo: RepoRef, number: number): string {
+	return `${repoFullName(repo)}#${number}/steward-push-start`;
 }
 
 /** The running sessions of a Repo: pull request number to base branch, so a push to a base branch reaches them. */
@@ -812,6 +825,11 @@ export function createStewardEngine(options: {
 				return "refused";
 			}
 			const { repo, number } = request.pr;
+			if (request.onPush) {
+				const key = pushStartKey(repo, number);
+				if ((await runtime.readRecord(key)) !== null) return "refused";
+				await runtime.writeRecord(key, "started");
+			}
 			const name = stewardRunName(repo, number);
 			const started = await runtime.startRun(session, {
 				name,
@@ -828,6 +846,8 @@ export function createStewardEngine(options: {
 			if (event.type === "stop") {
 				const key = stopsKey(pr.repo, pr.number);
 				await runtime.writeRecord(key, Number((await runtime.readRecord(key)) ?? 0) + 1);
+				// A person stopped it, so a later push does not start a session again.
+				if (event.reason !== "closed") await runtime.writeRecord(pushStartKey(pr.repo, pr.number), "stopped");
 			}
 			const result = await runtime.signalRun(stewardRunName(pr.repo, pr.number), deliveryId, event as unknown as Json);
 			// An instruction reaches only a running session; without one, the person learns that nothing took it.

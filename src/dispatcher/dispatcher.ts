@@ -16,6 +16,7 @@ import type {
 	ReviewCommentEvent,
 	ReviewEvent,
 } from "../forge/webhooks.ts";
+import type { SignalRunResult } from "../durable/durable.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { botLogin, type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
 import type { ReviewRequest } from "../review/review.ts";
@@ -45,8 +46,8 @@ export interface DispatchTargets {
 	 * The Durable runtime calls `spendStopped` only when the Instance Credential may pay for it.
 	 */
 	startSteward(request: StewardRequest, spendStopped: SpendStopped): Promise<unknown>;
-	/** Send an event to the Steward session of a pull request, when one runs. */
-	signalSteward(pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<unknown>;
+	/** Send an event to the Steward session of a pull request, when one runs; `no-run` when none runs. */
+	signalSteward(pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<SignalRunResult>;
 	/** A branch moved: the Steward sessions of pull requests with this base branch look for a merge conflict. */
 	stewardBaseMoved?(repo: RepoRef, branch: string, deliveryId: string): Promise<unknown>;
 	/** Evaluate the Policy for a pull request's head commit. */
@@ -157,10 +158,13 @@ export function createDispatcher(options: {
 		const config = await loadRepoConfig(forge, repo, pr.baseRef);
 		const level = config.kind === "ok" ? config.config.review.level : undefined;
 		const limits = config.kind === "ok" ? config.config.spendLimits : {};
-		if (push) await targets.signalSteward(ref, event.deliveryId, { type: "push" });
-		else if (config.kind === "ok" && stewardStartsOn(config.config, pr)) {
+		const signalled = push ? await targets.signalSteward(ref, event.deliveryId, { type: "push" }) : undefined;
+		// A push to a pull request with no session starts one, so a pull request that was open before the Steward mode
+		// became `on` gets a session too. The Steward starts it once for each pull request.
+		if ((!push || signalled === "no-run") && config.kind === "ok" && stewardStartsOn(config.config, pr)) {
 			// The Repo config starts the session, so the opener pays, as for an automatic Review.
-			await startSteward({ pr: ref, deliveryId: event.deliveryId, automatic: true, payer: openerOf(pr) }, pr.baseRef, pr.headSha, limits);
+			const request = { pr: ref, deliveryId: event.deliveryId, automatic: true, payer: openerOf(pr), ...(push && { onPush: true }) };
+			await startSteward(request, pr.baseRef, pr.headSha, limits);
 		}
 
 		// The opener of the pull request pays for an automatic Review.
@@ -427,7 +431,7 @@ function repoRef(fullName: string): RepoRef {
 
 /**
  * Whether the Steward mode starts a session on this pull request event by itself: `on` for pull requests that are
- * ready for review, `on-drafts` for drafts too. The author filters apply, and the opt-out marker in the description
+ * ready for review, `on-drafts` for drafts too. A push starts one only on a pull request with no session. The author filters apply, and the opt-out marker in the description
  * stops the start. Forks, bots and authors without write access are refused later, without a comment.
  */
 function stewardStartsOn(config: RepoConfig, pr: PullRequestInfo): boolean {
