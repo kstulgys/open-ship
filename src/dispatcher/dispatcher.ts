@@ -101,6 +101,8 @@ export function reviewCommandMode(args: string): ReviewCommandMode | undefined {
 
 export function createDispatcher(options: {
 	readonly repos: readonly string[];
+	/** The Default Repo config of the Instance config, for Repos with no Repo config file. */
+	readonly repoDefaults?: RepoConfig;
 	readonly triggerPhrase: string;
 	readonly forge: Forge;
 	readonly targets: DispatchTargets;
@@ -108,6 +110,7 @@ export function createDispatcher(options: {
 	readonly spend?: SpendGuard;
 }): Dispatcher {
 	const { forge, targets } = options;
+	const repoConfig = (repo: RepoRef, ref: string) => loadRepoConfig(forge, repo, ref, options.repoDefaults);
 	return {
 		async dispatch(event) {
 			if (event.kind === "unhandled") return;
@@ -138,7 +141,7 @@ export function createDispatcher(options: {
 				await targets.checkRepoConfig({ repo, number: pr.number, headSha: pr.headSha, deliveryId: event.deliveryId });
 			}
 		}
-		const config = await loadRepoConfig(forge, repo, pr.baseRef);
+		const config = await repoConfig(repo, pr.baseRef);
 		const level = config.kind === "ok" ? config.config.review.level : undefined;
 		const limits = config.kind === "ok" ? config.config.spendLimits : {};
 		if (push) await targets.signalSteward(ref, event.deliveryId, { type: "push" });
@@ -184,7 +187,7 @@ export function createDispatcher(options: {
 			return;
 		}
 		const { baseRef, headSha } = event.pullRequest;
-		const config = await loadRepoConfig(forge, event.repo, baseRef);
+		const config = await repoConfig(event.repo, baseRef);
 		if (await stewardOff(ref, config, baseRef)) return;
 		const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
 		// The person who added the label pays for the whole session.
@@ -213,7 +216,7 @@ export function createDispatcher(options: {
 		}
 		if (command.name === "steward") {
 			const pr = await forge.getPullRequest(ref);
-			const config = await loadRepoConfig(forge, event.repo, pr.baseRef);
+			const config = await repoConfig(event.repo, pr.baseRef);
 			if (await stewardOff(ref, config, pr.baseRef)) return;
 			const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
 			// The commenter pays for the whole session.
@@ -238,7 +241,7 @@ export function createDispatcher(options: {
 			return;
 		}
 		if (mode === "always") await targets.setReviewSubscription(ref, event.comment.author);
-		const config = await loadRepoConfig(forge, event.repo, pr.baseRef);
+		const config = await repoConfig(event.repo, pr.baseRef);
 		const level = config.kind === "ok" ? config.config.review.level : undefined;
 		await startReview(
 			{
@@ -354,10 +357,10 @@ export function createDispatcher(options: {
 		if (config.kind !== "ok" || config.config.steward.mode !== "off") return false;
 		const marker = "<!-- open-ship-tip: steward-off -->";
 		if (!(await forge.listComments(ref)).some((c) => c.body.includes(marker))) {
-			await forge.postComment(
-				ref,
-				`The Open Ship Steward is off in this repository: \`steward.mode\` is \`off\` in \`${REPO_CONFIG_PATH}\` on \`${baseRef}\`. A maintainer can set it to \`manual\` to allow sessions on request.\n\n${marker}`,
-			);
+			const text = config.fromDefaults
+				? `The Open Ship Steward is off in this repository: it has no \`${REPO_CONFIG_PATH}\` on \`${baseRef}\`, and \`steward.mode\` is \`off\` in the Default Repo config of this Open Ship. A maintainer can add the file with \`steward.mode: manual\` to allow sessions on request.`
+				: `The Open Ship Steward is off in this repository: \`steward.mode\` is \`off\` in \`${REPO_CONFIG_PATH}\` on \`${baseRef}\`. A maintainer can set it to \`manual\` to allow sessions on request.`;
+			await forge.postComment(ref, `${text}\n\n${marker}`);
 		}
 		return true;
 	}

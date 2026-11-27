@@ -100,7 +100,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		wakeSteward: async (pr, requestId, event) => steward.signal(await opened, pr, requestId, event),
 		// A custom Classifier runs on the Approvals Spend limit; at the limit it has no result.
 		async startClassifier(request) {
-			const loaded = await loadRepoConfig(forge, request.pr.repo, request.baseRef);
+			const loaded = await loadRepoConfig(forge, request.pr.repo, request.baseRef, config.repoDefaults);
 			const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 			const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
 			// The Durable runtime checks the Spend only when the Instance Credential may pay for the run.
@@ -113,7 +113,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		async requestReview(ref, headSha) {
 			const pr = await forge.getPullRequest(ref);
 			if (!pr.open || pr.headSha !== headSha) return false;
-			const loaded = await loadRepoConfig(forge, ref.repo, pr.baseRef);
+			const loaded = await loadRepoConfig(forge, ref.repo, pr.baseRef, config.repoDefaults);
 			if (loaded.kind !== "ok") return false;
 			const repoConfig = loaded.config;
 			const fork = pr.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase();
@@ -169,7 +169,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		instanceLimit: config.spendLimit,
 		async repoLimits(repo, ref) {
 			const [owner = "", name = ""] = repo.split("/");
-			const loaded = await loadRepoConfig(forge, { owner, name }, ref);
+			const loaded = await loadRepoConfig(forge, { owner, name }, ref, config.repoDefaults);
 			return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 		},
 	});
@@ -189,6 +189,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
 		repos: config.repos,
+		repoDefaults: config.repoDefaults,
 		triggerPhrase: config.triggerPhrase,
 		forge,
 		spend: spendGuard,

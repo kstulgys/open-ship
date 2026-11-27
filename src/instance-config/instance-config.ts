@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join as joinPath, resolve } from "node:path";
 import { parse } from "yaml";
+import { readRepoConfig, type RepoConfig, REVIEW_LEVELS, type ReviewLevel } from "../repo-config/repo-config.ts";
+
+export { REVIEW_LEVELS, type ReviewLevel };
 
 /** `deep_verifier` is optional: Deep Reviews verify with it when it is mapped, and with `verifier` when not. */
 export const MODEL_ROLE_NAMES = ["lens", "verifier", "deep_verifier", "steward", "classifier"] as const;
@@ -28,9 +31,6 @@ export function mappedRole(roles: ReadonlySet<ModelRoleName>, role: ModelRoleNam
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
-
-export const REVIEW_LEVELS = ["quick", "standard", "deep"] as const;
-export type ReviewLevel = (typeof REVIEW_LEVELS)[number];
 
 export const PROVIDER_APIS = ["openai-completions", "openai-responses", "anthropic-messages"] as const;
 export type ProviderApi = (typeof PROVIDER_APIS)[number];
@@ -158,6 +158,8 @@ export interface InstanceConfig {
 	readonly modelRoles: ReadonlyMap<ModelRoleName, ModelRole>;
 	/** Connected Repos as `owner/name`, or `owner/*` for every Repo of an organization, lower case. */
 	readonly repos: readonly string[];
+	/** The Default Repo config: the Repo config of each connected Repo that has no Repo config file; `undefined` for none. */
+	readonly repoDefaults: RepoConfig | undefined;
 	readonly sandbox: SandboxSettings;
 	/** Review defaults. Until the Repo config exists, every Repo uses them. */
 	readonly review: { readonly level: ReviewLevel };
@@ -305,6 +307,7 @@ const TOP_KEYS = [
 	"providers",
 	"model_roles",
 	"repos",
+	"repo_defaults",
 	"review",
 	"sandbox",
 	"spend_limit",
@@ -326,6 +329,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const providers = readProviders(v, top.providers ?? {});
 	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers);
 	const repos = readRepos(v, top.repos);
+	const repoDefaults = readRepoDefaults(v, top.repo_defaults);
 	const review = readReview(v, top.review ?? {});
 	const sandbox = readSandbox(v, top.sandbox ?? {});
 	const spendLimit = readSpendLimit(v, top.spend_limit);
@@ -344,6 +348,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 		providers,
 		modelRoles,
 		repos,
+		repoDefaults,
 		review,
 		sandbox,
 		spendLimit,
@@ -568,6 +573,16 @@ function readRepos(v: Validator, raw: unknown): string[] {
 		else repos.push(repo.toLowerCase());
 	});
 	return repos;
+}
+
+/** The Default Repo config, checked with the rules of a Repo config file. */
+function readRepoDefaults(v: Validator, raw: unknown): RepoConfig | undefined {
+	if (raw === undefined) return undefined;
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return v.fail("repo_defaults", "must be a mapping");
+	const result = readRepoConfig(raw);
+	if (result.ok) return result.config;
+	for (const error of result.errors) v.fail("repo_defaults", error);
+	return undefined;
 }
 
 /**
