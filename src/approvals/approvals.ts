@@ -8,12 +8,23 @@
 import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../durable/durable.ts";
 import { diffFiles } from "../forge/diff.ts";
 import type { ClassifierWork, StewardEvent } from "../steward/steward.ts";
-import { canWrite, type Forge, openerOf, type Permission, type PullRequestRef, type RepoRef, shortSha, type SubmittedReview } from "../forge/forge.ts";
+import {
+	canWrite,
+	type Forge,
+	type MergeGroupRef,
+	openerOf,
+	type Permission,
+	type PullRequestRef,
+	type RepoRef,
+	shortSha,
+	type SubmittedReview,
+} from "../forge/forge.ts";
 import {
 	breaksPolicyResult,
 	type CheckResult,
 	classifierText,
 	evaluatePolicy,
+	mergeQueueStampResult,
 	type Person,
 	type PullRequestFacts,
 	unfinishedResult,
@@ -70,6 +81,15 @@ export interface ApprovalsRequest {
 	readonly action?: ApprovalsAction;
 }
 
+/** A `merge_group` event: GitHub asks for the checks of a merge queue commit. */
+export interface MergeGroupRequest {
+	readonly repo: RepoRef;
+	readonly group: MergeGroupRef;
+	readonly deliveryId: string;
+}
+
+type StampInput = { owner: string; repo: string; headSha: string; headRef: string; baseRef: string };
+
 /** A Seat filled by `@open-ship approve`, by comment ID. */
 type CommentApprovals = Record<string, { author: string; sha: string }>;
 
@@ -122,6 +142,43 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			await writeCheck(repo, { repo, number: input.number }, input.headSha, result);
 		},
 	});
+
+	// The Merge queue stamp: the Approvals Check on a merge group commit, from the Approvals Checks of its pull requests.
+	const stampWorkflow = defineWorkflow<StampInput, null>({
+		name: "openship.merge-queue-stamp",
+		version: 1,
+		start: "stamp",
+		initial: () => null,
+		steps: {
+			async stamp(input) {
+				await stampMergeGroup(input);
+				return { done: true };
+			},
+		},
+		async fail(input, _state, _run, error) {
+			const repo: RepoRef = { owner: input.owner, name: input.repo };
+			const text = await forge.readFile(repo, POLICY_PATH, await forge.getDefaultBranch(repo)).catch(() => undefined);
+			const result = unfinishedResult(text === undefined ? "enforce" : rawPolicyMode(text), errorText(error));
+			await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), result);
+		},
+	});
+
+	async function stampMergeGroup(input: StampInput): Promise<void> {
+		const repo: RepoRef = { owner: input.owner, name: input.repo };
+		// A Repo with no Policy gets no Approvals Check, so its merge groups get no stamp either.
+		const text = await forge.readFile(repo, POLICY_PATH, await forge.getDefaultBranch(repo));
+		if (text === undefined) return;
+		const group: MergeGroupRef = { headSha: input.headSha, headRef: input.headRef, baseRef: input.baseRef };
+		const numbers = await forge.listMergeGroupPullRequests(repo, group);
+		const pulls = await Promise.all(
+			numbers.map(async (number) => {
+				const ref: PullRequestRef = { repo, number };
+				const { headSha } = await forge.getPullRequest(ref);
+				return { number, headSha, check: await forge.findCheck(repo, headSha, approvalsExternalId(ref, headSha)) };
+			}),
+		);
+		await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), mergeQueueStampResult(rawPolicyMode(text), pulls));
+	}
 
 	/** Record what a Command or a comment change asks. Each change can be made again after a restart. */
 	async function applyAction(input: ApprovalsInput, run: RunContext): Promise<void> {
@@ -367,7 +424,11 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	}
 
 	async function writeCheck(repo: RepoRef, ref: PullRequestRef, headSha: string, result: CheckResult): Promise<void> {
-		const externalId = `${repo.owner}/${repo.name}#${ref.number}/approvals/${headSha}`;
+		await upsertCheck(repo, headSha, approvalsExternalId(ref, headSha), result);
+	}
+
+	/** Create the Approvals Check with this external ID on a commit, or update the one that an earlier write made. */
+	async function upsertCheck(repo: RepoRef, headSha: string, externalId: string, result: CheckResult): Promise<void> {
 		const output = { title: result.title, summary: result.summary };
 		const existing = await forge.findCheck(repo, headSha, externalId);
 		if (!existing) {
@@ -471,7 +532,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	}
 
 	return {
-		workflows: [workflow],
+		workflows: [workflow, stampWorkflow],
 		/**
 		 * Evaluate the Policy again after a Review of a head commit ended, when the Policy on the default branch reads
 		 * the Review. Other Repos get no Approvals Run.
@@ -484,6 +545,15 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		/** Evaluate the Policy again after a custom Classifier run stored its result. */
 		afterClassifier(runtime: DurableRuntime, pr: PullRequestRef, headSha: string, runName: string): Promise<StartRunResult> {
 			return this.start(runtime, { repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` });
+		},
+		/** Post the Merge queue stamp on a merge group commit. A redelivered event starts nothing. */
+		stampMergeGroup(runtime: DurableRuntime, request: MergeGroupRequest): Promise<StartRunResult> {
+			const { repo, group } = request;
+			return runtime.startRun(stampWorkflow, {
+				name: `${stampExternalId(repo, group.headSha)}/${request.deliveryId}`,
+				requestId: `${request.deliveryId}/merge-queue-stamp`,
+				input: { owner: repo.owner, repo: repo.name, headSha: group.headSha, headRef: group.headRef, baseRef: group.baseRef },
+			});
 		},
 		start(runtime: DurableRuntime, request: ApprovalsRequest): Promise<StartRunResult> {
 			const { repo } = request;
@@ -500,6 +570,16 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			});
 		},
 	};
+}
+
+/** The external ID of the Approvals Check on a head commit of a pull request. */
+function approvalsExternalId(ref: PullRequestRef, headSha: string): string {
+	return `${ref.repo.owner}/${ref.repo.name}#${ref.number}/approvals/${headSha}`;
+}
+
+/** The external ID of the Merge queue stamp on a merge group commit. */
+function stampExternalId(repo: RepoRef, headSha: string): string {
+	return `${repo.owner}/${repo.name}/merge-queue/${headSha}`;
 }
 
 function prKey(input: { owner: string; repo: string; number: number }): string {

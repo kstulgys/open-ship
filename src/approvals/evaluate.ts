@@ -1,7 +1,7 @@
 // The Approvals evaluator: from a Policy and the facts of one pull request, the Approvals Check result. The strictest
 // Verdict of the applicable Rules wins (`blocks` over `comments` over `approves`), and every Seat of every applicable
 // Rule must be filled. Check titles come from the fixed list in this file; they are a public contract.
-import type { CheckConclusion, CheckStatus } from "../forge/forge.ts";
+import { type CheckConclusion, type CheckRun, type CheckStatus, shortSha } from "../forge/forge.ts";
 import type { DiffFile } from "../forge/diff.ts";
 import { type ClassifierName, type ClassifierValue, type ConditionFacts, type CountFact, evaluateCondition, type Truth } from "./conditions.ts";
 import { compilePaths } from "./paths.ts";
@@ -75,7 +75,65 @@ export const TITLES = {
 	waitingOnVouch: () => "Waiting on a maintainer to vouch for this commit",
 	classifierNoResult: () => "A classifier had no result",
 	didNotFinish: (error: string) => `Approvals did not finish: ${error}`,
+	stamped: () => "Stamped for merge queue",
+	notStamped: (numbers: readonly number[]) => `Not stamped: the Approvals Check of ${pullRequestList(numbers)} does not pass`,
+	noQueuedPullRequest: () => "Not stamped: no pull request found in this merge group",
 } as const;
+
+/** `#1, #2 and #3`; past five numbers, `#1, #2, #3, #4, #5 and 3 more`. */
+function pullRequestList(numbers: readonly number[]): string {
+	const shown = numbers.slice(0, 5).map((n) => `#${n}`);
+	const more = numbers.length - shown.length;
+	if (more > 0) return `${shown.join(", ")} and ${more} more`;
+	return shown.length === 1 ? shown[0]! : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
+}
+
+/** A pull request in a merge group, with the Approvals Check on its head commit (`undefined` when it has none). */
+export interface QueuedPullRequest {
+	readonly number: number;
+	readonly headSha: string;
+	readonly check: CheckRun | undefined;
+}
+
+/**
+ * The Merge queue stamp of a merge group: success when the Approvals Check of each pull request in the group passed,
+ * failure otherwise. In Observe mode the stamp is neutral, as each Approvals Check is.
+ */
+export function mergeQueueStampResult(mode: PolicyMode, pulls: readonly QueuedPullRequest[]): CheckResult {
+	const lines = pulls.map((p) => `- #${p.number} at ${shortSha(p.headSha)}: ${p.check?.output?.title ?? "no Approvals Check"}`).join("\n");
+	const result = (conclusion: CheckConclusion, title: string, summary: string): CheckResult => ({
+		status: "completed",
+		conclusion,
+		title,
+		summary,
+		approve: false,
+		classifiers: new Map(),
+		advisory: new Map(),
+	});
+	if (mode === "observe") {
+		return result(
+			"neutral",
+			TITLES.observe(TITLES.stamped()),
+			`Observe mode: this Check never blocks the merge queue. The Approvals Checks of the pull requests in this merge group:\n\n${lines}`,
+		);
+	}
+	if (pulls.length === 0) {
+		return result(
+			"failure",
+			TITLES.noQueuedPullRequest(),
+			"Open Ship found no pull request in this merge group, so it cannot read their Approvals Checks.",
+		);
+	}
+	const failing = pulls.filter((p) => p.check?.status !== "completed" || p.check.conclusion !== "success");
+	if (failing.length === 0) {
+		return result("success", TITLES.stamped(), `The Approvals Check of each pull request in this merge group passes:\n\n${lines}`);
+	}
+	return result(
+		"failure",
+		TITLES.notStamped(failing.map((p) => p.number)),
+		`The merge queue merges this group only when the Approvals Check of each pull request in it passes:\n\n${lines}`,
+	);
+}
 
 /** Files that a pull request cannot change without a person, whatever the Policy says. */
 export function isProtected(file: DiffFile): boolean {
