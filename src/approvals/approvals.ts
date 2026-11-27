@@ -462,7 +462,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					const reason = stored.status !== "answered" ? withoutSecrets(stored.reason.split("\n")[0]!.trim()) : undefined;
 					if (stored.status !== "answered" || stored.findingsTool !== true) return { value: answerOf(definition, stored), ...(reason !== undefined && { reason }) };
 					// A run that could post Findings: Rules read the Classifier's open Findings, as they are now.
-					const posted = (await run.readRecord(classifierFindingsKey(ref, definition.name))) as ClassifierFindingState[] | null;
+					const posted = (await run.readRecord(classifierFindingsKey(ref, definition.name, inputs))) as ClassifierFindingState[] | null;
 					const resolutions = ((await run.readRecord(resolutionsKey(key))) ?? {}) as FindingResolutions;
 					return { value: answerOf(definition, stored, openClassifierFindings(posted, resolutions)) };
 				}

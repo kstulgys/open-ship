@@ -1,7 +1,7 @@
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { type ToolResultSeen, userText } from "./harness/scripted-models.ts";
+import { type ToolResultSeen, toolResults, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const REPO = "acme/app";
@@ -103,6 +103,43 @@ describe("Classifier tools findings and comment", () => {
 		expect(threads[0]!.comments[0]!.body).toContain("Divides by zero when the list is empty.");
 		expect(threads[1]!.comments[0]!.body).toMatch(/^🟡 \*\*Nit\*\* `f-[0-9a-f]{8}`/u);
 		expect(check.output?.summary).toContain("open Findings: 1 Important, 1 Nit");
+	});
+
+	it("keeps the Findings of each call apart: a call with other inputs reads only its own Findings", async () => {
+		const withArea = { ...REVIEW_BOT, inputs: { area: { values: ["web", "api"], default: "web" } } };
+		const t = await start(
+			{
+				version: 1,
+				mode: "enforce",
+				rules: [
+					{
+						purpose: "Web",
+						paths: ["**"],
+						verdict: { open_ship: "comments", seats: 1 },
+						override: [{ if: "repo/review_bot(area=web).severity = important", verdict: { seats: 1 } }],
+					},
+					{
+						purpose: "API",
+						paths: ["**"],
+						verdict: { open_ship: "comments", seats: 2 },
+						override: [{ if: "repo/review_bot(area=api).severity < important", verdict: { seats: 1 } }],
+					},
+				],
+			},
+			withArea,
+		);
+		// Only the run for the web area posts a Finding.
+		t.classifier.fallback((context) => {
+			if (toolResults(context).length > 0 || !userText(context).includes("- area: web")) return toolCalls(["submit_classification", ANSWER]);
+			return toolCalls(finding(3, "important", "Divides by zero when the list is empty."));
+		});
+		const pr = await open(t, 1);
+
+		const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+
+		expect(t.forge.threads(REPO, 1)).toHaveLength(1);
+		expect(check.output?.summary).toContain("`repo/review_bot(area=web)`: ready = yes · open Findings: 1 Important");
+		expect(check.output?.summary).toContain("`repo/review_bot(area=api)`: ready = yes · no open Findings");
 	});
 
 	it("refuses a seventeenth open Finding", async () => {
