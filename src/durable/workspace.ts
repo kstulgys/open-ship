@@ -40,6 +40,8 @@ export interface HostToolCall {
 	update(scope: Json): Promise<void>;
 	/** The value of a record (see `DurableRuntime.readRecord`), or `null` when it was never written. */
 	readRecord(key: string): Promise<Json>;
+	/** Change the value of a record in one commit (see `RunContext.updateRecord`), and return the new value. */
+	updateRecord(key: string, change: (value: Json) => Json): Promise<Json>;
 }
 
 /** A tool that runs on the Instance, not in the Sandbox. A thrown error becomes an error result for the model. */
@@ -78,6 +80,12 @@ export function defineHostTool<A>(spec: {
 						(await tx.doc(WorkspaceDoc, api.conversationId)).scope = next;
 					}, c),
 				readRecord: (key) => api.commit(async (tx) => copyJson((await tx.doc(Records, key, null)).value), c),
+				updateRecord: (key, change) =>
+					api.commit(async (tx) => {
+						const doc = await tx.doc(Records, key, null);
+						doc.value = change(copyJson(doc.value));
+						return copyJson(doc.value);
+					}, c),
 			});
 			return { output: [{ type: "text", text }] };
 		},

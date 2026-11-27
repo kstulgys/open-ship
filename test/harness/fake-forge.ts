@@ -412,13 +412,22 @@ export class FakeForge implements Forge, ForgeSignIn {
 		this.#permissions.set(`${repo}:${login.toLowerCase()}`, permission);
 	}
 
-	/** Make a check on a head commit fail, with this log. */
-	addCheckFailure(repo: string, headSha: string, failure: { name: string; log: string; summary?: string }): void {
+	/** Make a check on a head commit fail, with this log. `actions`: a GitHub Actions job ran it, so it can be re-run. */
+	addCheckFailure(repo: string, headSha: string, failure: { name: string; log: string; summary?: string; actions?: boolean }): void {
 		const key = `${repo}@${headSha}`;
 		const list = this.#failures.get(key) ?? [];
-		list.push({ name: failure.name, log: failure.log, summary: failure.summary ?? `${failure.name} failed` });
+		list.push({
+			name: failure.name,
+			log: failure.log,
+			summary: failure.summary ?? `${failure.name} failed`,
+			...(failure.actions && { jobId: this.#nextId++ }),
+		});
 		this.#failures.set(key, list);
+		this.#changed();
 	}
+
+	/** Every job re-run the Instance asked for, in order: the check and the head commit of the job. */
+	readonly reruns: { readonly repo: string; readonly headSha: string; readonly name: string }[] = [];
 
 	/**
 	 * Create a real bare git repository for `pr.repo` with a base branch and a head branch, and a pull request between
@@ -737,6 +746,19 @@ export class FakeForge implements Forge, ForgeSignIn {
 
 	async listCheckFailures(repo: RepoRef, headSha: string): Promise<readonly CheckFailure[]> {
 		return [...(this.#failures.get(`${repoFullName(repo)}@${headSha}`) ?? [])];
+	}
+
+	async rerunJob(repo: RepoRef, jobId: number): Promise<void> {
+		for (const [key, list] of this.#failures) {
+			const index = list.findIndex((f) => f.jobId === jobId);
+			if (!key.startsWith(`${repoFullName(repo)}@`) || index < 0) continue;
+			this.reruns.push({ repo: repoFullName(repo), headSha: key.slice(key.indexOf("@") + 1), name: list[index]!.name });
+			// The job runs again, so the check no longer fails. A test adds the failure again to make the new run fail.
+			list.splice(index, 1);
+			this.#changed();
+			return;
+		}
+		throw forgeHttpError(404, `FakeForge: no failed job ${jobId}`);
 	}
 
 	async listComments(pr: PullRequestRef): Promise<readonly IssueComment[]> {

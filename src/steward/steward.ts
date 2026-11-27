@@ -107,7 +107,8 @@ type StewardInput = {
 	baseRef?: string;
 };
 
-type Failure = { name: string; summary: string; log: string };
+/** `jobId`: the GitHub Actions job that ran the check, which `rerun_failed_job` can run again. */
+type Failure = { name: string; summary: string; log: string; jobId?: number };
 
 /** A person's review comment that the next round answers. */
 type ReviewCommentWork = {
@@ -218,6 +219,8 @@ Your working folder is a git checkout of the pull request head branch. Use read,
 
 When your change is ready, call push with a short commit message. The push tool commits your changes and pushes them to the pull request head branch. It is the only way to push: the checkout has no Forge credentials. It pushes only to the head branch, and it refuses force-pushes, tag pushes and pushes to any other branch. You cannot approve or merge the pull request.
 
+When the log of a failing GitHub Actions check shows a flaky failure (a timeout, a network error, a lost runner) and not a fault in the code, call rerun_failed_job with the check name instead of changing code. The Instance runs the failed job again with its own credentials. Each job runs again at most once for each head commit.
+
 When a review comment from a person asks for a large change, a design change, or a decision that the author should make, do not change code for it: reply in its thread with reply_to_review_comment and leave the decision to the people on the pull request.
 
 At the end, call finish_steward once with a short summary.`;
@@ -263,6 +266,11 @@ function bodyFindings(findings: Json): FindingWork[] {
 
 function classifierKey(work: ClassifierWork): string {
 	return `classifier:${work.headSha}:${work.name}`;
+}
+
+/** The job that the Steward re-ran for a check on a head commit. It re-runs each job once per head commit. */
+function rerunKey(repo: RepoRef, headSha: string, checkName: string): string {
+	return `${repoFullName(repo)}@${headSha}/steward-rerun/${checkName}`;
 }
 
 function mergeKey(conflict: Conflict): string {
@@ -409,6 +417,52 @@ export function createStewardEngine(options: {
 			if (threads.some((t) => t.comments.some((c) => c.body.includes(marker)))) return "You replied to this comment already.";
 			await forge.replyToReviewComment(pr, replyTo, `${args.body.trim()}\n\n${marker}`);
 			return "Replied in the thread.";
+		},
+	});
+
+	const rerun = defineHostTool<{ check_name: string }>({
+		name: "rerun_failed_job",
+		description:
+			"Run the failed GitHub Actions job of a failing check on the head commit again, when its log shows a flaky failure (a timeout, a network error, a lost runner) and not a fault in the code. The Instance runs it again; you have no credentials. Each job runs again at most once for each head commit, and only GitHub Actions jobs can run again.",
+		parameters: obj({
+			check_name: str({ description: "The name of the failing check, as the prompt gives it" }),
+		}),
+		async execute(args, call) {
+			const scope = call.scope as StewardScope;
+			const repo = { owner: scope.owner, name: scope.repo };
+			const pr = { repo, number: scope.number };
+			const stops = Number((await call.readRecord(stopsKey(repo, scope.number))) ?? 0);
+			const pull = await forge.getPullRequest(pr);
+			if (stops > (scope.stopsAtStart ?? 0) || !pull.open) {
+				throw new Error("Refused: the Steward session has ended. Nothing ran again. Call finish_steward.");
+			}
+			const name = args.check_name?.trim() ?? "";
+			const key = rerunKey(repo, pull.headSha, name);
+			if ((await call.readRecord(key)) !== null) {
+				throw new Error(
+					`Refused: the job of \`${name}\` ran again once on ${shortSha(pull.headSha)} already. A job runs again only once for each head commit. Fix the cause, or call finish_steward.`,
+				);
+			}
+			const failure = (await forge.listCheckFailures(repo, pull.headSha)).find((f) => f.name === name);
+			if (!failure) throw new Error(`Refused: no check named \`${name}\` fails on the head commit ${shortSha(pull.headSha)}.`);
+			if (failure.jobId === undefined) {
+				throw new Error(`Refused: \`${name}\` is not a GitHub Actions job. Only GitHub Actions jobs can run again.`);
+			}
+			// The record comes first: a call that a restart cut off never runs the job a second time.
+			const jobId = failure.jobId;
+			let earlier: Json = null;
+			await call.updateRecord(key, (value) => {
+				earlier = value;
+				return value ?? jobId;
+			});
+			if (earlier !== null) throw new Error(`Refused: the job of \`${name}\` ran again once on ${shortSha(pull.headSha)} already.`);
+			try {
+				await forge.rerunJob(repo, jobId);
+			} catch (error) {
+				await call.updateRecord(key, () => null);
+				throw new Error(`The Forge did not run the job again: ${errorText(error)}`);
+			}
+			return `The failed job of \`${name}\` runs again on ${shortSha(pull.headSha)}. It cannot run again a second time on this head commit.`;
 		},
 	});
 
@@ -578,7 +632,7 @@ export function createStewardEngine(options: {
 					}),
 					output: StewardDone,
 					workspace: { sandboxId, scope: scope as unknown as Json },
-					tools: [push, reply],
+					tools: [push, reply, rerun],
 					maxTurns: 60,
 				});
 
@@ -680,7 +734,7 @@ export function createStewardEngine(options: {
 	return {
 		workflows: [session],
 		outputs: [StewardDone],
-		tools: [push, reply],
+		tools: [push, reply, rerun],
 		async request(runtime, request, spendStopped) {
 			const pull = await forge.getPullRequest(request.pr);
 			if (!pull.open) return "refused";
@@ -760,9 +814,9 @@ function sandboxIdOf(runName: string): string {
 	return `steward-${createHash("sha256").update(runName).digest("hex").slice(0, 24)}`;
 }
 
-function tail(failure: CheckFailure): { name: string; summary: string; log: string } {
+function tail(failure: CheckFailure): Failure {
 	const log = failure.log.length > LOG_TAIL_CHARS ? failure.log.slice(-LOG_TAIL_CHARS) : failure.log;
-	return { name: failure.name, summary: failure.summary, log };
+	return { name: failure.name, summary: failure.summary, log, ...(failure.jobId !== undefined && { jobId: failure.jobId }) };
 }
 
 function roundPrompt(
@@ -782,7 +836,10 @@ function roundPrompt(
 	const parts = [`Pull request #${pull.number}: ${pull.title}`, `Head branch: ${head.ref} at ${head.sha}`];
 	if (failures.length > 0) {
 		parts.push(`\n${failures.length === 1 ? "This check fails" : "These checks fail"}:`);
-		for (const f of failures) parts.push(`\n## ${f.name}\n${f.summary}\n\nEnd of the log:\n\`\`\`\n${f.log}\n\`\`\``);
+		for (const f of failures) {
+			const actions = f.jobId === undefined ? "" : "\n\nGitHub Actions ran this check: rerun_failed_job can run its failed job again once.";
+			parts.push(`\n## ${f.name}\n${f.summary}${actions}\n\nEnd of the log:\n\`\`\`\n${f.log}\n\`\`\``);
+		}
 	} else {
 		parts.push("\nNo check that you have not looked at fails now.");
 	}
