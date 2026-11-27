@@ -458,6 +458,7 @@ export function createStewardEngine(options: {
 				const stopsAtStart = Number((await run.readRecord(stopsKey(repoOf(input), input.number))) ?? 0);
 				const baseRef = input.baseRef ?? (await forge.getPullRequest(prOf(input))).baseRef;
 				await run.updateRecord(sessionsKey(repoOf(input)), (value) => ({ ...asObject(value), [String(input.number)]: baseRef }));
+				await forge.addLabel(prOf(input), STEWARD_LABEL);
 				return { next: "look", state: { ...state, stopsAtStart } };
 			},
 

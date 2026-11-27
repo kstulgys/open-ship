@@ -262,4 +262,8 @@ export interface Forge {
 	replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void>;
 	/** Mark a review thread as resolved. Resolving a resolved thread does nothing. */
 	resolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void>;
+	/** Add a label to a pull request. The Forge makes the label in the Repo when it is missing. Adding a label that is on the pull request does nothing. */
+	addLabel(pr: PullRequestRef, label: string): Promise<void>;
+	/** Remove a label from a pull request. Removing a label that is not on the pull request does nothing. */
+	removeLabel(pr: PullRequestRef, label: string): Promise<void>;
 }

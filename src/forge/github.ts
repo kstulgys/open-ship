@@ -571,6 +571,25 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			await octokit.graphql(RESOLVE_THREAD_MUTATION, { threadId });
 		},
 
+		async addLabel(pr: PullRequestRef, label: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			// GitHub makes a label that the Repo does not have yet.
+			await octokit.rest.issues.addLabels({ owner: pr.repo.owner, repo: pr.repo.name, issue_number: pr.number, labels: [label] });
+		},
+
+		async removeLabel(pr: PullRequestRef, label: string): Promise<void> {
+			const octokit = await client(pr.repo);
+			try {
+				await notFoundExpected(() =>
+					octokit.rest.issues.removeLabel({ owner: pr.repo.owner, repo: pr.repo.name, issue_number: pr.number, name: label }),
+				);
+			} catch (error) {
+				// GitHub answers 404 when the label is not on the pull request: it is gone, as asked.
+				if ((error as { status?: number }).status === 404) return;
+				throw error;
+			}
+		},
+
 		async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {
 			const octokit = await client(repo);
 			const { data } = await octokit.rest.issues.updateComment({
