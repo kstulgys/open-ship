@@ -26,6 +26,7 @@ import {
 	type Candidate,
 	checkOutput,
 	type Finding,
+	findingId,
 	inlineComment,
 	type LensFinding,
 	mergeDuplicates,
@@ -199,6 +200,11 @@ export function reviewRunName(repo: RepoRef, number: number, headSha: string): s
 	return `${repo.owner}/${repo.name}#${number}/review/${headSha}`;
 }
 
+/** The record that holds the Review level of the Review that last wrote the Review Check with this external ID. */
+export function reviewLevelKey(externalId: string): string {
+	return `${externalId}/level`;
+}
+
 export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): ReviewEngine {
 	function verifierRole(level: ReviewLevel): ModelRoleName {
 		return mappedRole(options.roles, level === "deep" ? "deep_verifier" : "verifier");
@@ -265,6 +271,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				title: `Review did not finish: ${errorText(error)}`,
 				summary: `Open Ship could not finish this Review: ${errorText(error)}\n\nComment \`@open-ship review\` or re-run this Check to start it again.\n\n${payerLine(run.paidBy)}`,
 			};
+			await run.writeRecord(reviewLevelKey(input.check ?? run.runName), input.level);
 			const checkId = state.checkId ?? (await forge.findCheck(repo, input.headSha, input.check ?? run.runName))?.id;
 			if (checkId !== undefined) await forge.updateCheck(repo, checkId, { status: "completed", conclusion: "neutral", output });
 			else {
@@ -287,6 +294,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					title: "Review queued",
 					summary: `Open Ship queued a Review of this commit at the ${levelName(input.level)} Review level.\n\n${payerLine(run.paidBy)}`,
 				};
+				await run.writeRecord(reviewLevelKey(externalId), input.level);
 				const found = await forge.findCheck(repo, input.headSha, externalId);
 				// A re-run finds its Check completed, and writes it again from the start.
 				const check =
@@ -475,7 +483,12 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await options.onDone?.(pr, input.headSha, run.runName);
 					return { done: true };
 				}
-				const findings = state.findings;
+				// Each Finding gets its ID here; a Finding that repeats the open thread of an earlier Review keeps that thread's ID.
+				const findings =
+					state.findings?.map((f) => ({
+						...f,
+						id: f.id ?? state.earlier?.find((e) => e.threadId === f.earlierThread)?.findingId ?? findingId(run.runName, f),
+					})) ?? null;
 				const notes = [...(state.instructions?.notes ?? []), ...resolvedNotes(state.earlier)];
 				if (findings !== null) {
 					const marker = `<!-- open-ship-run: ${run.runName} -->`;
@@ -664,4 +677,3 @@ function verifierPrompt(
 		earlierFindingsPrompt(earlier),
 	].join("\n");
 }
-

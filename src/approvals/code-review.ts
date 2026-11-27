@@ -1,59 +1,136 @@
 // The built-in Classifier `open-ship/code_review`: `pass` when the Review of the head commit left no Important Finding
 // open, otherwise `fail`. It reads the "Open Ship Review" Check of the head commit and the Review's threads. A Policy
-// that reads it starts that Review when none exists, and the Review's end evaluates the Policy again.
+// that reads it starts that Review when none exists, and the Review's end evaluates the Policy again. A call such as
+// `open-ship/code_review(level=deep)` asks for a Review at that level or deeper: a Review that ran at a lower level does
+// not count, and the Policy starts one at the level it asks for.
+//
+// A person can resolve a Finding with `@open-ship approvals resolve <id>`. The Finding resolution is recorded with the
+// person's login; each Rule decides with its `findings.resolution` whether it counts.
+import type { Json } from "../durable/durable.ts";
 import type { Forge, PullRequestRef } from "../forge/forge.ts";
-import { FINDING_MARKER } from "../review/findings.ts";
-import { reviewRunName } from "../review/review.ts";
-import type { ClassifierValue } from "./conditions.ts";
-
-/** An Important Finding of the Review that is still open. */
-export interface OpenFinding {
-	readonly path: string;
-	readonly line: number;
-	readonly body: string;
-}
+import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
+import { parseFindingComment, readFindingsLine, type Severity } from "../review/findings.ts";
+import { reviewLevelKey, reviewRunName } from "../review/review.ts";
+import type { ClassifierValue, ReviewFinding } from "./conditions.ts";
 
 export interface CodeReviewResult {
 	readonly value: ClassifierValue;
-	/** The open Important Findings that have a thread: the items that a commit can fix. */
-	readonly openFindings: readonly OpenFinding[];
 }
 
-/** Start a Review of the head commit; false when none can start (for example at a Spend limit). */
-export type RequestReview = (pr: PullRequestRef, headSha: string) => Promise<boolean>;
+/**
+ * Start a Review of the head commit; false when none can start (for example at a Spend limit). `asked`: the Review
+ * level that the Policy asks for, and the level of the Review that ran too low (`unknown` when it recorded none).
+ */
+export type RequestReview = (
+	pr: PullRequestRef,
+	headSha: string,
+	asked?: { readonly level: ReviewLevel; readonly replaces?: ReviewLevel | "unknown" },
+) => Promise<boolean>;
+
+/** The Review level that a Policy asks for, and how to read the level that a Review of the head commit ran at. */
+export interface AskedLevel {
+	readonly level: ReviewLevel;
+	readonly readRecord: (key: string) => Promise<Json | null>;
+}
+
+/** The people who resolved each Finding with a Command, by Finding ID. */
+export type FindingResolutions = Readonly<Record<string, readonly string[]>>;
+
+/** The most Finding IDs that one `approvals resolve` Command takes. */
+export const MAX_RESOLVE_IDS = 8;
 
 const SEVERITY_LINE = /<!-- open-ship-severity: (\{.*?\}) -->/;
-const IMPORTANT = "**Important**";
+
+/** A Finding of a pull request that has an ID: in the head commit's Review, or in a Finding thread of any Review. */
+export interface PullRequestFinding {
+	readonly id: string;
+	readonly severity: Severity;
+	/** The thread that carries the Finding; none for a Finding outside the diff. */
+	readonly threadId?: string;
+	readonly threadResolved?: boolean;
+}
+
+/** Every Finding of a pull request that has an ID, once each: the ones the Commands can name. */
+export async function listFindings(forge: Forge, pr: PullRequestRef, headSha: string): Promise<PullRequestFinding[]> {
+	const found = new Map<string, PullRequestFinding>();
+	for (const thread of await forge.listReviewThreads(pr)) {
+		const parsed = parseFindingComment(thread.comments[0]?.body ?? "");
+		if (parsed?.id === undefined || found.has(parsed.id)) continue;
+		found.set(parsed.id, { id: parsed.id, severity: parsed.severity, threadId: thread.id, threadResolved: thread.resolved });
+	}
+	const check = await forge.findCheck(pr.repo, headSha, reviewRunName(pr.repo, pr.number, headSha));
+	for (const listed of readFindingsLine(checkText(check)) ?? []) if (!found.has(listed.id)) found.set(listed.id, listed);
+	return [...found.values()];
+}
+
+function checkText(check: { output?: { summary?: string; text?: string } } | undefined): string {
+	return `${check?.output?.summary ?? ""}\n${check?.output?.text ?? ""}`;
+}
 
 export async function readCodeReview(
 	forge: Forge,
 	pr: PullRequestRef,
 	headSha: string,
 	requestReview: RequestReview,
+	resolutions: FindingResolutions = {},
+	asked?: AskedLevel,
 ): Promise<CodeReviewResult> {
-	const check = await forge.findCheck(pr.repo, headSha, reviewRunName(pr.repo, pr.number, headSha));
+	const externalId = reviewRunName(pr.repo, pr.number, headSha);
+	const check = await forge.findCheck(pr.repo, headSha, externalId);
 	if (!check) {
-		const started = await requestReview(pr, headSha);
-		return { value: started ? "pending" : "error", openFindings: [] };
+		const started = await requestReview(pr, headSha, asked && { level: asked.level });
+		return { value: started ? "pending" : "error" };
 	}
-	if (check.status !== "completed") return { value: "pending", openFindings: [] };
+	if (check.status !== "completed") return { value: "pending" };
+	if (asked) {
+		// A Review below the level that the Policy asks for does not count: a Review at that level replaces it.
+		const ran = (await asked.readRecord(reviewLevelKey(externalId))) as ReviewLevel | null;
+		if (ran === null || REVIEW_LEVELS.indexOf(ran) < REVIEW_LEVELS.indexOf(asked.level)) {
+			const started = await requestReview(pr, headSha, { level: asked.level, replaces: ran ?? "unknown" });
+			return { value: started ? "pending" : "error" };
+		}
+	}
 	// A Review with no Severity line has no result (it did not finish, or a Spend limit stopped it).
-	const line = SEVERITY_LINE.exec(`${check.output?.summary ?? ""}\n${check.output?.text ?? ""}`);
-	let important: number;
+	const text = checkText(check);
+	const line = SEVERITY_LINE.exec(text);
+	let counts: { important?: unknown; nit?: unknown } | null;
 	try {
-		important = Number((JSON.parse(line?.[1] ?? "null") as { important?: unknown } | null)?.important);
+		counts = JSON.parse(line?.[1] ?? "null") as typeof counts;
 	} catch {
-		important = Number.NaN;
+		counts = null;
 	}
-	if (!Number.isInteger(important)) return { value: "error", openFindings: [] };
-	const openFindings = (await forge.listReviewThreads(pr))
-		.filter((t) => !t.resolved)
-		.map((t) => ({ thread: t, first: t.comments[0]?.body ?? "" }))
-		.filter(({ first }) => first.includes(FINDING_MARKER) && first.includes(IMPORTANT))
-		.map(({ thread, first }) => ({
-			path: thread.path,
-			line: thread.line,
-			body: first.replace(FINDING_MARKER, "").replace(/^\S+ \*\*Important\*\*\s*/u, "").trim(),
-		}));
-	return { value: important > 0 || openFindings.length > 0 ? "fail" : "pass", openFindings };
+	if (!Number.isInteger(counts?.important)) return { value: "error" };
+
+	const findings: ReviewFinding[] = [];
+	const ids = new Set<string>();
+	const add = (id: string | undefined, severity: Severity) => {
+		if (severity === "pre_existing") return;
+		if (id !== undefined && ids.has(id)) return;
+		if (id !== undefined) ids.add(id);
+		findings.push({ id: id ?? "", severity, resolvedBy: id === undefined ? [] : (resolutions[id] ?? []) });
+	};
+	const listed = readFindingsLine(text);
+	if (listed) for (const f of listed) add(f.id, f.severity);
+	else {
+		// A Review from before Finding IDs lists only its Severity counts; no Command can resolve its Findings.
+		for (let i = 0; i < (counts!.important as number); i++) add(undefined, "important");
+		for (let i = 0; i < (Number.isInteger(counts!.nit) ? (counts!.nit as number) : 0); i++) add(undefined, "nit");
+	}
+	// An open Finding thread of an earlier Review also counts, and so does a thread that a Command resolved: a person
+	// whose resolution does not count for the Rule cannot take a Finding away by resolving its thread.
+	for (const thread of await forge.listReviewThreads(pr)) {
+		const parsed = parseFindingComment(thread.comments[0]?.body ?? "");
+		if (!parsed) continue;
+		const byCommand = parsed.id !== undefined && resolutions[parsed.id] !== undefined;
+		if (thread.resolved && !byCommand) continue;
+		add(parsed.id, parsed.severity);
+	}
+	return { value: { findings } };
+}
+
+/** Whether a result of `open-ship/code_review` has an Important Finding that nobody resolved. */
+export function hasOpenImportantFinding(value: ClassifierValue | undefined): boolean {
+	if (value === "fail") return true;
+	if (typeof value !== "object" || !("findings" in value)) return false;
+	return value.findings.some((f) => f.severity === "important" && f.resolvedBy.length === 0);
 }

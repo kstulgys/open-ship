@@ -1,7 +1,9 @@
 // Custom Classifiers. A Classifier is defined in `.open-ship/classifiers/<name>/def.yml` (with an optional `prompt.md`)
 // on the default branch. A Classifier run is a Run that asks one Model role one question about the head commit of a
 // pull request, inside a time and cost budget, and stores the answer (or `error` or `incomplete`) as a record for
-// that head commit. Rules read the answer as `repo/<name>` or `repo/<name>.<output>`.
+// that head commit. Rules read the answer as `repo/<name>` or `repo/<name>.<output>`. A Classifier can declare inputs, which
+// a Rule sets with a call such as `repo/<name>(<input>=<value>)`. Each distinct set of input values is its own run,
+// unless the input's `merge` joins the calls into one run.
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -24,13 +26,15 @@ import { errorText } from "../shared/errors.ts";
 import { exists } from "../shared/files.ts";
 import {
 	type AnswerValue,
+	type CallInputs,
 	CLASSIFIER_NAME,
+	CODE_REVIEW,
 	type ClassifierAnswer,
 	classifierReads,
 	OUTPUT_WORD,
 	REPO_CLASSIFIER_PREFIX,
 } from "./conditions.ts";
-import { type Policy, ruleConditions } from "./policy.ts";
+import { type Policy, POLICY_LIMITS, ruleConditions } from "./policy.ts";
 
 export const CLASSIFIERS_DIR = ".open-ship/classifiers";
 
@@ -39,6 +43,7 @@ const REFUSED_WORDS = ["true", "false", "error", "incomplete", "complete"];
 const MAX_OUTPUTS = 64;
 const MAX_VALUES = 64;
 const MAX_DESCRIPTION = 1000;
+const MAX_INPUTS = 16;
 /** Budget defaults and ceilings: seconds and US dollars. */
 const DEFAULT_TIME = 600;
 const MAX_TIME = 3600;
@@ -51,12 +56,43 @@ export type OutputDefinition =
 	| { readonly type: "criteria" | "ordinal"; readonly values: readonly string[]; readonly description?: string }
 	| { readonly type: "numeric"; readonly min: number; readonly max: number; readonly description?: string };
 
+/**
+ * What a call does when two calls ask for different values of an input. `left`, `right`: one run with the word that
+ * comes first or last in `values`. `min`, `max`: one run with the smaller or larger number. `list`: one run with
+ * every word asked for. No merge: a run for each value.
+ */
+export const INPUT_MERGES = ["left", "right", "min", "max", "list"] as const;
+export type InputMerge = (typeof INPUT_MERGES)[number];
+
+export type InputDefinition =
+	| {
+			readonly type: "words";
+			readonly values: readonly string[];
+			/** A list only under `merge: list`. */
+			readonly default: string | readonly string[];
+			readonly merge?: "left" | "right" | "list";
+			readonly description?: string;
+	  }
+	| {
+			readonly type: "number";
+			readonly min: number;
+			readonly max: number;
+			readonly default: number;
+			readonly merge?: "min" | "max";
+			readonly description?: string;
+	  };
+
+/** The input values of one run, by input name: a word, a number, or (under `merge: list`) a list of words. */
+export type RunInputs = Readonly<Record<string, string | number | readonly string[]>>;
+
 export interface ClassifierDefinition {
 	readonly name: string;
 	readonly description: string;
 	readonly model: ModelRoleName;
 	readonly prompt: string;
 	readonly outputs: Readonly<Record<string, OutputDefinition>>;
+	/** Missing in Runs that started before Classifiers had inputs. */
+	readonly inputs?: Readonly<Record<string, InputDefinition>>;
 	readonly budget: { readonly timeSeconds: number; readonly costUsd: number };
 	readonly tools: readonly (typeof CLASSIFIER_TOOLS)[number][];
 	/** A hash of the definition and its prompt: a changed definition does not reuse earlier answers. */
@@ -110,7 +146,7 @@ export function parseClassifier(
 	}
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, errors: [`\`${files.def}\`: must be a mapping`] };
 	const top = raw as Raw;
-	const known = ["version", "description", "model", "prompt", "outputs", "budget", "tools"];
+	const known = ["version", "description", "model", "prompt", "inputs", "outputs", "budget", "tools"];
 	for (const key of Object.keys(top)) if (!known.includes(key)) fail(key, `unknown key (known keys: ${known.join(", ")})`);
 	if (top.version !== 1) fail("version", "must be 1");
 	if (typeof top.description !== "string" || top.description.trim() === "") fail("description", "is required: one line that says what the Classifier answers");
@@ -136,6 +172,20 @@ export function parseClassifier(
 		for (const [output, value] of Object.entries(top.outputs as Raw)) {
 			const parsed = parseOutput(`outputs.${output}`, output, value, fail);
 			if (parsed) outputs[output] = parsed;
+		}
+	}
+
+	const inputs: Record<string, InputDefinition> = {};
+	if (top.inputs !== undefined) {
+		if (typeof top.inputs !== "object" || top.inputs === null || Array.isArray(top.inputs)) {
+			fail("inputs", "must map input names to {values, default} or {min, max, default}");
+		} else if (Object.keys(top.inputs).length > MAX_INPUTS) {
+			fail("inputs", `has ${Object.keys(top.inputs).length} inputs; at most ${MAX_INPUTS}`);
+		} else {
+			for (const [input, value] of Object.entries(top.inputs as Raw)) {
+				const parsed = parseInput(`inputs.${input}`, input, value, fail);
+				if (parsed) inputs[input] = parsed;
+			}
 		}
 	}
 
@@ -178,6 +228,7 @@ export function parseClassifier(
 			model: top.model as ModelRoleName,
 			prompt,
 			outputs,
+			inputs,
 			budget: { timeSeconds, costUsd },
 			tools,
 			hash,
@@ -236,6 +287,165 @@ function parseOutput(key: string, name: string, value: unknown, fail: (key: stri
 	return undefined;
 }
 
+function parseInput(key: string, name: string, value: unknown, fail: (key: string, message: string) => void): InputDefinition | undefined {
+	if (!OUTPUT_WORD.test(name)) {
+		fail(key, "an input name has lower-case letters, digits and _, and does not start with _");
+		return undefined;
+	}
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		fail(key, "must be {values, default} or {min, max, default}");
+		return undefined;
+	}
+	const raw = value as Raw;
+	const keys = ["values", "min", "max", "default", "merge", "description"];
+	for (const k of Object.keys(raw)) if (!keys.includes(k)) fail(`${key}.${k}`, `unknown key (known keys: ${keys.join(", ")})`);
+	const description = typeof raw.description === "string" ? raw.description : undefined;
+	if (raw.description !== undefined && description === undefined) fail(`${key}.description`, "must be a text");
+	const merge = raw.merge === undefined || raw.merge === "none" ? undefined : raw.merge;
+	if (merge !== undefined && !(INPUT_MERGES as readonly string[]).includes(merge)) {
+		fail(`${key}.merge`, `must be one of ${INPUT_MERGES.join(", ")} or none`);
+		return undefined;
+	}
+	if (raw.default === undefined) {
+		fail(`${key}.default`, "is required: the value a run gets when a call does not give this input");
+		return undefined;
+	}
+	const extra = description !== undefined ? { description } : {};
+	if (raw.values !== undefined) {
+		if (raw.min !== undefined || raw.max !== undefined) {
+			fail(key, "has values or min and max, not both");
+			return undefined;
+		}
+		if (!Array.isArray(raw.values) || raw.values.length === 0 || raw.values.length > MAX_VALUES) {
+			fail(`${key}.values`, `must be a list of 1 to ${MAX_VALUES} words`);
+			return undefined;
+		}
+		const values: string[] = [];
+		let ok = true;
+		raw.values.forEach((word: unknown, i: number) => {
+			if (typeof word !== "string" || !OUTPUT_WORD.test(word)) {
+				fail(`${key}.values[${i}]`, `${JSON.stringify(word)} is not a word (lower-case letters, digits and _, not starting with _)`);
+				ok = false;
+			} else if (values.includes(word)) {
+				fail(`${key}.values[${i}]`, `${word} is listed twice`);
+				ok = false;
+			} else values.push(word);
+		});
+		if (merge === "min" || merge === "max") {
+			fail(`${key}.merge`, `${merge} is for a number input; an input with values takes left, right or list`);
+			ok = false;
+		}
+		if (!ok) return undefined;
+		const words: unknown[] = merge === "list" && Array.isArray(raw.default) ? raw.default : [raw.default];
+		if (words.length === 0 || words.some((w) => typeof w !== "string" || !values.includes(w))) {
+			fail(`${key}.default`, `must be one of ${values.join(", ")}${merge === "list" ? ", or a list of them" : ""}`);
+			return undefined;
+		}
+		const fallback = merge === "list" ? values.filter((v) => words.includes(v)) : (raw.default as string);
+		return { type: "words", values, default: fallback, ...(merge !== undefined && { merge }), ...extra } as InputDefinition;
+	}
+	if (!Number.isInteger(raw.min) || !Number.isInteger(raw.max) || raw.min > raw.max) {
+		fail(key, "needs values, or whole numbers min and max with min at most max");
+		return undefined;
+	}
+	if (merge === "left" || merge === "right" || merge === "list") {
+		fail(`${key}.merge`, `${merge} is for an input with values; a number input takes min or max`);
+		return undefined;
+	}
+	if (!Number.isInteger(raw.default) || raw.default < raw.min || raw.default > raw.max) {
+		fail(`${key}.default`, `must be a whole number from ${raw.min} to ${raw.max}`);
+		return undefined;
+	}
+	return { type: "number", min: raw.min, max: raw.max, default: raw.default, ...(merge !== undefined && { merge }), ...extra } as InputDefinition;
+}
+
+/** Why a call cannot give these inputs to a Classifier, or `undefined` when it can. */
+export function callInputError(definition: ClassifierDefinition, inputs: CallInputs | undefined): string | undefined {
+	const full = `${REPO_CLASSIFIER_PREFIX}${definition.name}`;
+	const declared = definition.inputs ?? {};
+	const names = Object.keys(declared);
+	for (const [name, given] of Object.entries(inputs ?? {})) {
+		const input = Object.hasOwn(declared, name) ? declared[name] : undefined;
+		if (!input) return `${full} has no input ${name} (${names.length === 0 ? "it declares no inputs" : `inputs: ${names.join(", ")}`})`;
+		if (typeof given !== "string" && input.merge !== "list") {
+			return `the input ${name} of ${full} takes one value; only an input with merge: list takes a list`;
+		}
+		const values = typeof given === "string" ? [given] : given;
+		for (const v of values) {
+			if (input.type === "number") {
+				if (!/^-?\d+$/.test(v) || Number(v) < input.min || Number(v) > input.max) {
+					return `the input ${name} of ${full} is a whole number from ${input.min} to ${input.max}, not ${v}`;
+				}
+			} else if (!input.values.includes(v)) return `${v} is not a value of the input ${name} of ${full} (values: ${input.values.join(", ")})`;
+		}
+	}
+	return undefined;
+}
+
+/** The input values of a call: each input that the call leaves out takes its default. */
+function fullInputs(definition: ClassifierDefinition, call: CallInputs | undefined): Record<string, string | number | readonly string[]> {
+	const out: Record<string, string | number | readonly string[]> = {};
+	for (const [name, input] of Object.entries(definition.inputs ?? {})) {
+		const given = call && Object.hasOwn(call, name) ? call[name] : undefined;
+		if (input.type === "number") out[name] = given === undefined ? input.default : Number(given);
+		else if (input.merge === "list") {
+			const words = given === undefined ? input.default : given;
+			const list = typeof words === "string" ? [words] : words;
+			out[name] = input.values.filter((v) => list.includes(v));
+		} else out[name] = given === undefined ? (input.default as string) : (given as string);
+	}
+	return out;
+}
+
+/**
+ * The input values of the run that a call reads, given the other calls of the same Classifier. Calls that agree on
+ * every input with no `merge` share one run, whose merged inputs join the values that those calls ask for.
+ */
+export function resolveCall(definition: ClassifierDefinition, calls: readonly (CallInputs | undefined)[], call: CallInputs | undefined): RunInputs {
+	const declared = Object.entries(definition.inputs ?? {});
+	const mine = fullInputs(definition, call);
+	const separate = declared.filter(([, input]) => input.merge === undefined).map(([name]) => name);
+	const group = [mine, ...calls.map((c) => fullInputs(definition, c)).filter((other) => separate.every((name) => other[name] === mine[name]))];
+	const out = { ...mine };
+	for (const [name, input] of declared) {
+		if (input.merge === undefined) continue;
+		const asked = group.map((g) => g[name]!);
+		if (input.type === "number") {
+			const numbers = asked as number[];
+			out[name] = input.merge === "max" ? Math.max(...numbers) : Math.min(...numbers);
+		} else {
+			const words = asked.flatMap((v) => (typeof v === "string" ? [v] : (v as readonly string[])));
+			const places = words.map((w) => input.values.indexOf(w));
+			if (input.merge === "list") out[name] = input.values.filter((v) => words.includes(v));
+			else out[name] = input.values[input.merge === "right" ? Math.max(...places) : Math.min(...places)]!;
+		}
+	}
+	return out;
+}
+
+/** Run inputs as text for a Run name, in input name order: `depth=4,scope=[prod+sec]`. Empty for no inputs. */
+export function inputsText(inputs: RunInputs | undefined): string {
+	return Object.entries(inputs ?? {})
+		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+		.map(([name, v]) => `${name}=${Array.isArray(v) ? `[${v.join("+")}]` : String(v)}`)
+		.join(",");
+}
+
+/** The Classifier calls of Rules, by Classifier name: condition reads with their inputs, advisory names with none. */
+export function policyCalls(rules: readonly Policy["rules"][number][]): Map<string, (CallInputs | undefined)[]> {
+	const calls = new Map<string, (CallInputs | undefined)[]>();
+	const add = (name: string, inputs: CallInputs | undefined) => {
+		const list = calls.get(name) ?? [];
+		list.push(inputs);
+		calls.set(name, list);
+	};
+	for (const rule of rules) {
+		for (const read of ruleConditions(rule, "").flatMap(([, c]) => classifierReads(c))) add(read.name, "inputs" in read ? read.inputs : undefined);
+		for (const name of rule.advisory) add(name, undefined);
+	}
+	return calls;
+}
+
 /**
  * The errors of a Policy's reads of custom Classifiers, against the Classifiers that exist: an unknown name, an
  * unknown output, an output left out where there are several, or a comparison that no answer can meet.
@@ -247,13 +457,16 @@ export function classifierReadErrors(policy: Policy, classifiers: ReadonlyMap<st
 	policy.rules.forEach((rule, i) => {
 		for (const [path, condition] of ruleConditions(rule, `rules[${i}]`)) {
 			for (const read of classifierReads(condition)) {
-				if (read.kind === "classifier" || read.kind === "diff") continue;
+				if (read.kind === "classifier" || read.kind === "diff" || read.kind === "code-review-severity") continue;
 				const loaded = classifiers.get(read.name);
 				if (!loaded || loaded.kind === "missing") {
 					missing(path, read.name);
 					continue;
 				}
-				if (loaded.kind !== "ok" || read.kind !== "repo") continue;
+				if (loaded.kind !== "ok") continue;
+				const inputProblem = callInputError(loaded.definition, read.inputs);
+				if (inputProblem) errors.push(`\`${path}\`: ${inputProblem}`);
+				if (read.kind !== "repo") continue;
 				const problem = comparisonError(loaded.definition, read.output, read.op, read.value);
 				if (problem) errors.push(`\`${path}\`: ${problem}`);
 			}
@@ -263,7 +476,30 @@ export function classifierReadErrors(policy: Policy, classifiers: ReadonlyMap<st
 			if (!loaded || loaded.kind === "missing") missing(`rules[${i}].advisory[${k}]`, name);
 		});
 	});
+	if (errors.length > 0) return errors;
+	const runs = classifierRunCount(policy, classifiers);
+	if (runs > POLICY_LIMITS.classifierRuns) {
+		errors.push(`\`rules\`: asks for ${runs} Classifier runs; a Policy may ask for at most ${POLICY_LIMITS.classifierRuns}`);
+	}
 	return errors;
+}
+
+/**
+ * How many Classifier runs a Policy asks for on a pull request that every Rule applies to: one for each set of input
+ * values that no `merge` joins, and one for `open-ship/code_review`, whose levels always merge.
+ */
+function classifierRunCount(policy: Policy, classifiers: ReadonlyMap<string, LoadedClassifier>): number {
+	let runs = 0;
+	for (const [name, calls] of policyCalls(policy.rules)) {
+		if (name === CODE_REVIEW) {
+			runs += 1;
+			continue;
+		}
+		const loaded = classifiers.get(name);
+		if (loaded?.kind !== "ok") continue;
+		runs += new Set(calls.map((call) => inputsText(resolveCall(loaded.definition, calls, call)))).size;
+	}
+	return runs;
 }
 
 function comparisonError(definition: ClassifierDefinition, output: string | undefined, op: string, value: string): string | undefined {
@@ -321,6 +557,8 @@ type ClassifierInput = {
 	body: string;
 	baseRef: string;
 	definition: ClassifierDefinition & Json;
+	/** The input values of this run. Missing in Runs that started before Classifiers had inputs. */
+	inputs?: RunInputs & Json;
 	/** The record that receives the result. */
 	resultKey: string;
 };
@@ -335,6 +573,8 @@ export interface ClassifierRequest {
 	readonly body: string;
 	readonly baseRef: string;
 	readonly definition: ClassifierDefinition;
+	/** The input values of the run, from `resolveCall`. None for a Classifier with no inputs. */
+	readonly inputs?: RunInputs;
 	/** 1 for the first run on a head commit; each `@open-ship approvals rerun` adds one. */
 	readonly round: number;
 	/** The GitHub login of the Payer: the opener of the pull request; none when a bot opened it. */
@@ -350,9 +590,10 @@ export interface ClassifierEngineOptions {
 	readonly onDone?: (pr: PullRequestRef, headSha: string, runName: string) => Promise<unknown>;
 }
 
-/** The Run name of a Classifier on a head commit, for one definition and one round. */
-export function classifierRunName(pr: PullRequestRef, name: string, headSha: string, hash: string, round: number): string {
-	const base = `${pr.repo.owner}/${pr.repo.name}#${pr.number}/classifier/${name}/${headSha}/${hash}`;
+/** The Run name of a Classifier on a head commit, for one definition, one set of input values and one round. */
+export function classifierRunName(pr: PullRequestRef, name: string, headSha: string, hash: string, round: number, inputs?: RunInputs): string {
+	const text = inputsText(inputs);
+	const base = `${pr.repo.owner}/${pr.repo.name}#${pr.number}/classifier/${name}/${headSha}/${hash}${text === "" ? "" : `/${text}`}`;
 	return round <= 1 ? base : `${base}/rerun-${round - 1}`;
 }
 
@@ -461,7 +702,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 		/** Start the run of a Classifier on a head commit, unless it exists. */
 		start(runtime: DurableRuntime, request: ClassifierRequest, spendStopped?: () => Promise<boolean>): Promise<StartRunResult> {
 			const { pr, definition } = request;
-			const name = classifierRunName(pr, definition.name, request.headSha, definition.hash, request.round);
+			const name = classifierRunName(pr, definition.name, request.headSha, definition.hash, request.round, request.inputs);
 			return runtime.startRun(workflow, {
 				name,
 				requestId: `${name}/start`,
@@ -476,6 +717,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					body: request.body,
 					baseRef: request.baseRef,
 					definition: definition as ClassifierDefinition & Json,
+					...(request.inputs !== undefined && Object.keys(request.inputs).length > 0 && { inputs: request.inputs as RunInputs & Json }),
 					resultKey: classifierResultKey(name),
 				},
 			});
@@ -542,8 +784,13 @@ function classifierInstructions(definition: ClassifierDefinition, code: boolean)
 }
 
 function classifierPrompt(input: ClassifierInput, definition: ClassifierDefinition, diff: string): string {
+	const inputs = Object.entries(input.inputs ?? {}).map(([name, value]) => {
+		const about = definition.inputs?.[name]?.description;
+		return `- ${name}: ${Array.isArray(value) ? value.join(", ") : String(value)}${about ? ` (${about})` : ""}`;
+	});
 	return [
 		definition.prompt.trim(),
+		inputs.length > 0 ? `\nInputs that the Policy gives this run:\n${inputs.join("\n")}` : "",
 		"",
 		`Pull request #${input.number}: ${input.title}`,
 		input.body ? `\nDescription:\n${input.body}` : "",

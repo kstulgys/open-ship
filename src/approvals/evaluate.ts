@@ -4,14 +4,17 @@
 import { type CheckConclusion, type CheckRun, type CheckStatus, shortSha } from "../forge/forge.ts";
 import type { DiffFile } from "../forge/diff.ts";
 import {
+	type CallInputs,
 	type ClassifierName,
 	classifierReads,
 	type ClassifierValue,
+	callText,
 	type ConditionFacts,
 	type CountFact,
 	DIFF,
 	evaluateCondition,
 	REPO_CLASSIFIER_PREFIX,
+	type ReviewFinding,
 	type Truth,
 } from "./conditions.ts";
 import { compilePaths } from "./paths.ts";
@@ -24,13 +27,13 @@ import {
 	folderDepth,
 	inFolder,
 	type PlacedPolicy,
-	type Policy,
 	policyFolder,
 	maxAgeText,
 	type PolicyMode,
 	type Reuse,
 	reuseCondition,
 	ruleConditions,
+	type PeopleList as Resolvers,
 	type Rule,
 	type SeatGroup,
 	type Verdict,
@@ -59,10 +62,10 @@ export interface PullRequestFacts {
 	readonly commits: number;
 	/** People with write access who approved the head commit, without the authors and bots: `pr/approved_by`. */
 	readonly approvedBy: readonly Person[];
-	/** A Classifier result for the head commit. The caller asks each Classifier once per evaluation. */
-	classifier(name: ClassifierName): Promise<ClassifierValue>;
-	/** Why a Classifier read by `classifier` has no result, when its run says why. The summary shows it. */
-	reason?(name: ClassifierName): string | undefined;
+	/** A Classifier result for the head commit. The caller asks each Classifier call once per evaluation. */
+	classifier(name: ClassifierName, inputs?: CallInputs): Promise<ClassifierValue>;
+	/** Why a Classifier call (as `callText` writes it) has no result, when its run says why. The summary shows it. */
+	reason?(call: string): string | undefined;
 	/** Lower-case logins of a team's members. The caller reads each team once per evaluation. */
 	members(org: string, team: string): Promise<ReadonlySet<string>>;
 	/** What held on the earlier head commit, for `reuse`. None on the first head commit that Approvals evaluates. */
@@ -77,7 +80,7 @@ export interface EarlierHead {
 	/** Approvals that counted on the earlier head commit, still stand, and are not approvals of the head commit. */
 	readonly approvers: readonly Person[];
 	/** The answer that a condition read on the earlier head commit; `undefined` when it has none to keep. */
-	classifier(name: ClassifierName): ClassifierValue | undefined;
+	classifier(name: ClassifierName, inputs?: CallInputs): ClassifierValue | undefined;
 }
 
 /** What a push kept from the earlier head commit. */
@@ -99,7 +102,7 @@ export interface CheckResult {
 	readonly summary: string;
 	/** Open Ship posts an approving review on the head commit. */
 	readonly approve: boolean;
-	/** Each Classifier that a condition read, with its result. */
+	/** Each Classifier call that a condition read, as `callText` writes it, with its result. */
 	readonly classifiers: ReadonlyMap<ClassifierName, ClassifierValue>;
 	/** Each advisory Classifier of a Rule whose paths matched, with its result. It decides nothing. */
 	readonly advisory: ReadonlyMap<ClassifierName, ClassifierValue>;
@@ -257,13 +260,13 @@ export async function evaluatePolicy(policies: readonly PlacedPolicy[], facts: P
 	const cutoff = facts.now - maxAge;
 	const counts = (at: number | undefined) => at === undefined || at > cutoff;
 	const approvers = facts.approvers.filter((a) => counts(a.approvedAt));
-	const counted = (value: ClassifierValue): ClassifierValue => (typeof value === "object" && !counts(value.answeredAt) ? "expired" : value);
+	const counted = (value: ClassifierValue): ClassifierValue => (typeof value === "object" && "outputs" in value && !counts(value.answeredAt) ? "expired" : value);
 	// Approvals and Classifier answers that `reuse` keeps from the earlier head commit get old the same way.
 	const earlier: EarlierHead | undefined = facts.earlier && {
 		sha: facts.earlier.sha,
 		approvers: facts.earlier.approvers.filter((a) => counts(a.approvedAt)),
-		classifier: (name) => {
-			const value = facts.earlier!.classifier(name);
+		classifier: (name, inputs) => {
+			const value = facts.earlier!.classifier(name, inputs);
 			return value === undefined ? undefined : counted(value);
 		},
 	};
@@ -271,14 +274,14 @@ export async function evaluatePolicy(policies: readonly PlacedPolicy[], facts: P
 		...facts,
 		approvers,
 		approvedBy: facts.approvedBy.filter((a) => counts(a.approvedAt)),
-		classifier: async (name) => counted(await facts.classifier(name)),
+		classifier: async (name, inputs) => counted(await facts.classifier(name, inputs)),
 		...(earlier && { earlier }),
 	});
 	const answers = [...aged.outcome.classifiers.values(), ...aged.outcome.advisory.values(), ...(aged.outcome.kept?.classifiers.values() ?? [])];
 	const times = [
 		...approvers.map((a) => a.approvedAt),
 		...(earlier?.approvers.map((a) => a.approvedAt) ?? []),
-		...answers.map((v) => (typeof v === "object" ? v.answeredAt : undefined)),
+		...answers.map((v) => (typeof v === "object" && "outputs" in v ? v.answeredAt : undefined)),
 	]
 		.filter((at) => at !== undefined)
 		.map((at) => at + maxAge);
@@ -310,11 +313,12 @@ async function decide(
 	facts: PullRequestFacts,
 ): Promise<{ outcome: CheckResult; maxAge: number | undefined }> {
 	const paths = (f: DiffFile) => (f.oldPath === f.path ? [f.path] : [f.path, f.oldPath]);
-	// Each Classifier that a condition reads is asked once, and its result is listed in the results comment.
-	const classifiers = new Map<ClassifierName, ClassifierValue>();
-	const classifier = async (name: ClassifierName) => {
-		let value = classifiers.get(name);
-		if (value === undefined) classifiers.set(name, (value = await facts.classifier(name)));
+	// Each Classifier call that a condition reads is asked once, and its result is listed in the results comment.
+	const classifiers = new Map<string, ClassifierValue>();
+	const classifier = async (name: ClassifierName, inputs?: CallInputs) => {
+		const call = callText(name, inputs);
+		let value = classifiers.get(call);
+		if (value === undefined) classifiers.set(call, (value = await facts.classifier(name, inputs)));
 		return value;
 	};
 	const authors = [...facts.authors].map((login) => ({
@@ -326,9 +330,9 @@ async function decide(
 	const applicable: { rule: Rule; policy: PlacedPolicy; files: string[]; verdict: Verdict; keepsSeats: boolean }[] = [];
 	let keepWaits = false;
 	const earlier = facts.earlier;
-	const kept = new Map<ClassifierName, ClassifierValue>();
-	/** The Classifiers that a Rule waits on: a condition could not be read yet. */
-	const pending = new Set<ClassifierName>();
+	const kept = new Map<string, ClassifierValue>();
+	/** The Classifier calls that a Rule waits on: a condition could not be read yet. */
+	const pending = new Set<string>();
 	const advisory = new Map<ClassifierName, ClassifierValue>();
 	let noResult = false;
 	// In Enforce mode a Policy in Observe mode counts nowhere. The deepest Policies come first: a path that a Policy
@@ -361,6 +365,7 @@ async function decide(
 				baseRef: facts.baseRef,
 				inPeopleList: (person, list) => inPeopleList(person, list, facts),
 				classifier,
+				resolves: (finding, name) => resolutionCounts(rule, finding, name, conditionFacts, facts),
 			};
 			const waitOn = (value: Truth) => {
 				if (value !== "pending") return;
@@ -368,19 +373,19 @@ async function decide(
 			};
 			const conditionFacts: ConditionFacts = {
 				...headFacts,
-				async classifier(name) {
+				async classifier(name, inputs) {
 					const condition = earlier && name !== DIFF ? reuseCondition(rule.reuse, name) : undefined;
 					if (condition) {
 						const keep = await evaluateCondition(condition, headFacts);
 						// Wait for the answer that decides the keep, so that no new run starts that it would make useless.
 						if (keep === "pending") return "pending";
-						const value = keep === "true" ? earlier!.classifier(name) : undefined;
+						const value = keep === "true" ? earlier!.classifier(name, inputs) : undefined;
 						if (value !== undefined) {
-							kept.set(name, value);
+							kept.set(callText(name, inputs), value);
 							return value;
 						}
 					}
-					return classifier(name);
+					return classifier(name, inputs);
 				},
 			};
 			const own: Truth = rule.if ? await evaluateCondition(rule.if, conditionFacts) : "true";
@@ -498,32 +503,82 @@ async function decide(
 }
 
 /**
- * The custom Classifiers (`repo/<name>`) of the Rules whose paths match a changed file, in each Policy with
- * `run: parallel`: in their conditions and as advisory. `run: parallel` starts them all at once. With an earlier head
- * commit (`earlier`), a Classifier whose answer the Rule's `reuse` can keep is left out: it is asked only when the
- * keep is decided.
+ * The custom Classifier calls (`repo/<name>`, with their inputs) of the Rules whose paths match a changed file, in each
+ * Policy with `run: parallel`: in their conditions and as advisory. `run: parallel` starts them all at once. With an
+ * earlier head commit (`earlier`), a Classifier whose answer the Rule's `reuse` can keep is left out: it is asked
+ * only when the keep is decided.
  */
-export function matchedClassifiers(policies: readonly PlacedPolicy[], files: readonly DiffFile[], earlier = false): ClassifierName[] {
-	const names = new Set<ClassifierName>();
-	const mode = policiesMode(policies, files);
-	const parallel = policies.filter((p) => p.policy.run === "parallel" && (mode === "observe" || p.policy.mode === "enforce"));
-	const rules = parallel.flatMap(({ folder, policy }) => policy.rules.map((rule) => ({ folder, rule })));
-	for (const { folder, rule } of rules) {
-		const matcher = compilePaths(rule.paths);
-		const matches = (p: string) => {
-			const relative = inFolder(folder, p);
-			return relative !== undefined && matcher.matches(relative);
-		};
-		if (!files.some((f) => matches(f.path) || matches(f.oldPath))) continue;
+export function matchedClassifiers(policies: readonly PlacedPolicy[], files: readonly DiffFile[], earlier = false): ClassifierCall[] {
+	const calls = new Map<string, ClassifierCall>();
+	const add = (name: ClassifierName, inputs?: CallInputs) => calls.set(callText(name, inputs), { name, ...(inputs && { inputs }) });
+	for (const { rule, policy } of matchingRules(policies, files)) {
+		if (policy.policy.run !== "parallel") continue;
 		const conditions = ruleConditions(rule, "").map(([, c]) => c);
 		for (const read of conditions.flatMap(classifierReads)) {
 			if (!read.name.startsWith(REPO_CLASSIFIER_PREFIX)) continue;
 			if (earlier && reuseCondition(rule.reuse, read.name)) continue;
-			names.add(read.name);
+			add(read.name, "inputs" in read ? read.inputs : undefined);
 		}
-		for (const name of rule.advisory) if (!(earlier && reuseCondition(rule.reuse, name))) names.add(name);
+		for (const name of rule.advisory) if (!(earlier && reuseCondition(rule.reuse, name))) add(name);
 	}
-	return [...names];
+	return [...calls.values()];
+}
+
+/**
+ * The Rules whose paths match a changed file, each with its Policy, in the Policies that count: in an Enforce mode
+ * Check, the Policies in Enforce mode. A Nested Policy matches only the files in its folder, by their paths relative to
+ * it.
+ */
+export function matchingRules(policies: readonly PlacedPolicy[], files: readonly DiffFile[]): { rule: Rule; policy: PlacedPolicy }[] {
+	const mode = policiesMode(policies, files);
+	const matching: { rule: Rule; policy: PlacedPolicy }[] = [];
+	for (const policy of policies) {
+		if (mode === "enforce" && policy.policy.mode !== "enforce") continue;
+		for (const rule of policy.policy.rules) {
+			const matcher = compilePaths(rule.paths);
+			const matches = (p: string) => {
+				const relative = inFolder(policy.folder, p);
+				return relative !== undefined && matcher.matches(relative);
+			};
+			if (files.some((f) => matches(f.path) || matches(f.oldPath))) matching.push({ rule, policy });
+		}
+	}
+	return matching;
+}
+
+/** A Classifier call: the Classifier name and the inputs that the call gives. */
+export interface ClassifierCall {
+	readonly name: ClassifierName;
+	readonly inputs?: CallInputs;
+}
+
+/**
+ * Whether a Finding resolution counts for a Rule: one of the people who resolved the Finding is in the People list that
+ * the Rule's `findings.resolution` gives for it. A Rule with no `findings.resolution` lets nobody resolve.
+ */
+async function resolutionCounts(
+	rule: Rule,
+	finding: ReviewFinding,
+	classifier: ClassifierName,
+	conditionFacts: ConditionFacts,
+	facts: PullRequestFacts,
+): Promise<boolean> {
+	const resolution = rule.findings?.resolution;
+	if (!resolution) return false;
+	let from: Resolvers | undefined;
+	if (resolution.kind === "people") from = resolution.from;
+	else if (resolution.kind === "by-classifier") from = resolution.from[classifier];
+	else {
+		for (const set of resolution.sets) {
+			if (set.if === undefined || (await evaluateCondition(set.if, { ...conditionFacts, finding })) === "true") {
+				from = set.from;
+				break;
+			}
+		}
+	}
+	if (!from) return false;
+	for (const login of finding.resolvedBy) if (await inPeopleList({ login, isBot: false }, from, facts)) return true;
+	return false;
 }
 
 /** A count fact: of the whole pull request (`pr/`) or of the files that the Rule's paths match (`rule/`). */
@@ -789,6 +844,14 @@ const CLASSIFIER_TEXT: Readonly<Record<Extract<ClassifierValue, string>, string>
 /** A Classifier result in a few words, for the Check summary and the results comment. */
 export function classifierText(value: ClassifierValue): string {
 	if (typeof value === "string") return CLASSIFIER_TEXT[value];
+	if ("findings" in value) {
+		// The answer before Finding resolution; each Rule then counts the resolutions that its findings.resolution allows.
+		const answer = value.findings.some((f) => f.severity === "important") ? "fail" : "pass";
+		const resolved = value.findings.filter((f) => f.resolvedBy.length > 0);
+		if (resolved.length === 0) return answer;
+		const list = resolved.map((f) => `\`${f.id}\` by ${f.resolvedBy.map((l) => `@${l}`).join(", ")}`).join("; ");
+		return `${answer} (resolved with a Command: ${list}; a resolution counts where the Rule's findings.resolution names the person)`;
+	}
 	const answers = Object.entries(value.outputs)
 		.map(([name, answer]) => `${name} = ${answer.value}`)
 		.join(", ");

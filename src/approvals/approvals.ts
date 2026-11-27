@@ -30,10 +30,11 @@ import {
 	type EarlierHead,
 	evaluatePolicy,
 	matchedClassifiers,
+	matchingRules,
+	policiesMode,
 	MAX_CHANGED_FILES,
 	mergeQueueStampResult,
 	type Person,
-	policiesMode,
 	type PullRequestFacts,
 	TITLES,
 	tooLargeResult,
@@ -42,9 +43,19 @@ import {
 	withheldResult,
 } from "./evaluate.ts";
 import { errorText, withoutSecrets } from "../shared/errors.ts";
-import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
+import {
+	type CodeReviewResult,
+	type FindingResolutions,
+	hasOpenImportantFinding,
+	listFindings,
+	readCodeReview,
+	type RequestReview,
+} from "./code-review.ts";
 import {
 	type AnswerValue,
+	type CallInputs,
+	callName,
+	callText,
 	type ClassifierAnswer,
 	type ClassifierName,
 	type ClassifierValue,
@@ -79,7 +90,11 @@ import {
 	classifierRunName,
 	type LoadedClassifier,
 	loadClassifier,
+	policyCalls,
+	resolveCall,
+	type RunInputs,
 } from "./classifiers.ts";
+import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
@@ -91,12 +106,14 @@ const RESULTS_MARKER = "<!-- open-ship-approvals-results -->";
  * What a Command or a comment change asks of an Approvals Run before it evaluates. `approve`: `@open-ship approve`
  * fills a Seat for its author on `sha` (a full or short SHA). `revoke`: the comment was edited or deleted. `rerun`:
  * `@open-ship approvals rerun [sha]` runs the Classifiers again; a full SHA from a maintainer also vouches for that
- * commit of a fork pull request.
+ * commit of a fork pull request. `resolve`: `@open-ship approvals resolve <ids>` records a Finding resolution by
+ * `author` for each Finding and resolves its thread.
  */
 export type ApprovalsAction =
 	| { readonly type: "approve"; readonly commentId: number; readonly author: string; readonly sha: string }
 	| { readonly type: "revoke"; readonly commentId: number }
-	| { readonly type: "rerun"; readonly sha?: string };
+	| { readonly type: "rerun"; readonly sha?: string }
+	| { readonly type: "resolve"; readonly ids: readonly string[]; readonly author: string };
 
 /** `wakeAt`: the Run sleeps until this time (epoch milliseconds) before it evaluates, as when a `max_age` runs out. */
 type ApprovalsInput = { owner: string; repo: string; number: number; headSha: string; action?: ApprovalsAction & Json; wakeAt?: number };
@@ -241,6 +258,23 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	async function applyAction(input: ApprovalsInput, run: RunContext): Promise<void> {
 		const key = prKey(input);
 		const action = input.action!;
+		if (action.type === "resolve") {
+			// The record comes first: the resolution counts even when a thread cannot be resolved.
+			await run.updateRecord(resolutionsKey(key), (value) => {
+				const resolutions = { ...((value ?? {}) as Record<string, string[]>) };
+				for (const id of action.ids) {
+					const by = resolutions[id] ?? [];
+					if (!by.some((login) => login.toLowerCase() === action.author.toLowerCase())) resolutions[id] = [...by, action.author];
+				}
+				return resolutions as Json;
+			});
+			const ref: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
+			for (const finding of await listFindings(forge, ref, input.headSha)) {
+				if (!action.ids.includes(finding.id) || finding.threadId === undefined || finding.threadResolved) continue;
+				await forge.resolveReviewThread(ref, finding.threadId);
+			}
+			return;
+		}
 		if (action.type === "approve" || action.type === "revoke") {
 			await run.updateRecord(`${key}/comment-approvals`, (value) => {
 				const approvals = { ...((value ?? {}) as CommentApprovals) };
@@ -338,13 +372,19 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const vouched = !fork || ((await run.readRecord(`${key}/vouched`)) as string[] | null)?.includes(pr.headSha.toLowerCase()) === true;
 			const round = (((await run.readRecord(roundKey(key, pr.headSha))) as string[] | null)?.length ?? 0) + 1;
 			let codeReview: Promise<CodeReviewResult> | undefined;
+			/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
+			const reasons = new Map<string, string>();
+			// The calls of the Rules whose paths match a changed file merge before any run starts.
+			const calls = policyCalls(matchingRules(policies, files).map(({ rule }) => rule));
 			// The custom Classifiers of the Rules in Policies with `run: parallel` start at once; the others one at a time.
 			const parallel = {
-				names: new Set(matchedClassifiers(policies, files, previous !== null)),
+				calls: matchedClassifiers(policies, files, previous !== null),
 				all: policies.every((p) => p.policy.run === "parallel"),
 			};
-			/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
-			const reasons = new Map<ClassifierName, string>();
+			const startsAtOnce = new Set(parallel.calls.map((call) => call.name));
+			// The Review level is the deepest that a call of `open-ship/code_review` asks for; none when no call names one.
+			const levels = (calls.get(CODE_REVIEW) ?? []).map((call) => call?.level).filter((l) => typeof l === "string") as ReviewLevel[];
+			const reviewLevel = levels.length === 0 ? undefined : REVIEW_LEVELS[Math.max(...levels.map((l) => REVIEW_LEVELS.indexOf(l)))];
 			/** The custom Classifier runs started on this head commit; with `run: sequential`, one runs at a time. */
 			const startedKey = `${key}/classifier-runs/${pr.headSha.toLowerCase()}`;
 			const oneRuns = async () => {
@@ -353,16 +393,22 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				}
 				return false;
 			};
+			/** One read of each run: calls whose inputs merge into the same run share it. */
+			const runs = new Map<string, Promise<{ value: ClassifierValue; reason?: string }>>();
 			/** Read a Classifier run's stored result, or start the run. */
-			const runClassifier = async (name: ClassifierName, definition: ClassifierDefinition): Promise<ClassifierValue> => {
-				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round);
+			const readRun = async (
+				definition: ClassifierDefinition,
+				runName: string,
+				inputs: RunInputs,
+				atOnce: boolean,
+			): Promise<{ value: ClassifierValue; reason?: string }> => {
 				const stored = (await run.readRecord(classifierResultKey(runName))) as ClassifierResult | null;
 				if (stored) {
-					if (stored.status !== "answered") reasons.set(name, withoutSecrets(stored.reason.split("\n")[0]!.trim()));
-					return answerOf(definition, stored);
+					const reason = stored.status !== "answered" ? withoutSecrets(stored.reason.split("\n")[0]!.trim()) : undefined;
+					return { value: answerOf(definition, stored), ...(reason !== undefined && { reason }) };
 				}
 				// The next Classifier starts when the one that runs stored its result, which evaluates the Policy again.
-				if (!parallel.all && !parallel.names.has(name) && (await oneRuns())) return "pending";
+				if (!atOnce && (await oneRuns())) return { value: "pending" };
 				const started = await (options.startClassifier?.({
 					pr: ref,
 					headSha: pr.headSha,
@@ -370,36 +416,56 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					body: pr.body,
 					baseRef: pr.baseRef,
 					definition,
+					...(Object.keys(inputs).length > 0 && { inputs }),
 					round,
 					payer: openerOf(pr),
 				}) ?? Promise.resolve(false));
-				if (!started) return "error";
+				if (!started) return { value: "error" };
 				await run.updateRecord(startedKey, (value) => {
 					const names = (value ?? []) as string[];
 					return names.includes(runName) ? names : [...names, runName];
 				});
-				return "pending";
+				return { value: "pending" };
 			};
-			const asked = new Map<ClassifierName, Promise<ClassifierValue>>();
-			// Each Classifier is asked once per evaluation, however often a condition or a trial reads it.
-			const classifier = (name: ClassifierName): Promise<ClassifierValue> => {
-				let value = asked.get(name);
-				if (!value) asked.set(name, (value = ask(name)));
+			/** The run that a call reads: calls of the same Classifier whose inputs merge share one run. */
+			const runClassifier = async (name: ClassifierName, definition: ClassifierDefinition, inputs?: CallInputs): Promise<ClassifierValue> => {
+				const runInputs = name === DIFF ? {} : resolveCall(definition, calls.get(name) ?? [], inputs);
+				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round, runInputs);
+				let read = runs.get(runName);
+				if (!read) runs.set(runName, (read = readRun(definition, runName, runInputs, parallel.all || startsAtOnce.has(name))));
+				const { value, reason } = await read;
+				if (reason !== undefined) reasons.set(callText(name, inputs), reason);
 				return value;
 			};
-			const ask = async (name: ClassifierName): Promise<ClassifierValue> => {
+			const asked = new Map<string, Promise<ClassifierValue>>();
+			// Each Classifier call is asked once per evaluation, however often a condition or a trial reads it.
+			const classifier = (name: ClassifierName, inputs?: CallInputs): Promise<ClassifierValue> => {
+				const call = callText(name, inputs);
+				let value = asked.get(call);
+				if (!value) asked.set(call, (value = ask(name, inputs)));
+				return value;
+			};
+			const ask = async (name: ClassifierName, inputs?: CallInputs): Promise<ClassifierValue> => {
 				if (!vouched) return "unvouched";
 				if (name === CODE_REVIEW) {
-					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
+					const resolutions = ((await run.readRecord(resolutionsKey(key))) ?? {}) as FindingResolutions;
+					codeReview ??= readCodeReview(
+						forge,
+						ref,
+						pr.headSha,
+						requestReview,
+						resolutions,
+						reviewLevel && { level: reviewLevel, readRecord: (key) => run.readRecord(key) },
+					);
 					return (await codeReview).value;
 				}
 				if (name === DIFF) return readDiff(previous, lines, (definition) => runClassifier(name, definition));
 				const found = loaded.get(name);
 				if (found?.kind !== "ok") return "error";
-				return runClassifier(name, found.definition);
+				return runClassifier(name, found.definition, inputs);
 			};
 			const held = previous === null ? null : ((await run.readRecord(heldKey(key, previous.sha))) as HeldRecord | null);
-			for (const name of parallel.names) await classifier(name);
+			for (const call of parallel.calls) await classifier(call.name, call.inputs);
 			const gathered = await gatherFacts(
 				ref,
 				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef, commits: pr.commits },
@@ -415,8 +481,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					: {
 							sha: previous.sha,
 							approvers: gathered.earlier.approvers,
-							classifier(name) {
-								const answer = vouched ? held?.answers[name] : undefined;
+							classifier(name, inputs) {
+								const answer = vouched ? held?.answers[callText(name, inputs)] : undefined;
 								if (!answer) return undefined;
 								// A changed Classifier definition keeps no earlier answer.
 								if (name.startsWith(REPO_CLASSIFIER_PREFIX)) {
@@ -436,11 +502,13 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				comments: [...gathered.head.comments, ...(result.kept && result.kept.seats !== "none" ? gathered.earlier.comments : [])],
 				answers: heldAnswers(result, loaded),
 			};
-			if (mode === "enforce" && codeReview && result.classifiers.get(CODE_REVIEW) === "fail" && result.conclusion !== "success") {
+			// Every call of `open-ship/code_review` reads the same Review, whatever level it asks for.
+			const reviewOpen = [...result.classifiers].some(([call, value]) => callName(call) === CODE_REVIEW && hasOpenImportantFinding(value));
+			if (mode === "enforce" && codeReview && reviewOpen && result.conclusion !== "success") {
 				// The Check waits on an open Important Finding when a passing Review would change its result.
 				const passing = await evaluatePolicy(policies, {
 					...facts,
-					classifier: async (name) => (name === CODE_REVIEW ? "pass" : classifier(name)),
+					classifier: async (name, inputs) => (name === CODE_REVIEW ? "pass" : classifier(name, inputs)),
 				});
 				if (passing.title !== result.title || passing.conclusion !== result.conclusion) wake = true;
 			}
@@ -477,16 +545,19 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		headSha: string,
 	): Promise<ClassifierWork[]> {
 		const blocking: ClassifierWork[] = [];
-		for (const [name, value] of result.classifiers) {
-			const found = loaded.get(name);
-			if (!name.startsWith(REPO_CLASSIFIER_PREFIX) || typeof value !== "object" || found?.kind !== "ok") continue;
+		for (const [call, value] of result.classifiers) {
+			const found = loaded.get(callName(call));
+			if (!call.startsWith(REPO_CLASSIFIER_PREFIX) || typeof value !== "object" || !("outputs" in value) || found?.kind !== "ok") continue;
 			for (const other of otherAnswers(found.definition, value)) {
 				const trial = await evaluatePolicy(policies, {
 					...facts,
-					classifier: async (n) => (n === name ? other : (result.classifiers.get(n) ?? "pending")),
+					classifier: async (n, inputs) => {
+						const text = callText(n, inputs);
+						return text === call ? other : (result.classifiers.get(text) ?? "pending");
+					},
 				});
 				if (trial.title !== result.title || trial.conclusion !== result.conclusion) {
-					blocking.push({ name, question: found.definition.description, answer: classifierText(value), headSha });
+					blocking.push({ name: call, question: found.definition.description, answer: classifierText(value), headSha });
 					break;
 				}
 			}
@@ -918,6 +989,7 @@ async function readDiff(
 	if (previous.diff === null) return diffAnswer("different");
 	const value = await run(diffDefinition(previous as HeadRecord & { diff: string }));
 	if (typeof value !== "object") return value;
+	if (!("outputs" in value)) return "incomplete";
 	const answer = value.outputs.diff;
 	return answer?.type === "criteria" ? diffAnswer(answer.value as DiffValue, value.payerLine) : "incomplete";
 }
@@ -964,16 +1036,21 @@ function changedLines(diff: string): string {
 /** The Classifier answers that conditions read on a head commit, the kept ones too, for the next push to keep. */
 function heldAnswers(result: CheckResult, loaded: ReadonlyMap<string, LoadedClassifier>): HeldRecord["answers"] {
 	const answers: HeldRecord["answers"] = {};
-	for (const [name, value] of [...result.classifiers, ...(result.kept?.classifiers ?? [])]) {
-		if (name === DIFF || (typeof value !== "object" && value !== "pass" && value !== "fail")) continue;
-		const found = loaded.get(name);
-		answers[name] = { value: value as ClassifierValue & Json, ...(found?.kind === "ok" && { hash: found.definition.hash }) };
+	for (const [call, value] of [...result.classifiers, ...(result.kept?.classifiers ?? [])]) {
+		if (call === DIFF || (typeof value !== "object" && value !== "pass" && value !== "fail")) continue;
+		const found = loaded.get(callName(call));
+		answers[call] = { value: value as ClassifierValue & Json, ...(found?.kind === "ok" && { hash: found.definition.hash }) };
 	}
 	return answers;
 }
 
 function prKey(input: { owner: string; repo: string; number: number }): string {
 	return `${input.owner}/${input.repo}#${input.number}`;
+}
+
+/** The record of the Finding resolutions of a pull request: who resolved each Finding ID with a Command. */
+function resolutionsKey(key: string): string {
+	return `${key}/finding-resolutions`;
 }
 
 /** The record that lists the rerun requests for a head commit; the round of its Classifier runs is one more. */

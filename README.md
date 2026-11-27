@@ -247,6 +247,8 @@ To keep the instructions in several files, write a line that holds only `@<path>
 
 ### Earlier Findings
 
+Each Finding shows an ID after its Severity, such as `f-1a2b3c4d`. The ID comes from a hash of the Review Run and the Finding, so it does not change when the Instance restarts. A Finding that a later Review still finds keeps the ID of its open thread. The Approvals Command `@open-ship approvals resolve <id>` names Findings by these IDs (see [Finding resolution](#finding-resolution)).
+
 Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again. The thread stays open, but later Reviews do not read it again until it gets a new reply.
 
 ## Turn on Approvals in a Repo
@@ -301,11 +303,39 @@ A condition is `true`, `false` or a text. It compares a fact with `=`, `!=`, `<`
 - `pr/opened_by`: the person who opened the pull request, compared with a People list entry.
 - `pr/base`: the base branch, compared with a pattern in single quotes or a list of them: `pr/base = 'release/**'`.
 - `open-ship/diff`: the built-in Diff Classifier. It compares the diff of the head commit with the diff of the last head commit that Approvals evaluated, and answers `trivial`, `same_intent` or `different`, least first, so all six operators compare: `open-ship/diff <= same_intent`. See [Reuse after a push](#reuse-after-a-push).
-- `open-ship/code_review`: the built-in Classifier. It is `pass` when the Review of the head commit left no Important Finding open, and `fail` otherwise. A condition that reads it starts that Review when none exists, but only where the Repo config allows an automatic Review: the Repo has a Repo config, its `review.trigger` is not `manual`, and the pull request is not a draft and not from a fork. Elsewhere the Classifier has no result until a person comments `@open-ship review`. The Policy is evaluated again when the Review ends. A Review counts against the Review Spend limit.
+- `open-ship/code_review`: the built-in Classifier. It is `pass` when the Review of the head commit left no Important Finding open, and `fail` otherwise. A condition that reads it starts that Review when none exists, but only where the Repo config allows an automatic Review: the Repo has a Repo config, its `review.trigger` is not `manual`, and the pull request is not a draft and not from a fork. Elsewhere the Classifier has no result until a person comments `@open-ship review`. The Policy is evaluated again when the Review ends. A Review counts against the Review Spend limit. A Finding that a person resolved with a Command stops counting only for a Rule whose `findings.resolution` names that person (see [Finding resolution](#finding-resolution)). A call such as `open-ship/code_review(level=deep)` asks for a Review level (see [Classifier inputs](#classifier-inputs)).
+- `open-ship/code_review.severity`: the worst Severity of the Findings that are still open, on the scale `none` < `nit` < `important`. Pre-existing Findings do not count. All six operators compare the places on the scale, for example `open-ship/code_review.severity <= nit`. It reads the same Review as `open-ship/code_review`.
 
 Parts that read only facts are evaluated first, so a fact that settles a condition starts no Review. While the Review runs, the Check waits with the title "Waiting on open-ship/code_review", and Open Ship does not approve. An override that reads a Review that is still running, or that ended with no result, stops the reading of the overrides: the Rule's own Verdict holds. A Rule whose own `if` needs a Review that ended with no result fails the Check with the title "A classifier had no result".
 
 When a Rule reads a Classifier, Open Ship posts one comment on the pull request that lists each Classifier result and the Policy state, and it edits that comment at each evaluation. When the Check waits on an open Important Finding, and a Steward session runs on the pull request, Open Ship wakes the session to look at the open Important Findings, once per head commit. In the same way, when another answer of a custom Classifier would change the Check result, Open Ship gives the session the Classifier's question and answer, once per head commit. Only enforce mode wakes the Steward. A Check that waits only on people does not wake the Steward.
+
+### Finding resolution
+
+A person with write access can resolve Findings with no code change: `@open-ship approvals resolve <id> [<id>...]` takes 1 to 8 Finding IDs of the pull request. Open Ship resolves the thread of each Finding and evaluates the Policy again. A Command with more than 8 IDs, a text that is not a Finding ID, or an ID that is no Finding of the pull request resolves nothing, and Open Ship replies with the reason.
+
+A Finding resolution counts only for a Rule whose `findings.resolution` names the person who resolved the Finding. For that Rule, the Finding no longer counts toward `open-ship/code_review` and `open-ship/code_review.severity`. A Rule with no `findings.resolution` lets nobody resolve: the thread is resolved, but no answer changes.
+
+```yaml
+  - purpose: Code needs two people, or one when no Important Finding is open
+    paths: ["src/**"]
+    verdict: { open_ship: comments, seats: 2 }
+    override:
+      - if: "open-ship/code_review = pass"
+        verdict: { seats: 1 }
+    findings:
+      resolution:
+        - if: "finding/severity = nit"
+          from: [humans]
+        - from: [acme/leads]
+```
+
+`findings.resolution` is one of these:
+
+- A People list, such as `[acme/leads, "!pr/authors"]`. It applies to every Finding.
+- `nobody`: nobody can resolve a Finding for the Rule.
+- A map from Classifier names to People lists, such as `{open-ship/code_review: [acme/leads]}`. A Classifier that the map does not name lets nobody resolve its Findings.
+- A list of `{if, from}` sets. For each Finding, the first set whose `if` is true gives the People list. The last set has no `if`, and only the last set. The `if` of a set can read `finding/severity`, the Severity of that Finding (`nit` or `important`, on the scale `none` < `nit` < `important`), and the facts of the pull request, but no Classifier. No other condition can read `finding/severity`.
 
 ### Custom Classifiers
 
@@ -448,6 +478,40 @@ An override can have `reuse` too. When the override is chosen, its `reuse` repla
 
 Open Ship's own approving review follows `reuse` too. After a push, Open Ship keeps its approval of the earlier head commit when the Policy still lets it approve and each Rule that applies keeps its approvals. While a `reuse` condition waits on the Diff Classifier, Open Ship neither keeps nor dismisses its approval. After a push that is not kept, Open Ship dismisses its approval.
 
+### Classifier inputs
+
+A Classifier can declare inputs, so that one Classifier serves several Rules. A Rule sets an input with a call: the Classifier name, then the inputs in parentheses.
+
+```yaml
+# .open-ship/classifiers/change_risk/def.yml
+inputs:
+  depth: { min: 1, max: 5, default: 1, merge: max, description: How closely to read the change }
+  area: { values: [web, api, billing], default: web }
+```
+
+```yaml
+# .open-ship/approvals.yml
+      - if: "repo/change_risk(depth=3, area=billing) <= medium"
+```
+
+- An input has `values` (words) or `min` and `max` (whole numbers), and a `default`, which is required. A run gets the default for each input that a call does not give. A call with no parentheses gets every default. An input can have a `description`. The model receives each input value of its run, with the description.
+- A call gives each input once, in any order. When the Classifier has several outputs, name the output after the parentheses: `repo/change_risk(depth=3).risk`.
+- `merge` tells Open Ship what to do when calls ask for different values:
+
+| `merge` | Calls that differ become |
+|---|---|
+| none (the default) | one run for each value |
+| `left`, `right` | one run with the word that comes first or last in `values` |
+| `min`, `max` | one run with the smaller or the larger number |
+| `list` | one run with each word that a call asks for. Only here can a call or the `default` give a list, such as `repo/scan(scope=[web, api])` |
+
+- The calls of each Rule whose paths match a changed file merge before a run starts: the calls in its `if` and in its overrides, whatever the conditions say. An `advisory` entry calls the Classifier with every default. When a Classifier has several inputs, only calls that give the same value to each input with no `merge` share a run.
+- Each run is its own Classifier run, with its own answer, and each run counts against the Approvals Spend limit. Give an input a `merge` unless each value needs its own answer. List `values` from the lightest to the most thorough and write `merge: right` (`max` for a number), so that the most thorough call sets the run.
+- The Check summary and the results comment show each call with its answer, for example `repo/change_risk(depth=3)`: risk = low.
+- The Policy cannot be used when a call gives an input that the Classifier does not declare, a word that is not in `values`, a number outside `min` to `max`, or a list to an input that does not merge with `list`. A Policy can ask for at most 32 Classifier runs. Open Ship counts the runs that the calls of all Rules make together: calls that merge count as one run, and `open-ship/code_review` counts as one run.
+
+`open-ship/code_review` takes one input, `level` (`quick`, `standard` or `deep`), which merges as `right`. For example, `"open-ship/code_review(level=deep) = pass"` asks for a Review at the Deep level. When a Rule whose paths match a changed file names a level, each read of `open-ship/code_review` on that pull request reads one Review, at the deepest level that a Rule names. A Review of the head commit at a lower level does not count. Open Ship then starts a Review at the asked level, or at the Repo config level when that level is deeper. The same conditions apply as for any Review that a Policy starts. The new Review writes the same "Open Ship Review" Check. When no Rule names a level, a Review at any level counts.
+
 ### Approvals Commands
 
 People with write access can comment these Commands on a pull request:
@@ -455,6 +519,7 @@ People with write access can comment these Commands on a pull request:
 - `@open-ship approve`: fills a Seat for you on the latest commit, as an approving review would. `@open-ship approve <sha>` fills it on the named commit only. Edit or delete the comment to take the approval back.
 - `@open-ship approvals rerun`: runs the custom Classifiers and the Diff Classifier of the head commit again, and evaluates the Policy again. `@open-ship approvals rerun <full sha>` also vouches for that commit of a fork pull request.
 - The re-run button on the "Open Ship Approvals" Check: works as `@open-ship approvals rerun` on the head commit. It does not vouch for a fork commit.
+- `@open-ship approvals resolve <id> [<id>...]`: resolves 1 to 8 Findings by their IDs, such as `f-1a2b3c4d`, and evaluates the Policy again. The resolution counts only where the Rule's `findings.resolution` names you. See [Finding resolution](#finding-resolution).
 
 ### Protected files
 
@@ -480,6 +545,7 @@ Open Ship refuses a Policy past one of these limits, with an error that names th
 | Teams in a People list | 10 |
 | Locals in a Policy | 512 |
 | Names in one `use` | 8 |
+| Classifier runs that a Policy asks for | 32 |
 | Policy files that hold the changed files of one pull request (the root Policy and the Nested Policies) | 1,024 |
 | Size of those Policy files together | 8 MiB |
 

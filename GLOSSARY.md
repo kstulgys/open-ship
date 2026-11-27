@@ -171,15 +171,19 @@ A question about a pull request, with typed answers that Rules can read. A model
 _Avoid_: check, judge, LLM rule
 
 **Classifier run**:
-A Run that gets one Classifier answer for one head commit.
+A Run that gets one Classifier answer for one head commit and one set of Classifier input values.
 _Avoid_: classification
+
+**Classifier input**:
+A value that a Rule gives a Classifier in a call, such as `depth` in `repo/change_risk(depth=3)` or `level` in `open-ship/code_review(level=deep)`. Each different set of input values is its own Classifier run, unless the input's merge joins the calls into one run.
+_Avoid_: parameter, argument
 
 **Reuse**:
 A Rule setting that keeps approvals and Classifier answers from an earlier head commit after a push, when its condition is true.
 _Avoid_: carry-over, sticky approval
 
 **Finding resolution**:
-A person closes an open Finding with a Command, with no code change. It counts for Approvals only when the Policy names that person.
+A person closes an open Finding with a Command, with no code change. The Command names the Finding by its ID, such as `f-1a2b3c4d`, which each Finding shows. It counts for Approvals only when the Policy names that person, in `findings.resolution` on the Rule.
 _Avoid_: dismissal, waiver
 
 **Merge queue stamp**:
