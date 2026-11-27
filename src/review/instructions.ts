@@ -140,6 +140,11 @@ export async function readReviewInstructions(
 /** The prompt section that gives the Review instructions to a Lens or the verifier; empty when there are none. */
 export function instructionsPrompt(instructions: ReviewInstructions | null | undefined): string {
 	if (!instructions || instructions.files.length === 0) return "";
-	const files = instructions.files.map((f) => `<file path="${f.path}">\n${f.text.trim()}\n</file>`).join("\n\n");
-	return `\nReview instructions of this repository, from the base branch. Follow them when they say what to check, what to skip and how to rate Severity. An instruction file applies to the files in its folder and below it.\n\n${files}`;
+	const files = instructions.files
+		.map((f) => {
+			const from = f.includedFrom === undefined ? "" : ` included-from="${f.includedFrom}"`;
+			return `<file path="${f.path}"${from}>\n${f.text.trim()}\n</file>`;
+		})
+		.join("\n\n");
+	return `\nReview instructions of this repository, from the base branch. Follow them when they say what to check, what to skip and how to rate Severity. An instruction file applies to the files in its folder and below it, and a file that REVIEW.md includes applies where REVIEW.md applies.\n\n${files}`;
 }

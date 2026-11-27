@@ -53,6 +53,7 @@ const MARKERS = [
 	"INCLUDE-6",
 	"INCLUDE-NINTH",
 	"INCLUDE-LONG",
+	"INCLUDE-NESTED",
 ];
 
 describe("Review instructions", () => {
@@ -255,5 +256,20 @@ ${DEFAULT_DIFF}`,
 		expect(check.output!.summary).toContain(
 			"Review instructions: REVIEW.md includes `c.md`, which has 5,010 characters. Open Ship left it out, because of the limit of 60,000 characters for all instruction files.",
 		);
+	});
+
+	it("reads an `@` line in an included file as plain text", async () => {
+		const { t } = await start();
+		t.forge.setFile("acme/app", "main", "REVIEW.md", "@docs/review/rules.md");
+		t.forge.setFile("acme/app", "main", "docs/review/rules.md", "INCLUDED-RULE\n@docs/review/more.md");
+		t.forge.setFile("acme/app", "main", "docs/review/more.md", "INCLUDE-NESTED");
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 10 });
+
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(markersSeen(t, 10)).toEqual(["INCLUDED-RULE"]);
+		const check = t.forge.checks("acme/app").find((c) => c.headSha === pr.headSha)!;
+		expect(check.output!.summary).not.toContain("docs/review/more.md");
 	});
 });
