@@ -151,8 +151,12 @@ One entry in a Policy: a purpose, the paths it matches, an optional condition, a
 _Avoid_: policy entry, clause
 
 **Verdict**:
-What a Rule asks for: what Open Ship may do (approve, comment or block) and the Seats that people must fill.
+What a Rule asks for: what Open Ship may do (approve, comment or block), the Seats that people must fill, and how old an approval or a Classifier answer may be before it stops counting (`max_age`).
 _Avoid_: decision, outcome
+
+**Local**:
+A named part of a Rule (its paths, condition, Verdict, overrides or advisory Classifiers) that a Policy writes once and that Rules copy with `use`.
+_Avoid_: variable, template, anchor
 
 **Seat**:
 One approval that a Rule requires, taken from a People list.

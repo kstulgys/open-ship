@@ -54,14 +54,17 @@ export interface ClassifierAnswer {
 	readonly outputs: Readonly<Record<string, AnswerValue>>;
 	/** The payer line of the run that answered: who paid for its model calls. */
 	readonly payerLine?: string;
+	/** When the run answered, in epoch milliseconds, for `max_age`. No time: the answer never gets too old. */
+	readonly answeredAt?: number;
 }
 
 /**
  * A Classifier result as a condition reads it. `pending`: the run has not ended. `error`: it ended with no result, or
  * could not run. `incomplete`: it ran and ended with no answer. `unvouched`: a fork pull request's answer, which does
- * not count until a maintainer vouches for the commit. Custom Classifiers answer with a `ClassifierAnswer`.
+ * not count until a maintainer vouches for the commit. `expired`: an answer older than the `max_age` of the Policy, which
+ * does not count. Custom Classifiers answer with a `ClassifierAnswer`.
  */
-export type ClassifierValue = "pass" | "fail" | "pending" | "error" | "incomplete" | "unvouched" | ClassifierAnswer;
+export type ClassifierValue = "pass" | "fail" | "pending" | "error" | "incomplete" | "unvouched" | "expired" | ClassifierAnswer;
 
 export type CompareOp = "=" | "!=" | "<" | "<=" | ">" | ">=";
 export type Quantifier = "ANY" | "ALL";
@@ -212,7 +215,7 @@ export function diffAnswer(value: DiffValue, payerLine?: string): ClassifierAnsw
 /** What a comparison gives when the Classifier has no answer that counts: wait for it, or no result. */
 function noAnswer(value: ClassifierValue): Truth | undefined {
 	if (value === "pending" || value === "unvouched") return "pending";
-	if (value === "error" || value === "incomplete") return "error";
+	if (value === "error" || value === "incomplete" || value === "expired") return "error";
 	return undefined;
 }
 

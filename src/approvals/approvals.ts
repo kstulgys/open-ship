@@ -28,6 +28,7 @@ import {
 	classifierText,
 	type EarlierHead,
 	evaluatePolicy,
+	matchedClassifiers,
 	MAX_CHANGED_FILES,
 	mergeQueueStampResult,
 	type Person,
@@ -82,7 +83,8 @@ export type ApprovalsAction =
 	| { readonly type: "revoke"; readonly commentId: number }
 	| { readonly type: "rerun"; readonly sha?: string };
 
-type ApprovalsInput = { owner: string; repo: string; number: number; headSha: string; action?: ApprovalsAction & Json };
+/** `wakeAt`: the Run sleeps until this time (epoch milliseconds) before it evaluates, as when a `max_age` runs out. */
+type ApprovalsInput = { owner: string; repo: string; number: number; headSha: string; action?: ApprovalsAction & Json; wakeAt?: number };
 
 export interface ApprovalsRequest {
 	readonly repo: RepoRef;
@@ -90,6 +92,8 @@ export interface ApprovalsRequest {
 	readonly headSha: string;
 	readonly deliveryId: string;
 	readonly action?: ApprovalsAction;
+	/** Evaluate at this time (epoch milliseconds), not now. */
+	readonly wakeAt?: number;
 }
 
 /** A `merge_group` event: GitHub asks for the checks of a merge queue commit. */
@@ -101,8 +105,8 @@ export interface MergeGroupRequest {
 
 type StampInput = { owner: string; repo: string; headSha: string; headRef: string; baseRef: string };
 
-/** A Seat filled by `@open-ship approve`, by comment ID. */
-type CommentApprovals = Record<string, { author: string; sha: string }>;
+/** A Seat filled by `@open-ship approve`, by comment ID. `at`: when Open Ship took the Command, for `max_age`. */
+type CommentApprovals = Record<string, { author: string; sha: string; at?: number }>;
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
@@ -135,7 +139,7 @@ export interface ApprovalsEngineOptions {
 	readonly requestReview?: RequestReview;
 	/** Send an event to the running Steward session of a pull request, if one runs. */
 	readonly wakeSteward?: (pr: PullRequestRef, requestId: string, event: StewardEvent) => Promise<unknown>;
-	/** Start an Approvals Run for another pull request, as an event would. */
+	/** Start an Approvals Run, as an event would: for another pull request, or for this one at a later time. */
 	readonly evaluate?: (request: ApprovalsRequest) => Promise<unknown>;
 	/** Start a custom Classifier run; false when none can start (for example at a Spend limit). */
 	readonly startClassifier?: (request: ClassifierRequest) => Promise<boolean>;
@@ -164,7 +168,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		start: "evaluate",
 		initial: () => null,
 		steps: {
-			async evaluate(input, _state, run) {
+			async evaluate(input, state, run) {
+				if (input.wakeAt !== undefined && run.now() < input.wakeAt) return { next: "evaluate", state, sleep: { until: input.wakeAt } };
 				await oneAtATime(`${input.owner}/${input.repo}#${input.number}`, async () => {
 					if (input.action) await applyAction(input, run);
 					await evaluate(input, run);
@@ -224,7 +229,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		if (action.type === "approve" || action.type === "revoke") {
 			await run.updateRecord(`${key}/comment-approvals`, (value) => {
 				const approvals = { ...((value ?? {}) as CommentApprovals) };
-				if (action.type === "approve") approvals[String(action.commentId)] = { author: action.author, sha: action.sha.toLowerCase() };
+				if (action.type === "approve") approvals[String(action.commentId)] = { author: action.author, sha: action.sha.toLowerCase(), at: run.now() };
 				else delete approvals[String(action.commentId)];
 				return approvals as Json;
 			});
@@ -318,6 +323,14 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			let codeReview: Promise<CodeReviewResult> | undefined;
 			/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
 			const reasons = new Map<ClassifierName, string>();
+			/** The custom Classifier runs started on this head commit; with `run: sequential`, one runs at a time. */
+			const startedKey = `${key}/classifier-runs/${pr.headSha.toLowerCase()}`;
+			const oneRuns = async () => {
+				for (const name of ((await run.readRecord(startedKey)) ?? []) as string[]) {
+					if ((await run.readRecord(classifierResultKey(name))) === null) return true;
+				}
+				return false;
+			};
 			/** Read a Classifier run's stored result, or start the run. */
 			const runClassifier = async (name: ClassifierName, definition: ClassifierDefinition): Promise<ClassifierValue> => {
 				const runName = classifierRunName(ref, definition.name, pr.headSha, definition.hash, round);
@@ -326,6 +339,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					if (stored.status !== "answered") reasons.set(name, withoutSecrets(stored.reason.split("\n")[0]!.trim()));
 					return answerOf(definition, stored);
 				}
+				// The next Classifier starts when the one that runs stored its result, which evaluates the Policy again.
+				if (policy.policy.run === "sequential" && (await oneRuns())) return "pending";
 				const started = await (options.startClassifier?.({
 					pr: ref,
 					headSha: pr.headSha,
@@ -336,21 +351,33 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					round,
 					payer: openerOf(pr),
 				}) ?? Promise.resolve(false));
-				return started ? "pending" : "error";
+				if (!started) return "error";
+				await run.updateRecord(startedKey, (value) => {
+					const names = (value ?? []) as string[];
+					return names.includes(runName) ? names : [...names, runName];
+				});
+				return "pending";
 			};
-			let diffValue: Promise<ClassifierValue> | undefined;
-			const classifier = async (name: ClassifierName): Promise<ClassifierValue> => {
+			const asked = new Map<ClassifierName, Promise<ClassifierValue>>();
+			// Each Classifier is asked once per evaluation, however often a condition or a trial reads it.
+			const classifier = (name: ClassifierName): Promise<ClassifierValue> => {
+				let value = asked.get(name);
+				if (!value) asked.set(name, (value = ask(name)));
+				return value;
+			};
+			const ask = async (name: ClassifierName): Promise<ClassifierValue> => {
 				if (!vouched) return "unvouched";
 				if (name === CODE_REVIEW) {
 					codeReview ??= readCodeReview(forge, ref, pr.headSha, requestReview);
 					return (await codeReview).value;
 				}
-				if (name === DIFF) return (diffValue ??= readDiff(previous, lines, (definition) => runClassifier(name, definition)));
+				if (name === DIFF) return readDiff(previous, lines, (definition) => runClassifier(name, definition));
 				const found = loaded.get(name);
 				if (found?.kind !== "ok") return "error";
 				return runClassifier(name, found.definition);
 			};
 			const held = previous === null ? null : ((await run.readRecord(heldKey(key, previous.sha))) as HeldRecord | null);
+			if (policy.policy.run === "parallel") for (const name of matchedClassifiers(policy.policy, files, previous !== null)) await classifier(name);
 			const gathered = await gatherFacts(
 				ref,
 				{ author: pr.author, authorIsBot: pr.authorIsBot, headSha: pr.headSha, baseRef: pr.baseRef, commits: pr.commits },
@@ -377,7 +404,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 								return answer.value;
 							},
 						};
-			const facts: PullRequestFacts = { ...gathered.facts, reason: (name) => reasons.get(name), ...(earlier && { earlier }) };
+			const facts: PullRequestFacts = { ...gathered.facts, reason: (name) => reasons.get(name), now: run.now(), ...(earlier && { earlier }) };
 			result = await evaluatePolicy(policy.policy, facts);
 			keepOwn = result.approve && result.kept?.seats === "all" ? new Set(held?.reviews ?? []) : new Set();
 			// While the keep waits on a Classifier, Open Ship's earlier approval is neither dismissed nor counted.
@@ -404,6 +431,11 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		if (heldNow) await run.writeRecord(heldKey(key, pr.headSha), { ...heldNow, reviews: [...heldNow.reviews, ...standing] } as Json);
 		await writeResults(ref, pr.headSha, result);
 		await writeCheck(repo, ref, pr.headSha, result);
+		// A result that `max_age` makes too old changes the Check with no event: evaluate again at that time.
+		if (result.expiresAt !== undefined) {
+			const wakeAt = result.expiresAt;
+			await options.evaluate?.({ repo, number: ref.number, headSha: pr.headSha, deliveryId: `max-age/${key}/${pr.headSha}/${wakeAt}`, wakeAt });
+		}
 		if (wake) await wakeSteward(ref, pr.headSha);
 		if (blocking.length > 0) {
 			const requestId = `${ref.repo.owner}/${ref.repo.name}#${ref.number}/approvals-wake/${pr.headSha}/classifiers`;
@@ -487,10 +519,12 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const counts = review.authorIsBot || canWrite(await permission(review.author));
 			if (!counts) continue;
 			if (review.state === "approved" && review.commitId === pr.headSha) {
-				approvers.push({ login: review.author, isBot: review.authorIsBot });
+				const at = review.submittedAt === undefined ? Number.NaN : Date.parse(review.submittedAt);
+				approvers.push({ login: review.author, isBot: review.authorIsBot, ...(!Number.isNaN(at) && { approvedAt: at }) });
 				head.reviews.push(review.id);
 			} else if (review.state === "approved" && keptReviews.has(review.id)) {
-				earlier.approvers.push({ login: review.author, isBot: review.authorIsBot });
+				const at = review.submittedAt === undefined ? Number.NaN : Date.parse(review.submittedAt);
+				earlier.approvers.push({ login: review.author, isBot: review.authorIsBot, ...(!Number.isNaN(at) && { approvedAt: at }) });
 				earlier.reviews.push(review.id);
 			} else if (review.state === "changes_requested") changesRequestedBy.push(review.author);
 		}
@@ -502,12 +536,13 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			if (!onHead && !keptComments.has(id)) continue;
 			if (changesRequestedBy.some((l) => same(l, approval.author))) continue;
 			if (!canWrite(await permission(approval.author))) continue;
+			const person: Person = { login: approval.author, isBot: false, ...(approval.at !== undefined && { approvedAt: approval.at }) };
 			if (onHead) {
 				head.comments.push(id);
-				if (!approvers.some((a) => same(a.login, approval.author))) approvers.push({ login: approval.author, isBot: false });
+				if (!approvers.some((a) => same(a.login, approval.author))) approvers.push(person);
 			} else {
 				earlier.comments.push(id);
-				if (!earlier.approvers.some((a) => same(a.login, approval.author))) earlier.approvers.push({ login: approval.author, isBot: false });
+				if (!earlier.approvers.some((a) => same(a.login, approval.author))) earlier.approvers.push(person);
 			}
 		}
 		earlier.approvers = earlier.approvers.filter((e) => !approvers.some((a) => same(a.login, e.login)));
@@ -746,6 +781,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					number: request.number,
 					headSha: request.headSha,
 					...(request.action && { action: request.action as ApprovalsAction & Json }),
+					...(request.wakeAt !== undefined && { wakeAt: request.wakeAt }),
 				},
 			});
 		},

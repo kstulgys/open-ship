@@ -292,6 +292,8 @@ export type ClassifierResult =
 			readonly outputs: Readonly<Record<string, string | number>>;
 			/** The payer line of the run: who paid for its model calls. */
 			readonly payerLine?: string;
+			/** When the run answered, in epoch milliseconds, for `max_age`. */
+			readonly at?: number;
 	  }
 	| { readonly status: "error" | "incomplete"; readonly reason: string };
 
@@ -440,6 +442,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					if (error instanceof PersonalSignInRejected || error instanceof SpendLimitReached) throw error;
 					result = { status: "error", reason: `the run failed: ${(error as Error).message}` };
 				}
+				if (result.status === "answered") result = { ...result, at: run.now() };
 				return { next: "done", state: { ...state, result } };
 			},
 
@@ -489,7 +492,11 @@ export function answerOf(definition: ClassifierDefinition, result: ClassifierRes
 		if (value === undefined) return "incomplete";
 		outputs[name] = out.type === "numeric" ? { type: "numeric", value: Number(value) } : { type: out.type, value: String(value), values: out.values };
 	}
-	return { outputs, ...(result.payerLine !== undefined && { payerLine: result.payerLine }) };
+	return {
+		outputs,
+		...(result.payerLine !== undefined && { payerLine: result.payerLine }),
+		...(result.at !== undefined && { answeredAt: result.at }),
+	};
 }
 
 /** Check that an answer gives a valid value for every output. `runPayerLine` is the payer line of the run. */

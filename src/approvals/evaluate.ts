@@ -3,7 +3,17 @@
 // Rule must be filled. Check titles come from the fixed list in this file; they are a public contract.
 import { type CheckConclusion, type CheckRun, type CheckStatus, shortSha } from "../forge/forge.ts";
 import type { DiffFile } from "../forge/diff.ts";
-import { type ClassifierName, type ClassifierValue, type ConditionFacts, type CountFact, DIFF, evaluateCondition, type Truth } from "./conditions.ts";
+import {
+	type ClassifierName,
+	classifierReads,
+	type ClassifierValue,
+	type ConditionFacts,
+	type CountFact,
+	DIFF,
+	evaluateCondition,
+	REPO_CLASSIFIER_PREFIX,
+	type Truth,
+} from "./conditions.ts";
 import { compilePaths } from "./paths.ts";
 import {
 	ANY_PERSON,
@@ -13,9 +23,11 @@ import {
 	type PeopleList,
 	type Policy,
 	POLICY_PATHS,
+	maxAgeText,
 	type PolicyMode,
 	type Reuse,
 	reuseCondition,
+	ruleConditions,
 	type Rule,
 	type SeatGroup,
 	type Verdict,
@@ -24,6 +36,8 @@ import {
 export interface Person {
 	readonly login: string;
 	readonly isBot: boolean;
+	/** When the person approved, in epoch milliseconds. No time (the opener's own Seat): it never gets too old. */
+	readonly approvedAt?: number;
 }
 
 /** What Open Ship knows about a pull request when it evaluates the Policy. */
@@ -50,6 +64,8 @@ export interface PullRequestFacts {
 	members(org: string, team: string): Promise<ReadonlySet<string>>;
 	/** What held on the earlier head commit, for `reuse`. None on the first head commit that Approvals evaluates. */
 	readonly earlier?: EarlierHead;
+	/** The time of the evaluation, in epoch milliseconds, that `max_age` counts against. No time: nothing gets too old. */
+	readonly now?: number;
 }
 
 /** The earlier head commit of a pull request: what a Rule's `reuse` can keep after a push. */
@@ -86,6 +102,8 @@ export interface CheckResult {
 	readonly advisory: ReadonlyMap<ClassifierName, ClassifierValue>;
 	/** What `reuse` kept from the earlier head commit; none when nothing was evaluated before. */
 	readonly kept?: Kept;
+	/** When the next approval or Classifier answer that counts gets older than `max_age`: evaluate again then. */
+	readonly expiresAt?: number;
 }
 
 /** A pull request with this many changed files or more is not evaluated. */
@@ -112,6 +130,7 @@ export const TITLES = {
 	tooLarge: () => "Change too large to evaluate",
 	tooManyCommits: () => "Too many commits to tell who wrote it",
 	withheld: () => "Withheld: another open pull request has the same head commit",
+	older: () => "Results are older than the policy allows",
 	stamped: () => "Stamped for merge queue",
 	notStamped: (numbers: readonly number[]) => `Not stamped: the Approvals Check of ${pullRequestList(numbers)} does not pass`,
 	noQueuedPullRequest: () => "Not stamped: no pull request found in this merge group",
@@ -209,7 +228,66 @@ type Requirement = {
 	readonly keepsSeats: boolean;
 };
 
+/**
+ * Evaluate a Policy. With a `max_age` in the Verdicts that apply (the shortest wins), approvals and Classifier answers
+ * older than it stop counting. When that changes the result, the Check fails with the title "Results are older than the
+ * policy allows". `expiresAt` tells when the next result that counts gets too old.
+ */
 export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): Promise<CheckResult> {
+	const fresh = await decide(policy, facts);
+	if (fresh.maxAge === undefined || facts.now === undefined) return inMode(policy.mode, fresh.outcome);
+	const maxAge = fresh.maxAge;
+	const cutoff = facts.now - maxAge;
+	const counts = (at: number | undefined) => at === undefined || at > cutoff;
+	const approvers = facts.approvers.filter((a) => counts(a.approvedAt));
+	const counted = (value: ClassifierValue): ClassifierValue => (typeof value === "object" && !counts(value.answeredAt) ? "expired" : value);
+	// Approvals and Classifier answers that `reuse` keeps from the earlier head commit get old the same way.
+	const earlier: EarlierHead | undefined = facts.earlier && {
+		sha: facts.earlier.sha,
+		approvers: facts.earlier.approvers.filter((a) => counts(a.approvedAt)),
+		classifier: (name) => {
+			const value = facts.earlier!.classifier(name);
+			return value === undefined ? undefined : counted(value);
+		},
+	};
+	const aged = await decide(policy, {
+		...facts,
+		approvers,
+		approvedBy: facts.approvedBy.filter((a) => counts(a.approvedAt)),
+		classifier: async (name) => counted(await facts.classifier(name)),
+		...(earlier && { earlier }),
+	});
+	const answers = [...aged.outcome.classifiers.values(), ...aged.outcome.advisory.values(), ...(aged.outcome.kept?.classifiers.values() ?? [])];
+	const times = [
+		...approvers.map((a) => a.approvedAt),
+		...(earlier?.approvers.map((a) => a.approvedAt) ?? []),
+		...answers.map((v) => (typeof v === "object" ? v.answeredAt : undefined)),
+	]
+		.filter((at) => at !== undefined)
+		.map((at) => at + maxAge);
+	const expiresAt = times.length > 0 ? Math.min(...times) : undefined;
+	let outcome = aged.outcome;
+	const same = outcome.status === fresh.outcome.status && outcome.conclusion === fresh.outcome.conclusion && outcome.title === fresh.outcome.title;
+	if (!same) {
+		const old = [
+			...facts.approvers.filter((a) => !counts(a.approvedAt)).map((a) => `the approval of @${a.login}`),
+			...(facts.earlier?.approvers ?? []).filter((a) => !counts(a.approvedAt)).map((a) => `the approval of @${a.login}`),
+			...[...outcome.classifiers, ...(outcome.kept?.classifiers ?? [])].filter(([, v]) => v === "expired").map(([name]) => `the answer of \`${name}\``),
+		];
+		outcome = {
+			...outcome,
+			status: "completed",
+			conclusion: "failure",
+			title: TITLES.older(),
+			approve: false,
+			summary: `These results are older than the \`max_age\` of the Policy (${maxAgeText(maxAge)}), so they no longer count: ${old.join(", ")}. Ask for a new approval, or comment \`@open-ship approvals rerun\` to run the Classifiers again.\n\n${outcome.summary}`,
+		};
+	}
+	return inMode(policy.mode, { ...outcome, ...(expiresAt !== undefined && { expiresAt }) });
+}
+
+/** The result in Enforce mode with every result counted, and the shortest `max_age` of the Verdicts that apply. */
+async function decide(policy: Policy, facts: PullRequestFacts): Promise<{ outcome: CheckResult; maxAge: number | undefined }> {
 	const paths = (f: DiffFile) => (f.oldPath === f.path ? [f.path] : [f.path, f.oldPath]);
 	// Each Classifier that a condition reads is asked once, and its result is listed in the results comment.
 	const classifiers = new Map<ClassifierName, ClassifierValue>();
@@ -285,7 +363,8 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 				const value = await evaluateCondition(override.if, conditionFacts);
 				if (value === "false") continue;
 				if (value === "true") {
-					verdict = { openShip: override.openShip ?? verdict.openShip, seats: override.seats ?? verdict.seats };
+					const maxAge = override.maxAge ?? verdict.maxAge;
+					verdict = { openShip: override.openShip ?? verdict.openShip, seats: override.seats ?? verdict.seats, ...(maxAge !== undefined && { maxAge }) };
 					if (override.reuse !== undefined) reuse = override.reuse;
 				}
 				waitOn(value);
@@ -377,7 +456,29 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	else if (firstOpen) outcome = result("in_progress", undefined, TITLES.waiting(describePeople(firstOpen.from), filled, needed));
 	else if (strictest === "approves" && uncovered.length === 0) outcome = result("completed", "success", TITLES.approved(), true);
 	else outcome = result("completed", "success", TITLES.passedWithoutApproval());
-	return inMode(policy.mode, outcome);
+	const ages = applicable.map((a) => a.verdict.maxAge).filter((age) => age !== undefined);
+	return { outcome, maxAge: ages.length > 0 ? Math.min(...ages) : undefined };
+}
+
+/**
+ * The custom Classifiers (`repo/<name>`) of the Rules whose paths match a changed file: in their conditions and as
+ * advisory. `run: parallel` starts them all at once. With an earlier head commit (`earlier`), a Classifier whose
+ * answer the Rule's `reuse` can keep is left out: it is asked only when the keep is decided.
+ */
+export function matchedClassifiers(policy: Policy, files: readonly DiffFile[], earlier = false): ClassifierName[] {
+	const names = new Set<ClassifierName>();
+	for (const rule of policy.rules) {
+		const matcher = compilePaths(rule.paths);
+		if (!files.some((f) => matcher.matches(f.path) || matcher.matches(f.oldPath))) continue;
+		const conditions = ruleConditions(rule, "").map(([, c]) => c);
+		for (const read of conditions.flatMap(classifierReads)) {
+			if (!read.name.startsWith(REPO_CLASSIFIER_PREFIX)) continue;
+			if (earlier && reuseCondition(rule.reuse, read.name)) continue;
+			names.add(read.name);
+		}
+		for (const name of rule.advisory) if (!(earlier && reuseCondition(rule.reuse, name))) names.add(name);
+	}
+	return [...names];
 }
 
 /** A count fact: of the whole pull request (`pr/`) or of the files that the Rule's paths match (`rule/`). */
@@ -473,6 +574,7 @@ function inMode(mode: PolicyMode, result: CheckResult): CheckResult {
 		classifiers: result.classifiers,
 		advisory: result.advisory,
 		...(result.kept && { kept: result.kept }),
+		...(result.expiresAt !== undefined && { expiresAt: result.expiresAt }),
 	};
 }
 
@@ -636,6 +738,7 @@ const CLASSIFIER_TEXT: Readonly<Record<Extract<ClassifierValue, string>, string>
 	error: "no result (error)",
 	incomplete: "no result (incomplete)",
 	unvouched: "not counted: a fork pull request's answers count only after a maintainer vouches for the commit",
+	expired: "not counted: the answer is older than the max_age of the Policy",
 };
 
 /** A Classifier result in a few words, for the Check summary and the results comment. */

@@ -210,6 +210,9 @@ export class FakeForge implements Forge, ForgeSignIn {
 
 	readonly #readFailures = new Map<string, string>();
 
+	/** The time of a submitted review, in epoch milliseconds. The Instance test harness sets its test clock here. */
+	now: () => number = () => Date.now();
+
 	/** Each read of `path`, in any Repo and at any ref, throws an error with `message`, as a Forge outage would. */
 	failReads(path: string, message: string): void {
 		this.#readFailures.set(path, message);
@@ -329,6 +332,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 			state: review.state,
 			commitId: review.commitId ?? pull.headSha,
 			body: review.body ?? "",
+			submittedAt: new Date(this.now()).toISOString(),
 		};
 		this.#submitted.push(added);
 		this.#changed();
@@ -865,7 +869,16 @@ export class FakeForge implements Forge, ForgeSignIn {
 		const submitted = this.#submitted.filter((r) => r.repo === name && r.pullNumber === pr.number);
 		return [...comments, ...submitted]
 			.sort((a, b) => a.id - b.id)
-			.map(({ id, author, authorIsBot, mine, state, commitId, body }) => ({ id, author, authorIsBot, mine, state, commitId, body }));
+			.map(({ id, author, authorIsBot, mine, state, commitId, body, submittedAt }) => ({
+				id,
+				author,
+				authorIsBot,
+				mine,
+				state,
+				commitId,
+				body,
+				...(submittedAt !== undefined && { submittedAt }),
+			}));
 	}
 
 	async postApproval(pr: PullRequestRef, approval: PostApproval): Promise<SubmittedReview> {
@@ -881,6 +894,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 			state: "approved",
 			commitId: approval.commitId,
 			body: approval.body,
+			submittedAt: new Date(this.now()).toISOString(),
 		};
 		this.#submitted.push(posted);
 		this.#changed();

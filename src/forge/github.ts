@@ -222,6 +222,7 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		state: string;
 		commit_id: string | null;
 		body: string | null;
+		submitted_at?: string | null;
 	};
 
 	function toSubmitted(r: ReviewData, own: string): SubmittedReview | undefined {
@@ -236,6 +237,7 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			state,
 			commitId: r.commit_id ?? "",
 			body: r.body ?? "",
+			...(r.submitted_at && { submittedAt: r.submitted_at }),
 		};
 	}
 

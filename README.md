@@ -347,6 +347,45 @@ Open Ship runs a Classifier when a condition needs its answer, and it keeps the 
 
 A pull request that changes a Classifier definition gets a comment that lists its errors, and its Check fails with the title "This change breaks a policy file" until the errors are fixed.
 
+`run` at the top of the Policy sets how the custom Classifiers of one evaluation run. With `sequential` (the default), one Classifier runs at a time: the next one starts when the one that runs has its answer. With `parallel`, Open Ship starts every custom Classifier of each Rule whose paths match a changed file at the same time, also the ones that a condition would not read, so the Check finishes sooner and can cost more.
+
+```yaml
+version: 1
+mode: enforce
+run: parallel            # or sequential, the default
+```
+
+### Locals and use
+
+`locals` at the top of the Policy names parts of a Rule that several Rules share. A local can hold `paths`, `if`, `verdict`, `override` and `advisory`. A Rule copies them with `use`, a list of at most 8 local names, each with `@` before it. A key that the Rule writes itself wins over the key of a local. Two locals in one `use` must not hold the same key. A Rule that uses a local that does not exist makes the Policy unusable.
+
+```yaml
+locals:
+  payments_review:
+    verdict:
+      open_ship: comments
+      seats: [{ count: 1, from: ["acme/payments", "!pr/authors"] }]
+rules:
+  - purpose: Payments code needs a payments owner
+    paths: ["src/payments/**"]
+    use: ["@payments_review"]
+  - purpose: Billing code needs a payments owner
+    paths: ["src/billing/**"]
+    use: ["@payments_review"]
+```
+
+### How old a result may be
+
+`max_age` in a `verdict` (of a Rule or of an override) limits how old an approval or a custom Classifier answer may be. It is a whole number and one unit, `s`, `m`, `h` or `d`, from `1m` to `83d`: for example `24h` or `7d`. Of the Verdicts that apply, the shortest `max_age` wins. The age counts from the time of each approval (a review or `@open-ship approve`) and of each Classifier answer. The opener's own Seat and the `open-ship/code_review` result do not get old.
+
+```yaml
+  - purpose: Infrastructure needs a fresh approval
+    paths: ["infra/**"]
+    verdict: { open_ship: comments, seats: 1, max_age: 1d }
+```
+
+An approval or an answer older than `max_age` stops counting. When that changes the result, the Check fails with the title "Results are older than the policy allows", its summary names the old results, and Open Ship takes back its own approval. Open Ship evaluates the Policy again when the next result gets too old, with no event needed. A new approval counts again, and `@open-ship approvals rerun` gets new Classifier answers. Open Ship does not run a Classifier again by itself.
+
 On a pull request from a fork, no Classifier answer counts, `open-ship/code_review` included, until a person with write access vouches for the head commit with `@open-ship approvals rerun <full sha>`. Until then the Check waits with the title "Waiting on a maintainer to vouch for this commit", and no custom Classifier runs.
 
 ### Reuse after a push
@@ -405,6 +444,8 @@ Open Ship refuses a Policy past one of these limits, with an error that names th
 | `{count, from}` sets in one `seats` value | 8 |
 | Entries in a People list | 1,024 |
 | Teams in a People list | 10 |
+| Locals in a Policy | 512 |
+| Names in one `use` | 8 |
 
 ### Large pull requests and shared head commits
 

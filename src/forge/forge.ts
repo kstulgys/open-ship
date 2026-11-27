@@ -100,6 +100,8 @@ export interface SubmittedReview {
 	/** The commit the review was submitted on. */
 	readonly commitId: string;
 	readonly body: string;
+	/** When the review was submitted (ISO 8601), for `max_age`. */
+	readonly submittedAt?: string;
 }
 
 export interface PostApproval {
