@@ -25,6 +25,7 @@ import {
 	type Candidate,
 	checkOutput,
 	type Finding,
+	findingId,
 	inlineComment,
 	type LensFinding,
 	mergeDuplicates,
@@ -461,7 +462,12 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await options.onDone?.(pr, input.headSha, run.runName);
 					return { done: true };
 				}
-				const findings = state.findings;
+				// Each Finding gets its ID here; a Finding that repeats the open thread of an earlier Review keeps that thread's ID.
+				const findings =
+					state.findings?.map((f) => ({
+						...f,
+						id: f.id ?? state.earlier?.find((e) => e.threadId === f.earlierThread)?.findingId ?? findingId(run.runName, f),
+					})) ?? null;
 				const notes = [...(state.instructions?.notes ?? []), ...resolvedNotes(state.earlier)];
 				if (findings !== null) {
 					const marker = `<!-- open-ship-run: ${run.runName} -->`;
@@ -624,4 +630,3 @@ function verifierPrompt(
 		earlierFindingsPrompt(earlier),
 	].join("\n");
 }
-

@@ -1,4 +1,5 @@
 // Candidate findings and Findings: merging duplicates, ranking by Severity, and the text Open Ship posts.
+import { createHash } from "node:crypto";
 import { shortSha } from "../forge/forge.ts";
 
 export const SEVERITIES = ["important", "nit", "pre_existing"] as const;
@@ -18,10 +19,37 @@ export type Candidate = LensFinding & { lenses: string[] };
  * A Candidate finding that verification did not disprove. `inline` is false when no diff line can carry it.
  * `earlierThread` names the open thread of an earlier Review that already carries the same Finding.
  */
-export type Finding = LensFinding & { inline: boolean; earlierThread?: string };
+export type Finding = LensFinding & { inline: boolean; earlierThread?: string; id?: string };
+
+/** A Finding ID as people write it in a Command: `f-` and 8 hex characters. */
+export const FINDING_ID = /^f-[0-9a-f]{8}$/;
+
+/**
+ * The ID of a Finding that a Review Run reports: a hash of the Run name and the Finding. The same Run gives the same
+ * Finding the same ID again, also when it runs a step again after a restart.
+ */
+export function findingId(runName: string, finding: LensFinding): string {
+	const text = JSON.stringify([runName, finding.path, finding.line, finding.severity, finding.body]);
+	return `f-${createHash("sha256").update(text).digest("hex").slice(0, 8)}`;
+}
 
 /** The hidden line that marks an inline comment as an Open Ship Finding, so a later Review finds its thread. */
 export const FINDING_MARKER = "<!-- open-ship-finding -->";
+
+/** The first line of a Finding comment: the Severity marker and name, then the Finding ID when the comment has one. */
+const FINDING_HEAD = /^\S+ \*\*(Important|Nit|Pre-existing)\*\*(?: `(f-[0-9a-f]{8})`)?/u;
+
+/** What the first comment of a Finding thread says. `id` is undefined for a comment that a Review posted before IDs. */
+export type FindingComment = { severity: Severity; id: string | undefined; text: string };
+
+/** Read a Finding comment that a Review posted; undefined when the comment is not one. */
+export function parseFindingComment(body: string): FindingComment | undefined {
+	if (!body.includes(FINDING_MARKER)) return undefined;
+	const head = FINDING_HEAD.exec(body);
+	if (!head) return undefined;
+	const severity = SEVERITIES.find((s) => SEVERITY_LABELS[s] === head[1])!;
+	return { severity, id: head[2], text: body.slice(head[0].length).replace(FINDING_MARKER, "").trim() };
+}
 
 /** Whether a review comment is an inline Important Finding that a Review posted. */
 export function isImportantFindingComment(body: string): boolean {
@@ -85,9 +113,14 @@ function firstLine(body: string): string {
 	return body.trim().split("\n")[0]!;
 }
 
-/** The body of an inline comment: the Severity marker, then the Finding. */
-export function inlineComment(finding: LensFinding): string {
-	return `${MARKER[finding.severity]} **${SEVERITY_LABELS[finding.severity]}**\n\n${finding.body.trim()}\n\n${FINDING_MARKER}`;
+/** The Severity marker and name of a Finding, then its ID. */
+function findingHead(finding: LensFinding & { id?: string }): string {
+	return `${MARKER[finding.severity]} **${SEVERITY_LABELS[finding.severity]}**${finding.id === undefined ? "" : ` \`${finding.id}\``}`;
+}
+
+/** The body of an inline comment: the Severity marker and the Finding ID, then the Finding. */
+export function inlineComment(finding: LensFinding & { id?: string }): string {
+	return `${findingHead(finding)}\n\n${finding.body.trim()}\n\n${FINDING_MARKER}`;
 }
 
 /** The review body: a summary line, then every Finding that no diff line can carry. */
@@ -105,7 +138,7 @@ export function reviewBody(findings: readonly Finding[], headSha: string, notes:
 	if (outside.length > 0) {
 		parts.push("### Findings outside the diff");
 		for (const f of outside) {
-			parts.push(`${MARKER[f.severity]} **${SEVERITY_LABELS[f.severity]}** \`${f.path}:${f.line}\`\n\n${f.body.trim()}`);
+			parts.push(`${findingHead(f)} \`${f.path}:${f.line}\`\n\n${f.body.trim()}`);
 		}
 	}
 	return withNotes(parts.join("\n\n"), notes);
@@ -115,6 +148,33 @@ export function reviewBody(findings: readonly Finding[], headSha: string, notes:
 function withNotes(text: string, notes: readonly string[]): string {
 	if (notes.length === 0) return text;
 	return `${text}\n\n### Notes\n\n${notes.map((n) => `- ${n}`).join("\n")}`;
+}
+
+const FINDINGS_LINE = /<!-- open-ship-findings: (\[.*?\]) -->/;
+
+/** A Finding of a Review as the Check lists it: its ID and Severity. */
+export type ListedFinding = { id: string; severity: Severity };
+
+/** The hidden line of the Check details that lists the ID and Severity of each Finding, for Approvals to read. */
+function findingsLine(findings: readonly Finding[]): string {
+	const listed = findings.filter((f) => f.id !== undefined).map((f) => ({ id: f.id, severity: f.severity }));
+	return `<!-- open-ship-findings: ${JSON.stringify(listed)} -->`;
+}
+
+/** The Findings that the Check details list; undefined for a Check of a Review that listed none (one from before IDs). */
+export function readFindingsLine(text: string): ListedFinding[] | undefined {
+	const line = FINDINGS_LINE.exec(text);
+	if (!line) return undefined;
+	try {
+		const listed = JSON.parse(line[1]!) as unknown;
+		if (!Array.isArray(listed)) return undefined;
+		return listed.filter(
+			(f): f is ListedFinding =>
+				typeof f === "object" && f !== null && typeof f.id === "string" && FINDING_ID.test(f.id) && SEVERITIES.includes(f.severity),
+		);
+	} catch {
+		return undefined;
+	}
 }
 
 /** The last line of the Check details: the Severity counts, for CI workflows to read. */
@@ -151,7 +211,7 @@ export function checkOutput(
 		const unverified = unverifiedText("A verifier gave no verdict.");
 		return {
 			title: "No findings",
-			summary: `${withNotes(`Open Ship found no problems in ${commit}.${unverified}`, notes)}${paid}\n\n${severityLine(counts)}`,
+			summary: `${withNotes(`Open Ship found no problems in ${commit}.${unverified}`, notes)}${paid}\n\n${findingsLine(findings)}\n${severityLine(counts)}`,
 		};
 	}
 	const parts = [`Open Ship found ${plural(findings.length)} in ${commit}.`];
@@ -164,5 +224,5 @@ export function checkOutput(
 	const unverified = unverifiedText("A verifier gave no verdict, so Open Ship kept the Candidate finding that it did not verify.");
 	const text = withNotes(`${parts.join("\n\n")}${unverified}`, notes);
 	const title = plural(findings.length);
-	return { title: `${title[0]!.toUpperCase()}${title.slice(1)}: ${breakdown(counts)}`, summary: `${text}${paid}\n\n${severityLine(counts)}` };
+	return { title: `${title[0]!.toUpperCase()}${title.slice(1)}: ${breakdown(counts)}`, summary: `${text}${paid}\n\n${findingsLine(findings)}\n${severityLine(counts)}` };
 }
