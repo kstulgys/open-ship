@@ -51,6 +51,23 @@ export type CheckRunEvent = {
 	readonly pullRequests: readonly number[];
 };
 
+/**
+ * A person clicked the re-run button on a check run. GitHub sends this delivery only to the app that wrote the check,
+ * so the check is one of the Instance's own. A check of a fork pull request has no `pullRequests`.
+ */
+export type CheckRerunEvent = {
+	readonly kind: "check_run.rerequested";
+	readonly deliveryId: string;
+	readonly repo: RepoRef;
+	readonly checkId: number;
+	readonly name: string;
+	/** The external ID that the Instance gave the check when it wrote it; empty when it has none. */
+	readonly externalId: string;
+	readonly headSha: string;
+	readonly pullRequests: readonly number[];
+	readonly sender: { readonly login: string; readonly isBot: boolean };
+};
+
 /** A new review comment on a line of a pull request: a new thread, or a reply in one. */
 export type ReviewCommentEvent = {
 	readonly kind: "pull_request_review_comment.created";
@@ -87,6 +104,7 @@ export type ForgeEvent =
 	  }
 	| LabelEvent
 	| CheckRunEvent
+	| CheckRerunEvent
 	| PushEvent
 	| ReviewCommentEvent
 	| {
@@ -223,6 +241,20 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 			headSha: String(check.head_sha ?? ""),
 			conclusion: String(check.conclusion ?? ""),
 			pullRequests: (check.pull_requests ?? []).map((p: { number: number }) => Number(p.number)),
+		};
+	}
+	if (name === "check_run" && payload.action === "rerequested") {
+		const check = payload.check_run;
+		return {
+			kind: "check_run.rerequested",
+			deliveryId,
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
+			checkId: Number(check.id),
+			name: String(check.name ?? ""),
+			externalId: String(check.external_id ?? ""),
+			headSha: String(check.head_sha ?? ""),
+			pullRequests: (check.pull_requests ?? []).map((p: { number: number }) => Number(p.number)),
+			sender: { login: payload.sender?.login ?? "", isBot: payload.sender?.type === "Bot" },
 		};
 	}
 	if (name === "pull_request_review_comment" && payload.action === "created") {

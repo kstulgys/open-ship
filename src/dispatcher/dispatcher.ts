@@ -5,8 +5,9 @@
 // Commands (`@open-ship stop`, `@open-ship <instruction>`) to the session.
 import { changedPaths } from "../forge/diff.ts";
 import { canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
-import type { ApprovalsRequest } from "../approvals/approvals.ts";
+import { APPROVALS_CHECK_NAME, type ApprovalsRequest } from "../approvals/approvals.ts";
 import type {
+	CheckRerunEvent,
 	CheckRunEvent,
 	CommentChangeEvent,
 	ForgeEvent,
@@ -18,7 +19,7 @@ import type {
 } from "../forge/webhooks.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
-import type { ReviewRequest } from "../review/review.ts";
+import { REVIEW_CHECK_NAME, type ReviewRequest } from "../review/review.ts";
 import type { RepoSpendLimits, SpendAccount, SpendGuard } from "../spend/spend.ts";
 import { STEWARD_LABEL, type StewardEvent, type StewardRequest } from "../steward/steward.ts";
 
@@ -115,6 +116,7 @@ export function createDispatcher(options: {
 			if (event.kind === "issue_comment.created") await dispatchComment(event);
 			else if ("previousBody" in event) await dispatchCommentChange(event);
 			else if (event.kind === "check_run.completed") await dispatchCheckRun(event);
+			else if (event.kind === "check_run.rerequested") await dispatchCheckRerun(event);
 			else if (event.kind === "push") await targets.stewardBaseMoved?.(event.repo, event.branch, event.deliveryId);
 			else if (event.kind === "pull_request_review_comment.created") await dispatchReviewComment(event);
 			else if ("review" in event) await dispatchReview(event);
@@ -173,6 +175,42 @@ export function createDispatcher(options: {
 		for (const number of event.pullRequests) {
 			await targets.signalSteward({ repo: event.repo, number }, event.deliveryId, { type: "check-failed", name: event.name });
 		}
+	}
+
+	/**
+	 * The re-run button on an Open Ship Check. On the Review Check it works as `@open-ship review`, and the Review
+	 * completes the same Check again; on the Approvals Check it works as `@open-ship approvals rerun`. The same rules
+	 * apply as for the Commands: the person who clicked needs write access and pays for the Review. A Check of a commit
+	 * that is no longer the head commit starts nothing.
+	 */
+	async function dispatchCheckRerun(event: CheckRerunEvent): Promise<void> {
+		if (event.sender.isBot) return;
+		if (event.name !== REVIEW_CHECK_NAME && event.name !== APPROVALS_CHECK_NAME) return;
+		const number = checkPullRequest(event);
+		if (number === undefined) return;
+		if (!canWrite(await forge.getPermission(event.repo, event.sender.login))) return;
+		const ref: PullRequestRef = { repo: event.repo, number };
+		const pr = await forge.getPullRequest(ref);
+		if (!pr.open || pr.headSha !== event.headSha) return;
+		if (event.name === APPROVALS_CHECK_NAME) {
+			await targets.evaluateApprovals({ repo: event.repo, number, headSha: pr.headSha, deliveryId: event.deliveryId, action: { type: "rerun" } });
+			return;
+		}
+		const config = await loadRepoConfig(forge, event.repo, pr.baseRef);
+		const level = config.kind === "ok" ? config.config.review.level : undefined;
+		await startReview(
+			{
+				repo: event.repo,
+				pullRequest: pullRequestInfo(event.repo, pr),
+				deliveryId: event.deliveryId,
+				level,
+				trigger: "command",
+				// The person who clicked pays for the Review they asked for.
+				payer: event.sender.login,
+				check: event.externalId,
+			},
+			config.kind === "ok" ? config.config.spendLimits : {},
+		);
 	}
 
 	async function dispatchLabel(event: LabelEvent): Promise<void> {
@@ -375,6 +413,16 @@ export function createDispatcher(options: {
 				: `Open Ship does not review draft pull requests automatically. It reviews this pull request when it is marked ready for review, or when you comment \`${phrase} review\`.`;
 		await forge.postComment(ref, `${text}\n\n${marker}`);
 	}
+}
+
+/**
+ * The pull request of an Open Ship Check: the number in its external ID (`owner/repo#n/review/<sha>` or
+ * `owner/repo#n/approvals/<sha>`), which a Check of a fork pull request also has. `undefined` for a Check of another Repo.
+ */
+function checkPullRequest(event: CheckRerunEvent): number | undefined {
+	const match = /^([^#]+)#(\d+)\/(?:review|approvals)\//.exec(event.externalId);
+	if (match?.[1]?.toLowerCase() !== repoFullName(event.repo).toLowerCase()) return undefined;
+	return Number(match[2]);
 }
 
 function repoRef(fullName: string): RepoRef {
