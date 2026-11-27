@@ -67,6 +67,8 @@ export interface Kept {
 	readonly sha: string;
 	/** Approvals were kept for no applicable Rule, for some, or for all of them. */
 	readonly seats: "none" | "some" | "all";
+	/** A Rule's `reuse` condition for Seats waits on a Classifier: what the push keeps is not known yet. */
+	readonly waiting: boolean;
 	/** Each Classifier answer that a Rule kept. */
 	readonly classifiers: ReadonlyMap<ClassifierName, ClassifierValue>;
 }
@@ -223,6 +225,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 
 	const covered = new Set<string>();
 	const applicable: { rule: Rule; files: string[]; verdict: Verdict; keepsSeats: boolean }[] = [];
+	let keepWaits = false;
 	const earlier = facts.earlier;
 	const kept = new Map<ClassifierName, ClassifierValue>();
 	/** The Classifiers that a Rule waits on: a condition could not be read yet. */
@@ -295,6 +298,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 			const keep = await evaluateCondition(reuse.seats, headFacts);
 			waitOn(keep);
 			keepsSeats = keep === "true";
+			if (keep === "pending") keepWaits = true;
 		}
 		applicable.push({ rule, files: matched.map((f) => f.path), verdict, keepsSeats });
 	}
@@ -324,6 +328,7 @@ export async function evaluatePolicy(policy: Policy, facts: PullRequestFacts): P
 	const keptResult: Kept | undefined = earlier && {
 		sha: earlier.sha,
 		seats: keeping === 0 ? "none" : keeping === applicable.length ? "all" : "some",
+		waiting: keepWaits,
 		classifiers: kept,
 	};
 

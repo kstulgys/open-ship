@@ -302,6 +302,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		let wake = false;
 		/** Open Ship's own earlier approvals that `reuse` keeps, and what counts on this head commit. */
 		let keepOwn = new Set<number>();
+		let holdOwn = new Set<number>();
 		let heldNow: HeldRecord | undefined;
 		let blocking: ClassifierWork[] = [];
 		if (!parsed.ok || policyErrors.length > 0) result = unusablePolicyResult(rawPolicyMode(text), found.path, policyErrors);
@@ -377,6 +378,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const facts: PullRequestFacts = { ...gathered.facts, reason: (name) => reasons.get(name), ...(earlier && { earlier }) };
 			result = await evaluatePolicy(policy.policy, facts);
 			keepOwn = result.approve && result.kept?.seats === "all" ? new Set(held?.reviews ?? []) : new Set();
+			// While the keep waits on a Classifier, Open Ship's earlier approval is neither dismissed nor counted.
+			holdOwn = result.kept?.waiting === true ? new Set(held?.reviews ?? []) : new Set();
 			heldNow = {
 				reviews: [...gathered.head.reviews, ...(result.kept && result.kept.seats !== "none" ? gathered.earlier.reviews : [])],
 				comments: [...gathered.head.comments, ...(result.kept && result.kept.seats !== "none" ? gathered.earlier.comments : [])],
@@ -395,7 +398,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			}
 		}
 
-		const standing = await writeApproval(ref, pr.headSha, result.approve, reviews, keepOwn);
+		const standing = await writeApproval(ref, pr.headSha, result.approve, reviews, keepOwn, holdOwn);
 		if (heldNow) await run.writeRecord(heldKey(key, pr.headSha), { ...heldNow, reviews: [...heldNow.reviews, ...standing] } as Json);
 		await writeResults(ref, pr.headSha, result);
 		await writeCheck(repo, ref, pr.headSha, result);
@@ -536,7 +539,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 	/**
 	 * Keep exactly one approval of Open Ship when the result approves: the one on the head commit, or an earlier one that
-	 * `reuse` keeps (`keep`, by review ID). Dismiss every other one. Returns the IDs of the approvals that stand.
+	 * `reuse` keeps (`keep`, by review ID). Leave the ones in `hold` as they are, and dismiss every other one. Returns the
+	 * IDs of the approvals that stand.
 	 */
 	async function writeApproval(
 		ref: PullRequestRef,
@@ -544,11 +548,12 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		approve: boolean,
 		reviews: readonly SubmittedReview[],
 		keep: ReadonlySet<number> = new Set(),
+		hold: ReadonlySet<number> = new Set(),
 	): Promise<number[]> {
 		const active = reviews.filter((r) => r.mine && r.state === "approved");
 		const standing: number[] = [];
 		for (const review of active) {
-			if (approve && (review.commitId === headSha || keep.has(review.id))) {
+			if ((approve && (review.commitId === headSha || keep.has(review.id))) || hold.has(review.id)) {
 				standing.push(review.id);
 				continue;
 			}
@@ -558,7 +563,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					: `A new commit was pushed. Open Ship approved ${shortSha(review.commitId)} only.`;
 			await forge.dismissReview(ref, review.id, message);
 		}
-		if (approve && standing.length === 0) {
+		if (approve && !active.some((r) => standing.includes(r.id) && (r.commitId === headSha || keep.has(r.id)))) {
 			const posted = await forge.postApproval(ref, {
 				commitId: headSha,
 				body: `Open Ship approves ${shortSha(headSha)}: every Rule of the Policy that applies lets Open Ship approve, and every Seat is filled.\n\n${APPROVAL_MARKER}`,
