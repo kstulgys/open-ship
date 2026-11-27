@@ -957,6 +957,15 @@ export class FakeForge implements Forge, ForgeSignIn {
 		this.#changed();
 	}
 
+	async unresolveReviewThread(pr: PullRequestRef, threadId: string): Promise<void> {
+		const index = this.#threads.findIndex(
+			(t) => t.id === threadId && t.repo === repoFullName(pr.repo) && t.pullNumber === pr.number,
+		);
+		if (index < 0) throw new Error(`FakeForge: no thread ${threadId}`);
+		this.#threads[index] = { ...this.#threads[index]!, resolved: false };
+		this.#changed();
+	}
+
 	async addLabel(pr: PullRequestRef, label: string): Promise<void> {
 		this.#beforeWrite("addLabel");
 		const key = `${this.#pull(pr).repo}#${pr.number}`;

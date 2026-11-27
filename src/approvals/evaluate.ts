@@ -794,10 +794,20 @@ export function classifierText(value: ClassifierValue): string {
 		const list = resolved.map((f) => `\`${f.id}\` by ${f.resolvedBy.map((l) => `@${l}`).join(", ")}`).join("; ");
 		return `${answer} (resolved with a Command: ${list}; a resolution counts where the Rule's findings.resolution names the person)`;
 	}
-	const answers = Object.entries(value.outputs)
+	const outputs = Object.entries(value.outputs)
 		.map(([name, answer]) => `${name} = ${answer.value}`)
 		.join(", ");
+	const answers = value.postedFindings === undefined ? outputs : `${outputs} · ${postedFindingsText(value.postedFindings)}`;
 	return value.payerLine === undefined ? answers : `${answers} · ${value.payerLine}`;
+}
+
+/** The open Findings of a custom Classifier in a few words, such as "open Findings: 1 Important, 2 Nit". */
+function postedFindingsText(findings: readonly ReviewFinding[]): string {
+	if (findings.length === 0) return "no open Findings";
+	const important = findings.filter((f) => f.severity === "important").length;
+	const nit = findings.length - important;
+	const parts = [...(important > 0 ? [`${important} Important`] : []), ...(nit > 0 ? [`${nit} Nit`] : [])];
+	return `open Findings: ${parts.join(", ")}`;
 }
 
 function sum(values: readonly number[]): number {

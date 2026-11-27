@@ -68,12 +68,16 @@ import {
 	type ClassifierDefinition,
 	type ClassifierRequest,
 	type ClassifierResult,
+	type ClassifierFindingState,
+	classifierFindingsKey,
 	classifierOfPath,
 	classifierReadErrors,
 	classifierResultKey,
 	classifierRunName,
 	type LoadedClassifier,
 	loadClassifier,
+	openClassifierFindings,
+	type PostingTool,
 	policyCalls,
 	resolveCall,
 	type RunInputs,
@@ -382,7 +386,11 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				const stored = (await run.readRecord(classifierResultKey(runName))) as ClassifierResult | null;
 				if (stored) {
 					const reason = stored.status !== "answered" ? withoutSecrets(stored.reason.split("\n")[0]!.trim()) : undefined;
-					return { value: answerOf(definition, stored), ...(reason !== undefined && { reason }) };
+					if (stored.status !== "answered" || stored.findingsTool !== true) return { value: answerOf(definition, stored), ...(reason !== undefined && { reason }) };
+					// A run that could post Findings: Rules read the Classifier's open Findings, as they are now.
+					const posted = (await run.readRecord(classifierFindingsKey(ref, definition.name))) as ClassifierFindingState[] | null;
+					const resolutions = ((await run.readRecord(resolutionsKey(key))) ?? {}) as FindingResolutions;
+					return { value: answerOf(definition, stored, openClassifierFindings(posted, resolutions)) };
 				}
 				// The next Classifier starts when the one that runs stored its result, which evaluates the Policy again.
 				if (policy.policy.run === "sequential" && (await oneRuns())) return { value: "pending" };
@@ -396,6 +404,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					...(Object.keys(inputs).length > 0 && { inputs }),
 					round,
 					payer: openerOf(pr),
+					post: await postingTools(definition),
 				}) ?? Promise.resolve(false));
 				if (!started) return { value: "error" };
 				await run.updateRecord(startedKey, (value) => {
@@ -403,6 +412,15 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 					return names.includes(runName) ? names : [...names, runName];
 				});
 				return { value: "pending" };
+			};
+			/**
+			 * The tools with which a Classifier run may post on the pull request. Outside text must not make Open Ship post:
+			 * none on a fork pull request or for an author without write access. Observe mode keeps only `findings`.
+			 */
+			const postingTools = async (definition: ClassifierDefinition): Promise<PostingTool[]> => {
+				const wanted = definition.tools.filter((t): t is PostingTool => t !== "code");
+				if (wanted.length === 0 || fork || !canWrite(await forge.getPermission(repo, pr.author))) return [];
+				return policy.policy.mode === "observe" ? wanted.filter((t) => t === "findings") : wanted;
 			};
 			/** The run that a call reads: calls of the same Classifier whose inputs merge share one run. */
 			const runClassifier = async (name: ClassifierName, definition: ClassifierDefinition, inputs?: CallInputs): Promise<ClassifierValue> => {

@@ -97,7 +97,7 @@ describe("Custom Classifiers", () => {
 					risk: { type: "ordinal", values: ["low", "true", "false", "error", "incomplete"] },
 				},
 				budget: { time: 0 },
-				tools: ["comment"],
+				tools: ["labels"],
 				color: "red",
 			}),
 		);

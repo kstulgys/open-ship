@@ -5,7 +5,8 @@
 // because a Classifier it reads is still running (`pending`) or ended with no result (`error` or `incomplete`).
 // The built-in Classifiers are `open-ship/code_review` (pass or fail) and `open-ship/diff` (trivial, same_intent or
 // different). Custom Classifiers are read as `repo/<name>` or `repo/<name>.<output>`, and `repo/<name> = error` or
-// `= incomplete` asks how a run ended with no result.
+// `= incomplete` asks how a run ended with no result. `repo/<name>.severity` reads the open Findings that a custom
+// Classifier with the `findings` tool posted, as `open-ship/code_review.severity` reads those of the Review.
 // A call gives a Classifier inputs: `repo/<name>(<input>=<value>)`, `repo/<name>(<input>=<value>).<output>`, or
 // `open-ship/code_review(level=deep)`.
 import { REVIEW_LEVELS } from "../instance-config/instance-config.ts";
@@ -77,6 +78,11 @@ export interface ClassifierAnswer {
 	readonly payerLine?: string;
 	/** When the run answered, in epoch milliseconds, for `max_age`. No time: the answer never gets too old. */
 	readonly answeredAt?: number;
+	/**
+	 * The open Findings that the Classifier posted with its `findings` tool, for `repo/<name>.severity`. None when the
+	 * Classifier has no `findings` tool, or when its run could not post (a fork pull request, an author without write access).
+	 */
+	readonly postedFindings?: readonly ReviewFinding[];
 }
 
 /** The Severity of the open Findings of a Review, from the least to the worst. Pre-existing Findings do not count. */
@@ -136,13 +142,14 @@ export type Condition =
 	  }
 	| { readonly kind: "no-result"; readonly name: ClassifierName; readonly inputs?: CallInputs; readonly value: "error" | "incomplete" }
 	| { readonly kind: "code-review-severity"; readonly name: typeof CODE_REVIEW; readonly op: CompareOp; readonly value: FindingSeverity }
+	| { readonly kind: "repo-severity"; readonly name: ClassifierName; readonly inputs?: CallInputs; readonly op: CompareOp; readonly value: FindingSeverity }
 	| { readonly kind: "finding-severity"; readonly op: CompareOp; readonly value: FindingSeverity };
 
 /** The fact that a resolution set reads: the Severity of the one Finding that it gives a People list. */
 export const FINDING_SEVERITY = "finding/severity";
 
 /** A part of a condition that reads a Classifier. */
-export type ClassifierRead = Extract<Condition, { kind: "classifier" | "diff" | "repo" | "no-result" | "code-review-severity" }>;
+export type ClassifierRead = Extract<Condition, { kind: "classifier" | "diff" | "repo" | "no-result" | "code-review-severity" | "repo-severity" }>;
 
 export type ConditionResult = { readonly ok: true; readonly condition: Condition } | { readonly ok: false; readonly error: string };
 
@@ -200,7 +207,8 @@ export function classifierReads(condition: Condition): ClassifierRead[] {
 		condition.kind === "diff" ||
 		condition.kind === "repo" ||
 		condition.kind === "no-result" ||
-		condition.kind === "code-review-severity"
+		condition.kind === "code-review-severity" ||
+		condition.kind === "repo-severity"
 	) {
 		return [condition];
 	}
@@ -273,8 +281,9 @@ export async function evaluateCondition(condition: Condition, facts: ConditionFa
 			if (value === "pending" || value === "unvouched") return "pending";
 			return truth(value === condition.value);
 		}
-		case "code-review-severity": {
-			const value = await facts.classifier(condition.name);
+		case "code-review-severity":
+		case "repo-severity": {
+			const value = await facts.classifier(condition.name, condition.kind === "repo-severity" ? condition.inputs : undefined);
 			const missing = noAnswer(value);
 			if (missing) return missing;
 			const severity = await openSeverity(value, condition.name, facts);
@@ -300,9 +309,11 @@ export function diffAnswer(value: DiffValue, payerLine?: string): ClassifierAnsw
 async function openSeverity(value: ClassifierValue, name: ClassifierName, facts: ConditionFacts): Promise<FindingSeverity | undefined> {
 	if (value === "pass") return "none";
 	if (value === "fail") return "important";
-	if (typeof value !== "object" || !("findings" in value)) return undefined;
+	if (typeof value !== "object") return undefined;
+	const findings = "findings" in value ? value.findings : value.postedFindings;
+	if (findings === undefined) return undefined;
 	let worst = 0;
-	for (const finding of value.findings) {
+	for (const finding of findings) {
 		const rank = FINDING_SEVERITIES.indexOf(finding.severity);
 		if (rank <= worst) continue;
 		if (finding.resolvedBy.length > 0 && (await facts.resolves?.(finding, name))) continue;
@@ -594,6 +605,12 @@ class Parser {
 			const text = valueToken?.type === "word" || valueToken?.type === "quoted" ? valueToken.text.trim() : undefined;
 			if (!text) throw new ConditionError(`${fact} compares with a word or a whole number, not ${describe(valueToken)}`);
 			const full = `${REPO_CLASSIFIER_PREFIX}${name}`;
+			if (output === "severity") {
+				if (!(FINDING_SEVERITIES as readonly string[]).includes(text)) {
+					throw new ConditionError(`${fact} is ${FINDING_SEVERITIES.join(", ").replace(/, (?=[^,]*$)/, " or ")}, not ${describe(valueToken)}`);
+				}
+				return { kind: "repo-severity", name: full, ...(inputs && { inputs }), op, value: text as FindingSeverity };
+			}
 			if (text === "error" || text === "incomplete") {
 				if (op !== "=") throw new ConditionError(`${full} ${text} takes only =`);
 				if (output !== undefined) throw new ConditionError(`${text} is how the whole run of ${full} ended: write ${full} = ${text}`);
@@ -602,7 +619,7 @@ class Parser {
 			return { kind: "repo", name: full, ...(inputs && { inputs }), ...(output !== undefined && { output }), op, value: text };
 		}
 		throw new ConditionError(
-			`${fact} is an unknown fact (known: ${[...COUNT_FACTS, "pr/authors", "pr/approved_by", "pr/opened_by", "pr/base", CODE_REVIEW, `${CODE_REVIEW}.severity`, DIFF, "repo/<name>", ...(this.#finding ? [FINDING_SEVERITY] : [])].join(", ")})`,
+			`${fact} is an unknown fact (known: ${[...COUNT_FACTS, "pr/authors", "pr/approved_by", "pr/opened_by", "pr/base", CODE_REVIEW, `${CODE_REVIEW}.severity`, DIFF, "repo/<name>", "repo/<name>.severity", ...(this.#finding ? [FINDING_SEVERITY] : [])].join(", ")})`,
 		);
 	}
 

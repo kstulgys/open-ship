@@ -36,11 +36,24 @@ export function findingId(runName: string, finding: LensFinding): string {
 /** The hidden line that marks an inline comment as an Open Ship Finding, so a later Review finds its thread. */
 export const FINDING_MARKER = "<!-- open-ship-finding -->";
 
-/** The first line of a Finding comment: the Severity marker and name, then the Finding ID when the comment has one. */
-const FINDING_HEAD = /^\S+ \*\*(Important|Nit|Pre-existing)\*\*(?: `(f-[0-9a-f]{8})`)?/u;
+/**
+ * The first line of a Finding comment: the Severity marker and name, then the Finding ID when the comment has one, then
+ * the Classifier that posted it, for a Finding of a Classifier.
+ */
+const FINDING_HEAD = /^\S+ \*\*(Important|Nit|Pre-existing)\*\*(?: `(f-[0-9a-f]{8})`)?(?: · Classifier `repo\/[a-z0-9_]{1,64}`)?/u;
 
-/** What the first comment of a Finding thread says. `id` is undefined for a comment that a Review posted before IDs. */
-export type FindingComment = { severity: Severity; id: string | undefined; text: string };
+/** The hidden line that marks a Finding as one that a custom Classifier posted with its `findings` tool, not a Review. */
+const CLASSIFIER_FINDING = /\n?<!-- open-ship-classifier-finding: ([a-z0-9_]{1,64}) -->/;
+
+function classifierFindingMarker(name: string): string {
+	return `<!-- open-ship-classifier-finding: ${name} -->`;
+}
+
+/**
+ * What the first comment of a Finding thread says. `id` is undefined for a comment that a Review posted before IDs.
+ * `classifier`: the name of the custom Classifier that posted the Finding; undefined for a Finding of a Review.
+ */
+export type FindingComment = { severity: Severity; id: string | undefined; text: string; classifier?: string };
 
 /** Read a Finding comment that a Review posted; undefined when the comment is not one. */
 export function parseFindingComment(body: string): FindingComment | undefined {
@@ -48,12 +61,23 @@ export function parseFindingComment(body: string): FindingComment | undefined {
 	const head = FINDING_HEAD.exec(body);
 	if (!head) return undefined;
 	const severity = SEVERITIES.find((s) => SEVERITY_LABELS[s] === head[1])!;
-	return { severity, id: head[2], text: body.slice(head[0].length).replace(FINDING_MARKER, "").trim() };
+	const classifier = CLASSIFIER_FINDING.exec(body)?.[1];
+	const text = body.slice(head[0].length).replace(FINDING_MARKER, "").replace(CLASSIFIER_FINDING, "").trim();
+	return { severity, id: head[2], text, ...(classifier !== undefined && { classifier }) };
 }
 
-/** Whether a review comment is an inline Important Finding that a Review posted. */
+/** Whether a review comment is an inline Important Finding that a Review posted (not one of a Classifier). */
 export function isImportantFindingComment(body: string): boolean {
-	return body.includes(FINDING_MARKER) && body.startsWith(`${MARKER.important} **${SEVERITY_LABELS.important}**`);
+	return (
+		body.includes(FINDING_MARKER) &&
+		!CLASSIFIER_FINDING.test(body) &&
+		body.startsWith(`${MARKER.important} **${SEVERITY_LABELS.important}**`)
+	);
+}
+
+/** Whether a review comment is a Finding that a custom Classifier posted. */
+export function isClassifierFindingComment(body: string): boolean {
+	return body.includes(FINDING_MARKER) && CLASSIFIER_FINDING.test(body);
 }
 
 export type SeverityCounts = { important: number; nit: number; pre_existing: number };
@@ -118,9 +142,13 @@ function findingHead(finding: LensFinding & { id?: string }): string {
 	return `${MARKER[finding.severity]} **${SEVERITY_LABELS[finding.severity]}**${finding.id === undefined ? "" : ` \`${finding.id}\``}`;
 }
 
-/** The body of an inline comment: the Severity marker and the Finding ID, then the Finding. */
-export function inlineComment(finding: LensFinding & { id?: string }): string {
-	return `${findingHead(finding)}\n\n${finding.body.trim()}\n\n${FINDING_MARKER}`;
+/**
+ * The body of an inline comment: the Severity marker and the Finding ID, then the Finding. `classifier`: the name of the
+ * custom Classifier that posts the Finding, which the head line shows and a hidden line marks.
+ */
+export function inlineComment(finding: LensFinding & { id?: string }, classifier?: string): string {
+	if (classifier === undefined) return `${findingHead(finding)}\n\n${finding.body.trim()}\n\n${FINDING_MARKER}`;
+	return `${findingHead(finding)} · Classifier \`repo/${classifier}\`\n\n${finding.body.trim()}\n\n${FINDING_MARKER}\n${classifierFindingMarker(classifier)}`;
 }
 
 /** The review body: a summary line, then every Finding that no diff line can carry. */

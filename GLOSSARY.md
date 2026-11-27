@@ -103,7 +103,7 @@ A problem that a Lens reports before verification.
 _Avoid_: raw finding, suspect
 
 **Finding**:
-A Candidate finding that verification did not disprove. It has one Severity and points at a file and line.
+A Candidate finding that verification did not disprove. It has one Severity and points at a file and line. A custom Classifier with the `findings` tool can also post Findings, and only that Classifier resolves or reopens them.
 _Avoid_: issue, comment, bug, defect
 
 **Severity**:
@@ -171,7 +171,7 @@ A question about a pull request, with typed answers that Rules can read. A model
 _Avoid_: check, judge, LLM rule
 
 **Classifier run**:
-A Run that gets one Classifier answer for one head commit and one set of Classifier input values.
+A Run that gets one Classifier answer for one head commit and one set of Classifier input values. A Classifier with the `findings` or `comment` tool can also post its Findings or one comment on the pull request, except on a fork pull request or for an author without write access.
 _Avoid_: classification
 
 **Classifier input**:

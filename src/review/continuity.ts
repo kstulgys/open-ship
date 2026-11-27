@@ -2,7 +2,7 @@
 // open thread of an earlier Finding: the thread of a Finding that a push fixed is resolved, and the replies in a thread
 // are input to the next Review, so a Finding that a reply disproves is not reported again.
 import type { ReviewThread } from "../forge/forge.ts";
-import { FINDING_MARKER, parseFindingComment } from "./findings.ts";
+import { FINDING_MARKER, isClassifierFindingComment, parseFindingComment } from "./findings.ts";
 
 export type FollowUpStatus = "fixed" | "disproved" | "open";
 
@@ -25,13 +25,13 @@ const MAX_REPLIES = 20;
 const MAX_REPLY_CHARS = 4_000;
 
 /**
- * The open threads that Open Ship started for its Findings. The first comment must come from this Instance: another bot
- * or a person can copy the Finding marker.
+ * The open threads that Open Ship's Reviews started for their Findings. The first comment must come from this Instance:
+ * another bot or a person can copy the Finding marker. A Finding of a custom Classifier belongs to that Classifier.
  */
 export function openFindingThreads(threads: readonly ReviewThread[]): ReviewThread[] {
 	return threads.filter((t) => {
 		const first = t.comments[0];
-		return !t.resolved && first !== undefined && first.mine && first.body.includes(FINDING_MARKER);
+		return !t.resolved && first !== undefined && first.mine && first.body.includes(FINDING_MARKER) && !isClassifierFindingComment(first.body);
 	});
 }
 
