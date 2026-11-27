@@ -109,7 +109,7 @@ type StewardInput = {
 
 type Failure = { name: string; summary: string; log: string };
 
-/** A person's review comment that the next round answers. */
+/** A person's review comment that the next round answers, or a comment or review from a bot that `steward.bots` lists. */
 type ReviewCommentWork = {
 	readonly id: number;
 	/** The first comment of its thread: the Forge takes replies to that one. */
@@ -118,6 +118,8 @@ type ReviewCommentWork = {
 	readonly body: string;
 	readonly path: string;
 	readonly line: number | null;
+	/** From a bot that `steward.bots` lists: the round pushes a fix when one fits and never replies. A review has the path "". */
+	readonly bot?: boolean;
 };
 
 /** A custom Classifier whose answer holds the Approvals Check of a head commit, which the next round may change. */
@@ -218,7 +220,7 @@ Your working folder is a git checkout of the pull request head branch. Use read,
 
 When your change is ready, call push with a short commit message. The push tool commits your changes and pushes them to the pull request head branch. It is the only way to push: the checkout has no Forge credentials. It pushes only to the head branch, and it refuses force-pushes, tag pushes and pushes to any other branch. You cannot approve or merge the pull request.
 
-When a review comment from a person asks for a large change, a design change, or a decision that the author should make, do not change code for it: reply in its thread with reply_to_review_comment and leave the decision to the people on the pull request.
+When a review comment from a person asks for a large change, a design change, or a decision that the author should make, do not change code for it: reply in its thread with reply_to_review_comment and leave the decision to the people on the pull request. Never reply to a review comment from a bot.
 
 At the end, call finish_steward once with a short summary.`;
 
@@ -563,7 +565,8 @@ export function createStewardEngine(options: {
 					runName: roundName,
 					stopsAtStart: state.stopsAtStart,
 					conflictFiles,
-					replyTo: Object.fromEntries((state.reviewComments ?? []).map((c) => [String(c.id), c.replyTo])),
+					// The Steward never replies to a bot.
+					replyTo: Object.fromEntries((state.reviewComments ?? []).filter((c) => !c.bot).map((c) => [String(c.id), c.replyTo])),
 					payerLine: payerLine(run.paidBy),
 				};
 				const key = `steward/round-${state.round}`;
@@ -814,14 +817,25 @@ function roundPrompt(
 		);
 		for (const c of classifiers) parts.push(`\n### ${c.name}\nQuestion: ${c.question}\nAnswer: ${c.answer}`);
 	}
-	if (reviewComments.length > 0) {
+	const fromPeople = reviewComments.filter((c) => !c.bot);
+	const fromBots = reviewComments.filter((c) => c.bot);
+	if (fromPeople.length > 0) {
 		parts.push(
-			`\n## Review comments\nPeople with write access left ${reviewComments.length === 1 ? "this review comment" : "these review comments"}. Answer each one with reply_to_review_comment and its comment ID:\n- When it asks for a small, specific change, make the change and call push, then reply with what you changed.\n- When it asks for a large change, a design change, or a decision that the author should make, change nothing for it. Reply with your view and what the author could decide.\n- When it asks a question, answer it in the reply.`,
+			`\n## Review comments\nPeople with write access left ${fromPeople.length === 1 ? "this review comment" : "these review comments"}. Answer each one with reply_to_review_comment and its comment ID:\n- When it asks for a small, specific change, make the change and call push, then reply with what you changed.\n- When it asks for a large change, a design change, or a decision that the author should make, change nothing for it. Reply with your view and what the author could decide.\n- When it asks a question, answer it in the reply.`,
 		);
-		for (const c of reviewComments) {
+		for (const c of fromPeople) {
 			const where = c.line === null ? c.path : `${c.path} line ${c.line}`;
 			const text = c.body.length > REVIEW_COMMENT_CHARS ? `${c.body.slice(0, REVIEW_COMMENT_CHARS)} [cut]` : c.body;
 			parts.push(`\n### Comment ${c.id} by @${c.author} on ${where}\n${text.split("\n").map((l) => `> ${l}`).join("\n")}`);
+		}
+	}
+	if (fromBots.length > 0) {
+		parts.push(
+			`\n## Bot review comments\nBots that this repository lists in \`steward.bots\` left ${fromBots.length === 1 ? "this review comment" : "these review comments"}. When one points to a real problem in code that this pull request touches, fix it with a small, specific change and call push. When it is wrong, or the fix is a large or design change, change nothing for it. Do not reply to these comments: reply_to_review_comment refuses them.`,
+		);
+		for (const c of fromBots) {
+			const what = c.path === "" ? `Review ${c.id} by @${c.author}` : `Comment ${c.id} by @${c.author} on ${c.line === null ? c.path : `${c.path} line ${c.line}`}`;
+			parts.push(`\n### ${what}\n${quote(c.body)}`);
 		}
 	}
 	if (instructions.length > 0) {
