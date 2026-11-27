@@ -53,4 +53,103 @@ describe("Sandbox environments", () => {
 		expect(seen[0]!.text).not.toContain("canary-other-token-2");
 		expect(seen[0]!.text).not.toContain("OTHER_TOKEN");
 	});
+
+	it("runs the setup script of the default environment before the model's first command, and keeps the files it adds out of the push", async () => {
+		instance = await TestInstance.start({
+			config: withEnvironments(
+				{ ci: { env: ["NPM_TOKEN"], setup: 'printf "setup saw %s" "$NPM_TOKEN" > "$HOME/setup.txt"\nmkdir -p node_modules && echo x > node_modules/x.js\n' } },
+				{ default_environment: "ci" },
+			),
+			env: { NPM_TOKEN: "canary-npm-token-3" },
+		});
+		const pr = await failingPullRequest(instance, 2);
+		const seen: ToolResultSeen[] = [];
+		instance.steward.replyWithToolCall("bash", { command: 'cat "$HOME/setup.txt"' });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "edit", {
+			path: "src/sum.ts",
+			edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }],
+		});
+		instance.steward.replyWithToolCall("push", { message: "Start the sum at 0" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		expect(seen[0]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("setup saw canary-npm-token-3") });
+		const commits = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(commits).toHaveLength(1);
+		expect(await instance.forge.fileAt("acme/app", commits[0]!.sha, "src/sum.ts")).toContain("let total = 0;");
+		await expect(instance.forge.fileAt("acme/app", commits[0]!.sha, "node_modules/x.js")).rejects.toThrow(/does not exist/);
+	});
+
+	it("ends the round with a comment that shows the end of the output when the setup script fails", async () => {
+		instance = await TestInstance.start({
+			config: withEnvironments(
+				{ ci: { setup: 'for i in $(seq 1 2000); do echo "noise line $i"; done\necho "npm ERR! 404 canary-missing-package" >&2\nexit 7\n' } },
+				{ default_environment: "ci" },
+			),
+		});
+		const pr = await failingPullRequest(instance, 3);
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		const [comment, ...rest] = instance.forge.comments("acme/app", 3);
+		expect(rest).toEqual([]);
+		expect(comment!.body).toContain("setup script");
+		expect(comment!.body).toContain("exit code 7");
+		expect(comment!.body).toContain("noise line 2000\nnpm ERR! 404 canary-missing-package");
+		expect(comment!.body).not.toContain("noise line 1\n");
+		expect(instance.steward.calls).toBe(0);
+		expect(instance.forge.pushes).toEqual([]);
+	});
+
+	it("posts an error comment and runs no model when the Repo config selects an environment that the Instance config lacks", async () => {
+		instance = await TestInstance.start({ config: withEnvironments({ ci: {} }) });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", environment: "nope" } });
+		const pr = await failingPullRequest(instance, 4);
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		const [comment, ...rest] = instance.forge.comments("acme/app", 4);
+		expect(rest).toEqual([]);
+		expect(comment!.body).toContain("`nope`");
+		expect(comment!.body).toContain("steward.environment");
+		expect(instance.steward.calls).toBe(0);
+	});
+});
+
+describe("A Repo config that selects a Sandbox environment", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	const DIFF = "diff --git a/.open-ship/config.yml b/.open-ship/config.yml\n";
+
+	it("gets an error in the Repo config check comment when the Instance config has no environment of that name", async () => {
+		instance = await TestInstance.start({ config: withEnvironments({ ci: {} }) });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 5, diff: DIFF });
+		instance.forge.setFile("acme/app", pr.headSha, ".open-ship/config.yml", "steward:\n  mode: manual\n  environment: cii\n");
+		await instance.sendPullRequest("opened", pr);
+		await instance.forge.waitFor((f) => f.comments("acme/app", 5).length > 0);
+
+		const body = instance.forge.comments("acme/app", 5)[0]!.body;
+		expect(body).toContain("1 error");
+		expect(body).toContain("`steward.environment`");
+		expect(body).toContain("`cii`");
+		expect(body).toContain("default, ci");
+	});
+
+	it("gets no comment when the environment exists", async () => {
+		instance = await TestInstance.start({ config: withEnvironments({ ci: {} }) });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 6, diff: DIFF });
+		instance.forge.setFile("acme/app", pr.headSha, ".open-ship/config.yml", "steward:\n  mode: manual\n  environment: ci\n");
+		await instance.sendPullRequest("opened", pr);
+		await instance.settle();
+
+		expect(instance.forge.comments("acme/app", 6)).toEqual([]);
+	});
 });
