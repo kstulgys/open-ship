@@ -68,7 +68,8 @@ export const MAX_POLICY_CLASSIFIERS = 16;
 
 /**
  * The Claude Ship size limits of a Policy. Open Ship refuses a Policy past one of them, with an error that names it.
- * `locals`, `use`, Classifier runs and the Policy files of a Repo belong to features that read them when they land.
+ * `locals`, `use` and the Policy files of a Repo belong to features that read them when they land. The Classifier runs
+ * limit is checked with the Classifier definitions (`classifierReadErrors`).
  */
 export const POLICY_LIMITS = {
 	/** Bytes in one Policy file: 448 KiB. */
