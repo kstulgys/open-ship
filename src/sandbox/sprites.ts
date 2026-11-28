@@ -13,8 +13,8 @@
 // fixed variables.
 //
 // For `network: off`, the backend sets a network policy that denies every domain before the Sprite runs a command, and
-// reads it back. When the Sprite reports another policy, `create` and `open` throw, so the round stops before the
-// model runs.
+// reads it back. When the Sprite reports another policy, `create`, `open` and `check` throw, so the round stops
+// before the model runs.
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Socket } from "node:net";
@@ -55,6 +55,7 @@ function spriteName(id: string): string {
 	const hash = createHash("sha256").update(id).digest("hex").slice(0, NAME_HASH);
 	return `${name.slice(0, MAX_NAME - NAME_HASH - 1)}-${hash}`;
 }
+
 /**
  * The network policy of a Sandbox environment with `network: off`: it denies every domain. An empty policy means no
  * limit on Sprites, so the backend never sends one for `network: off`.
