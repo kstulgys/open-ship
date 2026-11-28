@@ -49,3 +49,16 @@ E2B_API_KEY="<your value>" \
 ```
 
 Without `E2B_API_KEY`, only the wrong-key check runs. Each test removes the E2B Sandboxes that it starts.
+
+## Contract tests against real Sprites
+
+`test/sprites-contract.test.ts` runs the `sprites` backend against real Fly Sprites. A Steward round on `sprites` gets a code bundle larger than 16 MiB, runs a command, commits, and the Instance pushes the commit to the fake Forge. A second round shows that the setup script and the variables of the environment work, and that the token variable is not in the Sprite. It also runs the backend check with the token and with a wrong token. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+
+```sh
+SPRITES_TOKEN="<your value>" \
+  OPEN_SHIP_SPRITES_CONTRACT=1 npx vitest run test/sprites-contract.test.ts
+```
+
+Without `SPRITES_TOKEN`, only the wrong-token check runs. At the end, the file removes each Sprite whose name starts with `open-ship-` and that was not there before it started.
+
+`npm test` runs the `sprites` backend against a fake Sprites API (`test/harness/fake-sprites.ts`). The fake runs each command of a Sprite as a process on the test host, so a whole Steward round runs. It cannot show how real Sprites behave.
