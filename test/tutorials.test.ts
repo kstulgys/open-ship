@@ -386,6 +386,13 @@ describe("The Fly page", () => {
 	});
 });
 
+/** The Instance config snippets of a page, parsed: the whole file or a part of it. */
+function instanceConfigs(markdown: string): Record<string, unknown>[] {
+	return snippets(markdown)
+		.filter((s) => s.lang === "yaml" && kindOf(FILE_COMMENT.exec(s.text.split("\n", 1)[0]!.trim())?.[1] ?? "") === "instance")
+		.map((s) => parse(s.text) as Record<string, unknown>);
+}
+
 // Tutorial 01 runs on Fly. The Fly page is the one place for the fly.toml and the image tag, so the tutorial links to it
 // and copies neither. Its Instance config has no Sandbox, because the Steward is off until tutorial 03.
 describe("Tutorial 01", () => {
@@ -402,12 +409,46 @@ describe("Tutorial 01", () => {
 	});
 
 	it("gives an Instance config with no Sandbox and asks for no E2B key", () => {
-		const configs = snippets(tutorial)
-			.filter((s) => s.lang === "yaml" && kindOf(FILE_COMMENT.exec(s.text.split("\n", 1)[0]!.trim())?.[1] ?? "") === "instance")
-			.map((s) => parse(s.text) as Record<string, unknown>);
+		const configs = instanceConfigs(tutorial);
 		expect(configs.length).toBeGreaterThan(0);
 		for (const config of configs) expect(Object.keys(config)).not.toContain("sandbox");
 		expect(tutorial).not.toContain("E2B_API_KEY");
+	});
+});
+
+// Tutorial 03 continues on the Fly Instance of tutorial 01. The Steward runs its Sandboxes on Sprites, with a token of the
+// same Fly account, so the tutorial needs no E2B key and no Railway step.
+describe("Tutorial 03", () => {
+	const tutorial = readFileSync(join(TUTORIALS, "03-steward.md"), "utf8");
+	const sandboxes = instanceConfigs(tutorial)
+		.map((c) => c.sandbox)
+		.filter(isMapping);
+
+	it("turns on the sprites backend with fly secrets set, and names no E2B and no Railway", () => {
+		expect(tutorial).toContain("fly secrets set SPRITES_TOKEN=");
+		expect(tutorial).toContain("fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml");
+		expect(sandboxes.length).toBeGreaterThan(0);
+		for (const sandbox of sandboxes) expect(sandbox.backend).toBe("sprites");
+		expect(tutorial).not.toMatch(/E2B|Railway|railway\.app/);
+	});
+
+	it("gives node-private a setup script and NPM_TOKEN, with no image or template, and links to the other forms", () => {
+		const environments = sandboxes.map((s) => s.environments).filter(isMapping);
+		const nodePrivate = environments.map((e) => e["node-private"]).find(isMapping);
+		expect(nodePrivate, "the Sandbox environment node-private").toBeDefined();
+		expect(nodePrivate!.env).toEqual(["NPM_TOKEN"]);
+		expect(nodePrivate!.setup).toContain("npm ci");
+		expect(Object.keys(nodePrivate!)).not.toContain("image");
+		expect(Object.keys(nodePrivate!)).not.toContain("template");
+		expect(tutorial).toContain("](../steward/sandbox.md#sandbox-environments)");
+	});
+
+	it("is the line of the hub page that names Sprites", () => {
+		const line = readFileSync(HUB, "utf8")
+			.split("\n")
+			.find((l) => l.includes("](tutorials/03-steward.md)"));
+		expect(line).toContain("Sprites");
+		expect(line).not.toContain("E2B");
 	});
 });
 
