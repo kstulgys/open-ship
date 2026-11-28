@@ -22,6 +22,7 @@ For Docker Compose on a VPS, Fly or Kubernetes, see [Host an Instance](docs/host
 
 ## Docs
 
+- [Tutorials](docs/tutorials.md): step by step from a goal to a result, starting with a first Review on a pull request.
 - [Host an Instance](docs/hosting.md): what an Instance needs, the prebuilt image, each platform, backup and restore.
 - [Configure an Instance](docs/configure.md): create the GitHub App, check the Instance config, turn an Agent off.
 - [Credentials and Spend](docs/credentials.md): API keys, Subscription sign-ins, Personal sign-ins, Spend limits.
