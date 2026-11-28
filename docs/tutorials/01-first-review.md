@@ -7,7 +7,7 @@ This tutorial takes you from an empty Railway account to a Review on a pull requ
 - A Railway account.
 - An Anthropic API key. It pays for the model calls of the Instance (see [Credentials and Spend](../credentials.md) for other providers and for Subscription sign-ins).
 - An E2B API key. The Steward runs its Sandboxes on E2B, because Railway has no Docker daemon (see [E2B](../steward/remote-sandboxes.md#e2b)).
-- Owner access to the organization `acme` on GitHub, so that you can create a GitHub App in it. The dashboard and Personal sign-ins in [tutorial 06](../tutorials.md) need the app in the organization.
+- Owner access to the organization `acme` on GitHub, so that you can create a GitHub App in it. The dashboard and Personal sign-ins in [tutorial 06](06-spend-and-payers.md) need the app in the organization.
 - The Repo `acme/app`, with write access.
 
 To host the Instance on Docker Compose, Fly or Kubernetes, use [Host an Instance](../hosting.md) in place of steps 1 and 2.
@@ -62,7 +62,7 @@ To host the Instance on Docker Compose, Fly or Kubernetes, use [Host an Instance
 
 7. In `acme/app`, push a branch with a small code change, and open a pull request that is not a draft. The template config gives each Repo with no `.open-ship/config.yml` a Review when a pull request opens (see [Default Repo config](../review.md#default-repo-config)).
 
-   **Check:** the pull request has the `Open Ship Review` Check. Its title goes from `Review queued` to `Review in progress`, and then to the result: `No findings`, or the count of Findings, such as `2 findings: 1 Important, 1 Nit`. Each Finding is a review comment on its line.
+   **Check:** the pull request has the `Open Ship Review` Check. Its title goes from `Review queued` to `Review in progress`, and then to the result: `No findings`, or the count of Findings, such as `2 findings: 1 Important, 1 Nit`. Each Finding on a line of the diff is a review comment on that line.
 
 ## What you have now
 
@@ -74,4 +74,4 @@ An Instance runs on Railway with the GitHub App `open-ship-acme` in the organiza
 - [Configure an Instance](../configure.md): the setup page, `check-config`, and how to turn an Agent off.
 - [Review](../review.md): when a Review starts, the Review Commands, and Review instructions.
 - [Steward](../steward.md): turn on the Steward in a Repo. Its Sandboxes run on E2B.
-- The [tutorials](../tutorials.md) list the next tutorial.
+- [02: A Review tuned for your team](02-tune-review.md): the next tutorial.

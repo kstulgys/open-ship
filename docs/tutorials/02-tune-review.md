@@ -26,7 +26,7 @@ This tutorial continues on the Instance and the Repo `acme/app` of tutorial 01. 
 
    Push the branch, and open a pull request.
 
-   **Check:** the pull request gets no comment that starts with `` **Open Ship**: `.open-ship/config.yml` in this pull request has ``. When it gets one, fix each error that the comment lists, and push. The comment then says `` **Open Ship**: `.open-ship/config.yml` in this pull request is valid ``.
+   **Check:** the pull request gets no comment that starts with `` **Open Ship**: `.open-ship/config.yml` in this pull request has ``. When it gets one, fix each error that the comment lists, and push. The comment then says `` **Open Ship**: `.open-ship/config.yml` in this pull request is valid (at <sha>). ``
 
 2. On the same branch, add `REVIEW.md` at the root of the Repo. Write in it what the Review must check, what it must skip, and how to rate Severity:
 
@@ -54,7 +54,7 @@ This tutorial continues on the Instance and the Repo `acme/app` of tutorial 01. 
 
    **Check:** the comment has the 👀 (eyes) reaction, and each of the two new head commits has the `Open Ship Review` Check. The details of the Check of the last commit say `This Review covered only the change from <sha> to <sha>, the commits since the last Review.`
 
-6. Open the `Open Ship Review` Check of the head commit from the **Checks** tab of the pull request, and select **Re-run**. The re-run button works as `@open-ship review`: you are the Payer, and it starts a Review of the whole pull request. A Check of an older commit starts nothing.
+6. Open the `Open Ship Review` Check of the head commit from the **Checks** tab of the pull request, and select the re-run button that GitHub shows for the Check. The re-run button works as `@open-ship review`: you are the Payer, and it starts a Review of the whole pull request. A Check of an older commit starts nothing.
 
    **Check:** the same Check goes back to the title `Review queued`, and then gives the result.
 
@@ -77,4 +77,4 @@ This tutorial continues on the Instance and the Repo `acme/app` of tutorial 01. 
 - [Rules of this repository](../review/rules.md): the `REVIEW.md` rules that Open Ship uses on itself.
 - [Earlier Findings](../review.md#earlier-findings): Finding IDs, and how a Review follows up the threads of earlier Findings.
 - [Credentials and Spend](../credentials.md): who pays for a Review, and the Spend limits of a Repo.
-- The [tutorials](../tutorials.md) list the next tutorial.
+- [03: A Steward push that fixes a failing check](03-steward.md): the next tutorial.

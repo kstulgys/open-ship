@@ -106,4 +106,4 @@ This tutorial adds a question that a model answers on each code pull request in 
 - [Conditions and overrides](../approvals/conditions.md): the other facts that a condition reads, and how a missing answer works.
 - [Check the Instance config](../configure.md#check-the-instance-config): the Model role that each Agent uses.
 - [Turn on the Steward in a Repo](../steward.md#turn-on-the-steward-in-a-repo): each event that wakes a Steward session.
-- The [tutorials](../tutorials.md) list the next tutorial.
+- [06: Who pays and how much](06-spend-and-payers.md): the next tutorial.

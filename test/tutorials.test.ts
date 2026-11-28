@@ -1,6 +1,7 @@
 // The tutorials under docs/tutorials/ are steps that a person or a coding agent follows word for word. This test reads
 // them as that reader does: each YAML snippet must parse with the parser of the file that its first line names, each
-// Command must parse, and each relative link must lead to a file (and heading) that exists. It does not check prose.
+// Model role of an Instance config must name a model that its provider has, each Command must parse, and each relative
+// link must lead to a file (and heading) that exists. It does not check prose.
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -10,11 +11,13 @@ import { parseClassifier } from "../src/approvals/classifiers.ts";
 import { parsePolicies, policyFolder, type PolicyFile } from "../src/approvals/policy.ts";
 import { commandOfAlias, parseCommand, reviewCommandMode } from "../src/dispatcher/dispatcher.ts";
 import { InstanceConfigError, parseInstanceConfig } from "../src/instance-config/instance-config.ts";
+import { createInstanceModels } from "../src/models/models.ts";
 import { parseRepoConfig } from "../src/repo-config/repo-config.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const TUTORIALS = join(ROOT, "docs", "tutorials");
 const HUB = join(ROOT, "docs", "tutorials.md");
+const README = join(ROOT, "README.md");
 
 /** A folder for the files that an Instance config names, such as the GitHub App key that setup writes. */
 const FILES = mkdtempSync(join(tmpdir(), "open-ship-tutorials-"));
@@ -119,7 +122,7 @@ interface ReaderState {
 }
 
 /** The problems of one YAML snippet: no file comment, a file with no parser here, or each error of the parser. */
-function checkYaml(snippet: Snippet, state: ReaderState = {}): string[] {
+async function checkYaml(snippet: Snippet, state: ReaderState = {}): Promise<string[]> {
 	const first = snippet.text.split("\n", 1)[0]!.trim();
 	const comment = FILE_COMMENT.exec(first);
 	if (!comment) return [`line ${snippet.line}: the first line of a YAML snippet must name its file, such as \`# .open-ship/config.yml\``];
@@ -138,22 +141,22 @@ function checkYaml(snippet: Snippet, state: ReaderState = {}): string[] {
 	const base = kind === "instance" && state.instance !== undefined ? state.instance : WHOLE[kind]();
 	const whole = part ? overlay(base, raw) : kind === "instance" && raw.github === undefined ? { ...raw, github: githubLines() } : raw;
 	const text = part ? stringify(whole) : kind === "instance" ? stringify(whole) : snippet.text;
-	const errors = parseAs(kind, file!, kind === "instance" ? stringify(withFiles(whole)) : text, state);
+	const errors = await parseAs(kind, file!, kind === "instance" ? stringify(withFiles(whole)) : text, state);
 	if (kind === "policy" && errors.length === 0) state.rootPolicy = text;
 	if (kind === "instance" && errors.length === 0) state.instance = whole;
 	return errors.map((e) => `line ${snippet.line}: ${file}: ${e}`);
 }
 
-function parseAs(kind: Kind, file: string, text: string, state: ReaderState): readonly string[] {
+async function parseAs(kind: Kind, file: string, text: string, state: ReaderState): Promise<readonly string[]> {
 	switch (kind) {
 		case "instance":
 			try {
 				parseInstanceConfig(text, ENV, { baseDir: FILES });
-				return [];
 			} catch (error) {
 				if (error instanceof InstanceConfigError) return [error.message];
 				throw error;
 			}
+			return modelProblems(text);
 		case "repo": {
 			const result = parseRepoConfig(text);
 			return result.ok ? [] : result.errors;
@@ -175,6 +178,21 @@ function parseAs(kind: Kind, file: string, text: string, state: ReaderState): re
 			const result = parseClassifier(name, text, def.prompt === undefined ? "The prompt of the tutorial." : undefined);
 			return result.ok ? [] : result.errors;
 		}
+	}
+}
+
+/**
+ * The problems that the Instance finds when it starts: a provider that it does not know, or a model that the provider
+ * does not have. The data folder is a scratch folder, so the check reads no sign-ins of this computer.
+ */
+async function modelProblems(text: string): Promise<readonly string[]> {
+	const config = parseInstanceConfig(stringify({ ...(parse(text) as Record<string, unknown>), data_dir: FILES }), ENV, { baseDir: FILES });
+	try {
+		await createInstanceModels(config);
+		return [];
+	} catch (error) {
+		if (error instanceof InstanceConfigError) return error.issues;
+		throw error;
 	}
 }
 
@@ -232,9 +250,9 @@ function checkLinks(markdown: string, pagePath: string): string[] {
 }
 
 /** Each problem of a page, as a reader who follows the pages in order meets it. */
-function checkPage(markdown: string, pagePath: string, triggerPhrase: string, state: ReaderState = {}): string[] {
+async function checkPage(markdown: string, pagePath: string, triggerPhrase: string, state: ReaderState = {}): Promise<string[]> {
 	const problems: string[] = [];
-	for (const s of snippets(markdown)) if (s.lang === "yaml" || s.lang === "yml") problems.push(...checkYaml(s, state));
+	for (const s of snippets(markdown)) if (s.lang === "yaml" || s.lang === "yml") problems.push(...(await checkYaml(s, state)));
 	for (const c of commands(markdown, triggerPhrase)) {
 		const problem = checkCommand(c, triggerPhrase);
 		if (problem) problems.push(problem);
@@ -260,16 +278,23 @@ describe("The tutorials", () => {
 		for (const page of pages) expect(hub, `the hub page links ${page}`).toContain(`](tutorials/${page})`);
 	});
 
-	it("have a hub page whose links lead to files that exist", () => {
-		expect(checkPage(readFileSync(HUB, "utf8"), HUB, TRIGGER_PHRASE)).toEqual([]);
+	it("have a hub page whose links lead to files that exist", async () => {
+		expect(await checkPage(readFileSync(HUB, "utf8"), HUB, TRIGGER_PHRASE)).toEqual([]);
+	});
+
+	it("are the first entry of the Docs list of the README, whose links lead to files that exist", () => {
+		const readme = readFileSync(README, "utf8");
+		const docs = /^## Docs\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(readme)?.[1] ?? "";
+		expect(/\]\(([^)\s]+)\)/.exec(docs)?.[1], "the first link of the Docs list").toBe("docs/tutorials.md");
+		expect(checkLinks(readme, README)).toEqual([]);
 	});
 
 	// The pages build on each other, so one reader walks them in order: a Nested Policy inherits from a root Policy that an
 	// earlier page wrote.
 	const reader: ReaderState = {};
 	const problems = new Map(pages.map((page) => [page, checkPage(readFileSync(join(TUTORIALS, page), "utf8"), join(TUTORIALS, page), TRIGGER_PHRASE, reader)]));
-	it.each(pages)("%s: each snippet, Command and link works", (page) => {
-		expect(problems.get(page)).toEqual([]);
+	it.each(pages)("%s: each snippet, Command and link works", async (page) => {
+		expect(await problems.get(page)).toEqual([]);
 	});
 });
 
@@ -277,41 +302,50 @@ describe("The tutorial check", () => {
 	const page = join(TUTORIALS, "check.md");
 	const check = (markdown: string) => checkPage(markdown, page, TRIGGER_PHRASE);
 
-	it("parses a YAML snippet with the parser of the file that its first line names", () => {
-		expect(check("```yaml\n# .open-ship/config.yml\nreview:\n  trigger: manual\n```\n")).toEqual([]);
-		expect(check("```yaml\n# .open-ship/config.yml\nreview:\n  trigger: sometimes\n```\n")).toEqual([
+	it("parses a YAML snippet with the parser of the file that its first line names", async () => {
+		expect(await check("```yaml\n# .open-ship/config.yml\nreview:\n  trigger: manual\n```\n")).toEqual([]);
+		expect(await check("```yaml\n# .open-ship/config.yml\nreview:\n  trigger: sometimes\n```\n")).toEqual([
 			"line 1: .open-ship/config.yml: `review.trigger`: must be one of once, every-push, manual (found \"sometimes\")",
 		]);
 	});
 
-	it("refuses a YAML snippet whose first line names no file", () => {
-		expect(check("```yaml\nreview:\n  trigger: manual\n```\n")).toEqual([
+	it("refuses a YAML snippet whose first line names no file", async () => {
+		expect(await check("```yaml\nreview:\n  trigger: manual\n```\n")).toEqual([
 			"line 1: the first line of a YAML snippet must name its file, such as `# .open-ship/config.yml`",
 		]);
 	});
 
-	it("checks a part of a file inside a whole file of its kind", () => {
-		expect(check("```yaml\n# OPEN_SHIP_CONFIG_YAML (part)\nrepos:\n  - acme/app\n```\n")).toEqual([]);
-		expect(check("```yaml\n# OPEN_SHIP_CONFIG_YAML (part)\nrepoz:\n  - acme/app\n```\n")[0]).toContain("repoz: unknown key");
+	it("checks a part of a file inside a whole file of its kind", async () => {
+		expect(await check("```yaml\n# OPEN_SHIP_CONFIG_YAML (part)\nrepos:\n  - acme/app\n```\n")).toEqual([]);
+		expect((await check("```yaml\n# OPEN_SHIP_CONFIG_YAML (part)\nrepoz:\n  - acme/app\n```\n"))[0]).toContain("repoz: unknown key");
 	});
 
-	it("checks a part of the Instance config inside the Instance config that the earlier parts built", () => {
+	it("checks a part of the Instance config inside the Instance config that the earlier parts built", async () => {
 		const dashboard =
 			"```yaml\n# OPEN_SHIP_CONFIG_YAML (part)\ndashboard:\n  organization: acme\n  client_id: Iv1.0123456789abcdef\n  client_secret_file: /data/github-app/client-secret\n```\n";
 		const personal = "```yaml\n# OPEN_SHIP_CONFIG_YAML (part)\npersonal_sign_ins: {}\n```\n";
-		expect(check(`${dashboard}\n${personal}`)).toEqual([]);
-		expect(check(personal)[0]).toContain("personal_sign_ins: needs the dashboard block");
+		expect(await check(`${dashboard}\n${personal}`)).toEqual([]);
+		expect((await check(personal))[0]).toContain("personal_sign_ins: needs the dashboard block");
 	});
 
-	it("parses each Command with the default trigger phrase", () => {
-		expect(check("Comment `@open-ship review always`.")).toEqual([]);
-		expect(check("Comment `@open-ship review sometimes`.")).toEqual(["`@open-ship review sometimes`: `review` takes no argument `sometimes`"]);
+	it("checks the model of each Model role against the models of its provider", async () => {
+		const role = (model: string) =>
+			`\`\`\`yaml\n# OPEN_SHIP_CONFIG_YAML (part)\nmodel_roles:\n  classifier:\n    provider: anthropic\n    model: ${model}\n    credential: anthropic\n\`\`\`\n`;
+		expect(await check(role("claude-sonnet-4-6"))).toEqual([]);
+		expect(await check(role("claude-sonnet-0-0"))).toEqual([
+			"line 1: OPEN_SHIP_CONFIG_YAML: model_roles.classifier.model: provider anthropic has no model claude-sonnet-0-0",
+		]);
 	});
 
-	it("refuses a relative link to a file or a heading that does not exist", () => {
-		expect(check("See [Railway](../hosting/railway.md#railway).")).toEqual([]);
-		expect(check("See [Fly](../hosting/flyio.md).")).toEqual(["link ../hosting/flyio.md: no file docs/hosting/flyio.md"]);
-		expect(check("See [Railway](../hosting/railway.md#no-such-step).")).toEqual([
+	it("parses each Command with the default trigger phrase", async () => {
+		expect(await check("Comment `@open-ship review always`.")).toEqual([]);
+		expect(await check("Comment `@open-ship review sometimes`.")).toEqual(["`@open-ship review sometimes`: `review` takes no argument `sometimes`"]);
+	});
+
+	it("refuses a relative link to a file or a heading that does not exist", async () => {
+		expect(await check("See [Railway](../hosting/railway.md#railway).")).toEqual([]);
+		expect(await check("See [Fly](../hosting/flyio.md).")).toEqual(["link ../hosting/flyio.md: no file docs/hosting/flyio.md"]);
+		expect(await check("See [Railway](../hosting/railway.md#no-such-step).")).toEqual([
 			"link ../hosting/railway.md#no-such-step: docs/hosting/railway.md has no heading #no-such-step",
 		]);
 	});
