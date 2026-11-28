@@ -185,6 +185,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 
 	readonly #pulls = new Map<string, FakePullRequest>();
 	readonly #checks: FakeCheck[] = [];
+	/** Each `readFile` call, as `owner/repo@ref:path`. */
+	readonly #fileReads: string[] = [];
 	/** The check suite of the Instance's GitHub App on each commit (`repo@sha`), by suite ID. */
 	readonly #suites = new Map<string, number>();
 	readonly #reviews: FakeReview[] = [];
@@ -281,6 +283,12 @@ export class FakeForge implements Forge, ForgeSignIn {
 	/** Close a pull request, as a person does on GitHub. */
 	close(pr: FakePullRequest): FakePullRequest {
 		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), open: false });
+	}
+
+	/** Each `readFile` call at a ref of a Repo, oldest first: the paths it asked for, found or not. */
+	fileReads(repo: string, ref: string): readonly string[] {
+		const prefix = `${repo}@${ref}:`;
+		return this.#fileReads.filter((r) => r.startsWith(prefix)).map((r) => r.slice(prefix.length));
 	}
 
 	/** Write a file at a ref for `readFile`; `undefined` deletes it. */
@@ -1009,6 +1017,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {
+		this.#fileReads.push(`${repoFullName(repo)}@${ref}:${path}`);
 		const failure = this.#readFailures.get(path);
 		if (failure !== undefined) throw new Error(failure);
 		return this.#files.get(`${repoFullName(repo)}@${ref}:${path}`);

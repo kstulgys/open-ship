@@ -305,13 +305,49 @@ export function parsePolicies(files: readonly PolicyFile[]): PoliciesResult {
 	const policies: PlacedPolicy[] = [];
 	for (const file of ordered) {
 		// The nearest Policy above this one gives its locals, which hold the locals of the Policies above it.
-		const above = policies.filter((p) => p.folder !== file.folder && inFolder(p.folder, `${file.folder}/x`) !== undefined).at(-1);
-		const parsed = parsePolicy(file.text, above ? locals.get(above.folder) : undefined);
+		const above = nearestFolderAbove(locals.keys(), file.folder);
+		const parsed = parsePolicy(file.text, above === undefined ? undefined : locals.get(above));
 		if (!parsed.ok) return { ok: false, path: file.path, errors: parsed.errors };
 		locals.set(file.folder, parsed.locals);
 		policies.push({ folder: file.folder, path: file.path, policy: parsed.policy });
 	}
 	return { ok: true, policies };
+}
+
+/** The nearest of `folders` above `folder` (`""`, the Repo root, is above every other folder); `undefined` when none is. */
+export function nearestFolderAbove(folders: Iterable<string>, folder: string): string | undefined {
+	let nearest: string | undefined;
+	for (const candidate of folders) {
+		if (candidate === folder || inFolder(candidate, `${folder}/x`) === undefined) continue;
+		if (nearest === undefined || folderDepth(candidate) > folderDepth(nearest)) nearest = candidate;
+	}
+	return nearest;
+}
+
+/**
+ * The locals that reach a Policy in a folder from the Policy files above it, by the rule of `parsePolicies`: each
+ * Policy passes on its own locals over the locals that reach it. A Policy with errors passes on only the locals that
+ * reach it. `files` must hold the Policy files above each folder that the result is asked about.
+ */
+export function inheritedLocals(files: readonly PolicyFile[]): (folder: string) => PolicyLocals {
+	const given = new Map<string, PolicyLocals>();
+	const reaching = (folder: string): PolicyLocals => {
+		const above = nearestFolderAbove(given.keys(), folder);
+		return above === undefined ? new Map() : given.get(above)!;
+	};
+	const ordered = [...files].sort((a, b) => folderDepth(a.folder) - folderDepth(b.folder) || a.folder.localeCompare(b.folder));
+	for (const file of ordered) {
+		const inherited = reaching(file.folder);
+		const parsed = parsePolicy(file.text, inherited);
+		given.set(file.folder, parsed.ok ? parsed.locals : inherited);
+	}
+	return reaching;
+}
+
+/** The folders above `folder` that can hold a Policy, the Repo root first: `a/b` gives `""` and `a`. */
+export function foldersAbove(folder: string): string[] {
+	const parts = folder === "" ? [] : folder.split("/");
+	return parts.map((_, i) => parts.slice(0, i).join("/"));
 }
 
 /** The bytes of Policy files, in all. */

@@ -243,6 +243,63 @@ describe("Nested Policies", () => {
 			expect(comment!.body).toContain(`In \`${BILLING_POLICY}\`: \`rules[0].use[0]\`: @strict is not a local`);
 		});
 
+		it("names only the changed Policy when it has errors, not the unchanged Nested Policies that use its locals", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
+			setUnchanged(t, "services/billing", usesStrict);
+
+			const pr = await changeRoot(t, { version: 1, mode: "enforce", locals: { strict }, rules: "every change" });
+			await t.approvalsCheck(pr, "This change breaks a policy file");
+			const [comment] = t.forge.comments(REPO, 1);
+			expect(comment!.body).toContain("`.open-ship/approvals.yml` in this pull request has 1 error");
+			expect(comment!.body).not.toContain(BILLING_POLICY);
+		});
+
+		it("lists at most 50 errors in the comment, and says how many more there are", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
+			// Each of these Nested Policies has 2 errors without the local.
+			for (let i = 0; i < 30; i++) setUnchanged(t, `teams/t${i}`, usesStrict);
+
+			const pr = await changeRoot(t, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
+			await t.approvalsCheck(pr, "This change breaks a policy file");
+			const [comment] = t.forge.comments(REPO, 1);
+			expect(comment!.body).toContain("has 60 errors");
+			expect(comment!.body.split("\n").filter((l) => l.startsWith("- In "))).toHaveLength(50);
+			expect(comment!.body).toContain("- and 10 more errors");
+		});
+
+		it("reads each unchanged Nested Policy once, by the file name in the listing of the head commit", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
+			for (const ref of ["main", HEAD]) t.forge.setFile(REPO, ref, "services/billing/.open-ship/approvals.yaml", stringify(usesStrict));
+
+			const pr = await changeRoot(t, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
+			await t.approvalsCheck(pr, "This change breaks a policy file");
+			const reads = t.forge.fileReads(REPO, HEAD).filter((p) => p.startsWith("services/billing/"));
+			expect(reads).toEqual(["services/billing/.open-ship/approvals.yaml"]);
+			expect(t.forge.comments(REPO, 1)[0]!.body).toContain("In `services/billing/.open-ship/approvals.yaml`: `rules[0].use[0]`: @strict is not a local");
+		});
+
+		it("names the deleted Policy and the unchanged Nested Policy below it that used its local", async () => {
+			const t = (instance = await TestInstance.start());
+			const root = { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] };
+			t.forge.setPolicy(REPO, root);
+			t.forge.setPolicy(REPO, root, HEAD);
+			setNestedPolicy(t, "services", { version: 1, mode: "enforce", locals: { strict }, rules: [] });
+			setUnchanged(t, "services/billing", usesStrict);
+
+			// The head commit has no Policy in `services`: the pull request deletes it.
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf("services/.open-ship/approvals.yml") });
+			await t.sendPullRequest("opened", pr);
+
+			const check = await t.approvalsCheck(pr, "This change breaks a policy file");
+			expect(check.conclusion).toBe("failure");
+			const [comment] = t.forge.comments(REPO, 1);
+			expect(comment!.body).toContain("`services/.open-ship/approvals.yml`");
+			expect(comment!.body).toContain(`In \`${BILLING_POLICY}\`: \`rules[0].use[0]\`: @strict is not a local`);
+		});
+
 		it("counts the Nested Policies below the changed Policy in the limit of 1,024 Policy files", async () => {
 			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
