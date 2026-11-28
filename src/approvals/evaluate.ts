@@ -110,6 +110,8 @@ export interface CheckResult {
 	readonly kept?: Kept;
 	/** When the next approval or Classifier answer that counts gets older than `max_age`: evaluate again then. */
 	readonly expiresAt?: number;
+	/** While the Check waits on people: the Seats that no one fills yet. */
+	readonly openSeats?: number;
 }
 
 /** A pull request with this many changed files or more is not evaluated. */
@@ -503,7 +505,9 @@ async function decide(
 		const title = classifiers.get(waitingOn) === "unvouched" ? TITLES.waitingOnVouch() : TITLES.waitingOnClassifier(waitingOn);
 		outcome = result("in_progress", undefined, title);
 	}
-	else if (firstOpen) outcome = result("in_progress", undefined, TITLES.waiting(describePeople(firstOpen.from), filled, needed));
+	else if (firstOpen) {
+		outcome = { ...result("in_progress", undefined, TITLES.waiting(describePeople(firstOpen.from), filled, needed)), openSeats: needed - filled };
+	}
 	else if (strictest === "approves" && uncovered.length === 0) outcome = result("completed", "success", TITLES.approved(), true);
 	else outcome = result("completed", "success", TITLES.passedWithoutApproval());
 	const ages = applicable.map((a) => a.verdict.maxAge).filter((age) => age !== undefined);

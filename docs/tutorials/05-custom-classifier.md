@@ -74,7 +74,7 @@ This tutorial adds a question that a model answers on each code pull request in 
 
 3. Push a branch that changes a billing file in `src/`, such as `src/billing/invoice.ts`. Open a pull request that is not a draft. The prompt rates a billing change as `high`.
 
-   **Done when:** while the Classifier runs, the title of the `Open Ship Approvals` Check is `Waiting on repo/change_risk`. Open Ship posts a comment that starts with `**Open Ship Approvals** for <sha>:` and the Check title, and edits it at each evaluation. When the Classifier has its answer, the line `` - `repo/change_risk`: risk = high · Instance Credential `` under `Classifiers:` gives the answer and the Payer. For `risk = high`, the Check title is `Waiting on human review from any person who is not an author (0/2)`. When the model gives another answer, the code Rule asks for one Seat, as in tutorial 04. Steps 4 to 6 work with each answer.
+   **Done when:** while the Classifier runs, the title of the `Open Ship Approvals` Check is `Waiting on repo/change_risk`. Open Ship posts a comment that starts with `**Open Ship Approvals** for <sha>:` and the Check title, and edits it at each evaluation. When the Classifier has its answer, the line `` - `repo/change_risk`: risk = high · Instance Credential `` under `Classifiers:` gives the answer and the Payer. For `risk = high`, the Check title is `Waiting on human review from any person who is not an author (0/2)`. When the model gives another answer, the code Rule asks for one Seat, as in tutorial 04. Steps 4 and 5 work with each answer. Step 6 needs the answer `high`.
 
 4. Comment `@open-ship steward` on the billing pull request. This starts a Steward session, and you are its Payer.
 
@@ -84,13 +84,13 @@ This tutorial adds a question that a model answers on each code pull request in 
 
    **Done when:** the comment gets the eyes reaction. The Check title goes to `Waiting on repo/change_risk`, and then to the result of the new answer. Open Ship edits the comment that starts with `**Open Ship Approvals** for <sha>:` and posts no new one.
 
-6. Wait for the Steward. The answer of `repo/change_risk` holds the Check, so Open Ship gives the question (the `description`) and the answer to the Steward session. [Conditions and overrides](../approvals/conditions.md) tells when Open Ship wakes the Steward. The session from step 4 started after the answer of step 3, so the evaluation of step 5 is the first that reaches it. The Steward pushes a change only when a commit can change the answer, for example a missing test. When only a person can decide, it pushes nothing.
+6. Wait for the Steward. With the answer `high`, the Check waits on two Seats, and the answer `low` or `medium` asks for one. So the answer `high` holds the Check, and Open Ship gives the question (the `description`) and the answer to the Steward session. With the answer `low` or `medium`, no other answer asks for fewer Seats, so Open Ship does not wake the session. [Conditions and overrides](../approvals/conditions.md) tells when Open Ship wakes the Steward. The session from step 4 started after the answer of step 3, so the evaluation of step 5 is the first that reaches it. The Steward pushes a change only when a commit can change the answer, for example a missing test. When only a person can decide, it pushes nothing.
 
-   **Done when:** the pull request has the `open-ship-steward-working` label while the round runs. When the label goes, the pull request has a comment that starts with `**Open Ship Steward** pushed no change.` or `**Open Ship Steward** pushed 1 commit to`. After no change, the comment gives the reason of the Steward. After a push, the Classifier runs on the new head commit, and the Check title is `Waiting on repo/change_risk` again.
+   **Done when:** for the answer `high`, the pull request has the `open-ship-steward-working` label while the round runs. When the label goes, the pull request has a comment that starts with `**Open Ship Steward** pushed no change.` or `**Open Ship Steward** pushed 1 commit to`. After no change, the comment gives the reason of the Steward. After a push, the Classifier runs on the new head commit, and the Check title is `Waiting on repo/change_risk` again.
 
 ## What you have now
 
-`acme/app` has the custom Classifier `change_risk`, and the Instance runs it on the `classifier` Model role. Open Ship rates each pull request that changes `src/`, and shows the answer in the results comment. A `high` change waits on two people who did not write it. A running Steward session gets the question and the answer when the answer holds the Approvals Check.
+`acme/app` has the custom Classifier `change_risk`, and the Instance runs it on the `classifier` Model role. Open Ship rates each pull request that changes `src/`, and shows the answer in the results comment. A `high` change waits on two people who did not write it. A running Steward session gets the question and the answer when the answer holds the Approvals Check, as `high` does.
 
 ## Next
 

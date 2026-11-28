@@ -183,4 +183,59 @@ describe("The Steward and the Approvals Check", () => {
 
 		expect(t.steward.calls).toBe(0);
 	});
+	/** A Classifier that rates how risky the change is. */
+	const CHANGE_RISK = {
+		version: 1,
+		description: "How risky is this change to ship?",
+		model: "classifier",
+		prompt: "Answer high when the change touches billing, else low.",
+		outputs: { risk: { type: "ordinal", values: ["low", "high"] } },
+	};
+
+	/** A Policy whose `low` answer asks for one Seat and whose `high` answer asks for two. */
+	const SEATS_BY_RISK = {
+		version: 1,
+		mode: "enforce",
+		rules: [
+			{
+				purpose: "Code changes",
+				paths: ["**"],
+				verdict: { open_ship: "comments", seats: [{ count: 1, from: ["humans", "!pr/authors"] }] },
+				override: [{ if: "repo/change_risk = high", verdict: { seats: [{ count: 2, from: ["humans", "!pr/authors"] }] } }],
+			},
+		],
+	};
+
+	it("does not wake the Steward session for a Classifier answer that already asks for the fewest Seats", async () => {
+		const { t, pr } = await waitingSession(6);
+		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
+		t.forge.setPolicy(REPO, SEATS_BY_RISK);
+		t.classifier.replyWithClassification({ risk: "low" });
+		await t.sendPullRequest("opened", pr);
+		await t.approvalsCheck(pr, "Waiting on human review from any person who is not an author (0/1)");
+		await t.settle();
+		await pause(300);
+
+		expect(t.steward.calls).toBe(0);
+	});
+
+	it("wakes the Steward session for a Classifier answer when another answer asks for fewer Seats", async () => {
+		const { t, pr } = await waitingSession(7);
+		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
+		t.forge.setPolicy(REPO, SEATS_BY_RISK);
+		t.classifier.replyWithClassification({ risk: "high" });
+		let task = "";
+		t.steward.reply((context) => {
+			task = userText(context);
+			return toolCall("finish_steward", { summary: "Only a person can decide the risk." });
+		});
+		await t.sendPullRequest("opened", pr);
+		await t.approvalsCheck(pr, "Waiting on human review from any person who is not an author (0/2)");
+
+		await t.forge.waitFor(() => t.steward.calls === 1 && t.steward.pending === 0);
+		expect(task).toContain("repo/change_risk");
+		expect(task).toContain("How risky is this change to ship?");
+		expect(task).toContain("risk = high");
+		expect(t.forge.pushes).toHaveLength(0);
+	});
 });

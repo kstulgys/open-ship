@@ -75,8 +75,9 @@ export async function stewardWork(
 }
 
 /**
- * The custom Classifiers whose answer holds the Check: another answer would change the Check result. Each other
- * answer is tried with the other Classifier results as they are, so the trial starts no Classifier run.
+ * The custom Classifiers whose answer holds the Check: another answer would bring the Check nearer to a pass (see
+ * `nearerToPass`). Each other answer is tried with the other Classifier results as they are, so the trial starts no
+ * Classifier run.
  */
 async function blockingClassifiers(
 	policies: readonly PlacedPolicy[],
@@ -97,13 +98,24 @@ async function blockingClassifiers(
 					return text === call ? other : (result.classifiers.get(text) ?? "pending");
 				},
 			});
-			if (trial.title !== result.title || trial.conclusion !== result.conclusion) {
+			if (nearerToPass(trial, result)) {
 				blocking.push({ name: call, question: found.definition.description, answer: classifierText(value), headSha });
 				break;
 			}
 		}
 	}
 	return blocking;
+}
+
+/**
+ * Whether `trial` is nearer to a pass than `current`: it passes where `current` does not, it does not fail where
+ * `current` fails, or both wait on people and `trial` waits on fewer Seats.
+ */
+function nearerToPass(trial: CheckResult, current: CheckResult): boolean {
+	if (current.conclusion === "success") return false;
+	if (trial.conclusion === "success") return true;
+	if (current.conclusion === "failure") return trial.conclusion !== "failure";
+	return trial.openSeats !== undefined && current.openSeats !== undefined && trial.openSeats < current.openSeats;
 }
 
 /** Each answer that differs from `answer` in one output: every other word, or the ends of a numeric range. */
