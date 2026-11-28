@@ -30,6 +30,7 @@ import {
 	inlineComment,
 	type LensFinding,
 	mergeDuplicates,
+	parseFindingComment,
 	reviewBody,
 	SEVERITIES,
 	type Severity,
@@ -109,7 +110,10 @@ type ReviewInput = {
 	/** The base branch, where the Review instructions and the Repo config with the Spend limits are read. Runs started before it existed have none. */
 	baseRef?: string;
 	level: ReviewLevel;
-	/** Reuse the last Review of the pull request when the diff is the same. */
+	/**
+	 * An automatic Review: reuse the last Review of the pull request when the diff is the same, and review only the
+	 * change since the last Review when the head commit of that Review is an ancestor of this one.
+	 */
 	reuse: boolean;
 	/** The external ID of the Check that a person asked to run again; the Review writes that Check, not a new one. */
 	check?: string;
@@ -117,8 +121,14 @@ type ReviewInput = {
 
 type CheckText = { title: string; summary: string; text?: string };
 
-/** The last finished Review of a pull request, kept as a record. */
-type LastReview = { headSha: string; diffHash: string; output: CheckText };
+/**
+ * The last Review of a pull request that ran its Lenses and has a result, kept as a record. Records from before
+ * `runName` and `level` existed give no base for a later Review that covers only the new change.
+ */
+type LastReview = { headSha: string; diffHash: string; output: CheckText; runName?: string; level?: ReviewLevel };
+
+/** The last Review that a later automatic Review builds on: its head commit and its Run name. */
+type Since = { headSha: string; runName: string };
 
 type ReviewState = {
 	checkId: number | null;
@@ -133,6 +143,11 @@ type ReviewState = {
 	findings: Finding[] | null;
 	diffHash: string | null;
 	reused: LastReview | null;
+	/**
+	 * Set when this Review covers only the change since the last Review: the Lenses review the diff from that Review's
+	 * head commit to this one. `null` or missing for a full Review.
+	 */
+	since?: Since | null;
 	/** The Review instructions from the base branch; missing in Runs that started before they existed. */
 	instructions?: ReviewInstructions | null;
 	/** The Findings of earlier Reviews whose threads were open, with their follow-up status. */
@@ -232,6 +247,44 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		await rm(`${folder}.ready`, { force: true });
 	}
 
+	/**
+	 * The last Review that an automatic Review can build on: one at the same Review level whose head commit is an
+	 * ancestor of the new head commit, with a change between them. `null` gives a full Review.
+	 */
+	async function sinceLastReview(input: ReviewInput, last: LastReview | null): Promise<Since | null> {
+		if (!last || last.runName === undefined || last.level !== input.level || last.headSha === input.headSha) return null;
+		const since: Since = { headSha: last.headSha, runName: last.runName };
+		return (await changeSince(input, since)) === undefined ? null : since;
+	}
+
+	/** The diff from the head commit of the last Review to this one; `undefined` when it is gone or empty. */
+	async function changeSince(input: ReviewInput, since: Since): Promise<string | undefined> {
+		const change = await forge.getCommitDiff({ owner: input.owner, name: input.repo }, since.headSha, input.headSha);
+		return change?.trim() ? change : undefined;
+	}
+
+	/**
+	 * The Findings of the last Review that are still open and that this Review did not report again: a Finding whose
+	 * thread is open, or one with no thread. A Review that covers only the new change counts them too.
+	 */
+	async function openEarlierFindings(
+		pr: PullRequestRef,
+		since: Since,
+		findings: readonly Finding[],
+		readRecord: (key: string) => Promise<Json | null>,
+	): Promise<Finding[]> {
+		const recorded = await readRecord(reviewFindingsKey(since.runName));
+		if (!Array.isArray(recorded)) return [];
+		const resolved = new Map<string, boolean>();
+		for (const thread of await forge.listReviewThreads(pr)) {
+			const first = thread.comments[0];
+			const id = first?.mine ? parseFindingComment(first.body)?.id : undefined;
+			if (id !== undefined) resolved.set(id, thread.resolved);
+		}
+		const reported = new Set(findings.map((f) => f.id));
+		return (recorded as unknown as Finding[]).filter((f) => f.id !== undefined && !reported.has(f.id) && resolved.get(f.id) !== true);
+	}
+
 	const review = defineWorkflow<ReviewInput, ReviewState>({
 		name: "openship.review",
 		version: 2,
@@ -317,6 +370,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			},
 
 			async checkout(input, state, run) {
+				let since: Since | null = null;
 				if (input.reuse) {
 					const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
 					const diffHash = hashDiff(await forge.getPullRequestDiff(pr));
@@ -324,6 +378,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					if (last && last.diffHash === diffHash && last.headSha !== input.headSha) {
 						return { next: "post", state: { ...state, diffHash, reused: last } };
 					}
+					since = await sinceLastReview(input, last);
 				}
 				const name = createHash("sha256").update(run.runName).digest("hex").slice(0, 24);
 				const folder = join(options.checkoutDir, name);
@@ -334,7 +389,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					await forge.downloadCommit({ owner: input.owner, name: input.repo }, input.headSha, folder);
 					await writeFile(ready, input.headSha);
 				}
-				return { next: "instructions", state: { ...state, checkout: name } };
+				return { next: "instructions", state: { ...state, checkout: name, since } };
 			},
 
 			async instructions(input, state) {
@@ -403,12 +458,16 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				}
 				const diff = await forge.getPullRequestDiff(pr);
 				const diffHash = hashDiff(diff);
+				// A Review that covers only the new change gives the Lenses that change to review. Without it, it is a full Review.
+				const change = state.since ? await changeSince(input, state.since) : undefined;
+				const since = change === undefined ? null : (state.since ?? null);
+				const scope = change !== undefined && since !== null ? { change, since } : undefined;
 				const reports = await Promise.all(
 					LEVEL_LENSES[input.level].map(async (lens) => {
 						const result = await run.agent(`lens/${lens}`, {
 							role: "lens",
 							instructions: lensInstructions(lens),
-							prompt: lensPrompt(input, diff, state.instructions, state.earlier),
+							prompt: lensPrompt(input, diff, state.instructions, state.earlier, scope),
 							output: LensFindings,
 							checkout: checkoutOf(state),
 							maxTurns: 40,
@@ -420,12 +479,14 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				if (answered.length === 0) {
 					const errors = await Promise.all(LEVEL_LENSES[input.level].map((lens) => run.agentError(`lens/${lens}`)));
 					const lensErrors = [...new Set(errors.filter((e) => e !== undefined))];
-					return { next: "post", state: { ...state, checkId, diffHash, candidates: null, findings: null, lensErrors } };
+					return { next: "post", state: { ...state, checkId, diffHash, since, candidates: null, findings: null, lensErrors } };
 				}
-				const candidates = mergeDuplicates(answered);
+				// A Review that covers only the new change drops the Candidate findings outside the lines of that change.
+				const changed = change === undefined ? undefined : commentableLines(change);
+				const candidates = mergeDuplicates(answered).filter((c) => changed?.get(c.path)?.has(c.line) ?? changed === undefined);
 				// With no Candidate finding, there is nothing to verify: go to post without a Spend check.
-				if (candidates.length === 0) return { next: "post", state: { ...state, checkId, diffHash, candidates, findings: [] } };
-				return { next: "verify", state: { ...state, checkId, diffHash, candidates } };
+				if (candidates.length === 0) return { next: "post", state: { ...state, checkId, diffHash, since, candidates, findings: [] } };
+				return { next: "verify", state: { ...state, checkId, diffHash, since, candidates } };
 			},
 
 			async verify(input, state, run) {
@@ -500,7 +561,11 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						...f,
 						id: f.id ?? state.earlier?.find((e) => e.threadId === f.earlierThread)?.findingId ?? findingId(run.runName, f),
 					})) ?? null;
-				const notes = [...(state.instructions?.notes ?? []), ...resolvedNotes(state.earlier)];
+				const carried = findings !== null && state.since ? await openEarlierFindings(pr, state.since, findings, (key) => run.readRecord(key)) : [];
+				// The open Findings of the pull request: the Findings of this Review, and the open ones of earlier Reviews.
+				const open = findings === null ? null : [...findings, ...carried];
+				const scope = state.since ? [sinceNote(state.since.headSha, input.headSha), ...carriedNote(carried.length)] : [];
+				const notes = [...scope, ...(state.instructions?.notes ?? []), ...resolvedNotes(state.earlier)];
 				if (findings !== null) {
 					const marker = `<!-- open-ship-run: ${run.runName} -->`;
 					const posted = (await forge.listReviews(pr)).some((r) => r.body.includes(marker));
@@ -515,8 +580,8 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					}
 				}
 				// The Steward reads the record for the Important Findings that have no thread, so it is written first.
-				if (findings !== null) {
-					await run.writeRecord(reviewFindingsKey(run.runName), findings as unknown as Json);
+				if (open !== null) {
+					await run.writeRecord(reviewFindingsKey(run.runName), open as unknown as Json);
 					await run.writeRecord(newestReviewKey(repo, input.number, input.headSha), run.runName);
 				}
 				if (findings?.some((f) => f.severity === "important")) {
@@ -524,10 +589,10 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				}
 				// The completed Check is the last write, so a Review whose Check completed has nothing left to do.
 				const errors = findings === null ? state.lensErrors : state.verifierErrors;
-				const output = checkOutput(findings, input.headSha, notes, payerLine(run.paidBy), errors);
+				const output = checkOutput(open, input.headSha, notes, payerLine(run.paidBy), errors);
 				if (findings !== null) await options.onReviewed?.(run.runName, `${input.owner}/${input.repo}`, input.level);
 				if (findings !== null && state.diffHash !== null) {
-					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output };
+					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output, runName: run.runName, level: input.level };
 					await run.writeRecord(lastReviewKey(pr), last);
 				}
 				await removeCheckout(state);
@@ -651,16 +716,34 @@ function levelName(level: ReviewLevel): string {
 }
 
 
+/** The note that says which commits a Review that covers only the new change read. */
+function sinceNote(base: string, head: string): string {
+	return `This Review covered only the change from ${shortSha(base)} to ${shortSha(head)}, the commits since the last Review. Comment \`@open-ship review\` for a Review of the whole pull request.`;
+}
+
+function carriedNote(n: number): string[] {
+	if (n === 0) return [];
+	return [n === 1 ? "The counts include 1 open Finding of an earlier Review." : `The counts include ${n} open Findings of earlier Reviews.`];
+}
+
+/** `scope`: for a Review that covers only the new change, that change and the last Review it builds on. */
 function lensPrompt(
 	input: ReviewInput,
 	diff: string,
 	instructions: ReviewInstructions | null | undefined,
 	earlier: readonly EarlierFinding[] | null | undefined,
+	scope?: { change: string; since: Since },
 ): string {
+	const diffText = scope
+		? [
+				`\nDiff to review: the change from ${shortSha(scope.since.headSha)} to ${shortSha(input.headSha)}, the commits since the last Review. Report Findings only on lines of this change.\n\`\`\`diff\n${scope.change}\n\`\`\``,
+				`\nThe whole pull request diff, as context only:\n\`\`\`diff\n${diff}\n\`\`\``,
+			].join("\n")
+		: `\nDiff:\n\`\`\`diff\n${diff}\n\`\`\``;
 	return [
 		`Review pull request #${input.number}: ${input.title}`,
 		input.body ? `\nDescription:\n${input.body}` : "",
-		`\nDiff:\n\`\`\`diff\n${diff}\n\`\`\``,
+		diffText,
 		instructionsPrompt(instructions),
 		earlierFindingsPrompt(earlier),
 	].join("\n");

@@ -219,6 +219,13 @@ A Repo that has its own `.open-ship/config.yml` follows only that file: the file
 
 Automatic Reviews skip draft pull requests and pull requests from forks. Open Ship posts one tip comment that says why. Set `tips: off` in the Instance config to stop tip comments. A push that does not change the diff (an empty commit or a clean rebase) reuses the earlier Review.
 
+A later automatic Review covers only the change since the last Review. The last Review is the newest Review of the pull request that ran its Lenses. When its head commit is an ancestor of the new head commit, the Lenses get the diff between the two commits as the change to review, and the whole pull request diff only as context. Open Ship drops each Candidate finding outside the lines of that change, so a push does not get old Nits again. The follow-ups of the open threads of earlier Findings work on the whole pull request, as before. The review summary and the Check details name the two commits. The Severity line of the Check counts the open Findings of the pull request from this Review and from earlier ones, so `open-ship/code_review` still sees an open Important Finding that the later Review did not report again. These cases give a full Review of the whole pull request:
+
+- `@open-ship review` and the re-run button on the Review Check.
+- A Review level that is not the level of the last Review.
+- A force push or a rebase: the head commit of the last Review is not an ancestor of the new head commit, or GitHub no longer has it.
+- A pull request with no earlier Review that ran its Lenses.
+
 People with write access can comment these Commands on a pull request, also in a Repo without a Repo config:
 
 - `@open-ship review` (or `review once`): start one Review of the head commit. While a Review of that commit runs, a second request starts nothing.

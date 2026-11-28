@@ -207,6 +207,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 	readonly #mergeGroups: FakeMergeGroup[] = [];
 	/** The labels of each pull request (`owner/repo#n`), in the order they were added. */
 	readonly #labels = new Map<string, string[]>();
+	/** The diff between two commits whose later one holds the earlier one, by `owner/repo@base...head`. */
+	readonly #commitDiffs = new Map<string, string>();
 	/** How many times the Instance read the members of each team (`org/team`). */
 	readonly teamReads = new Map<string, number>();
 	#gitRoot: Promise<string> | undefined;
@@ -279,9 +281,16 @@ export class FakeForge implements Forge, ForgeSignIn {
 		return group;
 	}
 
-	/** A new head commit on a pull request, as a push does. The diff stays the same unless `diff` is given. */
-	push(pr: FakePullRequest, change: { headSha: string; diff?: string; baseSha?: string }): FakePullRequest {
-		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), ...change });
+	/**
+	 * A new head commit on a pull request, as a push does. The diff stays the same unless `diff` is given. `change`: the
+	 * push adds commits on top of the old head commit, and this is the diff from the old head commit to the new one.
+	 * Without it, the history of the new head commit does not hold the old one, as after a force push.
+	 */
+	push(pr: FakePullRequest, change: { headSha: string; diff?: string; baseSha?: string; change?: string }): FakePullRequest {
+		const { change: commitDiff, ...fields } = change;
+		const old = this.#pull({ repo: parseRepo(pr.repo), number: pr.number });
+		if (commitDiff !== undefined) this.#commitDiffs.set(`${old.repo}@${old.headSha}...${fields.headSha}`, commitDiff);
+		return this.addPullRequest({ ...old, ...fields });
 	}
 
 	/** Close a pull request, as a person does on GitHub. */
@@ -1050,6 +1059,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 
 	async getBranchSha(repo: RepoRef, branch: string): Promise<string> {
 		return this.branchHead(repoFullName(repo), branch);
+	}
+
+	async getCommitDiff(repo: RepoRef, base: string, head: string): Promise<string | undefined> {
+		if (base === head) return "";
+		return this.#commitDiffs.get(`${repoFullName(repo)}@${base}...${head}`);
 	}
 
 	async containsCommit(repo: RepoRef, sha: string, commit: string): Promise<boolean> {

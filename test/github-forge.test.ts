@@ -26,6 +26,11 @@ async function startApi(contents: (path: string) => number): Promise<{ server: S
 		const compare = /^\/repos\/acme\/app\/compare\/(\w+)\.\.\.(\w+)$/.exec(url.pathname);
 		if (req.method === "GET" && compare) {
 			const [, base, head] = compare as unknown as [string, string, string];
+			// A commit that GitHub does not know, as after a force push and a garbage collection.
+			if (base === "gone") return send(404, { message: "Not Found" });
+			if (req.headers.accept?.includes("diff")) {
+				return res.writeHead(200, { "content-type": "text/plain" }).end(`diff --git a/${base} b/${head}\n`);
+			}
 			const status = base === head ? "identical" : base === "old" ? "ahead" : head === "old" ? "behind" : "diverged";
 			return send(200, { status, ahead_by: 0, behind_by: 0, total_commits: 0, commits: [], files: [] });
 		}
@@ -203,6 +208,13 @@ describe("the GitHub Forge log", () => {
 		expect(await forge.containsCommit(REPO, "same", "same")).toBe(true);
 		expect(await forge.containsCommit(REPO, "old", "new")).toBe(false);
 		expect(await forge.containsCommit(REPO, "left", "right")).toBe(false);
+	});
+
+	it("reads the diff between two commits only when the later one holds the earlier one", async () => {
+		expect(await forge.getCommitDiff(REPO, "old", "new")).toBe("diff --git a/old b/new\n");
+		expect(await forge.getCommitDiff(REPO, "left", "right")).toBeUndefined();
+		expect(await forge.getCommitDiff(REPO, "gone", "new")).toBeUndefined();
+		expect(errors).toEqual([]);
 	});
 
 	it("still writes a line for a 404 that the Forge does not expect", async () => {

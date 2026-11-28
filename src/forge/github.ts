@@ -460,6 +460,30 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			return data.commit.sha;
 		},
 
+		async getCommitDiff(repo: RepoRef, base: string, head: string): Promise<string | undefined> {
+			const octokit = await client(repo);
+			const basehead = `${base}...${head}`;
+			try {
+				// "ahead" and "identical" mean that the history of `head` holds `base`.
+				const { data } = await notFoundExpected(() =>
+					octokit.rest.repos.compareCommitsWithBasehead({ owner: repo.owner, repo: repo.name, basehead, per_page: 1 }),
+				);
+				if (data.status !== "ahead" && data.status !== "identical") return undefined;
+			} catch (error) {
+				// GitHub answers 404 for a commit it does not know, and 422 when the two commits have no common history.
+				const status = (error as { status?: number }).status;
+				if (status === 404 || status === 422) return undefined;
+				throw error;
+			}
+			const response = await octokit.rest.repos.compareCommitsWithBasehead({
+				owner: repo.owner,
+				repo: repo.name,
+				basehead,
+				mediaType: { format: "diff" },
+			});
+			return response.data as unknown as string;
+		},
+
 		async containsCommit(repo: RepoRef, sha: string, commit: string): Promise<boolean> {
 			const octokit = await client(repo);
 			// GitHub compares `commit` (the base of the comparison) with `sha`: "ahead" and "identical" mean that `sha` holds it.
