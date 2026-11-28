@@ -492,9 +492,11 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					const lensErrors = [...new Set(errors.filter((e) => e !== undefined))];
 					return { next: "post", state: { ...state, checkId, diffHash, since, candidates: null, findings: null, lensErrors } };
 				}
-				// A Review that covers only the new change drops the Candidate findings outside the lines of that change.
+				// A Review that covers only the new change drops the Nit and Pre-existing Candidate findings outside the lines of
+				// that change. It keeps each Important one, as a full Review does.
 				const changed = change === undefined ? undefined : commentableLines(change);
-				const candidates = mergeDuplicates(answered).filter((c) => changed?.get(c.path)?.has(c.line) ?? changed === undefined);
+				const inScope = (c: Candidate) => changed === undefined || c.severity === "important" || (changed.get(c.path)?.has(c.line) ?? false);
+				const candidates = mergeDuplicates(answered).filter(inScope);
 				// With no Candidate finding, there is nothing to verify: go to post without a Spend check.
 				if (candidates.length === 0) return { next: "post", state: { ...state, checkId, diffHash, since, candidates, findings: [] } };
 				return { next: "verify", state: { ...state, checkId, diffHash, since, candidates } };
@@ -769,7 +771,7 @@ function lensPrompt(
 ): string {
 	const diffText = scope
 		? [
-				`\nDiff to review: the change from ${shortSha(scope.since.headSha)} to ${shortSha(input.headSha)}, the commits since the last Review. Report Findings only on lines of this change.\n\`\`\`diff\n${scope.change}\n\`\`\``,
+				`\nDiff to review: the change from ${shortSha(scope.since.headSha)} to ${shortSha(input.headSha)}, the commits since the last Review. Report Nit and Pre-existing Findings only on lines of this change. Report an Important Finding on any line.\n\`\`\`diff\n${scope.change}\n\`\`\``,
 				`\nThe whole pull request diff, as context only:\n\`\`\`diff\n${diff}\n\`\`\``,
 			].join("\n")
 		: `\nDiff:\n\`\`\`diff\n${diff}\n\`\`\``;
