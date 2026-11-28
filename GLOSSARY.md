@@ -63,7 +63,7 @@ The Member whose Personal sign-in pays for a Run. A Command can start a Run, or 
 _Avoid_: owner, billed user, sponsor
 
 **Model role**:
-A named job that a model does: lens, verifier, deep_verifier, steward or classifier. The Instance config maps each Model role to one model, and to one Credential when the provider is a built-in one.
+A named job that a model does: lens, verifier, deep_verifier, steward or classifier. The Instance config maps each Model role to one model, and to one Credential when the provider is a built-in one. Only lens is required. When the Instance config does not map verifier, deep_verifier or steward, that job uses the model of another Model role. For each Model role, the Instance config can also name one model for each provider of Personal sign-ins.
 _Avoid_: agent model, profile
 
 ## Work
@@ -111,7 +111,7 @@ A problem that a Lens reports before verification.
 _Avoid_: raw finding, suspect
 
 **Finding**:
-A Candidate finding that verification did not disprove. It has one Severity and points at a file and line. A custom Classifier with the `findings` tool can also post Findings, and only that Classifier resolves or reopens them.
+A Candidate finding that verification did not disprove. It has one Severity and points at a file and line. A custom Classifier with the `findings` tool can also post Findings. Of the Classifiers and Reviews, only that Classifier resolves or reopens them. A person's Finding resolution can also resolve a Classifier's Finding.
 _Avoid_: issue, comment, bug, defect
 
 **Severity**:
