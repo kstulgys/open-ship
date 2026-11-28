@@ -69,7 +69,7 @@ One of the three parts of Open Ship that act on pull requests: Review, Steward a
 _Avoid_: bot, worker
 
 **Run**:
-One unit of Agent work that is kept in durable storage and continues after a restart. A Review, a Steward session, a Classifier run, an Approvals evaluation and a Repo config check are each a Run.
+One unit of Agent work that is kept in durable storage and continues after a restart. A Review, a Steward session, a Classifier run, an Approvals evaluation, a Policy change Run and a Repo config check are each a Run.
 _Avoid_: job, task, execution
 
 **Command**:
@@ -201,6 +201,10 @@ _Avoid_: dismissal, waiver
 **Merge queue stamp**:
 The Approvals Check that Open Ship posts on a merge queue commit, from the Approvals Checks of the pull requests in that commit.
 _Avoid_: queue approval
+
+**Policy change Run**:
+A Run that a push to the default branch starts when the push adds, changes or removes a Policy file or a Classifier definition. It sets the Approvals Check of each open pull request to wait, then evaluates each of those pull requests again with the new Policy, one at a time.
+_Avoid_: re-evaluation, policy refresh
 
 **Observe mode**:
 A Policy state in which Approvals reports what it would ask for, but its Check never blocks and Open Ship never approves.

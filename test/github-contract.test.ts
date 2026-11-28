@@ -124,6 +124,31 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		expect(files).not.toContain("contract");
 	}, SLOW);
 
+	it("lists the open pull requests of the Repo with their head commits", async () => {
+		expect(await forge.listOpenPullRequests(repo)).toContainEqual({ number: pr.number, headSha });
+	});
+
+	it("parses the push delivery of a commit, with the paths that the commit adds", async () => {
+		const event = await eventually("the push delivery", async () => {
+			const { data: list } = await app.octokit.request("GET /app/hook/deliveries", { per_page: 50 });
+			for (const d of list.filter((d) => d.event === "push")) {
+				const { data: one } = await app.octokit.request("GET /app/hook/deliveries/{delivery_id}", { delivery_id: d.id as number });
+				const payload = one.request.payload as { after?: string } | null;
+				if (payload?.after !== headSha) continue;
+				const raw = JSON.stringify(payload);
+				const result = await readWebhook(
+					WEBHOOK_SECRET,
+					{ "x-hub-signature-256": await sign(WEBHOOK_SECRET, raw), "x-github-delivery": d.guid, "x-github-event": d.event },
+					raw,
+				);
+				if (!result.ok) throw new Error(result.reason);
+				return result.event;
+			}
+			return undefined;
+		});
+		expect(event).toMatchObject({ kind: "push", repo: { owner, name }, branch, files: [path] });
+	}, SLOW);
+
 	it("counts the changed files and commits of a pull request, and finds it by its head commit", async () => {
 		const pull = await forge.getPullRequest(pr);
 		expect(pull).toMatchObject({ changedFiles: 1, commits: 1, headSha });

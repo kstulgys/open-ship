@@ -7,6 +7,7 @@ import { changedPaths } from "../forge/diff.ts";
 import { type CheckRun, canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
 import type { ApprovalsRequest } from "../approvals/approvals.ts";
 import type { MergeGroupRequest } from "../approvals/merge-queue.ts";
+import { changesPolicy, type PolicyChangeRequest } from "../approvals/policy-change.ts";
 import { APPROVALS_CHECK_NAME } from "../approvals/outcome.ts";
 import { resolveReplyMarker } from "../approvals/commands.ts";
 import { listFindings, MAX_RESOLVE_IDS } from "../approvals/code-review.ts";
@@ -21,6 +22,7 @@ import type {
 	LabelEvent,
 	PullRequestEvent,
 	PullRequestInfo,
+	PushEvent,
 	ReviewCommentEvent,
 	ReviewEvent,
 } from "../forge/webhooks.ts";
@@ -66,6 +68,8 @@ export interface DispatchTargets {
 	evaluateApprovals(request: ApprovalsRequest): Promise<unknown>;
 	/** Post the Merge queue stamp on a merge group commit, from the Approvals Checks of its pull requests. */
 	stampMergeGroup(request: MergeGroupRequest): Promise<unknown>;
+	/** Evaluate each open pull request of a Repo again: a push to the default branch changed the Policy. */
+	policyChanged?(request: PolicyChangeRequest): Promise<unknown>;
 }
 
 export interface Dispatcher {
@@ -158,7 +162,7 @@ export function createDispatcher(options: {
 			else if (event.kind === "check_run.completed") await dispatchCheckRun(event);
 			else if (event.kind === "check_run.rerequested") await dispatchCheckRerun(event);
 			else if (event.kind === "check_suite.rerequested") await dispatchSuiteRerun(event);
-			else if (event.kind === "push") await targets.stewardBaseMoved?.(event.repo, event.branch, event.deliveryId);
+			else if (event.kind === "push") await dispatchPush(event);
 			else if (event.kind === "pull_request_review_comment.created") await dispatchReviewComment(event);
 			else if ("review" in event) await dispatchReview(event);
 			else if ("label" in event) await dispatchLabel(event);
@@ -215,6 +219,19 @@ export function createDispatcher(options: {
 			return;
 		}
 		await startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic", payer }, limits);
+	}
+
+	/**
+	 * A branch moved. The Steward sessions on that base branch look for a merge conflict. A push to the default branch
+	 * that changes a Policy file or a Classifier definition evaluates the open pull requests again. A push whose files
+	 * the delivery cannot list counts as such a change.
+	 */
+	async function dispatchPush(event: PushEvent): Promise<void> {
+		await targets.stewardBaseMoved?.(event.repo, event.branch, event.deliveryId);
+		if (!agents.on("approvals")) return;
+		if (event.files !== undefined && !event.files.some(changesPolicy)) return;
+		if (event.branch !== (await forge.getDefaultBranch(event.repo))) return;
+		await targets.policyChanged?.({ repo: event.repo, deliveryId: event.deliveryId });
 	}
 
 	async function dispatchCheckRun(event: CheckRunEvent): Promise<void> {

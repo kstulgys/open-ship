@@ -16,6 +16,7 @@ import type {
 	Forge,
 	IssueComment,
 	MergeGroupRef,
+	OpenPullRequest,
 	Permission,
 	PostApproval,
 	PostedReview,
@@ -767,6 +768,12 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				review_id: reviewId,
 				message,
 			});
+		},
+
+		async listOpenPullRequests(repo: RepoRef): Promise<readonly OpenPullRequest[]> {
+			const octokit = await client(repo);
+			const pulls = await octokit.paginate(octokit.rest.pulls.list, { owner: repo.owner, repo: repo.name, state: "open", per_page: 100 });
+			return pulls.map((p) => ({ number: p.number, headSha: p.head.sha })).sort((a, b) => a.number - b.number);
 		},
 
 		async listOpenPullRequestsWithHead(repo: RepoRef, sha: string): Promise<readonly number[]> {

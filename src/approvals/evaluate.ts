@@ -140,6 +140,8 @@ export const TITLES = {
 	stamped: () => "Stamped for merge queue",
 	notStamped: (numbers: readonly number[]) => `Not stamped: the Approvals Check of ${pullRequestList(numbers)} does not pass`,
 	noQueuedPullRequest: () => "Not stamped: no pull request found in this merge group",
+	policyChanged: () => "Policy changed: not evaluated yet",
+	noPolicy: () => "No Policy",
 } as const;
 
 /** `#1, #2 and #3`; past five numbers, `#1, #2, #3, #4, #5 and 3 more`. */
@@ -629,6 +631,17 @@ export function unusablePolicyResult(mode: PolicyMode, path: string, errors: rea
 }
 
 /** The result when an error ended the evaluation: the Check fails, so that nothing passes without the Policy. */
+/** The Check of an open pull request after a push to the default branch changed the Policy, before its evaluation. */
+export function policyChangedResult(branch: string): CheckResult {
+	const summary = `A push to \`${branch}\` changed the Policy or a Classifier definition. Open Ship evaluates this pull request again with the new Policy. Until then, this Check waits.`;
+	return { status: "in_progress", conclusion: undefined, title: TITLES.policyChanged(), summary, approve: false, classifiers: new Map(), advisory: new Map() };
+}
+
+/** The Check that an earlier Policy wrote, after a push to the default branch removed the Policy. */
+export function noPolicyResult(branch: string): CheckResult {
+	return completedResult("neutral", TITLES.noPolicy(), `The default branch \`${branch}\` has no Policy now, so Open Ship does not evaluate this pull request.`);
+}
+
 export function unfinishedResult(mode: PolicyMode, error: string): CheckResult {
 	const summary = `Open Ship could not finish the evaluation of the Policy: ${error}\n\nPush a commit, or comment \`@open-ship approvals rerun\`, to evaluate it again.`;
 	return inMode(mode, completedResult("failure", TITLES.didNotFinish(error), summary));

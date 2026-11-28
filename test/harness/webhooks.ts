@@ -188,8 +188,30 @@ export function pullRequestReviewPayload(
 	};
 }
 
-/** A GitHub-shaped `push` webhook payload: `branch` moved from `before` to `after`. */
-export function pushPayload(repo: string, branch: string, before: string, after: string): Record<string, unknown> {
+/** One commit of a `push` webhook payload, with the paths it adds, changes and removes. */
+export interface PushedCommit {
+	readonly id: string;
+	readonly added: readonly string[];
+	readonly modified: readonly string[];
+	readonly removed: readonly string[];
+}
+
+/** A GitHub-shaped `push` webhook payload: `branch` moved from `before` to `after` with `commits`. */
+export function pushPayload(repo: string, branch: string, before: string, after: string, commits: readonly PushedCommit[] = []): Record<string, unknown> {
+	const person = { name: "Developer", email: "dev@example.com", username: "developer" };
+	const commitPayloads = commits.map((c) => ({
+		id: c.id,
+		tree_id: "f".repeat(40),
+		distinct: true,
+		message: "Change files",
+		timestamp: "2026-11-28T12:00:00Z",
+		url: `https://github.com/${repo}/commit/${c.id}`,
+		author: person,
+		committer: person,
+		added: c.added,
+		removed: c.removed,
+		modified: c.modified,
+	}));
 	const [owner, name] = repo.split("/") as [string, string];
 	const repository = { id: 1000, name, full_name: repo, owner: { login: owner, name: owner, type: "Organization" }, private: true };
 	return {
@@ -203,6 +225,8 @@ export function pushPayload(repo: string, branch: string, before: string, after:
 		installation: { id: 42 },
 		pusher: { name: "developer" },
 		sender: { login: "developer", type: "User" },
+		commits: commitPayloads,
+		head_commit: commitPayloads.at(-1) ?? null,
 	};
 }
 
