@@ -10,7 +10,7 @@ import { parse, stringify } from "yaml";
 import { parseClassifier } from "../src/approvals/classifiers.ts";
 import { parsePolicies, policyFolder, type PolicyFile } from "../src/approvals/policy.ts";
 import { commandOfAlias, parseCommand, reviewCommandMode } from "../src/dispatcher/dispatcher.ts";
-import { InstanceConfigError, parseInstanceConfig } from "../src/instance-config/instance-config.ts";
+import { type InstanceConfig, InstanceConfigError, parseInstanceConfig } from "../src/instance-config/instance-config.ts";
 import { createInstanceModels } from "../src/models/models.ts";
 import { parseRepoConfig } from "../src/repo-config/repo-config.ts";
 
@@ -19,16 +19,16 @@ const TUTORIALS = join(ROOT, "docs", "tutorials");
 const HUB = join(ROOT, "docs", "tutorials.md");
 const README = join(ROOT, "README.md");
 
-/** A folder for the files that an Instance config names, such as the GitHub App key that setup writes. */
-const FILES = mkdtempSync(join(tmpdir(), "open-ship-tutorials-"));
-afterAll(() => rmSync(FILES, { recursive: true, force: true }));
+/** A scratch folder for the files that an Instance config names, such as the GitHub App key that setup writes. */
+const SCRATCH_DIR = mkdtempSync(join(tmpdir(), "open-ship-tutorials-"));
+afterAll(() => rmSync(SCRATCH_DIR, { recursive: true, force: true }));
 
 /** Each environment variable that a snippet names is set, as the Operator sets it on the host. */
 const ENV = new Proxy({} as Record<string, string>, { get: (_, name) => (typeof name === "string" ? "tutorial-value" : undefined) });
 
-/** A file that exists and is not empty, for a `*_file` key. */
-function aFile(name: string): string {
-	const path = join(FILES, name.replace(/[^\w.-]/g, "_"));
+/** Writes a file that exists and is not empty for a `*_file` key, and returns its path in the scratch folder. */
+function scratchFileFor(name: string): string {
+	const path = join(SCRATCH_DIR, name.replace(/[^\w.-]/g, "_"));
 	writeFileSync(path, "tutorial-value\n");
 	return path;
 }
@@ -38,22 +38,28 @@ function githubLines(): Record<string, unknown> {
 	return { app_id: 1, private_key_file: "/data/github-app/private-key.pem", webhook_secret_file: "/data/github-app/webhook-secret" };
 }
 
-/** The smallest whole file of each kind, for a snippet that shows only a part of its file. */
-const WHOLE: Record<Kind, () => Record<string, unknown>> = {
-	instance: () => ({
+/** The smallest Instance config that runs, for a snippet that shows only a part of it. */
+function smallestInstanceConfig(): Record<string, unknown> {
+	return {
 		data_dir: "/data",
 		github: githubLines(),
 		credentials: { anthropic: { type: "api_key", env: "ANTHROPIC_API_KEY" } },
 		model_roles: { lens: { provider: "anthropic", model: "claude-haiku-4-5", credential: "anthropic" } },
 		repos: ["acme/app"],
-	}),
+	};
+}
+
+/** The files of a Repo that a snippet can show, besides the Instance config. */
+type RepoFileKind = "repo" | "policy" | "nested" | "classifier";
+type Kind = "instance" | RepoFileKind;
+
+/** The smallest whole file of each Repo file kind, for a snippet that shows only a part of its file. */
+const SMALLEST_REPO_FILE: Record<RepoFileKind, () => Record<string, unknown>> = {
 	repo: () => ({}),
 	policy: () => ({ version: 1 }),
 	nested: () => ({ version: 1 }),
 	classifier: () => ({ version: 1, description: "A tutorial Classifier.", model: "classifier", prompt: "Answer.", outputs: { ok: { type: "boolean" } } }),
 };
-
-type Kind = "instance" | "repo" | "policy" | "nested" | "classifier";
 
 /** The kind of file that a snippet's first comment names, or `undefined` for a file this test has no parser for. */
 function kindOf(file: string): Kind | undefined {
@@ -85,7 +91,7 @@ function withFiles(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(withFiles);
 	if (!isMapping(value)) return value;
 	return Object.fromEntries(
-		Object.entries(value).map(([key, v]) => [key, key.endsWith("_file") && typeof v === "string" ? aFile(v) : withFiles(v)]),
+		Object.entries(value).map(([key, v]) => [key, key.endsWith("_file") && typeof v === "string" ? scratchFileFor(v) : withFiles(v)]),
 	);
 }
 
@@ -136,27 +142,36 @@ async function checkYaml(snippet: Snippet, state: ReaderState = {}): Promise<str
 		return [`line ${snippet.line}: not valid YAML: ${(error as Error).message.split("\n")[0]}`];
 	}
 	if (!isMapping(raw)) return [`line ${snippet.line}: the snippet is not a YAML mapping`];
-	// An Instance config with no `github` block is the one that setup state starts with; it runs once the Operator adds
-	// the `github` lines that the setup page shows.
-	const base = kind === "instance" && state.instance !== undefined ? state.instance : WHOLE[kind]();
-	const whole = part ? overlay(base, raw) : kind === "instance" && raw.github === undefined ? { ...raw, github: githubLines() } : raw;
-	const text = part ? stringify(whole) : kind === "instance" ? stringify(whole) : snippet.text;
-	const errors = await parseAs(kind, file!, kind === "instance" ? stringify(withFiles(whole)) : text, state);
-	if (kind === "policy" && errors.length === 0) state.rootPolicy = text;
-	if (kind === "instance" && errors.length === 0) state.instance = whole;
+	const errors =
+		kind === "instance"
+			? await checkInstanceConfig(raw, part !== undefined, state)
+			: checkRepoFile(kind, file!, part ? stringify(overlay(SMALLEST_REPO_FILE[kind](), raw)) : snippet.text, state);
 	return errors.map((e) => `line ${snippet.line}: ${file}: ${e}`);
 }
 
-async function parseAs(kind: Kind, file: string, text: string, state: ReaderState): Promise<readonly string[]> {
+/**
+ * The problems that the Instance finds when it starts with this Instance config. A part goes into the Instance config
+ * that the earlier snippets built. A whole Instance config with no `github` block is the one that setup state starts
+ * with; it runs once the Operator adds the `github` lines that the setup page shows.
+ */
+async function checkInstanceConfig(raw: Record<string, unknown>, isPart: boolean, state: ReaderState): Promise<readonly string[]> {
+	const whole = isPart ? overlay(state.instance ?? smallestInstanceConfig(), raw) : raw.github === undefined ? { ...raw, github: githubLines() } : raw;
+	// The data folder is the scratch folder, so the model check reads no sign-ins of this computer.
+	const text = stringify({ ...(withFiles(whole) as Record<string, unknown>), data_dir: SCRATCH_DIR });
+	let problems: readonly string[];
+	try {
+		problems = await modelProblems(parseInstanceConfig(text, ENV, { baseDir: SCRATCH_DIR }));
+	} catch (error) {
+		if (error instanceof InstanceConfigError) return [error.message];
+		throw error;
+	}
+	if (problems.length === 0) state.instance = whole;
+	return problems;
+}
+
+/** The problems that the parser of a Repo config, a Policy or a Classifier definition finds in it. */
+function checkRepoFile(kind: RepoFileKind, file: string, text: string, state: ReaderState): readonly string[] {
 	switch (kind) {
-		case "instance":
-			try {
-				parseInstanceConfig(text, ENV, { baseDir: FILES });
-			} catch (error) {
-				if (error instanceof InstanceConfigError) return [error.message];
-				throw error;
-			}
-			return modelProblems(text);
 		case "repo": {
 			const result = parseRepoConfig(text);
 			return result.ok ? [] : result.errors;
@@ -170,7 +185,9 @@ async function parseAs(kind: Kind, file: string, text: string, state: ReaderStat
 			}
 			files.push({ folder: policyFolder(file)!, path: file, text });
 			const result = parsePolicies(files);
-			return result.ok ? [] : result.errors.map((e) => `${result.path}: ${e}`);
+			if (!result.ok) return result.errors.map((e) => `${result.path}: ${e}`);
+			if (kind === "policy") state.rootPolicy = text;
+			return [];
 		}
 		case "classifier": {
 			const name = file.split("/")[2]!;
@@ -181,12 +198,8 @@ async function parseAs(kind: Kind, file: string, text: string, state: ReaderStat
 	}
 }
 
-/**
- * The problems that the Instance finds when it starts: a provider that it does not know, or a model that the provider
- * does not have. The data folder is a scratch folder, so the check reads no sign-ins of this computer.
- */
-async function modelProblems(text: string): Promise<readonly string[]> {
-	const config = parseInstanceConfig(stringify({ ...(parse(text) as Record<string, unknown>), data_dir: FILES }), ENV, { baseDir: FILES });
+/** The problems that the Instance finds in its Model roles: a provider that it does not know, or a model that the provider does not have. */
+async function modelProblems(config: InstanceConfig): Promise<readonly string[]> {
 	try {
 		await createInstanceModels(config);
 		return [];
@@ -212,12 +225,16 @@ function checkCommand(text: string, triggerPhrase: string): string | undefined {
 	return undefined;
 }
 
+/** A page with its fenced code blocks taken out. */
+function withoutFences(markdown: string): string {
+	return markdown.replace(/^(`{3,}|~{3,})[\s\S]*?^\1/gm, "");
+}
+
 /** The GitHub anchor of each heading of a page. */
 function anchors(markdown: string): Set<string> {
 	const seen = new Map<string, number>();
 	const out = new Set<string>();
-	const withoutCode = markdown.replace(/^(`{3,}|~{3,})[\s\S]*?^\1/gm, "");
-	for (const m of withoutCode.matchAll(/^#{1,6}\s+(.+?)\s*#*\s*$/gm)) {
+	for (const m of withoutFences(markdown).matchAll(/^#{1,6}\s+(.+?)\s*#*\s*$/gm)) {
 		const slug = m[1]!
 			.toLowerCase()
 			.replace(/[^\p{L}\p{N}\s_-]/gu, "")
@@ -232,7 +249,7 @@ function anchors(markdown: string): Set<string> {
 /** The problems of each relative link of a page: a file that does not exist, or a heading that the file does not have. */
 function checkLinks(markdown: string, pagePath: string): string[] {
 	const problems: string[] = [];
-	const withoutCode = markdown.replace(/^(`{3,}|~{3,})[\s\S]*?^\1/gm, "").replace(/`[^`\n]*`/g, "");
+	const withoutCode = withoutFences(markdown).replace(/`[^`\n]*`/g, "");
 	for (const m of withoutCode.matchAll(/\]\(([^)\s]+)\)/g)) {
 		const target = m[1]!;
 		if (/^[a-z][a-z\d+.-]*:/i.test(target)) continue;
@@ -261,8 +278,16 @@ async function checkPage(markdown: string, pagePath: string, triggerPhrase: stri
 	return problems;
 }
 
+/** The problems of each page, as one reader who follows the pages in the given order meets them. */
+async function checkPages(pages: readonly { markdown: string; path: string }[], triggerPhrase: string): Promise<string[][]> {
+	const reader: ReaderState = {};
+	const problems: string[][] = [];
+	for (const page of pages) problems.push(await checkPage(page.markdown, page.path, triggerPhrase, reader));
+	return problems;
+}
+
 /** The trigger phrase of an Instance config that sets none. */
-const TRIGGER_PHRASE = parseInstanceConfig(stringify(withFiles(WHOLE.instance())), ENV, { baseDir: FILES }).triggerPhrase;
+const TRIGGER_PHRASE = parseInstanceConfig(stringify(withFiles(smallestInstanceConfig())), ENV, { baseDir: SCRATCH_DIR }).triggerPhrase;
 
 const pages = existsSync(TUTORIALS)
 	? readdirSync(TUTORIALS)
@@ -291,10 +316,12 @@ describe("The tutorials", () => {
 
 	// The pages build on each other, so one reader walks them in order: a Nested Policy inherits from a root Policy that an
 	// earlier page wrote.
-	const reader: ReaderState = {};
-	const problems = new Map(pages.map((page) => [page, checkPage(readFileSync(join(TUTORIALS, page), "utf8"), join(TUTORIALS, page), TRIGGER_PHRASE, reader)]));
-	it.each(pages)("%s: each snippet, Command and link works", async (page) => {
-		expect(await problems.get(page)).toEqual([]);
+	const problems = checkPages(
+		pages.map((page) => ({ markdown: readFileSync(join(TUTORIALS, page), "utf8"), path: join(TUTORIALS, page) })),
+		TRIGGER_PHRASE,
+	);
+	it.each(pages.map((page, i) => [page, i] as const))("%s: each snippet, Command and link works", async (_page, i) => {
+		expect((await problems)[i]).toEqual([]);
 	});
 });
 
@@ -335,6 +362,14 @@ describe("The tutorial check", () => {
 		expect(await check(role("claude-sonnet-0-0"))).toEqual([
 			"line 1: OPEN_SHIP_CONFIG_YAML: model_roles.classifier.model: provider anthropic has no model claude-sonnet-0-0",
 		]);
+	});
+
+	it("walks the pages in order, so a later page builds on what each earlier page set up", async () => {
+		const root =
+			"```yaml\n# OPEN_SHIP_CONFIG_YAML (part)\nrepos:\n  - acme/app\n```\n\n```yaml\n# .open-ship/approvals.yml\nversion: 1\nlocals:\n  clean_review:\n    override:\n      - if: \"open-ship/code_review = pass\"\n        verdict: { open_ship: approves }\nrules: []\n```\n";
+		const nested =
+			'```yaml\n# src/billing/.open-ship/approvals.yml\nversion: 1\nrules:\n  - purpose: Billing\n    paths: ["**"]\n    verdict: { open_ship: comments }\n    use: ["@clean_review"]\n```\n';
+		expect(await checkPages([{ markdown: root, path: page }, { markdown: nested, path: page }], TRIGGER_PHRASE)).toEqual([[], []]);
 	});
 
 	it("parses each Command with the default trigger phrase", async () => {

@@ -1,6 +1,6 @@
 # 05: Gate risky changes with a custom Classifier
 
-This tutorial adds a question that a model answers on each code pull request in `acme/app`: how risky is this change to ship? You define the custom Classifier `change_risk`, which answers `low`, `medium` or `high`. The Operator maps the `classifier` Model role that the Classifier runs on. Then you change the code Rule of the Policy from tutorial 04, so that a `high` change waits on two people who did not write it in place of one. Last, you read the answer on a pull request, ask for a new answer with a Command, and see what a running Steward session does when the answer holds the Approvals Check.
+This tutorial adds a question that a model answers on each code pull request in `acme/app`: how risky is this change to ship? You define the custom Classifier `change_risk`, which answers `low`, `medium` or `high`. The Operator maps the `classifier` Model role that the Classifier runs on. Then you change the code Rule of the Policy from tutorial 04. A `high` change then waits on two people who did not write it, in place of one. Last, you read the answer on a pull request and ask for a new answer with a Command. You also see what a running Steward session does when the answer holds the Approvals Check.
 
 ## Before you start
 
@@ -24,7 +24,7 @@ This tutorial adds a question that a model answers on each code pull request in 
 
    The role uses the `anthropic` Credential from tutorial 01, so the Instance Credential pays for each Classifier run. The built-in Classifier `open-ship/diff` also uses this role.
 
-   **Check:** the deploy log shows `Open Ship listening on`, and `curl https://<service>.up.railway.app/healthz` answers `{"status":"ok"}`. When the provider has no model with the name that you typed, the Instance does not start, and the log shows `model_roles.classifier.model: provider anthropic has no model`.
+   **Done when:** the deploy log shows `Open Ship listening on`, and `curl https://<service>.up.railway.app/healthz` answers `{"status":"ok"}`. When the provider has no model with the name that you typed, the Instance does not start, and the log shows `model_roles.classifier.model: provider anthropic has no model`.
 
 2. Push a branch that adds the Classifier definition and changes the Policy, and open a pull request. The definition is `def.yml` in a folder with the name of the Classifier:
 
@@ -44,17 +44,11 @@ This tutorial adds a question that a model answers on each code pull request in 
 
    `description` is the question. `model` names the Model role from step 1. `prompt` tells the model how to answer. `outputs` gives one answer, `risk`. An `ordinal` answer is one word of `values`, least first, so a condition can also compare it with `<`, `<=`, `>` and `>=`.
 
-   In the Policy, add an override at the top of the code Rule. The other lines stay as in tutorial 04:
+   In the Policy, add an override at the top of the code Rule. The snippet shows only the code Rule. Keep `mode: enforce` and the docs Rule as in tutorial 04:
 
    ```yaml
-   # .open-ship/approvals.yml
-   version: 1
-   mode: enforce
+   # .open-ship/approvals.yml (part): add the first override to the code Rule, keep the docs Rule and the other lines
    rules:
-     - purpose: Docs changes are routine
-       paths: ["docs/**"]
-       verdict:
-         open_ship: approves
      - purpose: Code needs one person who did not write it, and Open Ship approves only after a clean Review
        paths: ["src/**"]
        verdict:
@@ -74,29 +68,29 @@ This tutorial adds a question that a model answers on each code pull request in 
 
    A Rule reads the answer of a custom Classifier as `repo/<name>`. Open Ship reads the overrides from the top and uses the first one whose `if` is true. For a `high` change, the first override replaces the one Seat with two. Open Ship then does not read the second override, so it keeps `open_ship: comments` and does not approve. Two people approve the change. For a `low` or `medium` change, the Rule works as in tutorial 04.
 
-   The two files are protected files, so this pull request waits on one person who is not an author, and Open Ship never approves it (see [Protected files](../approvals.md#protected-files)). Ask the second person to comment `@open-ship approve` on it, and merge it. Open Ship reads the Policy and the Classifier definition only from the default branch.
+   The two files are protected files. The pull request waits on one person who is not an author, and Open Ship never approves it (see [Protected files](../approvals.md#protected-files)). Ask the second person to comment `@open-ship approve` on it, and merge it. Open Ship reads the Policy and the Classifier definition only from the default branch.
 
-   **Check:** `.open-ship/approvals.yml` and `.open-ship/classifiers/change_risk/def.yml` are on `main`, and the pull request has no comment that starts with `` **Open Ship**: `.open-ship/approvals.yml`, `.open-ship/classifiers/change_risk/` in this pull request have ``. When it has such a comment, fix each error that the comment lists and push. The comment then says `` **Open Ship**: `.open-ship/approvals.yml`, `.open-ship/classifiers/change_risk/` in this pull request are valid (at <sha>). ``
+   **Done when:** `.open-ship/approvals.yml` and `.open-ship/classifiers/change_risk/def.yml` are on `main`. The `Open Ship Review` Check of the pull request shows a result, and the pull request has no comment that starts with `` **Open Ship**: `.open-ship/approvals.yml`, `.open-ship/classifiers/change_risk/` in this pull request have ``. When it has such a comment, fix each error that the comment lists, and push. The comment then says `` **Open Ship**: `.open-ship/approvals.yml`, `.open-ship/classifiers/change_risk/` in this pull request are valid (at <sha>). ``
 
-3. Push a branch that changes a billing file in `src/`, such as `src/billing/invoice.ts`, and open a pull request that is not a draft. The prompt rates a billing change as `high`.
+3. Push a branch that changes a billing file in `src/`, such as `src/billing/invoice.ts`. Open a pull request that is not a draft. The prompt rates a billing change as `high`.
 
-   **Check:** while the Classifier runs, the title of the `Open Ship Approvals` Check is `Waiting on repo/change_risk`. Open Ship posts a comment that starts with `**Open Ship Approvals** for <sha>:` and the Check title, and edits it at each evaluation. When the Classifier has its answer, the line `` - `repo/change_risk`: risk = high · Instance Credential `` under `Classifiers:` gives the answer and the Payer. For `risk = high`, the Check title is `Waiting on human review from any person who is not an author (0/2)`. When the model gives another answer, the code Rule asks for one Seat, as in tutorial 04. Steps 4 to 6 work with each answer.
+   **Done when:** while the Classifier runs, the title of the `Open Ship Approvals` Check is `Waiting on repo/change_risk`. Open Ship posts a comment that starts with `**Open Ship Approvals** for <sha>:` and the Check title, and edits it at each evaluation. When the Classifier has its answer, the line `` - `repo/change_risk`: risk = high · Instance Credential `` under `Classifiers:` gives the answer and the Payer. For `risk = high`, the Check title is `Waiting on human review from any person who is not an author (0/2)`. When the model gives another answer, the code Rule asks for one Seat, as in tutorial 04. Steps 4 to 6 work with each answer.
 
 4. Comment `@open-ship steward` on the billing pull request. This starts a Steward session, and you are its Payer.
 
-   **Check:** the comment gets the eyes reaction, the pull request gets the `open-ship-steward` label, and Open Ship posts a comment that starts with `**Open Ship Steward** is on this pull request. No check failed on <sha>, so there is nothing to fix now.` When a check failed or the Review left an Important Finding open, the session starts a round for it at once, in place of this comment.
+   **Done when:** the comment gets the eyes reaction, and the pull request gets the `open-ship-steward` label. Open Ship posts a comment that starts with `**Open Ship Steward** is on this pull request. No check failed on <sha>, so there is nothing to fix now.` When a check failed or the Review left an Important Finding open, the session starts a round for it at once. Then the pull request gets no such comment, and the round ends with a comment that starts with `**Open Ship Steward** pushed`.
 
 5. Comment `@open-ship approvals rerun` on the billing pull request. The Command runs the Classifiers of the head commit again and evaluates the Policy again. Use it also when a Classifier run ended with no result.
 
-   **Check:** the comment gets the eyes reaction. The Check title goes to `Waiting on repo/change_risk`, and then to the result of the new answer. Open Ship edits the comment that starts with `**Open Ship Approvals** for <sha>:` and posts no new one.
+   **Done when:** the comment gets the eyes reaction. The Check title goes to `Waiting on repo/change_risk`, and then to the result of the new answer. Open Ship edits the comment that starts with `**Open Ship Approvals** for <sha>:` and posts no new one.
 
-6. Wait for the Steward. In Enforce mode, when the Approvals Check does not pass and another answer of `repo/change_risk` would change the Check title, the answer holds the Check. Open Ship then gives the Steward session the question (the `description`) and the answer, once per head commit. It gives them only to a session that runs when it evaluates the Policy. The session from step 4 started after the answer of step 3, so the evaluation of step 5 is the first that reaches it. The Steward pushes a change only when a commit can change the answer, for example a missing test. When only a person can decide, it pushes nothing.
+6. Wait for the Steward. The answer of `repo/change_risk` holds the Check, so Open Ship gives the question (the `description`) and the answer to the Steward session. [Conditions and overrides](../approvals/conditions.md) tells when Open Ship wakes the Steward. The session from step 4 started after the answer of step 3, so the evaluation of step 5 is the first that reaches it. The Steward pushes a change only when a commit can change the answer, for example a missing test. When only a person can decide, it pushes nothing.
 
-   **Check:** the pull request has the `open-ship-steward-working` label while the round runs. When the label goes, the pull request has a comment that starts with `**Open Ship Steward** pushed no change.`, with the reason of the Steward below it, or with `**Open Ship Steward** pushed 1 commit to`. After a push, the Classifier runs on the new head commit, and the Check title is `Waiting on repo/change_risk` again.
+   **Done when:** the pull request has the `open-ship-steward-working` label while the round runs. When the label goes, the pull request has a comment that starts with `**Open Ship Steward** pushed no change.` or `**Open Ship Steward** pushed 1 commit to`. After no change, the comment gives the reason of the Steward. After a push, the Classifier runs on the new head commit, and the Check title is `Waiting on repo/change_risk` again.
 
 ## What you have now
 
-`acme/app` has the custom Classifier `change_risk`, and the Instance runs it on the `classifier` Model role. Open Ship rates each pull request that changes `src/`, and shows the answer in the Approvals results comment. A `high` change waits on two people who did not write it. A running Steward session gets the question and the answer when the answer holds the Approvals Check.
+`acme/app` has the custom Classifier `change_risk`, and the Instance runs it on the `classifier` Model role. Open Ship rates each pull request that changes `src/`, and shows the answer in the results comment. A `high` change waits on two people who did not write it. A running Steward session gets the question and the answer when the answer holds the Approvals Check.
 
 ## Next
 
