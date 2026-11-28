@@ -9,6 +9,8 @@ export const WORKSPACE = "/workspace";
 export const DAEMON_PATH = "/usr/local/bin/pi-env";
 /** A file that `create` writes last, so a half-made Sandbox is never taken for a ready one. */
 export const READY_FILE = "/.open-ship-ready";
+/** The largest piece of a byte stream that a remote backend sends in one request or exec frame: 1 MiB. */
+export const INPUT_CHUNK = 1024 * 1024;
 
 /**
  * How the coding tools reach a Sandbox. `host`: processes and files on the Instance host, in `cwd`. `daemon`: a pi-env

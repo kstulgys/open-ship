@@ -20,6 +20,7 @@ import {
 	DAEMON_PATH,
 	daemonArch,
 	environmentOf,
+	INPUT_CHUNK,
 	mustEnvironment,
 	READY_FILE,
 	type RunResult,
@@ -51,8 +52,6 @@ const ENVIRONMENT_KEY = "open-ship.environment";
 const LIFETIME_MS = 60 * 60 * 1000;
 /** How often Open Ship extends the E2B timeout of a Sandbox that a round uses, at most. */
 const KEEP_ALIVE_MS = 10 * 60 * 1000;
-/** The largest input that one request sends to the terminal of a pi-env daemon. */
-const INPUT_CHUNK = 1024 * 1024;
 
 export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxBackend {
 	const e2b = settings.e2b;
@@ -115,11 +114,6 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 		const r = await exec(sandbox, argv, environment, cwd);
 		if (r.exitCode !== 0) throw new Error(`${argv.join(" ")} failed in the Sandbox: ${(r.stderr || r.stdout).trim()}`);
 		return r.stdout.trim();
-	}
-
-	/** Start the Unix socket that joins pi-env clients to daemons in the E2B Sandbox `sandboxId`, once for each id. */
-	function ensureBridge(id: string, sandboxId: string): Promise<string> {
-		return bridges.ensure(id, (socket) => serveDaemon(socket, sandboxId));
 	}
 
 	/**
@@ -234,7 +228,7 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 		if (!environment) return undefined;
 		if ((await exec(sandbox, ["test", "-e", READY_FILE], environment, "/")).exitCode !== 0) return undefined;
 		await keepAlive(sandbox, true);
-		return make(id, sandbox, environment, await ensureBridge(id, sandbox.sandboxId));
+		return make(id, sandbox, environment, await bridges.ensure(id, (socket) => serveDaemon(socket, sandbox.sandboxId)));
 	}
 
 	return {
@@ -271,7 +265,7 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 				throw error;
 			}
 			made.set(spec.id, sandbox.sandboxId);
-			return make(spec.id, sandbox, environment, await ensureBridge(spec.id, sandbox.sandboxId));
+			return make(spec.id, sandbox, environment, await bridges.ensure(spec.id, (socket) => serveDaemon(socket, sandbox.sandboxId)));
 		},
 	};
 }
