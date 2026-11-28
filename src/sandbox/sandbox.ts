@@ -15,6 +15,7 @@ import {
 	type SandboxSettings,
 } from "../instance-config/instance-config.ts";
 import { exists } from "../shared/files.ts";
+import { e2bBackend } from "./e2b.ts";
 
 /**
  * How the coding tools reach a Sandbox. `host`: processes and files on the Instance host, in `cwd`. `daemon`: a pi-env
@@ -82,28 +83,33 @@ const GIT_NAME = "Open Ship Steward";
 const GIT_EMAIL = "open-ship-steward@users.noreply.github.com";
 
 export function createSandboxBackend(settings: SandboxSettings, dataDir: string): SandboxBackend {
-	return settings.backend === "docker"
-		? dockerBackend(settings, dataDir)
-		: localBackend(settings, join(dataDir, "sandboxes"));
+	switch (settings.backend) {
+		case "docker":
+			return dockerBackend(settings, dataDir);
+		case "e2b":
+			return e2bBackend(settings, dataDir);
+		case "local":
+			return localBackend(settings, join(dataDir, "sandboxes"));
+	}
 }
 
 /** The environment that `name` names. A Sandbox from before environments existed has no name: it gets the default. */
-function environmentOf(settings: SandboxSettings, name: string | undefined): SandboxEnvironment | undefined {
+export function environmentOf(settings: SandboxSettings, name: string | undefined): SandboxEnvironment | undefined {
 	return settings.environments.get(name || settings.defaultEnvironment);
 }
 
-function mustEnvironment(settings: SandboxSettings, name: string): SandboxEnvironment {
+export function mustEnvironment(settings: SandboxSettings, name: string): SandboxEnvironment {
 	const environment = environmentOf(settings, name);
 	if (!environment) throw new Error(`No Sandbox environment named ${name}`);
 	return environment;
 }
 
-function checkId(id: string): void {
+export function checkId(id: string): void {
 	if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(id)) throw new Error(`Bad Sandbox id: ${id}`);
 }
 
 /** Git work that is the same for every backend, written over `run` and `readBytes`. */
-function sandboxOf(parts: {
+export function sandboxOf(parts: {
 	id: string;
 	target: ExecTarget;
 	environment: SandboxEnvironment;
@@ -155,7 +161,7 @@ function sandboxOf(parts: {
 }
 
 /** Fill an empty workspace from a bundle: fetch it, check out the branch, and set the commit identity. */
-async function checkout(run: (argv: readonly string[]) => Promise<RunResult>, bundlePath: string, spec: SandboxSpec) {
+export async function checkout(run: (argv: readonly string[]) => Promise<RunResult>, bundlePath: string, spec: SandboxSpec) {
 	for (const argv of [
 		["git", "init", "-q"],
 		["git", "fetch", "-q", "--no-tags", bundlePath, "+refs/open-ship/*:refs/open-ship/*"],
@@ -389,7 +395,7 @@ function findOnPath(command: string, path: string): string | undefined {
 	return undefined;
 }
 
-function shellQuote(value: string): string {
+export function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
