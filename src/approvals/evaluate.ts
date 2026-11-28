@@ -631,7 +631,6 @@ export function unusablePolicyResult(mode: PolicyMode, path: string, errors: rea
 	return inMode(mode, completedResult("failure", TITLES.unusablePolicy(), summary));
 }
 
-/** The result when an error ended the evaluation: the Check fails, so that nothing passes without the Policy. */
 /** The Check of an open pull request after a push to the default branch changed the Policy, before its evaluation. */
 export function policyChangedResult(branch: string): CheckResult {
 	const summary = `A push to \`${branch}\` changed the Policy or a Classifier definition. Open Ship evaluates this pull request again with the new Policy. Until then, this Check waits.`;
@@ -643,6 +642,7 @@ export function noPolicyResult(branch: string): CheckResult {
 	return completedResult("neutral", TITLES.noPolicy(), `The default branch \`${branch}\` has no Policy now, so Open Ship does not evaluate this pull request.`);
 }
 
+/** The result when an error ended the evaluation: the Check fails, so that nothing passes without the Policy. */
 export function unfinishedResult(mode: PolicyMode, error: string): CheckResult {
 	const summary = `Open Ship could not finish the evaluation of the Policy: ${error}\n\nPush a commit, or comment \`@open-ship approvals rerun\`, to evaluate it again.`;
 	return inMode(mode, completedResult("failure", TITLES.didNotFinish(error), summary));
