@@ -111,7 +111,7 @@ A problem that a Lens reports before verification.
 _Avoid_: raw finding, suspect
 
 **Finding**:
-A Candidate finding that verification did not disprove. It has one Severity and points at a file and line. A custom Classifier with the `findings` tool can also post Findings. Of the Classifiers and Reviews, only that Classifier resolves or reopens them. A person's Finding resolution can also resolve a Classifier's Finding.
+A Candidate finding that verification did not disprove. It has one Severity and points at a file and line. A custom Classifier with the `findings` tool can also post Findings. No other Classifier and no Review can resolve or reopen such a Finding. The Classifier that posted it can, and a person's Finding resolution can also resolve it.
 _Avoid_: issue, comment, bug, defect
 
 **Severity**:

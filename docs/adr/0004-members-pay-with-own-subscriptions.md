@@ -2,7 +2,7 @@
 
 An Instance can let each Member connect their own model subscription on the dashboard, and the Runs that a Member causes then pay with it. Without this, one Operator sign-in pays for the whole team. That puts the team's load on one consumer plan and breaks its terms more clearly than one person's use of their own plan. This changes two earlier decisions. ADR 0001 deferred per-developer Credentials: they now exist inside one Instance for one team, keyed by GitHub login, with the Instance Credential as fallback, and still with no user accounts other than the dashboard GitHub sign-in. ADR 0002 kept the dashboard read-only: it now has exactly one kind of write, a Member's connect and disconnect of their own Personal sign-in, behind a CSRF check. Every other setting stays in files.
 
-Amended 2026-11-25 (f305b89): the option `personal_sign_ins.fallback: none` was added. With it, a Run that no Personal sign-in pays for makes no model call. The default stays `instance`.
+Amended 2026-11-25: commit f305b89 added the option `personal_sign_ins.fallback: none`. With it, a Run that no Personal sign-in pays for makes no model call. The default stays `instance`.
 
 ## Considered Options
 

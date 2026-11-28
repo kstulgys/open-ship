@@ -48,7 +48,7 @@ The `setup` command creates the GitHub App from a manifest, so you do not set pe
 
 - writes the private key, the webhook secret and the OAuth client secret to `<data_dir>/github-app/` (mode 0600), and the app ID, slug, client ID and web URL of the app to `<data_dir>/github-app/app.json`;
 - sets `github.app_id`, `github.private_key_file` and `github.webhook_secret_file` in the Instance config, and keeps the comments in the file. When the Instance config does not exist yet, `setup` creates it from the example;
-- sets `github.base_url` to the REST API URL when the GitHub URL is not github.com. The GitHub URL comes from `--github-url`, or from `--api-url` when `--github-url` is not given, so `--api-url` alone can also set `github.base_url`;
+- sets `github.base_url` to the REST API URL when `--github-url` names a URL other than `https://github.com`;
 - adds `<public URL>/auth/callback` as the OAuth callback URL of the app, for the dashboard sign-in;
 - prints the link that installs the app on your Repos.
 
@@ -62,8 +62,8 @@ Options:
 | `--org <org>` | Create the app in this organization. Without it, the app belongs to your personal account. |
 | `--name <name>` | The app name. GitHub lets you change it on its page before you create the app. |
 | `--config <path>` | The Instance config to update. The default is `$OPEN_SHIP_CONFIG`, then `./open-ship.yml`. |
-| `--github-url <URL>` | The web URL of GitHub Enterprise Server. The default is `https://github.com`, or the `--api-url` value without `/api/v3`. |
-| `--api-url <URL>` | The REST API URL. The default is `https://api.github.com`, or `<github-url>/api/v3` with `--github-url`. |
+| `--github-url <URL>` | The web URL of GitHub Enterprise Server. The default is `https://github.com`. With another URL, `setup` also sets `github.base_url`. |
+| `--api-url <URL>` | The REST API URL. The default is `https://api.github.com`, or `<github-url>/api/v3` with `--github-url`. When `setup` sets `github.base_url`, it uses this URL. `--api-url` alone does not set `github.base_url`. |
 | `--host`, `--port` | Where the local page listens. The defaults are `127.0.0.1` and `3000`. In a container, use `--host 0.0.0.0`. |
 
 The browser must reach the local page at `http://localhost:<port>`, because GitHub sends the browser back to that address. When `setup` runs on a remote host, open an SSH tunnel first: `ssh -L 3000:localhost:3000 <host>`.
@@ -115,7 +115,7 @@ A Credential pays for model calls. There are two types:
    | `github-copilot` | GitHub Copilot | Leave the Enterprise domain blank for github.com, then enter the device code. |
    | `openrouter` | OpenRouter | Open the URL, then paste the URL that your browser was sent to. This stores an OpenRouter API key. |
 
-   Open Ship was tested with these 4 providers. `login` also accepts the other OAuth providers of pi-ai.
+   The maintainers tested Open Ship with these 4 providers. `login` also accepts the other OAuth providers of pi-ai.
 
 3. Name the sign-in in the Instance config, and map a Model role to it. The provider of the Model role must be the provider of the sign-in.
 
@@ -744,7 +744,7 @@ People with write access can steer it:
 - `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`. On a pull request with no running session, Open Ship replies that no session took the instruction and says how to start one.
 - `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused. `@open-ship steward stop`, `@open-ship unwatch` and `@open-ship watch stop` are aliases of `@open-ship stop`.
 
-`@open-ship steward` gets the eyes reaction when Open Ship starts the session or the session runs already. An instruction and `@open-ship stop` get the eyes reaction when a running session takes them. Each gets the confused reaction when the Steward is off, and an instruction or `stop` also gets it when no session runs. `@open-ship steward` also gets it when a Spend limit stops the start, and when the Steward refuses the pull request. The Steward refuses a closed pull request, a fork, a pull request that a bot opened, and a pull request whose author has no write access.
+`@open-ship steward` gets the eyes reaction when Open Ship starts the session or the session runs already. An instruction and `@open-ship stop` get the eyes reaction when a running session takes them. Each gets the confused reaction when the Steward is off, and an instruction or `stop` also gets it when no session runs. `@open-ship steward` also gets it when a Spend limit stops the start, and when the Steward refuses the pull request. The Steward refuses a closed pull request and a fork. It also refuses a pull request that a bot opened, or whose author has no write access.
 
 Two labels show the session on the pull request:
 

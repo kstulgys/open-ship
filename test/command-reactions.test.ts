@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { forgeHttpError } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
+import { issueCommentPayload } from "./harness/webhooks.ts";
 
 const REPO = "acme/app";
 const MAINTAINER = "maintainer";
-const STEWARD_MANUAL = { review: { trigger: "manual" }, steward: { mode: "manual" } };
+const MANUAL_REVIEW_AND_STEWARD = { review: { trigger: "manual" }, steward: { mode: "manual" } };
 
 describe("Reactions on Commands", () => {
 	let instance: TestInstance | undefined;
@@ -57,7 +58,7 @@ describe("Reactions on Commands", () => {
 
 	for (const [i, c] of refusals.entries()) {
 		it(`puts confused on \`@open-ship steward\` that the Steward refuses for ${c.name}`, async () => {
-			const t = await start(STEWARD_MANUAL);
+			const t = await start(MANUAL_REVIEW_AND_STEWARD);
 			t.forge.setPermission(REPO, "newcomer", "read");
 			const pr = t.forge.addPullRequest({ repo: REPO, number: 10 + i, ...c.pr });
 
@@ -70,7 +71,7 @@ describe("Reactions on Commands", () => {
 	}
 
 	it("puts confused on `@open-ship steward` that a Steward Spend limit stops", async () => {
-		const t = await start({ review: { trigger: "manual" }, steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0 } });
+		const t = await start({ ...MANUAL_REVIEW_AND_STEWARD, spend_limits: { steward_per_pull_request: 0 } });
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 20 });
 
 		const sent = await t.sendComment(pr, "@open-ship steward", { author: MAINTAINER });
@@ -81,7 +82,7 @@ describe("Reactions on Commands", () => {
 	});
 
 	it("puts eyes on `@open-ship steward` when a Steward session runs already", async () => {
-		const t = await start(STEWARD_MANUAL);
+		const t = await start(MANUAL_REVIEW_AND_STEWARD);
 		const pr = await t.forge.addGitPullRequest(
 			{ repo: REPO, number: 21 },
 			{ base: { "src/sum.ts": "export const zero = 0;\n" }, head: { "src/sum.ts": "export const zero = 1;\n" } },
@@ -94,6 +95,23 @@ describe("Reactions on Commands", () => {
 
 		expect(t.forge.reactions(REPO, first.commentId)).toEqual(["eyes"]);
 		expect(t.forge.reactions(REPO, second.commentId)).toEqual(["eyes"]);
+	});
+
+	it("keeps eyes on `@open-ship steward` when GitHub redelivers its webhook, and starts no second session", async () => {
+		const t = await start(MANUAL_REVIEW_AND_STEWARD);
+		const pr = await t.forge.addGitPullRequest(
+			{ repo: REPO, number: 22 },
+			{ base: { "src/sum.ts": "export const zero = 0;\n" }, head: { "src/sum.ts": "export const zero = 1;\n" } },
+		);
+		const payload = issueCommentPayload(pr, "@open-ship steward", { login: MAINTAINER, type: "User" }, 9_500);
+		await t.sendWebhook("issue_comment", payload, { deliveryId: "steward-delivery" });
+		await t.forge.waitFor((f) => f.comments(REPO, 22).some((c) => /waits for/i.test(c.body)));
+
+		await t.sendWebhook("issue_comment", payload, { deliveryId: "steward-delivery" });
+		await t.settle();
+
+		expect(t.forge.reactions(REPO, 9_500)).toEqual(["eyes"]);
+		expect(t.forge.comments(REPO, 22).filter((c) => /waits for/i.test(c.body))).toHaveLength(1);
 	});
 
 	it("puts confused on `@open-ship approvals resolve` with one known and one unknown Finding ID", async () => {
