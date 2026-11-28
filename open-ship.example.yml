@@ -135,12 +135,19 @@ sandbox:
   # e2b:
   #   api_key_env: E2B_API_KEY   # the default
   #   domain: e2b.example.com    # only for a self-hosted E2B
+  # backend: sprites runs each round in a Fly Sprite, with no Docker daemon. A
+  # Sandbox environment then has no image or template: its setup script
+  # prepares the Sprite. sandbox.image, memory and cpus do not apply. The
+  # Sprites token never enters a Sandbox. See "Sprites" in
+  # docs/steward/remote-sandboxes.md.
+  # sprites:
+  #   token_env: SPRITES_TOKEN   # the default
   # Named Sandbox environments. A Repo config selects one with
   # steward.environment. Model-written code can read every variable of an
   # environment and send it out, so name only scoped, low-risk secrets. An
   # environment cannot name the GitHub App keys, the sign-in key, the
-  # variable of a Credential or the E2B API key. See "Sandbox environments" in
-  # docs/steward/sandbox.md.
+  # variable of a Credential, the E2B API key or the Sprites token. See
+  # "Sandbox environments" in docs/steward/sandbox.md.
   # environments:
   #   node-private:
   #     image: node:22-bookworm

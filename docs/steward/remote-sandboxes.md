@@ -23,7 +23,7 @@ sandbox:
 ```
 
 - A relative path is relative to the Instance config file. A `unix://` URL also works, for a Docker socket at another path.
-- `serve` and `check-config` refuse a `tcp://` host without `docker_cert_dir`, `docker_cert_dir` with a host that is not `tcp://`, `docker_ssh_key_file` with a host that is not `ssh://`, and these keys with the `local` or `e2b` backend.
+- `serve` and `check-config` refuse a `tcp://` host without `docker_cert_dir`, `docker_cert_dir` with a host that is not `tcp://`, `docker_ssh_key_file` with a host that is not `ssh://`, and these keys with the `local`, `e2b` or `sprites` backend.
 - Only the Instance's own docker commands get these settings. For them, the Instance sets `DOCKER_HOST`, and for `tcp://` also `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH`. Without `docker_host`, those commands get the Docker variables of the Instance environment, as before.
 - The TLS files and the SSH key never enter a Sandbox. The backend sends the code into the container with `docker cp` and uses no bind mount from the Instance file system, because a remote daemon cannot see it. `serve` and `check-config` refuse a Sandbox environment that names `DOCKER_HOST`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`, `DOCKER_CONTEXT` or `DOCKER_CONFIG`.
 - The image has an SSH client. For `ssh://`, the Instance keeps an ssh wrapper and a `known_hosts` file in `<data_dir>/docker-ssh`. The wrapper runs ssh with `StrictHostKeyChecking=accept-new`: ssh trusts the host key that it gets on the first connection with no check, records it, and refuses a host key that changes after that. To trust the host key before the first connection, put its line in `<data_dir>/docker-ssh/known_hosts`.
@@ -66,3 +66,43 @@ sandbox:
 - `check-config` starts one E2B Sandbox of the default Sandbox environment, runs `git --version` in it and removes it. A wrong key prints `failing` with the E2B error.
 
 **Warning:** model-written code in the Sandbox can read every variable of its Sandbox environment and send it out, as on the `docker` backend (ADR 0005). E2B runs the Sandbox, so E2B can see the code and those variables. The E2B API key can start more Sandboxes on your account and so cost money: give it only to the Instance.
+
+## Sprites
+
+The `sprites` backend runs each round of a Steward session in a [Fly Sprite](https://docs.fly.io/sprites/): a Firecracker microVM that Fly runs. It needs no Docker daemon and no second vendor for an Instance on Fly, because the Sprites token comes from the same Fly account (see [ADR 0007](../adr/0007-sprites-second-hosted-sandbox-backend.md)). Make a Sprites token at [sprites.dev/account](https://sprites.dev/account) and put it in the Instance environment, for example with `fly secrets set SPRITES_TOKEN=<token>`:
+
+```yaml
+sandbox:
+  backend: sprites
+  sprites:
+    # The variable that holds the Sprites token. Default: SPRITES_TOKEN.
+    token_env: SPRITES_TOKEN
+    # Only for a proxy in front of the Sprites API. Default: Fly's own service.
+    # api_url: https://api.sprites.dev
+  environments:
+    node-private:
+      # A Sprite has no image: the setup script prepares it.
+      setup: |
+        npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+        npm ci
+      env: [NPM_TOKEN]
+```
+
+- A Sprite starts from Fly's base Sprite, an Ubuntu system with Node.js, Python, Go and git. It cannot start from your own image or template. The setup script of the Sandbox environment installs what a Repo needs, at the start of each round.
+- `serve` and `check-config` refuse `image`, `template` and `sandbox.image` on the `sprites` backend, `sandbox.sprites` on the other backends, and an unset token variable.
+- `sandbox.memory` and `sandbox.cpus` do not apply: Fly sets the size of each Sprite. `sandbox.e2b` does not apply either. `serve` and `check-config` refuse these keys on the `sprites` backend.
+- `network: off` does not work on the `sprites` backend yet. `serve` and `check-config` refuse it, because a Sprite has open outbound network.
+- The setup script and the variables of the Sandbox environment work as on the `docker` backend. Each command gets the variables on its stdin. They never go in the URL of a Sprites API call.
+- The Sprite gets the code as a git bundle and gives the new commits back as a git bundle. The Instance pushes them with the app token, as on the `docker` backend (ADR 0003). The code bundle goes in as a stream, so a bundle larger than 16 MiB (the limit of one Sprites file write) works.
+- Commands run as the default user of the Sprite, in `~/workspace`. The Sprite name is `open-ship-<Sandbox id>`, so a round finds its Sprite again after an Instance restart. When a round ends, the Instance removes its Sprite. Before it makes a Sprite, it removes a half-made Sprite with the same name that a crash left.
+- A Sprite pauses after about 30 seconds with no running command, and keeps its disk. A coding tool session keeps one command open, so the Sprite does not pause while the Steward works.
+- Only the Instance's own Sprites calls use the token. `serve` and `check-config` refuse a Sandbox environment that names the token variable, on each backend.
+- `check-config` starts one Sprite, runs `git --version` in it and removes it. A wrong token prints `failing` with the Sprites error, such as `Sprites API error 401: authentication failed`.
+
+Plan limits and prices, checked on 2026-11-29 at [docs.fly.io/about/free-plan](https://docs.fly.io/about/free-plan) and [fly.io/sprites](https://fly.io/sprites/):
+
+- The Free plan allows up to 3 Sprites. Each Steward round uses one Sprite, and `check-config` uses one more while it runs. Pay As You Go lifts the limits of the Free plan.
+- Fly also limits how many new Sprites an organization makes each minute, and how many run at the same time. Above a limit, the Sprites API answers `429`, and the round fails with that error. The Fly docs did not give the numbers on that date.
+- A Sprite costs $0.0385 for each CPU-hour that it uses and $0.021875 for each GB-hour of memory that it uses. Its disk costs $0.000683 a GB-hour while it runs and $0.000027 a GB-hour while it is cold. A paused Sprite costs nothing for CPU or memory.
+
+**Warning:** model-written code in the Sprite can read every variable of its Sandbox environment and send it out, as on the `docker` backend (ADR 0005). Fly runs the Sprite, so Fly can see the code and those variables. The Sprites token can start more Sprites on your Fly account and so cost money: give it only to the Instance.

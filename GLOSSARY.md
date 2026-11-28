@@ -141,7 +141,7 @@ The isolated workspace where a Steward session runs commands on a copy of the pu
 _Avoid_: container, VM, environment
 
 **Sandbox environment**:
-A named set of things that a Sandbox starts with: an image (on E2B, a template), a setup script, environment variables and network access. The Instance config defines it, and a Repo config selects one by name.
+A named set of things that a Sandbox starts with: an image (on E2B, a template), a setup script, environment variables and network access. On Sprites, a Sandbox environment has no image: the setup script prepares the Sprite. The Instance config defines it, and a Repo config selects one by name.
 _Avoid_: env, runtime, bundle
 
 **Sandbox backend**:

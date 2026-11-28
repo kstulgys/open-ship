@@ -74,5 +74,5 @@ The Steward follows `.open-ship/steward.md`, `AGENTS.md` and `CLAUDE.md` from th
 
 A Steward session runs model-written commands in a Sandbox.
 
-- [Sandbox backend](steward/sandbox.md): the `docker`, `e2b` and `local` backends, Sandbox environments and the Docker socket.
-- [Sandboxes off the Instance host](steward/remote-sandboxes.md): a remote Docker host or E2B, for a platform with no Docker daemon.
+- [Sandbox backend](steward/sandbox.md): the `docker`, `e2b`, `sprites` and `local` backends, Sandbox environments and the Docker socket.
+- [Sandboxes off the Instance host](steward/remote-sandboxes.md): a remote Docker host, E2B or Fly Sprites, for a platform with no Docker daemon.
