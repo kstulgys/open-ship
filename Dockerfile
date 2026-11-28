@@ -1,5 +1,5 @@
-# Open Ship: one Node 22 process that serves one Instance. The data volume at /data is the only path it writes to.
-FROM node:22-bookworm-slim
+# Open Ship: one Node 24 process that serves one Instance. The data volume at /data is the only path it writes to.
+FROM node:24-bookworm-slim
 
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends ca-certificates git ripgrep openssh-client \
