@@ -189,6 +189,12 @@ export interface IssueComment {
 	readonly author: string;
 }
 
+/** An open pull request of a Repo and its head commit, as the Forge lists it. */
+export interface OpenPullRequest {
+	readonly number: number;
+	readonly headSha: string;
+}
+
 /** Commits to push to a branch as a fast-forward from `oldSha` to `newSha`. */
 export interface PushCommits {
 	readonly branch: string;
@@ -288,6 +294,8 @@ export interface Forge {
 	postApproval(pr: PullRequestRef, approval: PostApproval): Promise<SubmittedReview>;
 	/** Dismiss a review, with a message that says why. */
 	dismissReview(pr: PullRequestRef, reviewId: number, message: string): Promise<void>;
+	/** Every open pull request of the Repo, drafts included, lowest number first. */
+	listOpenPullRequests(repo: RepoRef): Promise<readonly OpenPullRequest[]>;
 	/** The numbers of the open pull requests in the Repo whose head commit is `sha`. */
 	listOpenPullRequestsWithHead(repo: RepoRef, sha: string): Promise<readonly number[]>;
 	/** The logins of the authors of the pull request's commits. Commits whose author has no account are left out. */

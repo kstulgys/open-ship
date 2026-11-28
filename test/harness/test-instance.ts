@@ -7,7 +7,7 @@ import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
 import { type CommandOutput, checkConfigCommand, listPersonalSignInsCommand, removePersonalSignInCommand } from "../../src/operator-commands.ts";
 import type { SubmittedReviewState } from "../../src/forge/forge.ts";
-import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakeReviewComment } from "./fake-forge.ts";
+import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakePush, type FakeReviewComment } from "./fake-forge.ts";
 import { TestClock } from "./test-clock.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
 import { checkRunPayload, checkRunRerequestedPayload, checkSuiteRerequestedPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
@@ -349,6 +349,12 @@ export class TestInstance {
 	async sendPush(repo: string, branch: string, options: SendOptions = {}): Promise<{ status: number }> {
 		const after = await this.forge.branchHead(repo, branch);
 		return this.sendWebhook("push", pushPayload(repo, branch, "0".repeat(40), after), options);
+	}
+
+	/** Send the `push` webhook of a push that `forge.pushFiles` made, with its commit and the paths it changes. */
+	async sendFilePush(push: FakePush, options: SendOptions = {}): Promise<{ status: number }> {
+		const commit = { id: push.after, added: push.added, modified: push.modified, removed: push.removed };
+		return this.sendWebhook("push", pushPayload(push.repo, push.branch, push.before, push.after, [commit]), options);
 	}
 
 	/** A person (or bot) submits a review on the head commit: the fake Forge records it and the Instance gets the webhook. */

@@ -622,6 +622,21 @@ A merge group holds the pull request it names and each pull request ahead of it 
 
 A GitHub App made before Open Ship posted the Merge queue stamp must get two changes in the app settings (Permissions & events): set **Merge queues** to read, and subscribe to the **Merge group** event. Then accept the new permission on each installation. Without them, Open Ship gets no `merge_group` event, and a merge queue waits for the "Open Ship Approvals" Check on each merge group commit until it times out.
 
+### Policy changes
+
+A push to the default branch can add, change or remove a Policy file (the root Policy or a Nested Policy), or a file under `.open-ship/classifiers/`. Each such push starts a Policy change Run for the Repo, so that no open pull request keeps a Check from the old Policy:
+
+1. Open Ship sets the Approvals Check of each open pull request to wait, with the title "Policy changed: not evaluated yet".
+2. Open Ship evaluates each of those pull requests again with the new Policy, one at a time. Nobody needs to push or comment.
+
+For example, after a change from `mode: observe` to `mode: enforce`, the neutral Observe mode Checks become Enforce mode results.
+
+A Classifier answer counts again when the head commit and the Classifier definition did not change, so the Classifier does not run again. A Classifier whose definition changed runs again. A push that changes no Policy file and no Classifier definition starts no Policy change Run. When GitHub cannot list all the changed files of a push (more than 2,048 commits), Open Ship starts the Run. A redelivered push starts no second Run.
+
+When the push removes the root Policy, Open Ship evaluates nothing: each Approvals Check from before completes neutral with the title "No Policy", and a pull request with no Approvals Check gets none. With `agents.approvals: off`, a push changes no Check.
+
+The GitHub App must subscribe to the **Push** event, which `setup` turns on.
+
 ## Turn an Agent off
 
 To stop one Agent on the whole Instance, for example in an incident, set it to `off` in the Instance config and restart the Instance:
@@ -1017,7 +1032,7 @@ With Docker, the tests also run the Steward in the Docker Sandbox. Without Docke
 
 ### Contract tests against real GitHub
 
-`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a failed check from another app that has no GitHub Actions job, `listSuiteChecks` with the `check_suite.rerequested` delivery of "Re-run all checks", the `check_run.rerequested` delivery of the re-run button, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`), and `addLabel` and `removeLabel` with the `pull_request.labeled` delivery of the App's own label change, whose sender is a Bot. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a failed check from another app that has no GitHub Actions job, `listSuiteChecks` with the `check_suite.rerequested` delivery of "Re-run all checks", the `check_run.rerequested` delivery of the re-run button, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`), `listOpenPullRequests`, the `push` delivery with the paths that its commits add, and `addLabel` and `removeLabel` with the `pull_request.labeled` delivery of the App's own label change, whose sender is a Bot. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
 
 ```sh
 OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \

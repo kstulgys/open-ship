@@ -10,6 +10,7 @@ import type {
 	Forge,
 	IssueComment,
 	MergeGroupRef,
+	OpenPullRequest,
 	Permission,
 	PostApproval,
 	PostedReview,
@@ -107,6 +108,17 @@ const GIT_IDENTITY = {
 	GIT_CONFIG_NOSYSTEM: "1",
 	GIT_CONFIG_GLOBAL: "/dev/null",
 };
+
+/** A push to a branch of a Repo, as the fake Forge made it: the commits and the paths they add, change and remove. */
+export interface FakePush {
+	readonly repo: string;
+	readonly branch: string;
+	readonly before: string;
+	readonly after: string;
+	readonly added: readonly string[];
+	readonly modified: readonly string[];
+	readonly removed: readonly string[];
+}
 
 /** A merge queue commit that GitHub built: the base branch with the changes of each pull request in the group. */
 export interface FakeMergeGroup {
@@ -209,6 +221,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 	readonly #labels = new Map<string, string[]>();
 	/** The diff between two commits whose later one holds the earlier one, by `owner/repo@base...head`. */
 	readonly #commitDiffs = new Map<string, string>();
+	/** The commit of each branch (`owner/repo@branch`) that `pushFiles` moved. */
+	readonly #branchShas = new Map<string, string>();
 	/** How many times the Instance read the members of each team (`org/team`). */
 	readonly teamReads = new Map<string, number>();
 	#gitRoot: Promise<string> | undefined;
@@ -329,6 +343,28 @@ export class FakeForge implements Forge, ForgeSignIn {
 		const folder = `.open-ship/classifiers/${name}`;
 		this.setFile(repo, ref, `${folder}/def.yml`, typeof definition === "string" ? definition : stringify(definition));
 		if (prompt !== undefined) this.setFile(repo, ref, `${folder}/prompt.md`, prompt);
+	}
+
+	/**
+	 * Push one commit to `branch` that writes `files` (`undefined` deletes a file), as a person's push does, and return
+	 * the push with the paths it adds, changes and removes. Send it with `TestInstance.sendFilePush`.
+	 */
+	pushFiles(repo: string, branch: string, files: Readonly<Record<string, string | undefined>>): FakePush {
+		const key = `${repo}@${branch}`;
+		const before = this.#branchShas.get(key) ?? `${branch}-start`.padEnd(40, "0");
+		const after = `push-${this.#nextId++}`.padEnd(40, "0");
+		this.#branchShas.set(key, after);
+		const added: string[] = [];
+		const modified: string[] = [];
+		const removed: string[] = [];
+		for (const [path, content] of Object.entries(files)) {
+			const exists = this.#files.has(`${key}:${path}`);
+			if (content === undefined) {
+				if (exists) removed.push(path);
+			} else (exists ? modified : added).push(path);
+			this.setFile(repo, branch, path, content);
+		}
+		return { repo, branch, before, after, added, modified, removed };
 	}
 
 	/** Set the default branch of a Repo. Without one it is `main`. */
@@ -968,6 +1004,13 @@ export class FakeForge implements Forge, ForgeSignIn {
 
 	async listOpenPullRequestsWithHead(repo: RepoRef, sha: string): Promise<readonly number[]> {
 		return [...this.#pulls.values()].filter((p) => p.repo === repoFullName(repo) && p.open && p.headSha === sha).map((p) => p.number);
+	}
+
+	async listOpenPullRequests(repo: RepoRef): Promise<readonly OpenPullRequest[]> {
+		return [...this.#pulls.values()]
+			.filter((p) => p.repo === repoFullName(repo) && p.open)
+			.sort((a, b) => a.number - b.number)
+			.map((p) => ({ number: p.number, headSha: p.headSha }));
 	}
 
 	async listCommitAuthors(pr: PullRequestRef): Promise<readonly string[]> {

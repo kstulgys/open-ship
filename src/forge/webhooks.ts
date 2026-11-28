@@ -105,7 +105,28 @@ export type PushEvent = {
 	readonly deliveryId: string;
 	readonly repo: RepoRef;
 	readonly branch: string;
+	/**
+	 * Each path that the pushed commits add, change or remove; `undefined` when the delivery cannot list them all, as
+	 * for a push of more commits than GitHub puts in one delivery.
+	 */
+	readonly files: readonly string[] | undefined;
 };
+
+/** GitHub lists at most this many commits in a `push` delivery. */
+const MAX_PUSH_COMMITS = 2048;
+
+/** The paths that the commits of a `push` delivery add, change or remove; `undefined` when it cannot list them all. */
+function pushedFiles(commits: unknown): readonly string[] | undefined {
+	if (!Array.isArray(commits) || commits.length >= MAX_PUSH_COMMITS) return undefined;
+	const files = new Set<string>();
+	for (const commit of commits) {
+		for (const list of [commit?.added, commit?.modified, commit?.removed]) {
+			if (!Array.isArray(list)) return undefined;
+			for (const path of list) files.add(String(path));
+		}
+	}
+	return [...files];
+}
 
 /** GitHub asks for the checks of a merge queue commit (a merge group). */
 export type MergeGroupEvent = {
@@ -338,6 +359,7 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 			deliveryId,
 			repo: { owner: payload.repository.owner.login ?? payload.repository.owner.name, name: payload.repository.name },
 			branch: payload.ref.slice("refs/heads/".length),
+			files: pushedFiles(payload.commits),
 		};
 	}
 	if (name === "issue_comment" && payload.action === "created") {
