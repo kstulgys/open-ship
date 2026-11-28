@@ -16,14 +16,18 @@ import type { SandboxEnvironment, SandboxSettings } from "../instance-config/ins
 import {
 	checkId,
 	checkout,
+	DAEMON_PATH,
+	daemonArch,
 	environmentOf,
 	mustEnvironment,
+	READY_FILE,
 	type RunResult,
 	type Sandbox,
 	type SandboxBackend,
 	sandboxOf,
 	shellQuote,
-} from "./sandbox.ts";
+	WORKSPACE,
+} from "./sandbox-parts.ts";
 
 /** The fixed variables of each command. The variables of the Sandbox environment come first, so these win. */
 const E2B_ENV = {
@@ -33,10 +37,6 @@ const E2B_ENV = {
 	GIT_TERMINAL_PROMPT: "0",
 };
 const USER = "root";
-const WORKSPACE = "/workspace";
-const DAEMON_PATH = "/usr/local/bin/pi-env";
-/** A file that `create` writes last, so a half-made Sandbox is never taken for a ready one. */
-const READY_FILE = "/.open-ship-ready";
 /** The metadata keys of an E2B Sandbox: the Sandbox id that Open Ship gave it, and the name of its Sandbox environment. */
 const ID_KEY = "open-ship.sandbox";
 const ENVIRONMENT_KEY = "open-ship.environment";
@@ -298,8 +298,7 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 			const sandbox = await start(spec.id, environment);
 			try {
 				await must(sandbox, ["mkdir", "-p", WORKSPACE], environment, "/");
-				const machine = await must(sandbox, ["uname", "-m"], environment, "/");
-				const arch = machine === "aarch64" || machine === "arm64" ? "arm64" : "x64";
+				const arch = daemonArch(await must(sandbox, ["uname", "-m"], environment, "/"));
 				await sandbox.files.write(DAEMON_PATH, await readFile(packagedDaemon({ platform: "linux", arch })), { user: USER });
 				await must(sandbox, ["chmod", "755", DAEMON_PATH], environment, "/");
 				await sandbox.files.write("/tmp/open-ship-import.bundle", spec.bundle, { user: USER });
