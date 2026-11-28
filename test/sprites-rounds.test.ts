@@ -225,6 +225,28 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 		expect(sprites.live()).toEqual([]);
 	});
 
+	it("keeps the Sprite name of the longest Sandbox id within 63 characters, and two such ids get two Sprites", async () => {
+		const pr = await failingPullRequest(forge, 67);
+		const bundle = await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha);
+		const longest = `steward-${"a".repeat(53)}-1`;
+		const twin = `steward-${"a".repeat(53)}-2`;
+		expect(longest).toHaveLength(63);
+
+		for (const id of [longest, twin]) {
+			await createSandboxBackend(settings(), dataDir).create({ id, bundle, branch: pr.headRef, sha: pr.headSha, environment: "default" });
+		}
+
+		expect(sprites.live()).toHaveLength(2);
+		for (const name of sprites.live()) {
+			expect(name.length).toBeLessThanOrEqual(63);
+			expect(name).toMatch(/^open-ship-steward-a+-[0-9a-f]+$/);
+		}
+		const again = await createSandboxBackend(settings(), dataDir).open(longest);
+		expect(await again?.head()).toBe(pr.headSha);
+		await again!.dispose();
+		expect(sprites.live()).toHaveLength(1);
+	});
+
 	it("reads the deny policy back after a restart, and removes a Sprite that no longer reports it", async () => {
 		const pr = await failingPullRequest(forge, 66);
 		const spec = {

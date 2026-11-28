@@ -15,7 +15,7 @@
 // For `network: off`, the backend sets a network policy that denies every domain before the Sprite runs a command, and
 // reads it back. When the Sprite reports another policy, `create` and `open` throw, so the round stops before the
 // model runs.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Socket } from "node:net";
 import { join } from "node:path";
@@ -39,6 +39,21 @@ import {
 
 /** Every Sprite that Open Ship makes has a name that starts with this, so an Operator can tell them apart. */
 const NAME_PREFIX = "open-ship-";
+/** The longest Sprite name that Open Ship makes, as for a DNS label. A Sandbox id can have 63 characters too. */
+const MAX_NAME = 63;
+/** The characters of the hash at the end of a shortened Sprite name. */
+const NAME_HASH = 8;
+
+/**
+ * The Sprite of Sandbox `id`: the prefix and the id. When that is longer than `MAX_NAME`, the id is cut and a hash of
+ * the whole id goes at the end, so the name stays the same for the same id and two ids get two names.
+ */
+function spriteName(id: string): string {
+	const name = `${NAME_PREFIX}${id}`;
+	if (name.length <= MAX_NAME) return name;
+	const hash = createHash("sha256").update(id).digest("hex").slice(0, NAME_HASH);
+	return `${name.slice(0, MAX_NAME - NAME_HASH - 1)}-${hash}`;
+}
 /**
  * The network policy of a Sandbox environment with `network: off`: it denies every domain. An empty policy means no
  * limit on Sprites, so the backend never sends one for `network: off`.
@@ -165,7 +180,6 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 			({ SpritesClient }) => new SpritesClient(account.token, { ...(account.apiUrl !== undefined && { baseURL: account.apiUrl }) }),
 		));
 	const bridges = bridgeSockets(join(dataDir, "sprites"));
-	const nameOf = (id: string) => `${NAME_PREFIX}${id}`;
 
 	/** The home folder and PATH of a Sprite, from a command that gets the Sprite's own environment. */
 	async function discover(sprite: Sprite, extra = ""): Promise<{ place: Place; rest: string }> {
@@ -282,7 +296,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 	async function open(id: string): Promise<Sandbox | undefined> {
 		checkId(id);
 		const sprites = await sdk();
-		const sprite = await sprites.getSprite(nameOf(id)).catch((error: unknown) => {
+		const sprite = await sprites.getSprite(spriteName(id)).catch((error: unknown) => {
 			if (statusOf(error) === 404) return undefined;
 			throw error;
 		});
@@ -308,7 +322,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		open,
 		async check(environment) {
 			const sprites = await sdk();
-			const name = nameOf(`check-${randomBytes(6).toString("hex")}`);
+			const name = spriteName(`check-${randomBytes(6).toString("hex")}`);
 			const sprite = await sprites.createSprite(name).catch((error: unknown) => {
 				throw described(error);
 			});
@@ -324,7 +338,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 			const opened = await open(spec.id);
 			if (opened) return opened;
 			const environment = mustEnvironment(settings, spec.environment);
-			const name = nameOf(spec.id);
+			const name = spriteName(spec.id);
 			// A Sprite that a crash left half-made is removed first.
 			bridges.close(spec.id);
 			await remove(name);

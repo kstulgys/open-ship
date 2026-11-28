@@ -159,6 +159,8 @@ export class FakeSprites {
 		const path = url.pathname;
 		if (request.method === "POST" && path === "/v1/sprites") {
 			const { name } = JSON.parse(await body(request)) as { name: string };
+			// A name longer than 63 characters or with other characters than a-z, 0-9 and - is refused here, as by a DNS label.
+			if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return send(response, 400, { error: "invalid sprite name" });
 			if (this.#sprites.has(name)) return send(response, 409, { error: "sprite already exists" });
 			await this.#create(name);
 			return send(response, 201, spriteJson(name));
