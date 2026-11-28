@@ -372,9 +372,10 @@ export function createDispatcher(options: {
 	}
 
 	/**
-	 * Take a Command from a person with write access. `refused`: Open Ship answered it with a refusal (an Agent that is
-	 * off, a Steward that is off in the Repo or will not work on the pull request, a Spend stop, a Finding ID that is not
-	 * known), or the Command does nothing.
+	 * Take a Command from a person with write access. The outcome is `refused` when the Command does nothing, or when
+	 * Open Ship refuses it. Open Ship refuses a Command when its Agent is off, or when a Finding ID is not known. It
+	 * refuses `steward` when the Steward is off in the Repo or will not work on the pull request. It also refuses
+	 * `steward` when a Spend limit stops the start.
 	 */
 	async function takeCommand(event: CommentEvent, command: Command): Promise<CommandOutcome> {
 		const ref: PullRequestRef = { repo: event.repo, number: event.number };
@@ -389,10 +390,11 @@ export function createDispatcher(options: {
 			if (await stewardOff(ref, config, pr.baseRef)) return "refused";
 			const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
 			// The commenter pays for the whole session.
-			const started = await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.comment.author }, pr.baseRef, pr.headSha, limits);
-			// A refusal (a fork, a bot's pull request, an author without write access, a closed pull request) and a Spend stop
-			// start no session. A redelivered webhook still gets eyes.
-			return started === "refused" || started === "spend-stopped" ? "refused" : "taken";
+			const result = await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.comment.author }, pr.baseRef, pr.headSha, limits);
+			// The Steward refuses a fork, a bot's pull request, a closed pull request and an author without write access.
+			// A refusal starts no session, and a Spend limit can also stop the start. A redelivered webhook is a duplicate
+			// request, and it still gets eyes.
+			return result === "refused" || result === "spend-stopped" ? "refused" : "taken";
 		}
 		if (command.name === "stop") {
 			// With the Steward off, `stop` gets the one comment, and still ends a session that started before.
