@@ -389,7 +389,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
 					const diffHash = hashDiff(await forge.getPullRequestDiff(pr));
 					const last = (await run.readRecord(lastReviewKey(pr))) as LastReview | null;
-					if (last && (await reuses(forge, pr, last, input.headSha, diffHash))) {
+					if (last && (await unchangedSinceLastReview(forge, pr, last, input.headSha, diffHash))) {
 						return { next: "post", state: { ...state, diffHash, reused: last } };
 					}
 					since = await sinceLastReview(input, last);
@@ -712,14 +712,14 @@ async function reusable(forge: Forge, runtime: DurableRuntime, request: ReviewRe
 	const pr: PullRequestRef = { repo: request.repo, number: request.pullRequest.number };
 	const last = (await runtime.readRecord(lastReviewKey(pr))) as LastReview | null;
 	if (!last || last.headSha === request.pullRequest.headSha) return false;
-	return reuses(forge, pr, last, request.pullRequest.headSha, hashDiff(await forge.getPullRequestDiff(pr)));
+	return unchangedSinceLastReview(forge, pr, last, request.pullRequest.headSha, hashDiff(await forge.getPullRequestDiff(pr)));
 }
 
 /**
  * Whether an automatic Review of `headSha` reuses the last Review: the diff did not change, and no Important thread
  * of an Open Ship Review that was open when the last Review completed is resolved now.
  */
-async function reuses(forge: Forge, pr: PullRequestRef, last: LastReview, headSha: string, diffHash: string): Promise<boolean> {
+async function unchangedSinceLastReview(forge: Forge, pr: PullRequestRef, last: LastReview, headSha: string, diffHash: string): Promise<boolean> {
 	if (last.headSha === headSha || last.diffHash !== diffHash) return false;
 	if (!last.importantThreads?.length) return true;
 	const ids = new Set(last.importantThreads);
