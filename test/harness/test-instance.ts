@@ -216,9 +216,9 @@ export class TestInstance {
 	}
 
 	/** Run `check-config` against this Instance's config, and return what it prints. */
-	async checkConfigOutput(): Promise<CommandOutput> {
+	async checkConfigOutput(options: { skipSandbox?: boolean } = {}): Promise<CommandOutput> {
 		const config = await loadInstanceConfig(this.configPath, this.env);
-		return checkConfigCommand(config, this.configPath, { extraProviders: this.#extraProviders() });
+		return checkConfigCommand(config, this.configPath, { extraProviders: this.#extraProviders(), ...options });
 	}
 
 	/** Run `personal-sign-ins list` against this Instance's config and data folder, and return what it prints. */

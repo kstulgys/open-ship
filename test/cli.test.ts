@@ -171,7 +171,7 @@ describe("open-ship check-config", () => {
 			};
 		});
 
-		const run = await runCli(["check-config", "--config", configPath], {
+		const run = await runCli(["check-config", "--config", configPath, "--skip-sandbox"], {
 			...SERVE_ENV,
 			LOCAL_MODEL_KEY: "local-secret",
 			DOWN_MODEL_KEY: "down-secret",
@@ -193,9 +193,10 @@ describe("open-ship check-config", () => {
 			c.model_roles = { lens: { provider: "local", model: "llama3.1:8b", credential: "local" } };
 		});
 
-		const run = await runCli(["check-config", "--config", configPath], { ...SERVE_ENV, LOCAL_MODEL_KEY: "k" });
+		const run = await runCli(["check-config", "--config", configPath, "--skip-sandbox"], { ...SERVE_ENV, LOCAL_MODEL_KEY: "k" });
 
 		expect(run.stdout).toContain("Credential local (api_key) on local/llama3.1:8b: working");
+		expect(run.stdout).toContain("Sandbox backend docker: not checked (--skip-sandbox)");
 		expect(run.code).toBe(0);
 	});
 

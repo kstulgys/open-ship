@@ -155,7 +155,25 @@ export interface SandboxSettings {
 	readonly memory: string | undefined;
 	/** Docker CPU limit, as `docker run --cpus` takes it. */
 	readonly cpus: number | undefined;
+	/** The Docker daemon of the `docker` backend on another host; `undefined` for the daemon that the Instance environment names. */
+	readonly dockerHost: RemoteDockerHost | undefined;
 }
+
+/**
+ * A Docker daemon on another host (ADR 0006). Only the Instance's own docker commands get these settings: the TLS
+ * files and the SSH key never enter a Sandbox.
+ */
+export interface RemoteDockerHost {
+	/** An `ssh://`, `tcp://` or `unix://` URL, as `DOCKER_HOST` takes it. */
+	readonly url: string;
+	/** For `tcp://`: the absolute path of the folder with ca.pem, cert.pem and key.pem. TLS is required. */
+	readonly certDir: string | undefined;
+	/** For `ssh://`: the absolute path of the private key. `undefined`: the default keys of the ssh client. */
+	readonly sshKeyFile: string | undefined;
+}
+
+/** The variables that the Instance gives its own docker commands to reach the daemon. No Sandbox environment may name them. */
+export const DOCKER_SETTING_NAMES = ["DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONTEXT", "DOCKER_CONFIG"] as const;
 
 export const DEFAULT_SANDBOX_IMAGE = "node:22-bookworm";
 
@@ -378,7 +396,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 	const agents = Object.fromEntries(AGENT_NAMES.map((name) => [name, readOnOff(v, `agents.${name}`, switches[name])])) as Record<AgentName, boolean>;
 	const tips = readOnOff(v, "tips", top.tips);
 	const review = readReview(v, top.review ?? {});
-	const sandbox = readSandbox(v, top.sandbox ?? {}, instanceSecretNames(top, credentials, signIns));
+	const sandbox = readSandbox(v, top.sandbox ?? {}, instanceSecretNames(top, credentials, signIns), baseDir);
 	const repoDefaults = readRepoDefaults(v, top.repo_defaults, [...sandbox.environments.keys()]);
 	const spendLimit = readSpendLimit(v, top.spend_limit);
 	const dashboard = readDashboard(v, top.dashboard, baseDir);
@@ -442,10 +460,20 @@ function readSpendLimit(v: Validator, raw: unknown): number | undefined {
 }
 
 /** `secrets`: the variables that hold the Instance's own secrets, which no Sandbox environment may name. */
-function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, string>): SandboxSettings {
+function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, string>, baseDir: string): SandboxSettings {
 	const sandbox =
-		v.object("sandbox", raw, ["backend", "allow_unsafe_local", "image", "memory", "cpus", "environments", "default_environment"]) ??
-		{};
+		v.object("sandbox", raw, [
+			"backend",
+			"allow_unsafe_local",
+			"image",
+			"memory",
+			"cpus",
+			"environments",
+			"default_environment",
+			"docker_host",
+			"docker_cert_dir",
+			"docker_ssh_key_file",
+		]) ?? {};
 	const cpus = sandbox.cpus;
 	if (cpus !== undefined && (typeof cpus !== "number" || !(cpus > 0))) v.fail("sandbox.cpus", "must be a number above 0");
 	const backend = v.oneOf("sandbox.backend", sandbox.backend ?? "docker", SANDBOX_BACKENDS) ?? "docker";
@@ -470,7 +498,61 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 		defaultEnvironment,
 		memory: v.optionalString("sandbox.memory", sandbox.memory),
 		cpus: typeof cpus === "number" && cpus > 0 ? cpus : undefined,
+		dockerHost: readDockerHost(v, sandbox, backend, baseDir),
 	};
+}
+
+/**
+ * `sandbox.docker_host` and its keys. A `tcp://` host needs `docker_cert_dir`, because the Instance reaches a remote
+ * daemon only over TLS. An `ssh://` host can name `docker_ssh_key_file`. Paths are relative to the config file.
+ */
+function readDockerHost(v: Validator, sandbox: Raw, backend: SandboxBackendName, baseDir: string): RemoteDockerHost | undefined {
+	const keys = ["docker_host", "docker_cert_dir", "docker_ssh_key_file"].filter((key) => sandbox[key] !== undefined);
+	if (keys.length === 0) return undefined;
+	if (backend !== "docker") {
+		for (const key of keys) v.fail(`sandbox.${key}`, "applies only to the docker backend");
+		return undefined;
+	}
+	const url = v.string("sandbox.docker_host", sandbox.docker_host);
+	if (url === undefined) return undefined;
+	const scheme = /^(ssh|tcp|unix):\/\//.exec(url)?.[1];
+	if (!scheme || !URL.canParse(url)) return v.fail("sandbox.docker_host", "must be an ssh://, tcp:// or unix:// URL");
+	if (scheme !== "tcp" && sandbox.docker_cert_dir !== undefined) v.fail("sandbox.docker_cert_dir", "applies only to a tcp:// docker_host");
+	if (scheme !== "ssh" && sandbox.docker_ssh_key_file !== undefined) {
+		v.fail("sandbox.docker_ssh_key_file", "applies only to an ssh:// docker_host");
+	}
+	let certDir: string | undefined;
+	if (scheme === "tcp") {
+		if (sandbox.docker_cert_dir === undefined) {
+			return v.fail("sandbox.docker_cert_dir", "is required with a tcp:// docker_host; the Instance reaches a remote Docker daemon only over TLS");
+		}
+		const dir = v.string("sandbox.docker_cert_dir", sandbox.docker_cert_dir);
+		if (dir === undefined) return undefined;
+		certDir = resolve(baseDir, dir);
+		const missing = ["ca.pem", "cert.pem", "key.pem"].filter((name) => !readable(joinPath(certDir!, name)));
+		if (missing.length > 0) return v.fail("sandbox.docker_cert_dir", `needs ca.pem, cert.pem and key.pem; cannot read ${missing.join(", ")}`);
+	}
+	let sshKeyFile: string | undefined;
+	if (scheme === "ssh" && sandbox.docker_ssh_key_file !== undefined) {
+		const file = v.string("sandbox.docker_ssh_key_file", sandbox.docker_ssh_key_file);
+		if (file === undefined) return undefined;
+		sshKeyFile = resolve(baseDir, file);
+		try {
+			readFileSync(sshKeyFile);
+		} catch (error) {
+			return v.fail("sandbox.docker_ssh_key_file", `cannot read the file: ${(error as Error).message}`);
+		}
+	}
+	return { url, certDir, sshKeyFile };
+}
+
+function readable(path: string): boolean {
+	try {
+		readFileSync(path);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -538,7 +620,8 @@ function readNetwork(v: Validator, path: string, raw: unknown): SandboxNetwork {
 
 /**
  * The environment variables that hold the Instance's own secrets, with what each one holds: the GitHub App keys, the
- * dashboard client secret, the sign-in key and the API key of each Credential. No Sandbox environment may name them.
+ * dashboard client secret, the sign-in key, the API key of each Credential and the Docker daemon settings. No Sandbox
+ * environment may name them.
  */
 function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credential>, signIns: SignInSettings): Map<string, string> {
 	const names = new Map<string, string>();
@@ -556,6 +639,8 @@ function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credenti
 	for (const credential of credentials.values()) {
 		if (credential.type === "api_key") add(credential.env, `the API key of Credential ${credential.name}`);
 	}
+	// The docker backend gives these to its own docker commands; a remote Docker host makes them reach the TLS files.
+	for (const name of DOCKER_SETTING_NAMES) add(name, "the Docker daemon settings of the Instance");
 	return names;
 }
 
