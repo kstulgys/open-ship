@@ -26,7 +26,8 @@ import type {
 	ReviewEvent,
 } from "../forge/webhooks.ts";
 import type { SignalRunResult } from "../durable/durable.ts";
-import { type AgentName, type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
+import { type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
+import { createAgentGate } from "./agent-gate.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { botLogin, type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
 import { REVIEW_CHECK_NAME, type ReviewRequest, SKIPPED_SUFFIX } from "../review/review.ts";
@@ -143,14 +144,15 @@ export function createDispatcher(options: {
 }): Dispatcher {
 	const { forge, targets } = options;
 	const repoConfig = (repo: RepoRef, ref: string) => loadRepoConfig(forge, repo, ref, options.repoDefaults);
-	const on = (agent: AgentName) => options.agents?.[agent] ?? true;
+	// Every Agent switch check goes through this gate.
+	const agents = createAgentGate(forge, options.triggerPhrase, options.agents);
 	return {
 		async dispatch(event) {
 			if (event.kind === "unhandled") return;
 			if (!connectsRepo(options.repos, repoFullName(event.repo))) return;
 			if (event.kind === "merge_group.checks_requested") {
 				// With Approvals off, Open Ship posts no Approvals Check, so no Merge queue stamp either.
-				if (!on("approvals")) return;
+				if (!agents.on("approvals")) return;
 				await targets.stampMergeGroup({ repo: event.repo, group: event.group, deliveryId: event.deliveryId });
 			} else if (event.kind === "issue_comment.created") await dispatchComment(event);
 			else if ("previousBody" in event) await dispatchCommentChange(event);
@@ -165,7 +167,7 @@ export function createDispatcher(options: {
 				const ref = { repo: event.repo, number: event.pullRequest.number };
 				await targets.signalSteward(ref, event.deliveryId, { type: "stop", reason: "closed" });
 				// A pull request withheld because this one had the same head commit is evaluated again.
-				if (on("approvals")) await targets.evaluateApprovals({ ...ref, headSha: event.pullRequest.headSha, deliveryId: event.deliveryId });
+				if (agents.on("approvals")) await targets.evaluateApprovals({ ...ref, headSha: event.pullRequest.headSha, deliveryId: event.deliveryId });
 			} else await dispatchPullRequest(event);
 		},
 	};
@@ -175,7 +177,7 @@ export function createDispatcher(options: {
 		const ref: PullRequestRef = { repo, number: pr.number };
 		const push = event.kind === "pull_request.synchronize";
 		// Approvals cover every pull request, drafts and forks included.
-		if (on("approvals")) await targets.evaluateApprovals({ repo, number: pr.number, headSha: pr.headSha, deliveryId: event.deliveryId });
+		if (agents.on("approvals")) await targets.evaluateApprovals({ repo, number: pr.number, headSha: pr.headSha, deliveryId: event.deliveryId });
 		if (event.kind !== "pull_request.ready_for_review") {
 			const diff = await forge.getPullRequestDiff(ref);
 			if (changedPaths(diff).includes(REPO_CONFIG_PATH)) {
@@ -188,13 +190,13 @@ export function createDispatcher(options: {
 		const signalled = push ? await targets.signalSteward(ref, event.deliveryId, { type: "push" }) : undefined;
 		// A push to a pull request with no session starts one, so a pull request that was open before the Steward mode
 		// became `on` gets a session too. The Steward starts it once for each pull request.
-		if ((!push || signalled === "no-run") && on("steward") && config.kind === "ok" && stewardStartsOn(config.config, pr)) {
+		if ((!push || signalled === "no-run") && agents.on("steward") && config.kind === "ok" && stewardStartsOn(config.config, pr)) {
 			// The Repo config starts the session, so the opener pays, as for an automatic Review.
 			const request = { pr: ref, deliveryId: event.deliveryId, automatic: true, payer: openerOf(pr), ...(push && { onPush: true }) };
 			await startSteward(request, pr.baseRef, pr.headSha, limits);
 		}
 
-		if (!on("review")) return;
+		if (!agents.on("review")) return;
 		// The opener of the pull request pays for an automatic Review.
 		const payer = openerOf(pr);
 		// A subscription is a person's request, so it also covers drafts, forks and Repos without a Repo config. The
@@ -268,7 +270,7 @@ export function createDispatcher(options: {
 		const ref: PullRequestRef = { repo, number };
 		const pr = await forge.getPullRequest(ref);
 		if (!pr.open || pr.headSha !== check.headSha) return;
-		if (await agentOff(ref, check.name === APPROVALS_CHECK_NAME ? "approvals" : "review")) return;
+		if (await agents.refuses(ref, check.name === APPROVALS_CHECK_NAME ? "approvals" : "review")) return;
 		if (check.name === APPROVALS_CHECK_NAME) {
 			await targets.evaluateApprovals({ repo, number, headSha: pr.headSha, deliveryId, action: { type: "rerun" } });
 			return;
@@ -300,7 +302,7 @@ export function createDispatcher(options: {
 			await targets.signalSteward(ref, event.deliveryId, { type: "stop", reason: "label" });
 			return;
 		}
-		if (await agentOff(ref, "steward")) return;
+		if (await agents.refuses(ref, "steward")) return;
 		const { baseRef, headSha } = event.pullRequest;
 		const config = await repoConfig(event.repo, baseRef);
 		if (await stewardOff(ref, config, baseRef)) return;
@@ -315,7 +317,7 @@ export function createDispatcher(options: {
 	 */
 	async function dispatchReview(event: ReviewEvent): Promise<void> {
 		const { pullRequest: pr, review } = event;
-		if (on("approvals")) {
+		if (agents.on("approvals")) {
 			await targets.evaluateApprovals({ repo: event.repo, number: pr.number, headSha: pr.headSha, deliveryId: event.deliveryId });
 		}
 		if (event.kind !== "pull_request_review.submitted" || !review.authorIsBot || review.body.trim() === "") return;
@@ -350,12 +352,12 @@ export function createDispatcher(options: {
 		if (!canWrite(await forge.getPermission(event.repo, event.comment.author))) return;
 		const ref: PullRequestRef = { repo: event.repo, number: event.number };
 		if (command.name === "approve" || command.name === "approvals") {
-			if (await agentOff(ref, "approvals")) return;
+			if (await agents.refuses(ref, "approvals")) return;
 			await dispatchApprovalsCommand(event, command, ref);
 			return;
 		}
 		if (command.name === "steward") {
-			if (await agentOff(ref, "steward")) return;
+			if (await agents.refuses(ref, "steward")) return;
 			const pr = await forge.getPullRequest(ref);
 			const config = await repoConfig(event.repo, pr.baseRef);
 			if (await stewardOff(ref, config, pr.baseRef)) return;
@@ -366,19 +368,19 @@ export function createDispatcher(options: {
 		}
 		if (command.name === "stop") {
 			// With the Steward off, `stop` gets the one comment, and still ends a session that started before.
-			await agentOff(ref, "steward");
+			await agents.refuses(ref, "steward");
 			await targets.signalSteward(ref, event.deliveryId, { type: "stop", reason: "command" });
 			return;
 		}
 		if (command.name !== "review") {
-			if (await agentOff(ref, "steward")) return;
+			if (await agents.refuses(ref, "steward")) return;
 			// Any other Command steers the Steward session, when one runs. The whole comment is the instruction.
 			const text = event.comment.body.trimStart().slice(options.triggerPhrase.length).trim();
 			await targets.signalSteward(ref, event.deliveryId, { type: "instruction", text, author: event.comment.author });
 			return;
 		}
 
-		if (await agentOff(ref, "review")) return;
+		if (await agents.refuses(ref, "review")) return;
 		const pr = await forge.getPullRequest(ref);
 		if (!pr.open) return;
 		if (mode === "stop") {
@@ -466,7 +468,7 @@ export function createDispatcher(options: {
 
 	/** Editing or deleting an `@open-ship approve` comment takes the approval back. */
 	async function dispatchCommentChange(event: CommentChangeEvent): Promise<void> {
-		if (!on("approvals")) return;
+		if (!agents.on("approvals")) return;
 		if (!event.isPullRequest || event.comment.authorIsBot) return;
 		if (parseCommand(event.previousBody, options.triggerPhrase)?.name !== "approve") return;
 		const pr = await forge.getPullRequest({ repo: event.repo, number: event.number });
@@ -579,27 +581,6 @@ export function createDispatcher(options: {
 		return true;
 	}
 
-	/**
-	 * Whether the Operator turned `agent` off for the whole Instance, so a person's request starts nothing; then say so
-	 * once per pull request and Agent.
-	 */
-	async function agentOff(ref: PullRequestRef, agent: AgentName): Promise<boolean> {
-		if (on(agent)) return false;
-		const marker = `<!-- open-ship-off: ${agent} -->`;
-		if (!(await forge.listComments(ref)).some((c) => c.body.includes(marker))) {
-			// Turning the Steward off stops no session that runs, so `stop` still works for one.
-			const running =
-				agent === "steward"
-					? ` A Steward session that started before runs on until it ends, and \`${options.triggerPhrase} stop\` ends it.`
-					: "";
-			await forge.postComment(
-				ref,
-				`Open Ship ${AGENT_TITLES[agent]} is off on this Open Ship: the Operator turned it off with \`agents.${agent}: off\` in the Instance config.${running}\n\n${marker}`,
-			);
-		}
-		return true;
-	}
-
 	/** Say once per pull request and reason why no automatic Review started, unless the Instance config turns tips off. */
 	async function postTip(ref: PullRequestRef, pr: PullRequestInfo): Promise<void> {
 		if (options.tips === false) return;
@@ -639,8 +620,6 @@ function checkPullRequest(repo: RepoRef, check: RerunCheck): number | undefined 
 	if (match?.[1]?.toLowerCase() !== repoFullName(repo).toLowerCase()) return undefined;
 	return Number(match[2]);
 }
-
-const AGENT_TITLES: Readonly<Record<AgentName, string>> = { review: "Review", steward: "Steward", approvals: "Approvals" };
 
 function repoRef(fullName: string): RepoRef {
 	const [owner = "", name = ""] = fullName.split("/");
