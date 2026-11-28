@@ -34,6 +34,8 @@ export interface FakeSpriteExec {
 	readonly cwd: string | undefined;
 	/** The whole request URL, with its query. */
 	readonly url: string;
+	/** The `max_run_after_disconnect` of the request: how long the command may run on after its WebSocket closes. */
+	readonly maxRunAfterDisconnect: string | undefined;
 	/** Bytes the command got on stdin. */
 	stdinBytes: number;
 }
@@ -198,7 +200,8 @@ export class FakeSprites {
 				? Object.fromEntries(envParams.map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]))
 				: undefined;
 		const cwd = query.get("dir") ?? undefined;
-		const record: FakeSpriteExec = { sprite: sprite.name, argv, env, cwd, url, stdinBytes: 0 };
+		const maxRunAfterDisconnect = query.get("max_run_after_disconnect") ?? undefined;
+		const record: FakeSpriteExec = { sprite: sprite.name, argv, env, cwd, url, maxRunAfterDisconnect, stdinBytes: 0 };
 		this.execs.push(record);
 		const frame = (id: number, data: Uint8Array) => {
 			if (ws.readyState === ws.OPEN) ws.send(Buffer.concat([Buffer.from([id]), data]));

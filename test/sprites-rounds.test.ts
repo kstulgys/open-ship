@@ -89,6 +89,10 @@ describe("Steward rounds on the sprites backend (fake Sprites API)", () => {
 			// With the network on, the Sprite keeps the network policy that it has.
 			expect(sprites.policyUpdates).toEqual([]);
 			expect(Math.max(...sprites.execs.map((e) => e.stdinBytes))).toBeGreaterThan(16 * MIB);
+			// After an Instance crash, the pi-env daemon stops 30 s after its WebSocket closes, so it does not keep the Sprite awake.
+			const daemons = sprites.execs.filter((e) => e.argv[0]?.endsWith("/pi-env"));
+			expect(daemons.length).toBeGreaterThan(0);
+			for (const daemon of daemons) expect(daemon.maxRunAfterDisconnect).toBe("30s");
 			// The token goes only in the Authorization header of the Sprites API; the variables go on stdin.
 			for (const exec of sprites.execs) {
 				expect(exec.url).not.toContain(TOKEN);

@@ -57,6 +57,11 @@ function deniesAll(policy: NetworkPolicy | undefined): boolean {
 	);
 }
 
+/**
+ * How long the pi-env daemon runs on after its WebSocket closes. When the Instance stops with no goodbye, the daemon
+ * stops after this time and does not keep the Sprite awake. A new pi-env client starts a new daemon.
+ */
+const DAEMON_RUN_AFTER_DISCONNECT = "30s";
 /** The largest piece of a stream that one exec frame carries. */
 const CHUNK = 1024 * 1024;
 /**
@@ -230,7 +235,11 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 	async function serveDaemon(socket: Socket, sprite: Sprite, place: Place): Promise<void> {
 		socket.on("error", () => socket.destroy());
 		const first = await daemonRequest(socket);
-		const cmd = sprite.spawn(place.daemon, first.line.split(" "), { cwd: place.workspace, env: { ...place.env } });
+		const cmd = sprite.spawn(place.daemon, first.line.split(" "), {
+			cwd: place.workspace,
+			env: { ...place.env },
+			maxRunAfterDisconnect: DAEMON_RUN_AFTER_DISCONNECT,
+		});
 		cmd.on("error", () => socket.destroy());
 		cmd.on("exit", () => socket.end());
 		cmd.stdout.on("data", (chunk: Buffer) => socket.write(chunk));
