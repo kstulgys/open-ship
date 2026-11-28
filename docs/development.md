@@ -52,7 +52,7 @@ Without `E2B_API_KEY`, only the wrong-key check runs. Each test removes the E2B 
 
 ## Contract tests against real Sprites
 
-`test/sprites-contract.test.ts` runs the `sprites` backend against real Fly Sprites. A Steward round on `sprites` gets a code bundle larger than 16 MiB, runs a command, commits, and the Instance pushes the commit to the fake Forge. A second round shows that the setup script and the variables of the environment work, and that the token variable is not in the Sprite. It also runs the backend check with the token and with a wrong token. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+`test/sprites-contract.test.ts` runs the `sprites` backend against real Fly Sprites. A Steward round on `sprites` gets a code bundle larger than 16 MiB, runs a command, commits, and the Instance pushes the commit to the fake Forge. A second round, on an environment with `network: off`, shows that a network call fails, that the setup script and the variables of the environment work, and that the token variable is not in the Sprite. It also runs the backend check with the token and with a wrong token. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
 
 ```sh
 SPRITES_TOKEN="<your value>" \

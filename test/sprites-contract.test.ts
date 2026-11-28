@@ -121,12 +121,14 @@ describe.skipIf(!ENABLED)("sprites Sandbox backend contract (real Sprites)", () 
 	);
 
 	it.skipIf(!TOKEN)(
-		"runs the setup script with the variables of the Sandbox environment, and keeps the Sprites token out",
+		"runs the setup script with the variables of the Sandbox environment, stops network calls with network off, and keeps the Sprites token out",
 		async () => {
 			instance = await TestInstance.start(
 				onSprites(
 					{
-						environments: { ci: { env: ["CI_CANARY"], setup: 'printf "setup saw %s" "$CI_CANARY" > "$HOME/setup.txt"\n' } },
+						environments: {
+							ci: { network: "off", env: ["CI_CANARY"], setup: 'printf "setup saw %s" "$CI_CANARY" > "$HOME/setup.txt"\n' },
+						},
 						default_environment: "ci",
 					},
 					{ CI_CANARY: "canary-sprites-variable-1" },
@@ -134,7 +136,7 @@ describe.skipIf(!ENABLED)("sprites Sandbox backend contract (real Sprites)", () 
 			);
 			const pr = await failingPullRequest(instance, 72);
 			const seen: ToolResultSeen[] = [];
-			instance.steward.replyWithToolCall("bash", { command: 'cat "$HOME/setup.txt"; echo; env' });
+			instance.steward.replyWithToolCall("bash", { command: `cat "$HOME/setup.txt"; echo; env; ${NETWORK_PROBE}` });
 			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked on Sprites." });
 
 			await instance.sendComment(pr, "@open-ship steward");
@@ -144,6 +146,7 @@ describe.skipIf(!ENABLED)("sprites Sandbox backend contract (real Sprites)", () 
 			expect(seen[0]).toMatchObject({ toolName: "bash", isError: false });
 			expect(text).toContain("setup saw canary-sprites-variable-1");
 			expect(text).toContain("CI_CANARY=canary-sprites-variable-1");
+			expect(text).toContain("network-blocked");
 			expect(text).not.toContain("SPRITES_TOKEN");
 			expect(text).not.toContain(TOKEN);
 		},
