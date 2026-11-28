@@ -120,6 +120,14 @@ sandbox:
   image: node:22-bookworm
   # memory: 4g
   # cpus: 2
+  # A Docker daemon on another host, for a platform with no Docker daemon:
+  # ssh://user@host, or tcp://host:port with TLS. Only the Instance's own docker
+  # commands use these keys; they never enter a Sandbox. See "Remote Docker
+  # host" in README.md.
+  # docker_host: ssh://deploy@docker.example.com
+  # docker_ssh_key_file: /data/docker-ssh-key
+  # docker_host: tcp://docker.example.com:2376
+  # docker_cert_dir: /data/docker-certs   # ca.pem, cert.pem and key.pem
   # Named Sandbox environments. A Repo config selects one with
   # steward.environment. Model-written code can read every variable of an
   # environment and send it out, so name only scoped, low-risk secrets. An

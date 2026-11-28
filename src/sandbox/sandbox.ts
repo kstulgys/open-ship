@@ -3,10 +3,17 @@
 // Every command runs with a fixed, small environment plus the variables that its Sandbox environment names; the
 // Instance config refuses an environment that names one of the Instance's own secrets (ADR 0005).
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { accessSync, constants } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { packagedDaemon } from "@earendil-works/pi-env";
-import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
+import {
+	DOCKER_SETTING_NAMES,
+	type RemoteDockerHost,
+	type SandboxEnvironment,
+	type SandboxSettings,
+} from "../instance-config/instance-config.ts";
 import { exists } from "../shared/files.ts";
 
 /**
@@ -64,6 +71,11 @@ export interface SandboxBackend {
 	create(spec: SandboxSpec): Promise<Sandbox>;
 	/** The Sandbox with this id, if it exists and is ready. */
 	open(id: string): Promise<Sandbox | undefined>;
+	/**
+	 * Start one Sandbox of `environment` with no code, run `git --version` in it and remove it. Returns what git printed;
+	 * throws with the error when the backend cannot do this (`check-config`).
+	 */
+	check(environment: SandboxEnvironment): Promise<string>;
 }
 
 const GIT_NAME = "Open Ship Steward";
@@ -71,7 +83,7 @@ const GIT_EMAIL = "open-ship-steward@users.noreply.github.com";
 
 export function createSandboxBackend(settings: SandboxSettings, dataDir: string): SandboxBackend {
 	return settings.backend === "docker"
-		? dockerBackend(settings, join(dataDir, "tmp"))
+		? dockerBackend(settings, dataDir)
 		: localBackend(settings, join(dataDir, "sandboxes"));
 }
 
@@ -229,6 +241,18 @@ function localBackend(settings: SandboxSettings, root: string): SandboxBackend {
 	return {
 		kind: "local",
 		open,
+		async check(environment) {
+			await mkdir(root, { recursive: true });
+			const base = await mkdtemp(join(root, "check-"));
+			try {
+				const env = { ...environment.env, PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", HOME: base, LANG: "C.UTF-8" };
+				const r = await spawnCollect("git", ["--version"], { cwd: base, env });
+				if (r.exitCode !== 0) throw new Error(`git --version failed: ${r.stderr.trim()}`);
+				return r.stdout.toString("utf8").trim();
+			} finally {
+				await rm(base, { recursive: true, force: true });
+			}
+		},
 		async create(spec) {
 			const opened = await open(spec.id);
 			if (opened) return opened;
@@ -268,44 +292,150 @@ const READY_FILE = "/.open-ship-ready";
 const ENVIRONMENT_LABEL = "open-ship.environment";
 
 /**
- * Docker commands get only the variables Docker needs to reach its daemon, never the Instance secrets. `extra`: the
- * variables of a Sandbox environment, which `docker exec -e NAME` passes on without putting the value in its arguments.
+ * How the Instance's own docker commands reach the daemon. Without a remote Docker host: the Docker variables of the
+ * Instance environment. With one: `DOCKER_HOST` and, for `tcp://`, TLS with the cert folder; for `ssh://`, an ssh
+ * wrapper first on `PATH` that adds the key. Commands in a Sandbox never get these (ADR 0006).
  */
-function dockerHostEnv(extra: Readonly<Record<string, string>> = {}): Record<string, string> {
-	const env: Record<string, string> = { ...extra, PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" };
-	for (const name of ["HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"]) {
-		const value = process.env[name];
-		if (value !== undefined) env[name] = value;
+function dockerClient(remote: RemoteDockerHost | undefined, dataDir: string) {
+	const basePath = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
+	const sshFolder = join(dataDir, "docker-ssh");
+	const viaSsh = remote?.url.startsWith("ssh://") ?? false;
+	let sshReady: Promise<void> | undefined;
+
+	/**
+	 * Docker commands get only the variables Docker needs to reach its daemon, never the Instance secrets. `extra`: the
+	 * variables of a Sandbox environment, which `docker exec -e NAME` passes on without putting the value in its arguments.
+	 */
+	function env(extra: Readonly<Record<string, string>>): Record<string, string> {
+		const result: Record<string, string> = { ...extra, PATH: basePath };
+		if (process.env.HOME !== undefined) result.HOME = process.env.HOME;
+		if (!remote) {
+			for (const name of DOCKER_SETTING_NAMES) {
+				const value = process.env[name];
+				if (value !== undefined) result[name] = value;
+			}
+			return result;
+		}
+		for (const name of DOCKER_SETTING_NAMES) delete result[name];
+		result.DOCKER_HOST = remote.url;
+		if (remote.certDir) {
+			result.DOCKER_TLS_VERIFY = "1";
+			result.DOCKER_CERT_PATH = remote.certDir;
+		}
+		if (viaSsh) result.PATH = `${sshFolder}:${basePath}`;
+		return result;
 	}
-	return env;
+
+	/**
+	 * The docker CLI runs `ssh` from `PATH` for an `ssh://` host. The wrapper adds the key and keeps the host keys on the
+	 * data volume: the first connection records the host key, and a changed host key is refused.
+	 */
+	function prepareSsh(): Promise<void> {
+		sshReady ??= (async () => {
+			const ssh = findOnPath("ssh", basePath);
+			if (!ssh) throw new Error("No ssh client on PATH: the docker backend needs one for an ssh:// docker_host");
+			await mkdir(sshFolder, { recursive: true, mode: 0o700 });
+			const options = [
+				...(remote?.sshKeyFile ? ["-i", remote.sshKeyFile, "-o", "IdentitiesOnly=yes"] : []),
+				"-o",
+				"BatchMode=yes",
+				"-o",
+				"StrictHostKeyChecking=accept-new",
+				"-o",
+				`UserKnownHostsFile=${join(sshFolder, "known_hosts")}`,
+			];
+			const wrapper = join(sshFolder, "ssh");
+			await writeFile(wrapper, `#!/bin/sh\nexec ${[ssh, ...options].map(shellQuote).join(" ")} "$@"\n`);
+			await chmod(wrapper, 0o700);
+		})();
+		sshReady.catch(() => (sshReady = undefined));
+		return sshReady;
+	}
+
+	async function docker(
+		argv: readonly string[],
+		extra: Readonly<Record<string, string>> = {},
+	): Promise<{ exitCode: number; stdout: Buffer; stderr: string }> {
+		if (viaSsh) await prepareSsh();
+		return spawnCollect("docker", argv, { env: env(extra) });
+	}
+
+	async function dockerMust(argv: readonly string[]): Promise<string> {
+		const r = await docker(argv);
+		if (r.exitCode !== 0) throw new Error(`docker ${argv[0]} failed: ${r.stderr.trim()}`);
+		return r.stdout.toString("utf8").trim();
+	}
+
+	/**
+	 * A docker command for another program to start, such as the pi-env connection, which would give it the whole
+	 * Instance environment: `env -i` gives it only the variables of `env`, and so the same daemon.
+	 */
+	function command(argv: readonly string[]): string[] {
+		return ["env", "-i", ...Object.entries(env({})).map(([k, v]) => `${k}=${v}`), "docker", ...argv];
+	}
+
+	return { docker, dockerMust, command };
 }
 
-async function docker(
-	argv: readonly string[],
-	extra?: Readonly<Record<string, string>>,
-): Promise<{ exitCode: number; stdout: Buffer; stderr: string }> {
-	return spawnCollect("docker", argv, { env: dockerHostEnv(extra) });
+function findOnPath(command: string, path: string): string | undefined {
+	for (const dir of path.split(":")) {
+		if (dir === "") continue;
+		const candidate = join(dir, command);
+		try {
+			accessSync(candidate, constants.X_OK);
+			return candidate;
+		} catch {}
+	}
+	return undefined;
 }
 
-async function dockerMust(argv: readonly string[]): Promise<string> {
-	const r = await docker(argv);
-	if (r.exitCode !== 0) throw new Error(`docker ${argv[0]} failed: ${r.stderr.trim()}`);
-	return r.stdout.toString("utf8").trim();
+function shellQuote(value: string): string {
+	return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function dockerArch(): "x64" | "arm64" {
-	return process.arch === "arm64" ? "arm64" : "x64";
+/** The pi-env daemon build for the machine of the Docker daemon, which can differ from the Instance host. */
+async function containerArch(dockerMust: (argv: readonly string[]) => Promise<string>, container: string): Promise<"x64" | "arm64"> {
+	const machine = await dockerMust(["exec", container, "uname", "-m"]);
+	return machine === "aarch64" || machine === "arm64" ? "arm64" : "x64";
 }
 
 /** `hostTmp`: where bundles wait on the Instance host before `docker cp`. It is on the data volume, because the image
- * runs with a read-only root file system. */
-function dockerBackend(settings: SandboxSettings, hostTmp: string): SandboxBackend {
+ * runs with a read-only root file system. Nothing goes in as a bind mount, so a remote Docker daemon works the same. */
+function dockerBackend(settings: SandboxSettings, dataDir: string): SandboxBackend {
+	const hostTmp = join(dataDir, "tmp");
+	const { docker, dockerMust, command } = dockerClient(settings.dockerHost, dataDir);
 	const hostFolder = async (prefix: string) => {
 		await mkdir(hostTmp, { recursive: true });
 		return mkdtemp(join(hostTmp, prefix));
 	};
 	const name = (id: string) => `open-ship-${id}`;
 	const envArgs = Object.entries(DOCKER_ENV).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+
+	/** Start a container of `environment` that waits for `docker exec` commands. */
+	async function start(container: string, environment: SandboxEnvironment): Promise<void> {
+		await dockerMust([
+			"run",
+			"-d",
+			"--name",
+			container,
+			"--label",
+			"open-ship.sandbox=1",
+			"--label",
+			`${ENVIRONMENT_LABEL}=${environment.name}`,
+			...(environment.network === "off" ? ["--network", "none"] : []),
+			"--pids-limit",
+			"1024",
+			...(settings.memory ? ["--memory", settings.memory] : []),
+			...(settings.cpus ? ["--cpus", String(settings.cpus)] : []),
+			"-w",
+			"/",
+			...envArgs,
+			"--entrypoint",
+			"sleep",
+			environment.image,
+			"infinity",
+		]);
+	}
 
 	function make(id: string, environment: SandboxEnvironment): Sandbox {
 		const container = name(id);
@@ -323,7 +453,7 @@ function dockerBackend(settings: SandboxSettings, hostTmp: string): SandboxBacke
 				id: `sandbox:docker:${id}`,
 				cwd: WORKSPACE,
 				env: { ...environment.env, ...DOCKER_ENV },
-				command: ["docker", "exec", "-i", "-w", WORKSPACE, container, DAEMON_PATH],
+				command: command(["exec", "-i", "-w", WORKSPACE, container, DAEMON_PATH]),
 			},
 			environment,
 			run,
@@ -368,36 +498,24 @@ function dockerBackend(settings: SandboxSettings, hostTmp: string): SandboxBacke
 	return {
 		kind: "docker",
 		open,
+		async check(environment) {
+			const container = name(`check-${randomBytes(6).toString("hex")}`);
+			try {
+				await start(container, environment);
+				return await dockerMust(["exec", container, "git", "--version"]);
+			} finally {
+				await docker(["rm", "-f", container]).catch(() => undefined);
+			}
+		},
 		async create(spec) {
 			const opened = await open(spec.id);
 			if (opened) return opened;
 			const environment = mustEnvironment(settings, spec.environment);
 			const container = name(spec.id);
 			await docker(["rm", "-f", container]);
-			await dockerMust([
-				"run",
-				"-d",
-				"--name",
-				container,
-				"--label",
-				"open-ship.sandbox=1",
-				"--label",
-				`${ENVIRONMENT_LABEL}=${environment.name}`,
-				...(environment.network === "off" ? ["--network", "none"] : []),
-				"--pids-limit",
-				"1024",
-				...(settings.memory ? ["--memory", settings.memory] : []),
-				...(settings.cpus ? ["--cpus", String(settings.cpus)] : []),
-				"-w",
-				"/",
-				...envArgs,
-				"--entrypoint",
-				"sleep",
-				environment.image,
-				"infinity",
-			]);
+			await start(container, environment);
 			await dockerMust(["exec", container, "mkdir", "-p", WORKSPACE]);
-			await dockerMust(["cp", packagedDaemon({ platform: "linux", arch: dockerArch() }), `${container}:${DAEMON_PATH}`]);
+			await dockerMust(["cp", packagedDaemon({ platform: "linux", arch: await containerArch(dockerMust, container) }), `${container}:${DAEMON_PATH}`]);
 			const host = await hostFolder("open-ship-bundle-");
 			try {
 				await writeFile(join(host, "in.bundle"), spec.bundle);

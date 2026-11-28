@@ -33,9 +33,10 @@ Commands:
   login <provider> [--config <path>]
                             Sign in to a model subscription (anthropic, openai-codex, github-copilot, openrouter)
                             and store the sign-in, encrypted, in the data folder.
-  check-config [--config <path>]
+  check-config [--config <path>] [--skip-sandbox]
                             Validate the Instance config and make one test call per Credential. Print the
-                            Personal sign-in settings, with no call on a Personal sign-in.
+                            Personal sign-in settings, with no call on a Personal sign-in. Start one Sandbox,
+                            run git --version in it and remove it; --skip-sandbox leaves this step out.
   personal-sign-ins list [--config <path>]
                             List the Personal sign-ins of the Members: login, provider, time of connection, state.
   personal-sign-ins remove <login> [--config <path>]
@@ -155,8 +156,11 @@ function terminalInteraction(rl: Interface): AuthInteraction {
 }
 
 async function checkConfig(args: string[]): Promise<number> {
-	const { configPath } = configPathOf(args);
-	return runCommand(configPath, (config) => checkConfigCommand(config, instanceConfigSource(configPath, process.env)));
+	const { values } = parseArgs({ args, options: { config: { type: "string", short: "c" }, "skip-sandbox": { type: "boolean" } } });
+	const configPath = values.config ?? process.env.OPEN_SHIP_CONFIG ?? "open-ship.yml";
+	return runCommand(configPath, (config) =>
+		checkConfigCommand(config, instanceConfigSource(configPath, process.env), { skipSandbox: values["skip-sandbox"] }),
+	);
 }
 
 const PERSONAL_SIGN_INS_USAGE = "Usage: open-ship personal-sign-ins list | remove <login> [--config <path>]";

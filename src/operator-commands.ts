@@ -1,6 +1,7 @@
 // The text that the Operator commands print: `check-config` and `personal-sign-ins`. The command line prints it, and
 // tests read it through the TestInstance, so both see the same lines.
 import { CONFIG_YAML_ENV, InstanceConfigError, type InstanceConfig, mappedRole, type ModelRoleName } from "./instance-config/instance-config.ts";
+import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import {
 	checkCredentials,
 	type CreateModelsOptions,
@@ -16,16 +17,22 @@ export interface CommandOutput {
 	readonly stderr: string;
 }
 
+/** `skipSandbox`: leave the backend check out (`check-config --skip-sandbox`). */
+export interface CheckConfigOptions extends CreateModelsOptions {
+	readonly skipSandbox?: boolean;
+}
+
 /**
  * `check-config`: one test call for each Credential, then the Personal sign-in settings. It makes no call on a
- * Personal sign-in, and no call on a Credential with `fallback: none`. Exit code 1 when a Credential fails, or when
- * the Models module refuses the config. `configSource` is what `instanceConfigSource` gives: the config file, or
+ * Personal sign-in, and no call on a Credential with `fallback: none`. Then the backend check: one Sandbox of the default
+ * Sandbox environment runs `git --version`. Exit code 1 when a Credential or the backend check fails, or when the
+ * Models module refuses the config. `configSource` is what `instanceConfigSource` gives: the config file, or
  * `OPEN_SHIP_CONFIG_YAML`.
  */
 export async function checkConfigCommand(
 	config: InstanceConfig,
 	configSource: string,
-	options: CreateModelsOptions = {},
+	{ skipSandbox = false, ...options }: CheckConfigOptions = {},
 ): Promise<CommandOutput> {
 	let report: Awaited<ReturnType<typeof checkCredentials>>;
 	try {
@@ -49,7 +56,10 @@ export async function checkConfigCommand(
 	lines.push(...agentRoleLines(config));
 	lines.push(...sandboxEnvironmentLines(config));
 	lines.push(...personalSignInLines(config));
-	return { code: report.some((c) => c.status === "failing") ? 1 : 0, stdout: text(lines), stderr: "" };
+	const backend = skipSandbox ? { line: `${backendName(config)}: not checked (--skip-sandbox)`, ok: true } : await checkBackend(config);
+	lines.push(backend.line);
+	const failed = report.some((c) => c.status === "failing") || !backend.ok;
+	return { code: failed ? 1 : 0, stdout: text(lines), stderr: "" };
 }
 
 /** The Model role that each Agent uses for each of its jobs, and the role a job falls back to when its own is not mapped. */
@@ -78,6 +88,26 @@ function sandboxEnvironmentLines(config: InstanceConfig): string[] {
 		const name = e.name === defaultEnvironment ? `${e.name} (the default)` : e.name;
 		return `Sandbox environment ${name}: image ${e.image}, network ${e.network}, ${variables}, ${setup}`;
 	});
+}
+
+function backendName(config: InstanceConfig): string {
+	const { backend, dockerHost } = config.sandbox;
+	return dockerHost ? `Sandbox backend ${backend} on ${dockerHost.url}` : `Sandbox backend ${backend}`;
+}
+
+/** Start one Sandbox of the default Sandbox environment, run `git --version` in it and remove it. */
+async function checkBackend(config: InstanceConfig): Promise<{ line: string; ok: boolean }> {
+	const { environments, defaultEnvironment } = config.sandbox;
+	const name = `${backendName(config)}, environment ${defaultEnvironment}`;
+	try {
+		const environment = environments.get(defaultEnvironment);
+		if (!environment) throw new Error(`no Sandbox environment named ${defaultEnvironment}`);
+		const version = await createSandboxBackend(config.sandbox, config.dataDir).check(environment);
+		return { line: `${name}: working, ${version}`, ok: true };
+	} catch (error) {
+		const message = (error as Error).message.trim().split("\n").join(" ");
+		return { line: `${name}: failing: ${message}`, ok: false };
+	}
 }
 
 /** The Personal sign-in settings, and the model that each Model role calls on a Personal sign-in of each provider. */

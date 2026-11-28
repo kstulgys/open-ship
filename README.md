@@ -57,7 +57,7 @@ Before the first pull request, check the config:
 open-ship check-config --config open-ship.yml
 ```
 
-`check-config` validates the Instance config, including `repo_defaults` (see "Default Repo config"), and makes one small test call for each Credential that a Model role names. It prints each Credential as `working` or `failing`, with the provider error, or as `unused` when no Model role names it. It exits with code 1 when one fails. With Personal sign-ins on and the fallback `none`, a Credential pays for nothing. So `check-config` makes no test call on it and prints it as `not tested`. Such a Credential does not cause exit code 1. Then it prints the Model role that each Agent uses. Only the `lens` role is required. A role that is not mapped uses the model of another role: `verifier` and `steward` use `lens`, and `deep_verifier` uses `verifier`. For example, `Steward uses Model role lens (no steward role)`. Then it prints the Personal sign-in settings (see "Personal sign-ins"): `off`, or the fallback and, for each Model role, the model for each provider in its `personal` map. It makes no test call on a Personal sign-in. With Docker Compose, run `docker compose run --rm open-ship check-config`.
+`check-config` validates the Instance config, including `repo_defaults` (see "Default Repo config"), and makes one small test call for each Credential that a Model role names. It prints each Credential as `working` or `failing`, with the provider error, or as `unused` when no Model role names it. It exits with code 1 when one fails. With Personal sign-ins on and the fallback `none`, a Credential pays for nothing. So `check-config` makes no test call on it and prints it as `not tested`. Such a Credential does not cause exit code 1. Then it prints the Model role that each Agent uses. Only the `lens` role is required. A role that is not mapped uses the model of another role: `verifier` and `steward` use `lens`, and `deep_verifier` uses `verifier`. For example, `Steward uses Model role lens (no steward role)`. Then it prints the Personal sign-in settings (see "Personal sign-ins"): `off`, or the fallback and, for each Model role, the model for each provider in its `personal` map. It makes no test call on a Personal sign-in. Last, it checks the Sandbox backend: it starts one Sandbox of the default Sandbox environment, runs `git --version` in it and removes it. It prints `working` with the git version, or `failing` with the error, and a failure gives exit code 1. `--skip-sandbox` leaves this step out, for example on a computer that cannot reach the Docker daemon. With Docker Compose, run `docker compose run --rm open-ship check-config`.
 
 When `OPEN_SHIP_CONFIG_YAML` is set, `check-config` checks the Instance config in that variable, and the first line says so: `Instance config from the environment variable OPEN_SHIP_CONFIG_YAML is valid. The config file is not read.` To check a running Instance, call `GET /healthz` on its public URL (see "What an Instance needs").
 
@@ -793,11 +793,42 @@ steward:
 - The Repo config check comment lists a `steward.environment` that the Instance config does not define. A Steward round on such a Repo config posts an error comment and runs no model.
 - `check-config` prints each environment with the names of its variables, never their values.
 
-**Warning:** model-written code can read every secret of a Sandbox environment and send it out. The network is on by default, and a setup script or a test can also send a value out. Give an environment only scoped, low-risk secrets, such as a read-only package registry token, and never a token that can push code or change settings. The Forge token, the GitHub App keys, the webhook secret, the dashboard client secret, the sign-in key and the API key of each Credential never enter a Sandbox: `serve` and `check-config` refuse an environment that names one of their variables (ADR 0005).
+**Warning:** model-written code can read every secret of a Sandbox environment and send it out. The network is on by default, and a setup script or a test can also send a value out. Give an environment only scoped, low-risk secrets, such as a read-only package registry token, and never a token that can push code or change settings. The Forge token, the GitHub App keys, the webhook secret, the dashboard client secret, the sign-in key, the API key of each Credential and the remote Docker host settings never enter a Sandbox: `serve` and `check-config` refuse an environment that names one of their variables (ADR 0005, ADR 0006).
 
 ### Docker socket
 
-The image has the docker CLI. To use the `docker` backend from the image, give the container the Docker socket of the host. `compose.yaml` mounts `/var/run/docker.sock` and adds the group that owns it (`DOCKER_GID`, default 999; find it with `stat -c %g /var/run/docker.sock`). The Docker socket gives root on the host to any process that can write to it. Only the Instance process uses it: model commands run inside the Sandbox containers and do not see it. Hosts with no Docker daemon (Fly, Railway, most Kubernetes clusters) cannot run the `docker` backend, so run the Steward on a host with Docker.
+The image has the docker CLI. To use the `docker` backend from the image, give the container the Docker socket of the host. `compose.yaml` mounts `/var/run/docker.sock` and adds the group that owns it (`DOCKER_GID`, default 999; find it with `stat -c %g /var/run/docker.sock`). The Docker socket gives root on the host to any process that can write to it. Only the Instance process uses it: model commands run inside the Sandbox containers and do not see it. Hosts with no Docker daemon (Fly, Railway, most Kubernetes clusters) cannot start Sandbox containers themselves. On such a host, give the `docker` backend a remote Docker host.
+
+### Remote Docker host
+
+The `docker` backend can use a Docker daemon on another host, such as a VM with Docker, when the Instance runs on a platform with no Docker daemon (see [ADR 0006](docs/adr/0006-sandboxes-off-the-instance-host.md)). Set `sandbox.docker_host` to an `ssh://` or a `tcp://` URL:
+
+```yaml
+sandbox:
+  backend: docker
+  # The docker CLI connects with ssh and runs "docker system dial-stdio" on the host.
+  docker_host: ssh://deploy@docker.example.com
+  # The private key of that user, with mode 0600. Without it, ssh uses its default keys.
+  docker_ssh_key_file: /data/docker-ssh-key
+```
+
+```yaml
+sandbox:
+  backend: docker
+  # TLS is required.
+  docker_host: tcp://docker.example.com:2376
+  # A folder with the TLS client files of the daemon: ca.pem, cert.pem and key.pem.
+  docker_cert_dir: /data/docker-certs
+```
+
+- A relative path is relative to the Instance config file. A `unix://` URL also works, for a Docker socket at another path.
+- `serve` and `check-config` refuse a `tcp://` host without `docker_cert_dir`, `docker_cert_dir` with a host that is not `tcp://`, `docker_ssh_key_file` with a host that is not `ssh://`, and these keys with the `local` backend.
+- Only the Instance's own docker commands get these settings. For them, the Instance sets `DOCKER_HOST`, and for `tcp://` also `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH`. Without `docker_host`, those commands get the Docker variables of the Instance environment, as before.
+- The TLS files and the SSH key never enter a Sandbox. The backend sends the code into the container with `docker cp` and uses no bind mount from the Instance file system, because a remote daemon cannot see it. `serve` and `check-config` refuse a Sandbox environment that names `DOCKER_HOST`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`, `DOCKER_CONTEXT` or `DOCKER_CONFIG`.
+- The image has an SSH client. For `ssh://`, the Instance keeps an ssh wrapper and a `known_hosts` file in `<data_dir>/docker-ssh`. The first connection records the host key, and ssh refuses a host key that changes after that. To trust the host key before the first connection, put its line in `<data_dir>/docker-ssh/known_hosts`.
+- The Sandbox containers and their images are on the remote host, and `sandbox.memory` and `sandbox.cpus` apply there.
+
+**Warning:** a user who can reach a Docker daemon has root on its host. Use a host that runs only the Sandboxes, and give the SSH key or the TLS client files only to the Instance.
 
 ## Dashboard
 
