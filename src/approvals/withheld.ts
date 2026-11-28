@@ -37,7 +37,7 @@ export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsReque
 		if (root === undefined) return "no-policy";
 		// In Enforce mode, a dismissal that GitHub refuses holds the Check, as it does after an evaluation.
 		const mode = await policyFiles.pullRequestMode(ref, defaultBranch, root);
-		await publish(ref, headSha, withheldResult(sharing, headSha), reviews, undefined, mode);
+		await publish(ref, headSha, withheldResult(sharing, headSha), reviews, { mode });
 		await run.writeRecord(withheldKey(ref), { sha: headSha, with: sharing });
 		// The other pull requests are withheld too; each one that is not yet is evaluated again.
 		for (const other of sharing) {

@@ -170,7 +170,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			const found = await readPolicy(forge, repo, defaultBranch);
 			if (found === undefined) return withoutPolicy();
 			const tooLargeMode = await policyFiles.pullRequestMode(ref, defaultBranch, found);
-			await output.publish(ref, pr.headSha, tooLargeResult(tooLargeMode, pr.changedFiles), reviews, undefined, tooLargeMode);
+			await output.publish(ref, pr.headSha, tooLargeResult(tooLargeMode, pr.changedFiles), reviews, { mode: tooLargeMode });
 			return;
 		}
 		const diff = await forge.getPullRequestDiff(ref);
@@ -195,7 +195,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			: headErrors.length > 0
 				? { result: breaksPolicyResult(mode, headErrors) }
 				: await evaluatePolicies(ref, pr, run, { mode, policies, files, head, loaded, reviews });
-		await output.publish(ref, pr.headSha, evaluation.result, reviews, evaluation.kept, mode);
+		await output.publish(ref, pr.headSha, evaluation.result, reviews, { mode, ...(evaluation.kept && { kept: evaluation.kept }) });
 		await wakeAfterResult(options, ref, pr.headSha, evaluation.result, evaluation.work ?? NO_STEWARD_WORK);
 	}
 
