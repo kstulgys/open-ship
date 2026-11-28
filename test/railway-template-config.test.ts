@@ -1,6 +1,7 @@
 // docs/hosting/railway.md holds the Instance config that the Railway template gives OPEN_SHIP_CONFIG_YAML. The Operator
 // copies it into the template by hand, so this page is the one source of it. The template form shows the variable in a
-// one-line field, and an edit there drops each newline, so the config must be one line of YAML.
+// one-line field, and an edit there drops each newline, so the config must be one line of YAML. After deploy, the
+// Operator replaces that line with the same config in block style, which the page also shows, and adds settings to it.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +29,7 @@ describe("The Instance config of the Railway template", () => {
 
 	it("is one line of YAML, and after setup it is a valid Instance config with the GitHub App from the data folder", async () => {
 		const blocks = yamlBlocks(await readFile(PAGE, "utf8"));
-		expect(blocks, "docs/hosting/railway.md has one YAML block").toHaveLength(1);
+		expect(blocks, "docs/hosting/railway.md has the one-line config and its block form").toHaveLength(2);
 		const line = blocks[0]!;
 		expect(line).not.toContain("\n");
 
@@ -45,5 +46,22 @@ describe("The Instance config of the Railway template", () => {
 		expect(config.modelRoles.get("lens")).toMatchObject({ provider: "anthropic", model: "claude-haiku-4-5", credential: "anthropic" });
 		expect(config.repoDefaults).toBeDefined();
 		expect(config.sandbox.backend).toBe("e2b");
+	});
+
+	it("has a block form, with one key on each line, that is the same Instance config as the one line", async () => {
+		const [line, block] = yamlBlocks(await readFile(PAGE, "utf8")) as [string, string];
+		expect(block.split("\n").length).toBeGreaterThan(1);
+		expect(block).not.toMatch(/[{[]/);
+		expect(parse(block)).toEqual(parse(line));
+
+		const env = { ANTHROPIC_API_KEY: "sk-ant-test", E2B_API_KEY: "e2b-test" };
+		const instanceConfig = async (text: string) => {
+			const withDataDir = text.replace("data_dir: /data", `data_dir: ${dataDir}`);
+			expect(withDataDir).not.toBe(text);
+			await writeAppKeys(dataDir, CONVERSION);
+			const savedApp = await savedGitHubApp(parse(withDataDir), dataDir);
+			return parseInstanceConfig(withDataDir, env, { savedApp });
+		};
+		expect(await instanceConfig(block)).toEqual(await instanceConfig(line));
 	});
 });

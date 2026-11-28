@@ -5,7 +5,7 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 ## Before you start
 
 - The Instance from [tutorial 01](01-first-review.md), with at least one Review on a pull request in `acme/app`. The GitHub App must be installed on the organization `acme`. The dashboard uses it to check that each person who signs in is a member of `acme`.
-- Access to the variables of the service on Railway.
+- Access to the variables of the service on Railway. Edit `OPEN_SHIP_CONFIG_YAML` in the **Variables** tab in block style, as in [Change the Instance config after deploy](../hosting/railway.md#change-the-instance-config-after-deploy).
 - Membership of the organization `acme`, and write access to `acme/app`.
 - A Claude Pro or Max subscription, for the Personal sign-in in step 6.
 

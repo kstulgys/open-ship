@@ -7,7 +7,7 @@ This tutorial continues on the Instance of tutorial 01. You turn on the Steward 
 - The Instance and the GitHub App of [tutorial 01](01-first-review.md). The Instance runs on Railway, so its Sandbox backend is E2B.
 - Write access to `acme/app`. The Steward works only on a pull request from a branch in `acme/app` that a person with write access opened.
 - A workflow in `acme/app` that runs the tests on each pull request, such as a GitHub Actions workflow. Its check fails when a test fails.
-- For steps 8 to 10: access to the service on Railway, and an npm token that can only read your private packages.
+- For steps 8 to 10: access to the service on Railway, and an npm token that can only read your private packages. In step 8, edit `OPEN_SHIP_CONFIG_YAML` in the **Variables** tab in block style, as in [Change the Instance config after deploy](../hosting/railway.md#change-the-instance-config-after-deploy).
 
 ## Steps
 

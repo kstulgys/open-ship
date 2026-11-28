@@ -6,7 +6,7 @@ This tutorial adds a question that a model answers on each code pull request in 
 
 - The Policy in Enforce mode and the branch protection rule for `main` from [tutorial 04](04-approve-docs-gate-code.md).
 - The second person with write access from tutorial 04. That person fills the Seat on the pull request in step 2.
-- Access to the variables of the service on Railway, for the Instance config in step 1.
+- Access to the variables of the service on Railway, for the Instance config in step 1. Edit `OPEN_SHIP_CONFIG_YAML` in the **Variables** tab in block style, as in [Change the Instance config after deploy](../hosting/railway.md#change-the-instance-config-after-deploy).
 - The Steward on in `acme/app` with `steward.mode: manual` in `.open-ship/config.yml`, as in [tutorial 03](03-steward.md). Steps 4 to 6 need a Steward session.
 
 ## Steps
