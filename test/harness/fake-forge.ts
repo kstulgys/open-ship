@@ -6,6 +6,7 @@ import type {
 	CheckFailure,
 	CheckRun,
 	CommentReaction,
+	CommitDiff,
 	CreateCheck,
 	Forge,
 	IssueComment,
@@ -220,7 +221,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	/** The labels of each pull request (`owner/repo#n`), in the order they were added. */
 	readonly #labels = new Map<string, string[]>();
 	/** The diff between two commits whose later one holds the earlier one, by `owner/repo@base...head`. */
-	readonly #commitDiffs = new Map<string, string>();
+	readonly #commitDiffs = new Map<string, CommitDiff>();
 	/** The commit of each branch (`owner/repo@branch`) that `pushFiles` moved. */
 	readonly #branchShas = new Map<string, string>();
 	/** How many times the Instance read the members of each team (`org/team`). */
@@ -298,12 +299,13 @@ export class FakeForge implements Forge, ForgeSignIn {
 	/**
 	 * A new head commit on a pull request, as a push does. The diff stays the same unless `diff` is given. `change`: the
 	 * push adds commits on top of the old head commit, and this is the diff from the old head commit to the new one.
-	 * Without it, the history of the new head commit does not hold the old one, as after a force push.
+	 * Without it, the history of the new head commit does not hold the old one, as after a force push. `merge`: one of the
+	 * commits of the push is a merge commit, as after a merge of the base branch.
 	 */
-	push(pr: FakePullRequest, change: { headSha: string; diff?: string; baseSha?: string; change?: string }): FakePullRequest {
-		const { change: commitDiff, ...fields } = change;
+	push(pr: FakePullRequest, change: { headSha: string; diff?: string; baseSha?: string; change?: string; merge?: boolean }): FakePullRequest {
+		const { change: commitDiff, merge = false, ...fields } = change;
 		const old = this.#pull({ repo: parseRepo(pr.repo), number: pr.number });
-		if (commitDiff !== undefined) this.#commitDiffs.set(`${old.repo}@${old.headSha}...${fields.headSha}`, commitDiff);
+		if (commitDiff !== undefined) this.#commitDiffs.set(`${old.repo}@${old.headSha}...${fields.headSha}`, { diff: commitDiff, linear: !merge });
 		return this.addPullRequest({ ...old, ...fields });
 	}
 
@@ -1104,8 +1106,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 		return this.branchHead(repoFullName(repo), branch);
 	}
 
-	async getCommitDiff(repo: RepoRef, base: string, head: string): Promise<string | undefined> {
-		if (base === head) return "";
+	async getCommitDiff(repo: RepoRef, base: string, head: string): Promise<CommitDiff | undefined> {
+		if (base === head) return { diff: "", linear: true };
 		return this.#commitDiffs.get(`${repoFullName(repo)}@${base}...${head}`);
 	}
 

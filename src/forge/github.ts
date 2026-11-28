@@ -12,6 +12,7 @@ import { git, GitError, gitBytes, isAncestor } from "../git/git.ts";
 import type {
 	CommentReaction,
 	CheckFailure,
+	CommitDiff,
 	CheckRun,
 	CreateCheck,
 	Forge,
@@ -32,6 +33,18 @@ import type {
 	UpdateCheck,
 } from "./forge.ts";
 import { PushRejected, repoFullName } from "./forge.ts";
+
+/** The commits of a comparison that one request lists, the most that GitHub allows. */
+const COMPARE_PAGE = 100;
+/** The pages of commits that Open Ship reads of one comparison. A longer range is not known to be linear. */
+const MAX_COMPARE_PAGES = 10;
+
+/** The part of GitHub's comparison of two commits that Open Ship reads. */
+interface Comparison {
+	readonly status: string;
+	readonly total_commits: number;
+	readonly commits: readonly { readonly parents: readonly unknown[] }[];
+}
 
 const PERMISSIONS: readonly Permission[] = ["admin", "maintain", "write", "triage", "read", "none"];
 const REVIEW_STATES: Readonly<Record<string, SubmittedReviewState>> = {
@@ -206,6 +219,13 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			clients.set(key, found);
 		}
 		return found;
+	}
+
+	/** One page of GitHub's comparison `base...head`: its status and its commits. */
+	async function compare(repo: RepoRef, base: string, head: string, page: { per_page: number; page?: number }): Promise<Comparison> {
+		const octokit = await client(repo);
+		const { data } = await octokit.rest.repos.compareCommitsWithBasehead({ owner: repo.owner, repo: repo.name, basehead: `${base}...${head}`, ...page });
+		return data;
 	}
 
 	let appLogin: Promise<string> | undefined;
@@ -461,40 +481,41 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			return data.commit.sha;
 		},
 
-		async getCommitDiff(repo: RepoRef, base: string, head: string): Promise<string | undefined> {
-			const octokit = await client(repo);
-			const basehead = `${base}...${head}`;
+		async getCommitDiff(repo: RepoRef, base: string, head: string): Promise<CommitDiff | undefined> {
+			let first: Comparison;
 			try {
-				// "ahead" and "identical" mean that the history of `head` holds `base`.
-				const { data } = await notFoundExpected(() =>
-					octokit.rest.repos.compareCommitsWithBasehead({ owner: repo.owner, repo: repo.name, basehead, per_page: 1 }),
-				);
-				if (data.status !== "ahead" && data.status !== "identical") return undefined;
+				first = await notFoundExpected(() => compare(repo, base, head, { per_page: COMPARE_PAGE }));
 			} catch (error) {
 				// GitHub answers 404 for a commit it does not know, and 422 when the two commits have no common history.
 				const status = (error as { status?: number }).status;
 				if (status === 404 || status === 422) return undefined;
 				throw error;
 			}
+			// "ahead" and "identical" mean that the history of `head` holds `base`.
+			if (first.status !== "ahead" && first.status !== "identical") return undefined;
+			let linear = first.commits.every((c) => c.parents.length < 2);
+			let listed = first.commits.length;
+			for (let page = 2; linear && listed < first.total_commits && page <= MAX_COMPARE_PAGES; page++) {
+				const next = await compare(repo, base, head, { per_page: COMPARE_PAGE, page });
+				if (next.commits.length === 0) break;
+				linear = next.commits.every((c) => c.parents.length < 2);
+				listed += next.commits.length;
+			}
+			const octokit = await client(repo);
 			const response = await octokit.rest.repos.compareCommitsWithBasehead({
 				owner: repo.owner,
 				repo: repo.name,
-				basehead,
+				basehead: `${base}...${head}`,
 				mediaType: { format: "diff" },
 			});
-			return response.data as unknown as string;
+			// A range with more commits than Open Ship lists is not known to be linear.
+			return { diff: response.data as unknown as string, linear: linear && listed >= first.total_commits };
 		},
 
 		async containsCommit(repo: RepoRef, sha: string, commit: string): Promise<boolean> {
-			const octokit = await client(repo);
 			// GitHub compares `commit` (the base of the comparison) with `sha`: "ahead" and "identical" mean that `sha` holds it.
-			const { data } = await octokit.rest.repos.compareCommitsWithBasehead({
-				owner: repo.owner,
-				repo: repo.name,
-				basehead: `${commit}...${sha}`,
-				per_page: 1,
-			});
-			return data.status === "ahead" || data.status === "identical";
+			const { status } = await compare(repo, commit, sha, { per_page: 1 });
+			return status === "ahead" || status === "identical";
 		},
 
 		async getPermission(repo: RepoRef, login: string): Promise<Permission> {

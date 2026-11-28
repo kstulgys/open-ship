@@ -260,7 +260,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 
 	/**
 	 * The last Review that an automatic Review can build on: one at the same Review level whose head commit is an
-	 * ancestor of the new head commit, with a change between them. `null` gives a full Review.
+	 * ancestor of the new head commit, with a change between them and no merge commit. `null` gives a full Review.
 	 */
 	async function sinceLastReview(input: ReviewInput, last: LastReview | null): Promise<Since | null> {
 		if (!last || last.runName === undefined || last.level !== input.level || last.headSha === input.headSha) return null;
@@ -268,10 +268,13 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		return (await changeSince(input, since)) === undefined ? null : since;
 	}
 
-	/** The diff from the head commit of the last Review to this one; `undefined` when it is gone or empty. */
+	/**
+	 * The diff from the head commit of the last Review to this one; `undefined` when it is gone or empty, or when a
+	 * commit between the two is a merge commit, as a merge of the base branch: its diff holds code of another branch.
+	 */
 	async function changeSince(input: ReviewInput, since: Since): Promise<string | undefined> {
 		const change = await forge.getCommitDiff({ owner: input.owner, name: input.repo }, since.headSha, input.headSha);
-		return change?.trim() ? change : undefined;
+		return change?.linear && change.diff.trim() ? change.diff : undefined;
 	}
 
 	/**
@@ -386,7 +389,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
 					const diffHash = hashDiff(await forge.getPullRequestDiff(pr));
 					const last = (await run.readRecord(lastReviewKey(pr))) as LastReview | null;
-					if (last && (await reuses(forge, pr, last, input.headSha, diffHash))) {
+					if (last && (await unchangedSinceLastReview(forge, pr, last, input.headSha, diffHash))) {
 						return { next: "post", state: { ...state, diffHash, reused: last } };
 					}
 					since = await sinceLastReview(input, last);
@@ -492,9 +495,11 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					const lensErrors = [...new Set(errors.filter((e) => e !== undefined))];
 					return { next: "post", state: { ...state, checkId, diffHash, since, candidates: null, findings: null, lensErrors } };
 				}
-				// A Review that covers only the new change drops the Candidate findings outside the lines of that change.
+				// A Review that covers only the new change drops the Nit and Pre-existing Candidate findings outside the lines of
+				// that change. It keeps each Important one, as a full Review does.
 				const changed = change === undefined ? undefined : commentableLines(change);
-				const candidates = mergeDuplicates(answered).filter((c) => changed?.get(c.path)?.has(c.line) ?? changed === undefined);
+				const inScope = (c: Candidate) => changed === undefined || c.severity === "important" || (changed.get(c.path)?.has(c.line) ?? false);
+				const candidates = mergeDuplicates(answered).filter(inScope);
 				// With no Candidate finding, there is nothing to verify: go to post without a Spend check.
 				if (candidates.length === 0) return { next: "post", state: { ...state, checkId, diffHash, since, candidates, findings: [] } };
 				return { next: "verify", state: { ...state, checkId, diffHash, since, candidates } };
@@ -707,14 +712,14 @@ async function reusable(forge: Forge, runtime: DurableRuntime, request: ReviewRe
 	const pr: PullRequestRef = { repo: request.repo, number: request.pullRequest.number };
 	const last = (await runtime.readRecord(lastReviewKey(pr))) as LastReview | null;
 	if (!last || last.headSha === request.pullRequest.headSha) return false;
-	return reuses(forge, pr, last, request.pullRequest.headSha, hashDiff(await forge.getPullRequestDiff(pr)));
+	return unchangedSinceLastReview(forge, pr, last, request.pullRequest.headSha, hashDiff(await forge.getPullRequestDiff(pr)));
 }
 
 /**
  * Whether an automatic Review of `headSha` reuses the last Review: the diff did not change, and no Important thread
  * of an Open Ship Review that was open when the last Review completed is resolved now.
  */
-async function reuses(forge: Forge, pr: PullRequestRef, last: LastReview, headSha: string, diffHash: string): Promise<boolean> {
+async function unchangedSinceLastReview(forge: Forge, pr: PullRequestRef, last: LastReview, headSha: string, diffHash: string): Promise<boolean> {
 	if (last.headSha === headSha || last.diffHash !== diffHash) return false;
 	if (!last.importantThreads?.length) return true;
 	const ids = new Set(last.importantThreads);
@@ -769,7 +774,7 @@ function lensPrompt(
 ): string {
 	const diffText = scope
 		? [
-				`\nDiff to review: the change from ${shortSha(scope.since.headSha)} to ${shortSha(input.headSha)}, the commits since the last Review. Report Findings only on lines of this change.\n\`\`\`diff\n${scope.change}\n\`\`\``,
+				`\nDiff to review: the change from ${shortSha(scope.since.headSha)} to ${shortSha(input.headSha)}, the commits since the last Review. Report Nit and Pre-existing Findings only on lines of this change. Report an Important Finding on any line.\n\`\`\`diff\n${scope.change}\n\`\`\``,
 				`\nThe whole pull request diff, as context only:\n\`\`\`diff\n${diff}\n\`\`\``,
 			].join("\n")
 		: `\nDiff:\n\`\`\`diff\n${diff}\n\`\`\``;

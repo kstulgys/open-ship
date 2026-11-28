@@ -419,11 +419,17 @@ const TOP_KEYS = [
 	"personal_sign_ins",
 ];
 
+/** The data folder when the Instance config sets no `data_dir`, relative to the folder of the config. */
+export const DEFAULT_DATA_DIR = "./data";
+/** The address and port of the HTTP server when the Instance config sets no `server` keys. */
+export const DEFAULT_SERVER_HOST = "0.0.0.0";
+export const DEFAULT_SERVER_PORT = 3000;
+
 function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig | undefined {
 	const top = v.object("", raw ?? {}, TOP_KEYS);
 	if (!top) return undefined;
 
-	const dataDir = resolve(baseDir, v.string("data_dir", top.data_dir ?? "./data") ?? ".");
+	const dataDir = resolve(baseDir, v.string("data_dir", top.data_dir ?? DEFAULT_DATA_DIR) ?? ".");
 	const triggerPhrase = v.string("trigger_phrase", top.trigger_phrase ?? "@open-ship") ?? "@open-ship";
 	const server = readServer(v, top.server ?? {});
 	const github = readGitHub(v, top.github, baseDir);
@@ -734,8 +740,8 @@ function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credenti
 function readServer(v: Validator, raw: unknown): InstanceConfig["server"] {
 	const server = v.object("server", raw, ["host", "port"]) ?? {};
 	return {
-		host: v.string("server.host", server.host ?? "0.0.0.0") ?? "0.0.0.0",
-		port: v.integer("server.port", server.port ?? 3000, 0, 65535) ?? 3000,
+		host: v.string("server.host", server.host ?? DEFAULT_SERVER_HOST) ?? DEFAULT_SERVER_HOST,
+		port: v.integer("server.port", server.port ?? DEFAULT_SERVER_PORT, 0, 65535) ?? DEFAULT_SERVER_PORT,
 	};
 }
 

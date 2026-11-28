@@ -67,6 +67,17 @@ describe("Setup page on an Instance with no GitHub App", () => {
 		}
 	});
 
+	it("sends no-store and no-referrer on each /setup response", async () => {
+		instance = await TestInstance.start({ config: (c) => (c.github = { base_url: api.url }) });
+		const setupUrl = setupUrlIn(instance.logs);
+
+		for (const path of [`/setup${setupUrl.search}`, "/setup", "/setup/callback?code=c0de&state=not-ours"]) {
+			const response = await fetch(new URL(path, instance.url));
+			expect(response.headers.get("cache-control"), path).toBe("no-store");
+			expect(response.headers.get("referrer-policy"), path).toBe("no-referrer");
+		}
+	});
+
 	it("refuses a callback with a wrong or missing state and writes nothing", async () => {
 		instance = await TestInstance.start({ config: (c) => (c.github = { base_url: api.url }) });
 		const configBefore = await readFile(instance.configPath, "utf8");

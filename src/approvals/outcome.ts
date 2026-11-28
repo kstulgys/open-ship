@@ -27,16 +27,20 @@ export function createApprovalsOutput(forge: Forge) {
 	 * Write a result for the head commit of a pull request: Open Ship's approval (kept, posted or dismissed), the results
 	 * comment and the Approvals Check, in that order. `reviews` are the reviews of the pull request now. In Enforce mode
 	 * (`mode`), when GitHub refuses to dismiss an approval of Open Ship, the Check waits until that approval is gone.
+	 * `kept`: what `reuse` keeps of Open Ship's earlier approvals.
 	 */
 	async function publish(
 		ref: PullRequestRef,
 		headSha: string,
 		result: CheckResult,
 		reviews: readonly SubmittedReview[],
-		kept?: KeptApprovals,
-		mode?: PolicyMode,
+		options: { readonly mode: PolicyMode; readonly kept?: KeptApprovals },
 	): Promise<void> {
-		const { standing, refused } = await writeApproval(ref, headSha, result.approve, reviews, kept?.keep, kept?.hold, mode === "enforce");
+		const { kept, mode } = options;
+		const { standing, refused } = await writeApproval(ref, headSha, result.approve, reviews, {
+			...(kept && { keep: kept.keep, hold: kept.hold }),
+			holdRefused: mode === "enforce",
+		});
 		await kept?.record(standing);
 		const written = refused.length > 0 ? approvalStandsResult(refused, result) : result;
 		await writeResults(ref, headSha, written);
@@ -54,10 +58,9 @@ export function createApprovalsOutput(forge: Forge) {
 		headSha: string,
 		approve: boolean,
 		reviews: readonly SubmittedReview[],
-		keep: ReadonlySet<number> = new Set(),
-		hold: ReadonlySet<number> = new Set(),
-		holdRefused = false,
+		options: { readonly keep?: ReadonlySet<number>; readonly hold?: ReadonlySet<number>; readonly holdRefused?: boolean } = {},
 	): Promise<{ standing: number[]; refused: RefusedDismissal[] }> {
+		const { keep = new Set<number>(), hold = new Set<number>(), holdRefused = false } = options;
 		const active = reviews.filter((r) => r.mine && r.state === "approved");
 		const standing: number[] = [];
 		const refused: RefusedDismissal[] = [];

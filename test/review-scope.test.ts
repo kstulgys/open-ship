@@ -100,6 +100,22 @@ describe("A later automatic Review", () => {
 		expect(summary).toContain(pushed.headSha.slice(0, 7));
 		expect(second.body).toContain(pr.headSha.slice(0, 7));
 	});
+	it("keeps an Important Candidate finding outside the lines of the new change, and drops a Nit there", async () => {
+		const { t, pr } = await reviewedOnce(7);
+		const important = { path: "src/sum.ts", line: 3, body: "The loop adds to a total that starts at 1." };
+		const pushed = t.forge.push(pr, { headSha: "second7".padEnd(40, "0"), diff: SECOND_DIFF, change: SECOND_CHANGE });
+		t.lens.fallback(() => findingsMessage([IN_CHANGE, OUTSIDE_CHANGE, important]));
+
+		await t.sendPullRequest("synchronize", pushed);
+		await t.reviewCompleted(pushed);
+
+		const second = t.forge.reviews(REPO, 7)[1]!;
+		expect(second.comments.map((c) => `${c.path}:${c.line}`).sort()).toEqual(["src/avg.ts:2", "src/sum.ts:3"]);
+		const summary = reviewCheck(t, pushed).output!.summary;
+		expect(summary).toContain("covered only the change");
+		expect(summary).not.toContain("src/sum.ts:2");
+	});
+
 	/** Push the second change with `change`, or as a force push without it, and wait for its automatic Review. */
 	async function push(t: TestInstance, pr: FakePullRequest, sha: string, change?: string) {
 		const pushed = t.forge.push(pr, { headSha: sha.padEnd(40, "0"), diff: SECOND_DIFF, ...(change !== undefined && { change }) });
@@ -120,6 +136,19 @@ describe("A later automatic Review", () => {
 
 		expect(newestReview(t, 2).comments.map((c) => `${c.path}:${c.line}`).sort()).toEqual(["src/avg.ts:2", "src/sum.ts:2"]);
 		expect(reviewCheck(t, pushed).output!.summary).not.toContain("covered only the change");
+	});
+
+	it("gives a full Review when the commits since the last Review hold a merge commit", async () => {
+		const { t, pr } = await reviewedOnce(8);
+		// A merge of the base branch: the change since the last Review also holds code of the base branch.
+		const pushed = t.forge.push(pr, { headSha: "merged8".padEnd(40, "0"), diff: SECOND_DIFF, change: SECOND_CHANGE, merge: true });
+		t.lens.fallback(() => findingsMessage([IN_CHANGE, OUTSIDE_CHANGE]));
+
+		await t.sendPullRequest("synchronize", pushed);
+		await t.reviewCompleted(pushed);
+
+		expect(reviewCheck(t, pushed).output!.summary).not.toContain("covered only the change");
+		expect(newestReview(t, 8).comments.map((c) => `${c.path}:${c.line}`).sort()).toEqual(["src/avg.ts:2", "src/sum.ts:2"]);
 	});
 
 	it("gives a full Review on @open-ship review after a push", async () => {

@@ -8,7 +8,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
-import { CONFIG_YAML_ENV, configFromEnv, type Env } from "../instance-config/instance-config.ts";
+import {
+	CONFIG_YAML_ENV,
+	configFromEnv,
+	DEFAULT_DATA_DIR,
+	DEFAULT_SERVER_HOST,
+	DEFAULT_SERVER_PORT,
+	type Env,
+} from "../instance-config/instance-config.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { appManifest, exchangeCode, githubUrls, manifestForm, newAppUrl, page, writeAppKeys, writeGitHubKeys } from "./setup.ts";
 
@@ -68,9 +75,9 @@ export async function readSetupState(
 	const dashboard = isMapping(raw.dashboard) ? raw.dashboard : {};
 	const writable = !fromEnv && (await canWrite(text === undefined ? dirname(path) : path));
 	return {
-		dataDir: resolve(baseDir, typeof raw.data_dir === "string" ? raw.data_dir : "./data"),
-		host: typeof server.host === "string" ? server.host : (defaults.host ?? "0.0.0.0"),
-		port: typeof server.port === "number" ? server.port : (defaults.port ?? 3000),
+		dataDir: resolve(baseDir, typeof raw.data_dir === "string" ? raw.data_dir : DEFAULT_DATA_DIR),
+		host: typeof server.host === "string" ? server.host : (defaults.host ?? DEFAULT_SERVER_HOST),
+		port: typeof server.port === "number" ? server.port : (defaults.port ?? DEFAULT_SERVER_PORT),
 		...(typeof github.base_url === "string" && { apiUrl: github.base_url }),
 		...(typeof dashboard.public_url === "string" && { publicUrl: dashboard.public_url.replace(/\/+$/, "") }),
 		target: writable ? { kind: "file", path } : { kind: "lines", source: fromEnv ? CONFIG_YAML_ENV : path },
@@ -114,6 +121,9 @@ export async function startSetupState(
 			res.writeHead(503, { "content-type": "text/plain; charset=utf-8" }).end("Open Ship waits for setup: no GitHub App is set.");
 			return;
 		}
+		// The setup pages carry the Setup token and the app keys: no cache keeps them, and no link sends their URL on.
+		res.setHeader("cache-control", "no-store");
+		res.setHeader("referrer-policy", "no-referrer");
 		if (finished || token === undefined) {
 			page(res, 409, "Setup has ended", "<p>The GitHub App exists. Restart the Instance to start Open Ship with it.</p>");
 			return;
@@ -132,14 +142,18 @@ export async function startSetupState(
 			return;
 		}
 		finished = true;
+		let done: { body: string; created: string };
 		try {
-			await finish(res, code);
+			done = await finish(code);
 		} catch (error) {
 			finished = false;
 			throw error;
 		}
+		// The Setup token is gone before the answer goes out, so a client that reads the answer never finds it.
 		token = undefined;
 		await rm(tokenFile, { force: true });
+		page(res, 200, "GitHub App created", done.body);
+		options.log(done.created);
 	}
 
 	function setupPage(req: IncomingMessage, res: ServerResponse, url: URL, token: string): void {
@@ -169,37 +183,33 @@ ${manifestForm(newAppUrl(githubUrl, org, stateOf(token)), manifest)}
 		);
 	}
 
-	async function finish(res: ServerResponse, code: string): Promise<void> {
+	/** Create the GitHub App from the code that GitHub sent, write its keys, and return the page that says what comes next. */
+	async function finish(code: string): Promise<{ body: string; created: string }> {
 		const app = await exchangeCode(code, apiUrl);
 		const files = await writeAppKeys(settings.dataDir, app);
 		const installUrl = `${app.html_url}/installations/new`;
 		const install = `<p>Next, <a href="${escapeHtml(installUrl)}">install the app</a> on the Repos that Open Ship serves, and add each Repo to <code>repos:</code> in the Instance config.</p>`;
+		const created = `Created the GitHub App ${app.slug ?? app.id} (app ID ${app.id}). Restart the Instance to start Open Ship with it.`;
 		if (settings.target.kind === "file") {
 			await writeGitHubKeys(settings.target.path, { appId: app.id, files }, { dataDir: settings.dataDir });
-			page(
-				res,
-				200,
-				"GitHub App created",
-				`<p>Open Ship wrote the app keys to <code>${escapeHtml(dirname(files.keyFile))}</code> and the <code>github</code> keys to <code>${escapeHtml(settings.target.path)}</code>. Restart the Instance to start Open Ship with the app.</p>${install}`,
-			);
-		} else {
-			const lines = [
-				"github:",
-				`  app_id: ${app.id}`,
-				`  private_key_file: ${files.keyFile}`,
-				`  webhook_secret_file: ${files.secretFile}`,
-				...(settings.apiUrl !== undefined ? [`  base_url: ${settings.apiUrl}`] : []),
-			].join("\n");
-			page(
-				res,
-				200,
-				"GitHub App created",
-				`<p>Open Ship wrote the app keys to <code>${escapeHtml(dirname(files.keyFile))}</code>. It cannot write the Instance config in <code>${escapeHtml(settings.target.source)}</code>. Put these lines in it, in place of its <code>github</code> block:</p>
+			return {
+				created,
+				body: `<p>Open Ship wrote the app keys to <code>${escapeHtml(dirname(files.keyFile))}</code> and the <code>github</code> keys to <code>${escapeHtml(settings.target.path)}</code>. Restart the Instance to start Open Ship with the app.</p>${install}`,
+			};
+		}
+		const lines = [
+			"github:",
+			`  app_id: ${app.id}`,
+			`  private_key_file: ${files.keyFile}`,
+			`  webhook_secret_file: ${files.secretFile}`,
+			...(settings.apiUrl !== undefined ? [`  base_url: ${settings.apiUrl}`] : []),
+		].join("\n");
+		return {
+			created,
+			body: `<p>Open Ship wrote the app keys to <code>${escapeHtml(dirname(files.keyFile))}</code>. It cannot write the Instance config in <code>${escapeHtml(settings.target.source)}</code>. Put these lines in it, in place of its <code>github</code> block:</p>
 <pre id="github-lines">${escapeHtml(lines)}</pre>
 <p>Restart the Instance to start Open Ship with the app.</p>${install}`,
-			);
-		}
-		options.log(`Created the GitHub App ${app.slug ?? app.id} (app ID ${app.id}). Restart the Instance to start Open Ship with it.`);
+		};
 	}
 
 	await new Promise<void>((resolveListen, reject) => {

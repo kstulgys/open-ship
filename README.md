@@ -6,7 +6,7 @@ This README is the hosting guide for an Operator. An Instance is one Docker imag
 
 ## What an Instance needs
 
-- One container of the image in this repository (`Dockerfile`). Build it yourself, or use the prebuilt image `ghcr.io/kstulgys/open-ship` (see "Prebuilt image"). It runs Node 22 as the non-root user `node` (uid 1000).
+- One container of the image in this repository (`Dockerfile`). Build it yourself, or use the prebuilt image `ghcr.io/kstulgys/open-ship` after the Operator releases it with `scripts/release.sh` (see "Prebuilt image"). It runs Node 22 as the non-root user `node` (uid 1000).
 - One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`), the encrypted Personal sign-ins (`personal-sign-ins/`), and work folders such as `checkouts/`. The image can run with a read-only root file system. The SQLite storage keeps the ID of each handled webhook delivery for 30 days, so that a GitHub redelivery starts nothing twice. Then the Instance deletes the ID, at boot and once a day.
 - A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
 - The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
@@ -243,11 +243,12 @@ A Repo that has its own `.open-ship/config.yml` follows only that file: the file
 
 Automatic Reviews skip draft pull requests and pull requests from forks. Open Ship posts one tip comment that says why. Set `tips: off` in the Instance config to stop tip comments. A push that does not change the diff (an empty commit or a clean rebase) reuses the earlier Review, but only when no Important thread of an Open Ship Review was resolved after that Review completed. When a person resolved such a thread, a new Review starts, so the resolved thread is checked again. The Check of a reused Review has the title "Same diff as <sha>: earlier Review reused". When the reused Review has open Important Findings, the title is "Same diff as <sha>: earlier Review reused, Important Findings still open".
 
-A later automatic Review covers only the change since the last Review. The last Review is the newest Review of the pull request that ran its Lenses. When its head commit is an ancestor of the new head commit, the Lenses get the diff between the two commits as the change to review, and the whole pull request diff only as context. Open Ship drops each Candidate finding outside the lines of that change, so a push does not get old Nits again. The follow-ups of the open threads of earlier Findings work on the whole pull request, as before. The review summary and the Check details name the two commits. The Severity line of the Check counts the open Findings of the pull request from this Review and from earlier ones, so `open-ship/code_review` still sees an open Important Finding that the later Review did not report again. These cases give a full Review of the whole pull request:
+A later automatic Review covers only the change since the last Review. The last Review is the newest Review of the pull request that ran its Lenses. When its head commit is an ancestor of the new head commit, the Lenses get the diff between the two commits as the change to review, and the whole pull request diff only as context. Open Ship drops each Nit and Pre-existing Candidate finding outside the lines of that change, so a push does not get old Nits again. It keeps each Important Candidate finding on any line, as a full Review does. The follow-ups of the open threads of earlier Findings work on the whole pull request, as before. The review summary and the Check details name the two commits. The Severity line of the Check counts the open Findings of the pull request from this Review and from earlier ones, so `open-ship/code_review` still sees an open Important Finding that the later Review did not report again. These cases give a full Review of the whole pull request:
 
 - `@open-ship review` and the re-run button on the Review Check.
 - A Review level that is not the level of the last Review.
 - A force push or a rebase: the head commit of the last Review is not an ancestor of the new head commit, or GitHub no longer has it.
+- A merge commit in the commits since the last Review, such as a merge of the base branch: the change since the last Review then holds code of the base branch. A range of more than 1,000 commits also gives a full Review, because Open Ship cannot read each commit of it.
 - A pull request with no earlier Review that ran its Lenses.
 
 People with write access can comment these Commands on a pull request, also in a Repo without a Repo config:
@@ -846,7 +847,7 @@ sandbox:
 - `serve` and `check-config` refuse a `tcp://` host without `docker_cert_dir`, `docker_cert_dir` with a host that is not `tcp://`, `docker_ssh_key_file` with a host that is not `ssh://`, and these keys with the `local` backend.
 - Only the Instance's own docker commands get these settings. For them, the Instance sets `DOCKER_HOST`, and for `tcp://` also `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH`. Without `docker_host`, those commands get the Docker variables of the Instance environment, as before.
 - The TLS files and the SSH key never enter a Sandbox. The backend sends the code into the container with `docker cp` and uses no bind mount from the Instance file system, because a remote daemon cannot see it. `serve` and `check-config` refuse a Sandbox environment that names `DOCKER_HOST`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`, `DOCKER_CONTEXT` or `DOCKER_CONFIG`.
-- The image has an SSH client. For `ssh://`, the Instance keeps an ssh wrapper and a `known_hosts` file in `<data_dir>/docker-ssh`. The first connection records the host key, and ssh refuses a host key that changes after that. To trust the host key before the first connection, put its line in `<data_dir>/docker-ssh/known_hosts`.
+- The image has an SSH client. For `ssh://`, the Instance keeps an ssh wrapper and a `known_hosts` file in `<data_dir>/docker-ssh`. The wrapper runs ssh with `StrictHostKeyChecking=accept-new`: ssh trusts the host key that it gets on the first connection with no check, records it, and refuses a host key that changes after that. To trust the host key before the first connection, put its line in `<data_dir>/docker-ssh/known_hosts`.
 - The Sandbox containers and their images are on the remote host, and `sandbox.memory` and `sandbox.cpus` apply there.
 
 **Warning:** a user who can reach a Docker daemon has root on its host. Use a host that runs only the Sandboxes, and give the SSH key or the TLS client files only to the Instance.
@@ -881,7 +882,7 @@ sandbox:
 - `sandbox.memory` and `sandbox.cpus` do not apply: the template sets the size of the Sandbox. `serve` and `check-config` refuse them on the `e2b` backend.
 - The setup script, the variables of the Sandbox environment and `network` work as on the `docker` backend. `network: off` turns off the internet access of the E2B Sandbox.
 - The Sandbox gets the code as a git bundle and gives the new commits back as a git bundle. The Instance pushes them with the app token, as on the `docker` backend (ADR 0003).
-- Commands run as `root` in `/workspace`. An E2B Sandbox lives for at most one hour after the last time the Instance used it. When E2B removed it, the next round makes a new one.
+- Commands run as `root` in `/workspace`. An E2B Sandbox lives for at most one hour after the last time the Instance used it. While a round uses the Sandbox, the Instance extends this time before each command and every 10 minutes while a coding tool session is open. E2B also limits the whole life of a Sandbox by plan: one hour on the Hobby plan and 24 hours on the Pro plan. When E2B removed the Sandbox, the next round makes a new one.
 - Only the Instance's own E2B calls use the key. `serve` and `check-config` refuse a Sandbox environment that names the key variable, on each backend.
 - `check-config` starts one E2B Sandbox of the default Sandbox environment, runs `git --version` in it and removes it. A wrong key prints `failing` with the E2B error.
 
@@ -918,7 +919,7 @@ The dashboard cannot change settings or start Runs: it answers only GET and HEAD
 
 ## Prebuilt image
 
-Each release of the image is on the GitHub container registry at `ghcr.io/kstulgys/open-ship`, for `linux/amd64` and `linux/arm64`. A release has a version tag, such as `ghcr.io/kstulgys/open-ship:0.1.0`, and moves the `latest` tag to it. Deploy a version tag, so that a restart does not change the version. The prebuilt image has no Instance config of yours. Put the Instance config on the data volume as `/data/open-ship.yml`, or in `OPEN_SHIP_CONFIG_YAML`.
+The prebuilt image is not published yet. It is on the GitHub container registry at `ghcr.io/kstulgys/open-ship` after the Operator runs `scripts/release.sh` (see below), for `linux/amd64` and `linux/arm64`. Until then, build the image from source with the `Dockerfile` (see "VPS with Docker Compose"), or release it to your own account. A release has a version tag, such as `ghcr.io/kstulgys/open-ship:0.1.0`, and moves the `latest` tag to it. Deploy a version tag, so that a restart does not change the version. The prebuilt image has no Instance config of yours. Put the Instance config on the data volume as `/data/open-ship.yml`, or in `OPEN_SHIP_CONFIG_YAML`.
 
 To release an image to your own account or organization, run `scripts/release.sh` on your computer. The repository does not use GitHub Actions. First sign in to ghcr.io with a token that has the `write:packages` scope:
 
@@ -1031,7 +1032,7 @@ A Fly volume can mount with root as its owner. If the log says that `/data` is n
 
 ## Railway
 
-Railway has no Docker daemon, so the Steward runs its Sandboxes on E2B (see "E2B"). This guide starts from the prebuilt image (see "Prebuilt image") and needs no copy of this repository. It goes from an empty Railway project to a first Review.
+Railway has no Docker daemon, so the Steward runs its Sandboxes on E2B (see "E2B"). This guide starts from the prebuilt image (see "Prebuilt image") and needs no copy of this repository. The image must be on ghcr.io first: the Operator runs `scripts/release.sh`. When you release it to your own account, use `ghcr.io/<owner>/open-ship:<version>` in step 1. It goes from an empty Railway project to a first Review.
 
 1. Create an empty project on Railway. In it, add a service from the Docker image `ghcr.io/kstulgys/open-ship:<version>`.
 2. Add a volume to the service, mounted at `/data`.

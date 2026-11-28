@@ -121,7 +121,7 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 	});
 
 	it("reads the diff from a commit to a later one, and none from a commit to an earlier one", async () => {
-		expect(await forge.getCommitDiff(repo, baseSha, headSha)).toContain(`+++ b/${path}`);
+		expect((await forge.getCommitDiff(repo, baseSha, headSha))?.diff).toContain(`+++ b/${path}`);
 		expect(await forge.getCommitDiff(repo, headSha, baseSha)).toBeUndefined();
 	}, SLOW);
 

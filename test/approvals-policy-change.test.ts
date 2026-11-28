@@ -58,6 +58,23 @@ describe("A Policy change on the default branch", () => {
 		return { t, pr };
 	}
 
+	it("sets the Check to wait only after an Approvals Run of the pull request that is under way ends", async () => {
+		const { t, pr } = await observed();
+		// An Approvals Run of the old Policy holds while it writes its result.
+		const held = t.forge.holdNext("updateCheck");
+		await t.sendReview(pr, { author: "reviewer", state: "commented" });
+		await held.reached;
+
+		t.forge.setPolicy(REPO, policy("enforce"));
+		await t.sendFilePush(t.forge.pushFiles(REPO, "main", { [POLICY_PATH]: stringify(policy("enforce")) }));
+		await pause(200);
+		expect((await t.approvalsCheck(pr)).output?.title).toBe(OBSERVED);
+
+		held.release();
+		// The waiting Check comes after the old result, so the old result does not stay on the Check.
+		await t.approvalsCheck(pr, ENFORCED);
+	});
+
 	it("starts no Run for a push that changes no Policy file or Classifier definition, or a push to another branch", async () => {
 		const { t, pr } = await observed();
 		// The Enforce mode Policy is on the default branch, but no push that the Instance reads changed it.
