@@ -138,6 +138,19 @@ describe("A later automatic Review", () => {
 		expect(reviewCheck(t, pushed).output!.summary).not.toContain("covered only the change");
 	});
 
+	it("gives a full Review when the commits since the last Review hold a merge commit", async () => {
+		const { t, pr } = await reviewedOnce(8);
+		// A merge of the base branch: the change since the last Review also holds code of the base branch.
+		const pushed = t.forge.push(pr, { headSha: "merged8".padEnd(40, "0"), diff: SECOND_DIFF, change: SECOND_CHANGE, merge: true });
+		t.lens.fallback(() => findingsMessage([IN_CHANGE, OUTSIDE_CHANGE]));
+
+		await t.sendPullRequest("synchronize", pushed);
+		await t.reviewCompleted(pushed);
+
+		expect(reviewCheck(t, pushed).output!.summary).not.toContain("covered only the change");
+		expect(newestReview(t, 8).comments.map((c) => `${c.path}:${c.line}`).sort()).toEqual(["src/avg.ts:2", "src/sum.ts:2"]);
+	});
+
 	it("gives a full Review on @open-ship review after a push", async () => {
 		const { t, pr } = await reviewedOnce(3);
 		const pushed = await push(t, pr, "second3", SECOND_CHANGE);

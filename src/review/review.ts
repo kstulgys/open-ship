@@ -260,7 +260,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 
 	/**
 	 * The last Review that an automatic Review can build on: one at the same Review level whose head commit is an
-	 * ancestor of the new head commit, with a change between them. `null` gives a full Review.
+	 * ancestor of the new head commit, with a change between them and no merge commit. `null` gives a full Review.
 	 */
 	async function sinceLastReview(input: ReviewInput, last: LastReview | null): Promise<Since | null> {
 		if (!last || last.runName === undefined || last.level !== input.level || last.headSha === input.headSha) return null;
@@ -268,10 +268,13 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		return (await changeSince(input, since)) === undefined ? null : since;
 	}
 
-	/** The diff from the head commit of the last Review to this one; `undefined` when it is gone or empty. */
+	/**
+	 * The diff from the head commit of the last Review to this one; `undefined` when it is gone or empty, or when a
+	 * commit between the two is a merge commit, as a merge of the base branch: its diff holds code of another branch.
+	 */
 	async function changeSince(input: ReviewInput, since: Since): Promise<string | undefined> {
 		const change = await forge.getCommitDiff({ owner: input.owner, name: input.repo }, since.headSha, input.headSha);
-		return change?.trim() ? change : undefined;
+		return change?.linear && change.diff.trim() ? change.diff : undefined;
 	}
 
 	/**

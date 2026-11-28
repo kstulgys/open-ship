@@ -32,7 +32,15 @@ async function startApi(contents: (path: string) => number): Promise<{ server: S
 				return res.writeHead(200, { "content-type": "text/plain" }).end(`diff --git a/${base} b/${head}\n`);
 			}
 			const status = base === head ? "identical" : base === "old" ? "ahead" : head === "old" ? "behind" : "diverged";
-			return send(200, { status, ahead_by: 0, behind_by: 0, total_commits: 0, commits: [], files: [] });
+			// "merged": one merge commit. "long": 150 commits, and the last one is a merge commit.
+			const all = Array.from({ length: head === "long" ? 150 : base === head ? 0 : 1 }, (_, i) => ({
+				sha: `c${i}`,
+				parents: head === "merged" || (head === "long" && i === 149) ? [{ sha: "p1" }, { sha: "p2" }] : [{ sha: "p1" }],
+			}));
+			const perPage = Number(url.searchParams.get("per_page") ?? 250);
+			const page = Number(url.searchParams.get("page") ?? 1);
+			const commits = all.slice((page - 1) * perPage, page * perPage);
+			return send(200, { status, ahead_by: all.length, behind_by: 0, total_commits: all.length, commits, files: [] });
 		}
 		const file = /^\/repos\/acme\/app\/contents\/(.+)$/.exec(url.pathname);
 		if (req.method === "GET" && file) {
@@ -211,10 +219,15 @@ describe("the GitHub Forge log", () => {
 	});
 
 	it("reads the diff between two commits only when the later one holds the earlier one", async () => {
-		expect(await forge.getCommitDiff(REPO, "old", "new")).toBe("diff --git a/old b/new\n");
+		expect(await forge.getCommitDiff(REPO, "old", "new")).toEqual({ diff: "diff --git a/old b/new\n", linear: true });
 		expect(await forge.getCommitDiff(REPO, "left", "right")).toBeUndefined();
 		expect(await forge.getCommitDiff(REPO, "gone", "new")).toBeUndefined();
 		expect(errors).toEqual([]);
+	});
+
+	it("reads from the commits of a comparison whether one of them is a merge commit, on each page", async () => {
+		expect(await forge.getCommitDiff(REPO, "old", "merged")).toMatchObject({ linear: false });
+		expect(await forge.getCommitDiff(REPO, "old", "long")).toMatchObject({ linear: false });
 	});
 
 	it("still writes a line for a 404 that the Forge does not expect", async () => {

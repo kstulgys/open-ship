@@ -248,6 +248,7 @@ A later automatic Review covers only the change since the last Review. The last 
 - `@open-ship review` and the re-run button on the Review Check.
 - A Review level that is not the level of the last Review.
 - A force push or a rebase: the head commit of the last Review is not an ancestor of the new head commit, or GitHub no longer has it.
+- A merge commit in the commits since the last Review, such as a merge of the base branch: the change since the last Review then holds code of the base branch. A range of more than 1,000 commits also gives a full Review, because Open Ship cannot read each commit of it.
 - A pull request with no earlier Review that ran its Lenses.
 
 People with write access can comment these Commands on a pull request, also in a Repo without a Repo config:

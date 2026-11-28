@@ -239,6 +239,17 @@ export interface ForgeSignIn {
 	}): Promise<SignedInUser | undefined>;
 }
 
+/** The change from one commit to a later commit whose history holds it. */
+export interface CommitDiff {
+	/** The unified diff from the earlier commit to the later one. */
+	readonly diff: string;
+	/**
+	 * True when the Forge listed each commit between the two and none of them is a merge commit. A merge commit, as a
+	 * merge of the base branch, puts code of another branch in the diff.
+	 */
+	readonly linear: boolean;
+}
+
 export interface Forge {
 	/** The unified diff of a pull request, base to head. */
 	getPullRequestDiff(pr: PullRequestRef): Promise<string>;
@@ -271,7 +282,7 @@ export interface Forge {
 	 * The unified diff from the commit `base` to the commit `head`, when the history of `head` holds `base`.
 	 * `undefined` when it does not, as after a force push, or when the Forge does not know `base`.
 	 */
-	getCommitDiff(repo: RepoRef, base: string, head: string): Promise<string | undefined>;
+	getCommitDiff(repo: RepoRef, base: string, head: string): Promise<CommitDiff | undefined>;
 	/** Whether the history of the commit `sha` holds the commit `commit`, as after a merge of `commit` into it. */
 	containsCommit(repo: RepoRef, sha: string, commit: string): Promise<boolean>;
 	/** A git bundle with the history of `sha`, a commit on `branch`. Its refs are under `refs/open-ship/`. */
