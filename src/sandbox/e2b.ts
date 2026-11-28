@@ -41,10 +41,15 @@ const READY_FILE = "/.open-ship-ready";
 const ID_KEY = "open-ship.sandbox";
 const ENVIRONMENT_KEY = "open-ship.environment";
 /**
- * How long an E2B Sandbox lives after it starts or after `open` finds it: one hour, the longest time that each E2B plan
- * allows. A round that ends before removes its Sandbox; a Sandbox that E2B removed is made again by the next round.
+ * The E2B timeout of a Sandbox: E2B removes it this long after it starts or after the last time Open Ship extends it.
+ * Open Ship extends it while a round uses the Sandbox: when `open` finds it, before a command, and while a pi-env
+ * session is open. One hour is the longest timeout on the E2B Hobby plan. The E2B SDK says that a Sandbox lives at most
+ * one hour on Hobby and at most 24 hours on Pro, whatever the extensions. A Sandbox that E2B removed is made again by
+ * the next round.
  */
 const LIFETIME_MS = 60 * 60 * 1000;
+/** How often Open Ship extends the E2B timeout of a Sandbox that a round uses, at most. */
+const KEEP_ALIVE_MS = 10 * 60 * 1000;
 /** The largest input that one request sends to the terminal of a pi-env daemon. */
 const INPUT_CHUNK = 1024 * 1024;
 
@@ -70,6 +75,20 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 	const bridges = new Map<string, Server>();
 	/** The E2B Sandbox of each Sandbox id that this process made, so `open` does not wait for the E2B list to show it. */
 	const made = new Map<string, string>();
+	/** When Open Ship last extended the E2B timeout of each E2B Sandbox, by its E2B id. */
+	const extended = new Map<string, number>();
+
+	/**
+	 * Set the E2B timeout of a Sandbox to `LIFETIME_MS` from now, at most once each `KEEP_ALIVE_MS`. A refusal (as at the
+	 * end of the longest life that the E2B plan allows) does not stop the command: the Sandbox lives on until E2B removes it.
+	 */
+	async function keepAlive(sandbox: E2bSandbox, force = false): Promise<void> {
+		const now = Date.now();
+		const last = extended.get(sandbox.sandboxId);
+		if (!force && last !== undefined && now - last < KEEP_ALIVE_MS) return;
+		extended.set(sandbox.sandboxId, now);
+		await sandbox.setTimeout(LIFETIME_MS).catch(() => undefined);
+	}
 
 	async function start(id: string, environment: SandboxEnvironment): Promise<E2bSandbox> {
 		const { Sandbox } = await sdk();
@@ -89,6 +108,7 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 
 	async function exec(sandbox: E2bSandbox, argv: readonly string[], environment: SandboxEnvironment, cwd = WORKSPACE): Promise<RunResult> {
 		const { CommandExitError } = await sdk();
+		await keepAlive(sandbox);
 		try {
 			const r = await sandbox.commands.run(argv.map(shellQuote).join(" "), {
 				cwd,
@@ -168,6 +188,10 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 				() => socket.destroy(),
 			);
 		};
+		// A command in a pi-env session can take longer than the E2B timeout; the session keeps the Sandbox alive.
+		const alive = setInterval(() => void keepAlive(sandbox, true), KEEP_ALIVE_MS);
+		alive.unref();
+		socket.on("close", () => clearInterval(alive));
 		const terminal = await sandbox.pty.create({
 			cols: 200,
 			rows: 50,
@@ -221,6 +245,7 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 			async dispose() {
 				closeBridge(id);
 				made.delete(id);
+				extended.delete(sandbox.sandboxId);
 				await sandbox.kill();
 			},
 		});
@@ -246,7 +271,7 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 		const environment = environmentOf(settings, (await sandbox.getInfo()).metadata[ENVIRONMENT_KEY]);
 		if (!environment) return undefined;
 		if ((await exec(sandbox, ["test", "-e", READY_FILE], environment, "/")).exitCode !== 0) return undefined;
-		await sandbox.setTimeout(LIFETIME_MS);
+		await keepAlive(sandbox, true);
 		return make(id, sandbox, environment, await ensureBridge(id, sandbox.sandboxId));
 	}
 
