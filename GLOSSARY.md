@@ -12,6 +12,10 @@ _Avoid_: tenant, server, installation
 The person who deploys an Instance and edits its Instance config.
 _Avoid_: admin, owner
 
+**Setup token**:
+A one-time secret that an Instance with no GitHub App writes to its log. Only a person with the Setup token can create the GitHub App from the setup page of the Instance.
+_Avoid_: password, admin key
+
 **Member**:
 A person who signs in to the dashboard of an Instance. Only members of the organization that the Instance config names can sign in.
 _Avoid_: user, account, developer
@@ -120,6 +124,10 @@ _Avoid_: rules, prompt
 A Run in which the Steward watches one pull request and pushes fixes, from its start until it stops.
 _Avoid_: job, watch, loop
 
+**Paused**:
+The state of a Steward session that a monthly Spend limit stopped. It keeps watching the pull request and works again at the next event when the Spend limit allows.
+_Avoid_: suspended, stopped
+
 **Steward push**:
 A commit that the Steward pushes to a pull request head branch, followed by a comment that says what changed and how to undo it.
 _Avoid_: fix commit, auto-commit
@@ -131,6 +139,10 @@ _Avoid_: container, VM, environment
 **Sandbox environment**:
 A named set of things that a Sandbox starts with: an image, a setup script, environment variables and network access. The Instance config defines it, and a Repo config selects one by name.
 _Avoid_: env, runtime, bundle
+
+**Sandbox backend**:
+Where the Sandboxes of an Instance run: a Docker daemon on the Instance host or on a remote Docker host, a hosted sandbox service, or a folder on the Instance host for development.
+_Avoid_: runner, executor, provider
 
 **Steward instructions**:
 The text that tells the Steward how to work in one Repo. It comes from the Steward instructions file `.open-ship/steward.md` and the project's agent instruction files `AGENTS.md` and `CLAUDE.md` on the base branch.
