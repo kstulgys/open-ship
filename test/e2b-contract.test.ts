@@ -14,9 +14,12 @@ const SLOW = 300_000;
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 
-/** A bash command that prints network-reached when the Sandbox can reach GitHub, and network-blocked when it cannot. */
+/**
+ * A bash command that prints network-reached when the Sandbox can open a TCP connection to example.com on port 443, and
+ * network-blocked when it cannot. It calls no GitHub host: only test/github-contract.test.ts may call real GitHub.
+ */
 const NETWORK_PROBE =
-	"timeout 30 git ls-remote https://github.com/octocat/Hello-World HEAD >/dev/null 2>&1 && echo network-reached || echo network-blocked";
+	"timeout 30 bash -c 'exec 3<>/dev/tcp/example.com/443' >/dev/null 2>&1 && echo network-reached || echo network-blocked";
 
 async function failingPullRequest(instance: TestInstance, number: number): Promise<FakePullRequest> {
 	const pr = await instance.forge.addGitPullRequest(
