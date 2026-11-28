@@ -9,6 +9,7 @@ import { createDispatcher } from "./dispatcher/dispatcher.ts";
 import { type Clock, type DurableRuntime, openDurableRuntime, storageAnswers } from "./durable/durable.ts";
 import { type Forge, type ForgeSignIn, openerOf, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
+import { readSetupState, SETUP_PATH, startSetupState } from "./forge/setup-page.ts";
 import { readWebhook } from "./forge/webhooks.ts";
 import {
 	type Env,
@@ -65,7 +66,21 @@ export async function bootInstance(options: {
 	readonly now?: StartInstanceOptions["now"];
 	readonly signIn?: ForgeSignIn;
 	readonly clock?: Clock;
+	/** Where an Instance in setup state listens when its config has no `server` block. Tests use port 0. */
+	readonly defaultServer?: { readonly host?: string; readonly port?: number };
 }): Promise<Instance> {
+	// With no GitHub App in the Instance config, the Instance serves only the setup page and the health check.
+	const setup = await readSetupState(options.configPath, options.env, options.defaultServer);
+	if (setup) {
+		const server = await startSetupState(setup, { log: options.log ?? defaultLog, healthPath: HEALTH_PATH });
+		return {
+			url: server.url,
+			close: () => server.close(),
+			get spend(): Instance["spend"] {
+				throw new Error("The Instance waits for setup and has no Spend ledger");
+			},
+		};
+	}
 	const config = await loadInstanceConfig(options.configPath, options.env);
 	const forge = typeof options.forge === "function" ? options.forge(config) : options.forge;
 	return startInstance({
@@ -82,7 +97,7 @@ export async function bootInstance(options: {
 
 export async function startInstance(options: StartInstanceOptions): Promise<Instance> {
 	const { config, forge } = options;
-	const log = options.log ?? ((message, error) => (error === undefined ? console.error(message) : console.error(message, error)));
+	const log = options.log ?? defaultLog;
 	const models = await createInstanceModels(config, {
 		extraProviders: options.extraProviders,
 		source: options.configSource,
@@ -284,6 +299,11 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			health(res);
 			return;
 		}
+		// The setup page answers only while no GitHub App is set.
+		if (path === SETUP_PATH || path.startsWith(`${SETUP_PATH}/`)) {
+			res.writeHead(404).end("not found");
+			return;
+		}
 		if (dashboard && path !== WEBHOOK_PATH) {
 			await dashboard.handle(req, res);
 			return;
@@ -339,6 +359,11 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		},
 		spend: ledger,
 	};
+}
+
+function defaultLog(message: string, error?: unknown): void {
+	if (error === undefined) console.error(message);
+	else console.error(message, error);
 }
 
 function listen(server: Server, port: number, host: string): Promise<void> {

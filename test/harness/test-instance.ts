@@ -187,6 +187,7 @@ export class TestInstance {
 			},
 			signIn: this.forge,
 			clock: this.clock,
+			defaultServer: { host: "127.0.0.1", port: 0 },
 		});
 	}
 
