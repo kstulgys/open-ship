@@ -90,6 +90,11 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	const withheld = createWithheld(forge, options.evaluate);
 	const stamp = createMergeQueueStamp(forge, { on: options.on });
 
+	/** The key of the queue in which the Runs of one pull request wait for each other. */
+	function pullRequestQueue(ref: PullRequestRef): string {
+		return `${ref.repo.owner}/${ref.repo.name}#${ref.number}`;
+	}
+
 	/** Run `work` after every earlier evaluation of the same pull request. */
 	async function oneAtATime(key: string, work: () => Promise<void>): Promise<void> {
 		const before = queues.get(key) ?? Promise.resolve();
@@ -112,8 +117,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			async evaluate(input, state, run) {
 				if (options.on === false) return { done: true };
 				if (input.wakeAt !== undefined && run.now() < input.wakeAt) return { next: "evaluate", state, sleep: { until: input.wakeAt } };
-				await oneAtATime(`${input.owner}/${input.repo}#${input.number}`, async () => {
-					const ref: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
+				const ref: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
+				await oneAtATime(pullRequestQueue(ref), async () => {
 					if (input.action) await applyAction(forge, ref, input.headSha, input.action, run);
 					await evaluate(ref, input.headSha, run, input.action);
 				});
@@ -131,11 +136,13 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		await output.writeCheck(ref, headSha, unfinishedResult(mode, errorText(error)));
 	}
 
+	// The Policy change Run evaluates and writes each pull request one at a time with its Approvals Runs, so the waiting
+	// Check never comes between the evaluation of an Approvals Run and the result that it writes.
 	const policyChange = createPolicyChange(forge, {
 		on: options.on !== false,
-		evaluate: (ref, headSha, run) => oneAtATime(`${ref.repo.owner}/${ref.repo.name}#${ref.number}`, () => evaluate(ref, headSha, run)),
+		evaluate: (ref, headSha, run) => oneAtATime(pullRequestQueue(ref), () => evaluate(ref, headSha, run)),
 		failed,
-		writeCheck: (ref, headSha, result) => output.writeCheck(ref, headSha, result),
+		writeCheck: (ref, headSha, result) => oneAtATime(pullRequestQueue(ref), () => output.writeCheck(ref, headSha, result)),
 	});
 
 	/**
