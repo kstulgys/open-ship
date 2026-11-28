@@ -9,6 +9,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Octokit } from "@octokit/rest";
 import { parseDocument } from "yaml";
+import { GITHUB_APP_FILES, githubAppFolder } from "../instance-config/instance-config.ts";
 import { escapeHtml } from "../shared/html.ts";
 
 /**
@@ -236,15 +237,16 @@ export interface AppKeyFiles {
 
 /** Write the app keys to `<dataDir>/github-app/`, each with mode 0600, and the app ID, slug and client ID to `app.json`. */
 export async function writeAppKeys(dataDir: string, app: AppConversion): Promise<AppKeyFiles> {
-	const appDir = join(dataDir, "github-app");
+	const appDir = githubAppFolder(dataDir);
 	await mkdir(appDir, { recursive: true, mode: 0o700 });
-	const keyFile = join(appDir, "private-key.pem");
-	const secretFile = join(appDir, "webhook-secret");
+	const keyFile = join(appDir, GITHUB_APP_FILES.privateKey);
+	const secretFile = join(appDir, GITHUB_APP_FILES.webhookSecret);
 	await writeSecret(keyFile, app.pem);
 	await writeSecret(secretFile, app.webhook_secret);
-	await writeSecret(join(appDir, "client-secret"), app.client_secret);
+	await writeSecret(join(appDir, GITHUB_APP_FILES.clientSecret), app.client_secret);
 	const info = { id: app.id, slug: app.slug, client_id: app.client_id, html_url: app.html_url };
-	await writeFile(join(appDir, "app.json"), `${JSON.stringify(info, null, 2)}\n`);
+	// The key files exist before app.json, so an Instance that finds app.json also finds the keys.
+	await writeFile(join(appDir, GITHUB_APP_FILES.info), `${JSON.stringify(info, null, 2)}\n`);
 	return { keyFile, secretFile };
 }
 

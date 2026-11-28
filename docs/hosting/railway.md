@@ -4,36 +4,18 @@ Railway has no Docker daemon, so the Steward runs its Sandboxes on E2B (see [E2B
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/open-ship)
 
-The Railway template does steps 1 to 5. It asks for `ANTHROPIC_API_KEY` and `E2B_API_KEY`, and gives the other variables the values in step 3. Before you deploy, set your Repos in `repos` of `OPEN_SHIP_CONFIG_YAML`. Then continue at step 6. The template uses the image `ghcr.io/kstulgys/open-ship:0.1.1`. To deploy a newer version, change the image tag of the service.
+The Railway template does steps 1 to 5. It asks for `ANTHROPIC_API_KEY` and `E2B_API_KEY`, and gives the other variables the values in step 3. Before you deploy, set your Repos in `repos` of `OPEN_SHIP_CONFIG_YAML`, such as `repos: [acme/app, acme/api]`. Then continue at step 6. The template uses the image `ghcr.io/kstulgys/open-ship:0.1.1`. To deploy a newer version, change the image tag of the service.
 
 1. Create an empty project on Railway. In it, add a service from the Docker image `ghcr.io/kstulgys/open-ship:<version>`.
 2. Add a volume to the service, mounted at `/data`.
 3. Set these variables on the service:
-   - `OPEN_SHIP_CONFIG_YAML`: the Instance config, with no `github` block. The Instance then starts in setup state. Start from this config, and set your Repos in `repos`:
+   - `OPEN_SHIP_CONFIG_YAML`: the Instance config, with no `github` block. The Instance then starts in setup state. Start from this config, and set your Repos in `repos`. It is one line of YAML in flow style, because the template form shows this variable in a one-line field, and that field drops each newline:
 
      ```yaml
-     data_dir: /data
-     server:
-       host: 0.0.0.0
-       port: 3000
-     credentials:
-       anthropic:
-         type: api_key
-         env: ANTHROPIC_API_KEY
-     model_roles:
-       lens:
-         provider: anthropic
-         model: claude-haiku-4-5
-         credential: anthropic
-     repos:
-       - acme/app
-     # Each connected Repo with no .open-ship/config.yml gets this Repo config.
-     repo_defaults:
-       review:
-         trigger: once
-     sandbox:
-       backend: e2b
+     {data_dir: /data, server: {host: 0.0.0.0, port: 3000}, credentials: {anthropic: {type: api_key, env: ANTHROPIC_API_KEY}}, model_roles: {lens: {provider: anthropic, model: claude-haiku-4-5, credential: anthropic}}, repos: [acme/app], repo_defaults: {review: {trigger: once}}, sandbox: {backend: e2b}}
      ```
+
+     `repo_defaults` gives each connected Repo with no `.open-ship/config.yml` a Review when a pull request opens.
 
    - The model API key of each Credential, here `ANTHROPIC_API_KEY`.
    - `E2B_API_KEY`: the E2B API key, for the Steward (see [E2B](../steward/remote-sandboxes.md#e2b)).
@@ -41,8 +23,12 @@ The Railway template does steps 1 to 5. It asks for `ANTHROPIC_API_KEY` and `E2B
    - `PORT=3000`. Railway sends the health check to the port in `PORT`. Without it, the health check fails and Railway stops the deployment.
 4. In the service settings, set the health check path to `/healthz`, and keep one replica (see [Run one replica only](../hosting.md#run-one-replica-only)).
 5. Generate a public domain for the service, with the target port 3000. Deploy the service.
-6. Find the setup URL in the deploy log, such as `http://0.0.0.0:3000/setup?token=<token>`. Open it with the public domain in place of `http://0.0.0.0:3000`: `https://<service>.up.railway.app/setup?token=<token>`. Create the GitHub App as in [On the Instance: the setup page](../configure.md#on-the-instance-the-setup-page). The app keys go to `/data/github-app/` on the volume. The page shows the `github` lines, because the Instance cannot write to `OPEN_SHIP_CONFIG_YAML`.
-7. Add the `github` lines to `OPEN_SHIP_CONFIG_YAML`, and deploy again. The Instance starts with the GitHub App. `GET /healthz` now answers `{"status":"ok"}`.
+6. Find the setup URL in the deploy log, such as `http://0.0.0.0:3000/setup?token=<token>`. Open it with the public domain in place of `http://0.0.0.0:3000`: `https://<service>.up.railway.app/setup?token=<token>`. Create the GitHub App as in [On the Instance: the setup page](../configure.md#on-the-instance-the-setup-page). The Instance writes the app ID and the app keys to `/data/github-app/` on the volume.
+
+   **Done when:** the page **GitHub App created** says `Restart (redeploy) the Instance: it then reads the app from that folder`.
+7. Redeploy the service. Do not change `OPEN_SHIP_CONFIG_YAML`: the Instance reads the GitHub App from `/data/github-app/` on the volume.
+
+   **Done when:** the deploy log shows `Open Ship listening on`, and `GET /healthz` answers `{"status":"ok"}`.
 8. Install the app on your Repos from the link on the setup page. Open Ship serves only the Repos that `repos` lists.
 9. Open a pull request in one of the Repos. The Review posts the `Open Ship Review` Check and its comments. To use the Steward, turn it on in a Repo (see [Turn on the Steward in a Repo](../steward.md#turn-on-the-steward-in-a-repo)). Its rounds run on E2B.
 

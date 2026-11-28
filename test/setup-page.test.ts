@@ -131,7 +131,7 @@ describe("Setup page on an Instance with no GitHub App", () => {
 		expect(await (await fetch(new URL("/healthz", instance.url))).json()).toEqual({ status: "ok" });
 	});
 
-	it("with OPEN_SHIP_CONFIG_YAML, writes the key files, shows the github lines to add and writes no config file", async () => {
+	it("with OPEN_SHIP_CONFIG_YAML, writes the key files and no config file, and after a restart uses the app from the data folder", async () => {
 		instance = await TestInstance.start({ configIn: "env", config: (c) => (c.github = { base_url: api.url }) });
 		const setupUrl = setupUrlIn(instance.logs);
 		const { action } = await readSetupPage(new URL(`/setup${setupUrl.search}`, instance.url).href);
@@ -141,12 +141,17 @@ describe("Setup page on an Instance with no GitHub App", () => {
 		expect(response.status).toBe(200);
 		const body = await response.text();
 		const keyFile = join(instance.dataDir, "github-app", "private-key.pem");
-		expect(body).toContain("OPEN_SHIP_CONFIG_YAML");
-		expect(body).toContain(`github:\n  app_id: ${CONVERSION.id}\n  private_key_file: ${keyFile}\n  webhook_secret_file: ${join(instance.dataDir, "github-app", "webhook-secret")}\n  base_url: ${api.url}`);
-		expect(body).toContain("Restart the Instance");
+		expect(body).toContain("Restart (redeploy) the Instance");
+		expect(body).not.toContain("app_id");
+		expect(instance.logs.at(-1)).toContain("Restart (redeploy) the Instance");
 		expect((await stat(keyFile)).mode & 0o777).toBe(0o600);
 		await expect(access(instance.configPath)).rejects.toThrow();
 		await expect(access(join(instance.dataDir, "setup-token"))).rejects.toThrow();
+
+		// OPEN_SHIP_CONFIG_YAML did not change, and the Instance starts with the app that setup wrote to the data folder.
+		await instance.restart();
+		expect((await fetch(new URL(`/setup${setupUrl.search}`, instance.url))).status).toBe(404);
+		expect(await (await fetch(new URL("/healthz", instance.url))).json()).toEqual({ status: "ok" });
 	});
 
 	it("answers 404 on /setup when a GitHub App is set", async () => {

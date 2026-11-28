@@ -14,12 +14,11 @@ To host the Instance on Docker Compose, Fly or Kubernetes, replace steps 1 and 2
 
 ## Steps
 
-1. Open the Railway template: [railway.com/deploy/open-ship](https://railway.com/deploy/open-ship). Set `ANTHROPIC_API_KEY` and `E2B_API_KEY` to your keys. In `OPEN_SHIP_CONFIG_YAML`, set `repos` to the Repo of this tutorial, and keep the other lines:
+1. Open the Railway template: [railway.com/deploy/open-ship](https://railway.com/deploy/open-ship). Set `ANTHROPIC_API_KEY` and `E2B_API_KEY` to your keys. `OPEN_SHIP_CONFIG_YAML` holds the Instance config as one line of YAML, because the template form shows it in a one-line field. In that line, set `repos` to the Repo of this tutorial, and keep the rest of the line:
 
    ```yaml
-   # OPEN_SHIP_CONFIG_YAML (part): set repos, keep the other lines
-   repos:
-     - acme/app
+   # OPEN_SHIP_CONFIG_YAML (part): in the one line, set repos and keep the rest
+   repos: [acme/app]
    ```
 
    Deploy. The template adds the volume at `/data`, the health check and a public domain. It deploys the image version that [Railway](../hosting/railway.md) names.
@@ -40,19 +39,9 @@ To host the Instance on Docker Compose, Fly or Kubernetes, replace steps 1 and 2
 
 4. Select **Continue to GitHub**. GitHub shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App for acme**. GitHub sends you back to the Instance.
 
-   **Done when:** the page **GitHub App created** shows the `github` lines, and the deploy log shows `Created the GitHub App <app name> (app ID <id>). Restart the Instance to start Open Ship with it.`
+   **Done when:** the page **GitHub App created** says `Restart (redeploy) the Instance: it then reads the app from that folder`, and the deploy log shows `Created the GitHub App <app name> (app ID <id>) in /data/github-app. Restart (redeploy) the Instance: it then reads the app from that folder.`
 
-5. Copy the `github` lines from the page into `OPEN_SHIP_CONFIG_YAML` on Railway, and deploy again. The Instance writes the app keys to `/data/github-app/` on the volume, but it cannot write to a variable, so you add the lines:
-
-   ```yaml
-   # OPEN_SHIP_CONFIG_YAML (part): the github lines from the setup page
-   github:
-     app_id: 123456
-     private_key_file: /data/github-app/private-key.pem
-     webhook_secret_file: /data/github-app/webhook-secret
-   ```
-
-   Use the `app_id` that your page shows.
+5. Redeploy the service on Railway. Do not change `OPEN_SHIP_CONFIG_YAML`. The Instance wrote the app ID and the app keys to `/data/github-app/` on the volume, and at start it reads the GitHub App from there.
 
    **Done when:** the deploy log shows `Open Ship listening on`, and `curl https://<service>.up.railway.app/healthz` answers `{"status":"ok"}`.
 

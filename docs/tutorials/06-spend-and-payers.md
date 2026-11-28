@@ -36,14 +36,12 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    **Done when:** the `Open Ship Review` Check of the pull request shows a result, and the pull request has no comment that starts with `` **Open Ship**: `.open-ship/config.yml` in this pull request has ``. When it has such a comment, fix each error that the comment lists, and push. The comment then says `` **Open Ship**: `.open-ship/config.yml` in this pull request is valid (at <sha>). `` The default branch of `acme/app` has the `spend_limits` lines.
 
-3. Turn on the dashboard. Open the settings of the GitHub App `open-ship-acme` on GitHub, and copy its **Client ID**. In `OPEN_SHIP_CONFIG_YAML`, add the `dashboard` block with that Client ID and the public domain of the service, and deploy again. The setup page of tutorial 01 wrote the client secret to `/data/github-app/client-secret`, and added `https://<service>.up.railway.app/auth/callback` to the app as its callback URL.
+3. Turn on the dashboard. In `OPEN_SHIP_CONFIG_YAML`, add the `dashboard` block with the public domain of the service, and deploy again. The setup page of tutorial 01 wrote the client ID and the client secret of the GitHub App to `/data/github-app/`, and the Instance reads them from there. The setup page also added `https://<service>.up.railway.app/auth/callback` to the app as its callback URL.
 
    ```yaml
    # OPEN_SHIP_CONFIG_YAML (part): add the dashboard block, keep the other lines
    dashboard:
      organization: acme
-     client_id: Iv1.0123456789abcdef
-     client_secret_file: /data/github-app/client-secret
      public_url: https://<service>.up.railway.app
    ```
 

@@ -45,6 +45,7 @@ export async function checkConfigCommand(
 		configSource === CONFIG_YAML_ENV
 			? `Instance config from the environment variable ${CONFIG_YAML_ENV} is valid. The config file is not read.`
 			: `Instance config ${configSource} is valid.`,
+		...(config.github.savedIn !== undefined ? [`GitHub App ${config.github.appId} from ${config.github.savedIn}, where setup wrote it`] : []),
 	];
 	for (const check of report) {
 		const name = `Credential ${check.credential} (${check.type})`;

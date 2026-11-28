@@ -9,14 +9,16 @@ There are two ways to create the GitHub App. Both send the same manifest to GitH
 
 ### On the Instance: the setup page
 
-When the Instance config does not exist, or sets no `github.app_id`, `serve` starts in setup state. In setup state, the Instance answers only `/setup` and `/healthz` (200 with `{"status":"setup"}`). It answers each other path, webhooks too, with 503.
+When the Instance config does not exist, or sets no `github.app_id`, and the data folder has no GitHub App from an earlier setup, `serve` starts in setup state. In setup state, the Instance answers only `/setup` and `/healthz` (200 with `{"status":"setup"}`). It answers each other path, webhooks too, with 503.
 
 1. Deploy the Instance with no `github` block in the Instance config, or with only `github.base_url` for GitHub Enterprise Server.
 2. At start, the Instance makes a Setup token: 32 random bytes in `<data_dir>/setup-token`, mode 0600. It writes the setup URL with the token to the log, such as `http://0.0.0.0:3000/setup?token=<token>`. When `dashboard.public_url` is set, the log uses it. Otherwise, put the public URL of the Instance in place of the host and port. The token stays the same after a restart, until setup ends.
 3. Open the setup URL. Without the token, or with a wrong one, the page answers 403. The page takes the public URL from the address in your browser. To change it, or to create the app in an organization, use **Change the settings**.
 4. Select **Continue to GitHub**, check the app name, and select **Create GitHub App**. GitHub sends you back to `<public URL>/setup/callback`. The Instance refuses a callback with a state value that does not come from the Setup token, and then writes nothing.
-5. The Instance writes the keys to `<data_dir>/github-app/` as `setup` does. When the Instance config is a file that the Instance can write, it sets the `github` keys in that file as `setup` does. When the file does not exist, it creates it from the example, with `data_dir` set to the data folder of setup state (`./data` next to the config file by default). When the Instance config comes from `OPEN_SHIP_CONFIG_YAML` or from a file that the Instance cannot write, the page shows the `github` lines to put in the config. Then it deletes the Setup token file.
-6. Restart the Instance, and install the app on your Repos from the link on the page.
+5. The Instance writes the keys to `<data_dir>/github-app/` as `setup` does. When the Instance config is a file that the Instance can write, it sets the `github` keys in that file as `setup` does. When the file does not exist, it creates it from the example, with `data_dir` set to the data folder of setup state (`./data` next to the config file by default). When the Instance config comes from `OPEN_SHIP_CONFIG_YAML` or from a file that the Instance cannot write, the Instance does not change the config. Then it deletes the Setup token file.
+6. Restart the Instance, and install the app on your Repos from the link on the page. On Railway, a restart is a redeploy of the service.
+
+At start, when the Instance config sets no `github.app_id`, the Instance looks in `<data_dir>/github-app/`. When `app.json` and the two key files are there, the Instance uses that GitHub App: `app_id` from `app.json`, and `private_key_file` and `webhook_secret_file` from that folder. A `github` key that the config sets, such as `base_url`, stays. With a `dashboard` block, the client ID and the client secret also come from that folder, when the block does not set them. `check-config` reads the config in the same way, and prints `GitHub App <id> from <data_dir>/github-app, where setup wrote it`.
 
 When a GitHub App is set, `/setup` answers 404.
 

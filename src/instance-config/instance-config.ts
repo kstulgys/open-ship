@@ -1,7 +1,7 @@
 // The Instance config module loads and validates the Instance config file. Secrets never live in the file:
 // it names the environment variables that hold them, and this module reads those variables at load time.
 import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { dirname, join as joinPath, resolve } from "node:path";
 import { parse } from "yaml";
 import { readRepoConfig, type RepoConfig, REVIEW_LEVELS, type ReviewLevel } from "../repo-config/repo-config.ts";
@@ -112,6 +112,8 @@ export interface GitHubSettings {
 	readonly webhookSecret: string;
 	/** REST API base URL; set for GitHub Enterprise Server. */
 	readonly baseUrl: string | undefined;
+	/** The folder in the data folder that the app comes from, when the Instance config sets no `github.app_id`. */
+	readonly savedIn?: string;
 }
 
 export const SANDBOX_BACKENDS = ["docker", "local", "e2b"] as const;
@@ -275,23 +277,134 @@ export function instanceConfigSource(path: string, env: Env): string {
 
 /**
  * Load the Instance config from `OPEN_SHIP_CONFIG_YAML` when it is set, else from the file at `path`. A relative path in a
- * config from the variable starts at the working directory, because no config file gives a folder.
+ * config from the variable starts at the working directory, because no config file gives a folder. When the config sets
+ * no `github.app_id`, the GitHub App that setup wrote to the data folder fills the `github` keys (`savedGitHubApp`).
  */
 export async function loadInstanceConfig(path: string, env: Env): Promise<InstanceConfig> {
-	if (configFromEnv(env)) return parseInstanceConfig(env[CONFIG_YAML_ENV]!, env, { source: CONFIG_YAML_ENV, baseDir: process.cwd() });
 	let text: string;
-	try {
-		text = await readFile(path, "utf8");
-	} catch (error) {
-		throw new InstanceConfigError(path, [`cannot read the file: ${(error as Error).message}`]);
+	let options: { source: string; baseDir: string };
+	if (configFromEnv(env)) {
+		text = env[CONFIG_YAML_ENV]!;
+		options = { source: CONFIG_YAML_ENV, baseDir: process.cwd() };
+	} else {
+		try {
+			text = await readFile(path, "utf8");
+		} catch (error) {
+			throw new InstanceConfigError(path, [`cannot read the file: ${(error as Error).message}`]);
+		}
+		options = { source: path, baseDir: dirname(resolve(path)) };
 	}
-	return parseInstanceConfig(text, env, { source: path, baseDir: dirname(resolve(path)) });
+	let raw: unknown;
+	try {
+		raw = parse(text);
+	} catch {
+		// parseInstanceConfig reports the YAML error.
+	}
+	return parseInstanceConfig(text, env, { ...options, savedApp: await savedGitHubApp(raw, options.baseDir) });
 }
 
+/** The folder in the data folder where setup writes the GitHub App: `app.json` with the app ID, and the key files. */
+export function githubAppFolder(dataDir: string): string {
+	return joinPath(dataDir, "github-app");
+}
+
+/** The names of the files that setup writes to the GitHub App folder. */
+export const GITHUB_APP_FILES = {
+	info: "app.json",
+	privateKey: "private-key.pem",
+	webhookSecret: "webhook-secret",
+	clientSecret: "client-secret",
+} as const;
+
+/** The GitHub App that setup wrote to the data folder. */
+export interface SavedGitHubApp {
+	readonly folder: string;
+	readonly appId: number;
+	readonly privateKeyFile: string;
+	readonly webhookSecretFile: string;
+	/** The OAuth client ID of the app, for the dashboard sign-in, when `app.json` has it. */
+	readonly clientId: string | undefined;
+	/** The file with the OAuth client secret, when it exists. */
+	readonly clientSecretFile: string | undefined;
+}
+
+/**
+ * The GitHub App that setup wrote to `<data_dir>/github-app/`, when the raw Instance config `raw` sets no
+ * `github.app_id`, and `app.json` with the app ID and both key files exist; else `undefined`. A relative `data_dir`
+ * starts at `baseDir`. The Instance config loader and setup state both use it, so an Instance with such an app does not
+ * wait for setup, and the Operator does not copy the app into the Instance config.
+ */
+export async function savedGitHubApp(raw: unknown, baseDir: string): Promise<SavedGitHubApp | undefined> {
+	const top = raw ?? {};
+	if (!isRaw(top)) return undefined;
+	if (isRaw(top.github) && top.github.app_id !== undefined) return undefined;
+	const folder = githubAppFolder(resolve(baseDir, typeof top.data_dir === "string" ? top.data_dir : DEFAULT_DATA_DIR));
+	let info: unknown;
+	try {
+		info = JSON.parse(await readFile(joinPath(folder, GITHUB_APP_FILES.info), "utf8"));
+	} catch {
+		return undefined;
+	}
+	if (!isRaw(info) || typeof info.id !== "number" || !Number.isInteger(info.id)) return undefined;
+	const privateKeyFile = joinPath(folder, GITHUB_APP_FILES.privateKey);
+	const webhookSecretFile = joinPath(folder, GITHUB_APP_FILES.webhookSecret);
+	const clientSecretFile = joinPath(folder, GITHUB_APP_FILES.clientSecret);
+	if (!(await isFile(privateKeyFile)) || !(await isFile(webhookSecretFile))) return undefined;
+	return {
+		folder,
+		appId: info.id,
+		privateKeyFile,
+		webhookSecretFile,
+		clientId: typeof info.client_id === "string" && info.client_id !== "" ? info.client_id : undefined,
+		clientSecretFile: (await isFile(clientSecretFile)) ? clientSecretFile : undefined,
+	};
+}
+
+async function isFile(path: string): Promise<boolean> {
+	try {
+		return (await stat(path)).isFile();
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * The raw Instance config with the values of `app` in each `github` and `dashboard` key that it does not set. A secret
+ * counts as set when the config sets its `_env` or its `_file` key.
+ */
+function withSavedApp(top: Raw, app: SavedGitHubApp | undefined): Raw {
+	if (!app) return top;
+	const unset = (raw: Raw, key: string) => raw[`${key}_env`] === undefined && raw[`${key}_file`] === undefined;
+	const github = top.github ?? {};
+	if (!isRaw(github)) return top;
+	const result: Raw = {
+		...top,
+		github: {
+			app_id: app.appId,
+			...(unset(github, "private_key") && { private_key_file: app.privateKeyFile }),
+			...(unset(github, "webhook_secret") && { webhook_secret_file: app.webhookSecretFile }),
+			...github,
+		},
+	};
+	if (isRaw(top.dashboard)) {
+		const dashboard = top.dashboard;
+		result.dashboard = {
+			...(app.clientId !== undefined && { client_id: app.clientId }),
+			...(app.clientSecretFile !== undefined && unset(dashboard, "client_secret") && { client_secret_file: app.clientSecretFile }),
+			...dashboard,
+		};
+	}
+	return result;
+}
+
+/**
+ * `savedApp`: the GitHub App that setup wrote to the data folder (`savedGitHubApp`). It fills each `github` and
+ * `dashboard` key of the app that the config does not set.
+ */
 export function parseInstanceConfig(
 	text: string,
 	env: Env,
-	options: { source?: string; baseDir?: string } = {},
+	options: { source?: string; baseDir?: string; savedApp?: SavedGitHubApp } = {},
 ): InstanceConfig {
 	const source = options.source ?? "(text)";
 	let raw: unknown;
@@ -301,7 +414,7 @@ export function parseInstanceConfig(
 		throw new InstanceConfigError(source, [`not valid YAML: ${(error as Error).message}`]);
 	}
 	const v = new Validator(env);
-	const config = readConfig(v, raw, options.baseDir ?? process.cwd());
+	const config = readConfig(v, raw, options.baseDir ?? process.cwd(), options.savedApp);
 	if (v.issues.length > 0 || !config) throw new InstanceConfigError(source, v.issues);
 	return config;
 }
@@ -425,9 +538,10 @@ export const DEFAULT_DATA_DIR = "./data";
 export const DEFAULT_SERVER_HOST = "0.0.0.0";
 export const DEFAULT_SERVER_PORT = 3000;
 
-function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig | undefined {
-	const top = v.object("", raw ?? {}, TOP_KEYS);
-	if (!top) return undefined;
+function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: SavedGitHubApp | undefined): InstanceConfig | undefined {
+	const read = v.object("", raw ?? {}, TOP_KEYS);
+	if (!read) return undefined;
+	const top = withSavedApp(read, savedApp);
 
 	const dataDir = resolve(baseDir, v.string("data_dir", top.data_dir ?? DEFAULT_DATA_DIR) ?? ".");
 	const triggerPhrase = v.string("trigger_phrase", top.trigger_phrase ?? "@open-ship") ?? "@open-ship";
@@ -455,7 +569,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string): InstanceConfig
 		dataDir,
 		triggerPhrase,
 		server,
-		github,
+		github: savedApp ? { ...github, savedIn: savedApp.folder } : github,
 		credentials,
 		signIns,
 		providers,

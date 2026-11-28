@@ -15,6 +15,7 @@ import {
 	DEFAULT_SERVER_HOST,
 	DEFAULT_SERVER_PORT,
 	type Env,
+	savedGitHubApp,
 } from "../instance-config/instance-config.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { appManifest, exchangeCode, githubUrls, manifestForm, newAppUrl, page, writeAppKeys, writeGitHubKeys } from "./setup.ts";
@@ -30,17 +31,18 @@ export interface SetupStateSettings {
 	/** `github.base_url` of the Instance config, for GitHub Enterprise Server. */
 	readonly apiUrl?: string;
 	/**
-	 * Where the `github` keys go: the config file when the Instance can write it, else lines that the page shows for the
-	 * Operator to add to `source`.
+	 * Where the `github` keys go: the config file when the Instance can write it. Else (`data-folder`) they go nowhere,
+	 * and after a restart the Instance reads the app from the data folder.
 	 */
-	readonly target: { readonly kind: "file"; readonly path: string } | { readonly kind: "lines"; readonly source: string };
+	readonly target: { readonly kind: "file"; readonly path: string } | { readonly kind: "data-folder" };
 	/** `dashboard.public_url` of the Instance config, when it is set. The log names the setup URL with it. */
 	readonly publicUrl?: string;
 }
 
 /**
- * The setup state settings when the Instance config does not exist or sets no `github.app_id`. `undefined` when the
- * config sets a GitHub App, or when it cannot be read or is not valid YAML: the Instance config loader then reports it.
+ * The setup state settings when the Instance config does not exist or sets no `github.app_id`, and the data folder has
+ * no GitHub App from an earlier setup. `undefined` when the config or the data folder gives a GitHub App, or when the
+ * config cannot be read or is not valid YAML: the Instance config loader then reports it.
  */
 export async function readSetupState(
 	configPath: string,
@@ -69,8 +71,9 @@ export async function readSetupState(
 	if (!isMapping(raw)) return undefined;
 	const github = isMapping(raw.github) ? raw.github : {};
 	if (github.app_id !== undefined) return undefined;
-
 	const baseDir = fromEnv ? process.cwd() : dirname(path);
+	if (await savedGitHubApp(raw, baseDir)) return undefined;
+
 	const server = isMapping(raw.server) ? raw.server : {};
 	const dashboard = isMapping(raw.dashboard) ? raw.dashboard : {};
 	const writable = !fromEnv && (await canWrite(text === undefined ? dirname(path) : path));
@@ -80,7 +83,7 @@ export async function readSetupState(
 		port: typeof server.port === "number" ? server.port : (defaults.port ?? DEFAULT_SERVER_PORT),
 		...(typeof github.base_url === "string" && { apiUrl: github.base_url }),
 		...(typeof dashboard.public_url === "string" && { publicUrl: dashboard.public_url.replace(/\/+$/, "") }),
-		target: writable ? { kind: "file", path } : { kind: "lines", source: fromEnv ? CONFIG_YAML_ENV : path },
+		target: writable ? { kind: "file", path } : { kind: "data-folder" },
 	};
 }
 
@@ -189,26 +192,17 @@ ${manifestForm(newAppUrl(githubUrl, org, stateOf(token)), manifest)}
 		const files = await writeAppKeys(settings.dataDir, app);
 		const installUrl = `${app.html_url}/installations/new`;
 		const install = `<p>Next, <a href="${escapeHtml(installUrl)}">install the app</a> on the Repos that Open Ship serves, and add each Repo to <code>repos:</code> in the Instance config.</p>`;
-		const created = `Created the GitHub App ${app.slug ?? app.id} (app ID ${app.id}). Restart the Instance to start Open Ship with it.`;
+		const appDir = dirname(files.keyFile);
 		if (settings.target.kind === "file") {
 			await writeGitHubKeys(settings.target.path, { appId: app.id, files }, { dataDir: settings.dataDir });
 			return {
-				created,
-				body: `<p>Open Ship wrote the app keys to <code>${escapeHtml(dirname(files.keyFile))}</code> and the <code>github</code> keys to <code>${escapeHtml(settings.target.path)}</code>. Restart the Instance to start Open Ship with the app.</p>${install}`,
+				created: `Created the GitHub App ${app.slug ?? app.id} (app ID ${app.id}). Restart the Instance to start Open Ship with it.`,
+				body: `<p>Open Ship wrote the app keys to <code>${escapeHtml(appDir)}</code> and the <code>github</code> keys to <code>${escapeHtml(settings.target.path)}</code>. Restart the Instance to start Open Ship with the app.</p>${install}`,
 			};
 		}
-		const lines = [
-			"github:",
-			`  app_id: ${app.id}`,
-			`  private_key_file: ${files.keyFile}`,
-			`  webhook_secret_file: ${files.secretFile}`,
-			...(settings.apiUrl !== undefined ? [`  base_url: ${settings.apiUrl}`] : []),
-		].join("\n");
 		return {
-			created,
-			body: `<p>Open Ship wrote the app keys to <code>${escapeHtml(dirname(files.keyFile))}</code>. It cannot write the Instance config in <code>${escapeHtml(settings.target.source)}</code>. Put these lines in it, in place of its <code>github</code> block:</p>
-<pre id="github-lines">${escapeHtml(lines)}</pre>
-<p>Restart the Instance to start Open Ship with the app.</p>${install}`,
+			created: `Created the GitHub App ${app.slug ?? app.id} (app ID ${app.id}) in ${appDir}. Restart (redeploy) the Instance: it then reads the app from that folder.`,
+			body: `<p>Open Ship wrote the app ID and keys to <code>${escapeHtml(appDir)}</code>. Restart (redeploy) the Instance: it then reads the app from that folder, so the Instance config needs no <code>github</code> keys.</p>${install}`,
 		};
 	}
 

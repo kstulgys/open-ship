@@ -10,7 +10,7 @@ import { parse, stringify } from "yaml";
 import { parseClassifier } from "../src/approvals/classifiers.ts";
 import { parsePolicies, policyFolder, type PolicyFile } from "../src/approvals/policy.ts";
 import { commandOfAlias, parseCommand, reviewCommandMode } from "../src/dispatcher/dispatcher.ts";
-import { type InstanceConfig, InstanceConfigError, parseInstanceConfig } from "../src/instance-config/instance-config.ts";
+import { type InstanceConfig, InstanceConfigError, parseInstanceConfig, type SavedGitHubApp } from "../src/instance-config/instance-config.ts";
 import { createInstanceModels } from "../src/models/models.ts";
 import { parseRepoConfig } from "../src/repo-config/repo-config.ts";
 
@@ -33,16 +33,25 @@ function scratchFileFor(name: string): string {
 	return path;
 }
 
-/** The `github` lines that the setup page shows. Setup state needs none; the Instance after setup needs them. */
-function githubLines(): Record<string, unknown> {
-	return { app_id: 1, private_key_file: "/data/github-app/private-key.pem", webhook_secret_file: "/data/github-app/webhook-secret" };
+/**
+ * The GitHub App that the setup page of tutorial 01 writes to the data folder. An Instance config with no
+ * `github.app_id` takes the `github` keys, and the dashboard client ID and client secret, from it.
+ */
+function savedApp(): SavedGitHubApp {
+	return {
+		folder: SCRATCH_DIR,
+		appId: 1,
+		privateKeyFile: scratchFileFor("/data/github-app/private-key.pem"),
+		webhookSecretFile: scratchFileFor("/data/github-app/webhook-secret"),
+		clientId: "Iv1.0123456789abcdef",
+		clientSecretFile: scratchFileFor("/data/github-app/client-secret"),
+	};
 }
 
-/** The smallest Instance config that runs, for a snippet that shows only a part of it. */
+/** The smallest Instance config that runs after setup, for a snippet that shows only a part of it. */
 function smallestInstanceConfig(): Record<string, unknown> {
 	return {
 		data_dir: "/data",
-		github: githubLines(),
 		credentials: { anthropic: { type: "api_key", env: "ANTHROPIC_API_KEY" } },
 		model_roles: { lens: { provider: "anthropic", model: "claude-haiku-4-5", credential: "anthropic" } },
 		repos: ["acme/app"],
@@ -150,17 +159,18 @@ async function checkYaml(snippet: Snippet, state: ReaderState = {}): Promise<str
 }
 
 /**
- * The problems that the Instance finds when it starts with this Instance config. A part goes into the Instance config
- * that the earlier snippets built. A whole Instance config with no `github` block is the one that setup state starts
- * with; it runs once the Operator adds the `github` lines that the setup page shows.
+ * The problems that the Instance finds when it starts with this Instance config after setup. A part goes into the
+ * Instance config that the earlier snippets built. A config with no `github.app_id` is the one that setup state starts
+ * with; after setup, the Instance takes the GitHub App from the data folder.
  */
 async function checkInstanceConfig(raw: Record<string, unknown>, isPart: boolean, state: ReaderState): Promise<readonly string[]> {
-	const whole = isPart ? overlay(state.instance ?? smallestInstanceConfig(), raw) : raw.github === undefined ? { ...raw, github: githubLines() } : raw;
+	const whole = isPart ? overlay(state.instance ?? smallestInstanceConfig(), raw) : raw;
 	// The data folder is the scratch folder, so the model check reads no sign-ins of this computer.
 	const text = stringify({ ...(withFiles(whole) as Record<string, unknown>), data_dir: SCRATCH_DIR });
+	const fromSetup = !isMapping(whole.github) || whole.github.app_id === undefined;
 	let problems: readonly string[];
 	try {
-		problems = await modelProblems(parseInstanceConfig(text, ENV, { baseDir: SCRATCH_DIR }));
+		problems = await modelProblems(parseInstanceConfig(text, ENV, { baseDir: SCRATCH_DIR, ...(fromSetup && { savedApp: savedApp() }) }));
 	} catch (error) {
 		if (error instanceof InstanceConfigError) return [error.message];
 		throw error;
@@ -287,7 +297,7 @@ async function checkPages(pages: readonly { markdown: string; path: string }[], 
 }
 
 /** The trigger phrase of an Instance config that sets none. */
-const TRIGGER_PHRASE = parseInstanceConfig(stringify(withFiles(smallestInstanceConfig())), ENV, { baseDir: SCRATCH_DIR }).triggerPhrase;
+const TRIGGER_PHRASE = parseInstanceConfig(stringify(withFiles(smallestInstanceConfig())), ENV, { baseDir: SCRATCH_DIR, savedApp: savedApp() }).triggerPhrase;
 
 const pages = existsSync(TUTORIALS)
 	? readdirSync(TUTORIALS)

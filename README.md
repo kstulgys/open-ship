@@ -16,7 +16,7 @@ The fastest start is the Railway template:
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/open-ship)
 
-Before you deploy, set your Repos in `repos` of `OPEN_SHIP_CONFIG_YAML`. After the deploy, open the setup URL from the deploy log to create the GitHub App. [Railway](docs/hosting/railway.md) gives each step.
+Before you deploy, set your Repos in `repos` of `OPEN_SHIP_CONFIG_YAML`. After the deploy, open the setup URL from the deploy log to create the GitHub App, and then redeploy the service. [Railway](docs/hosting/railway.md) gives each step.
 
 For Docker Compose on a VPS, Fly or Kubernetes, see [Host an Instance](docs/hosting.md).
 
