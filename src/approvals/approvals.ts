@@ -66,6 +66,7 @@ import {
 	REPO_CLASSIFIER_PREFIX,
 } from "./conditions.ts";
 import {
+	inFolder,
 	type PlacedPolicy,
 	parsePolicies,
 	parsePolicy,
@@ -77,7 +78,10 @@ import {
 	policyPathIn,
 	POLICY_PATHS,
 	policyClassifiers,
+	policyFilesBytes,
+	policyFilesLimitError,
 	rawPolicyMode,
+	usesInheritedLocal,
 } from "./policy.ts";
 import {
 	answerOf,
@@ -869,14 +873,20 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		// The root Policy and each Nested Policy that the pull request changes, the root first. A Nested Policy is read
 		// with the locals of the Policies above it at the head commit.
 		const folders = [...new Set(paths.map(policyFolder).filter((f) => f !== undefined))].sort((a, b) => a.length - b.length);
+		const read: PolicyFile[] = [];
 		for (const folder of folders) {
 			const found = await readPolicyIn(forge, ref.repo, folder, headSha);
 			if (found === undefined) continue;
 			changed.push(found.path);
+			read.push(found);
 			const parsed = parsePolicy(found.text, await localsAbove(ref.repo, folder, headSha));
 			const own = parsed.ok ? classifierReadErrors(parsed.policy, await loadClassifiers(ref.repo, [parsed.policy], headSha)) : parsed.errors;
 			errors.push(...(folder === "" ? own : own.map((e) => `In \`${found.path}\`: ${e}`)));
 		}
+		const below = await checkPoliciesBelow(ref.repo, headSha, folders, read);
+		errors.push(...below);
+		// A deleted Policy is named when the Nested Policies below it break.
+		if (below.length > 0 && changed.length === 0) changed.push(...new Set(paths.filter((p) => policyFolder(p) !== undefined)));
 		const names = [...new Set(paths.map(classifierOfPath).filter((n) => n !== undefined))];
 		for (const name of names) {
 			const loaded = await loadClassifier(forge, ref.repo, name, headSha);
@@ -885,6 +895,78 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			if (loaded.kind === "invalid") errors.push(...loaded.errors);
 		}
 		if (changed.length > 0) await commentOnPolicy(ref, headSha, changed, errors);
+		return errors;
+	}
+
+	/**
+	 * Validate the unchanged Nested Policies below the changed Policies (`changedFolders`) at the head commit, and return
+	 * their errors. A change to a Policy can remove a local that a Nested Policy below it uses, so each Nested Policy
+	 * below that uses a local it does not write itself is validated with the locals at the head commit. The limits on
+	 * Policy files count the changed Policy files (`changed`) and the Nested Policies below them. Nested Policies count
+	 * only in a Repo with a root Policy.
+	 */
+	async function checkPoliciesBelow(repo: RepoRef, headSha: string, changedFolders: readonly string[], changed: readonly PolicyFile[]): Promise<string[]> {
+		if (changedFolders.length === 0 || (await readPolicy(forge, repo, headSha)) === undefined) return [];
+		const listed = await forge.listFiles(repo, headSha);
+		if (listed === undefined) {
+			return ["Policy files: Open Ship cannot list every file at the head commit, so it cannot check the Nested Policies below the changed Policy files"];
+		}
+		const policyFolders = new Set(
+			listed.map(policyFolder).filter((f): f is string => f !== undefined && !f.split("/").includes(".open-ship")),
+		);
+		const isBelow = (folder: string) => changedFolders.some((c) => c !== folder && inFolder(c, `${folder}/x`) !== undefined);
+		const folders = [...policyFolders].filter((f) => !changedFolders.includes(f) && isBelow(f)).sort();
+		if (folders.length === 0) return [];
+		const tooMany = policyFilesLimitError(changed.length + folders.length);
+		if (tooMany !== undefined) return [tooMany];
+
+		/** Each Policy file at the head commit, read once. */
+		const reads = new Map<string, Promise<PolicyFile | undefined>>();
+		const readOnce = (folder: string) => {
+			if (!reads.has(folder)) reads.set(folder, readPolicyIn(forge, repo, folder, headSha));
+			return reads.get(folder)!;
+		};
+		const queue = [...folders];
+		const worker = async () => {
+			for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) await readOnce(folder);
+		};
+		await Promise.all(Array.from({ length: POLICY_READS_AT_ONCE }, worker));
+		const files = (await Promise.all(folders.map(readOnce))).filter((f) => f !== undefined);
+		const tooLarge = policyFilesLimitError(changed.length + files.length, policyFilesBytes([...changed, ...files]));
+		if (tooLarge !== undefined) return [tooLarge];
+
+		/** The locals of the Policy in a folder, with the locals of the Policies above it. A Policy with errors gives only those above it. */
+		const locals = new Map<string, Promise<PolicyLocals>>();
+		const nearestAbove = (folder: string) => {
+			const parts = folder.split("/");
+			for (let i = parts.length - 1; i >= 0; i--) {
+				const above = parts.slice(0, i).join("/");
+				if (policyFolders.has(above) || above === "") return above;
+			}
+			return "";
+		};
+		const localsOf = (folder: string): Promise<PolicyLocals> => {
+			if (!locals.has(folder)) {
+				locals.set(
+					folder,
+					(async () => {
+						const inherited = folder === "" ? new Map() : await localsOf(nearestAbove(folder));
+						const file = await readOnce(folder);
+						const parsed = file === undefined ? undefined : parsePolicy(file.text, inherited);
+						return parsed?.ok ? parsed.locals : inherited;
+					})(),
+				);
+			}
+			return locals.get(folder)!;
+		};
+
+		const errors: string[] = [];
+		for (const file of files) {
+			if (!usesInheritedLocal(file.text)) continue;
+			const parsed = parsePolicy(file.text, await localsOf(nearestAbove(file.folder)));
+			const own = parsed.ok ? classifierReadErrors(parsed.policy, await loadClassifiers(repo, [parsed.policy], headSha)) : parsed.errors;
+			errors.push(...own.map((e) => `In \`${file.path}\`: ${e}`));
+		}
 		return errors;
 	}
 

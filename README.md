@@ -465,6 +465,7 @@ rules:
 - `run` applies to the custom Classifiers of the Rules in its own Policy. Classifier definitions are always in `.open-ship/classifiers/` at the Repo root.
 - One "Open Ship Approvals" Check covers the whole pull request. Its summary names the Nested Policy of each Rule that applies.
 - Each Nested Policy is a protected file. A pull request that changes a Nested Policy gets the comment that lists the errors of the new file, as for the root Policy, and the Check fails with the title "This change breaks a policy file" until the errors are fixed.
+- A change to a Policy can remove a local that a Nested Policy below it uses. So a pull request that changes the root Policy or a Nested Policy also checks the Nested Policies below it that the pull request does not change. Open Ship lists the files of the head commit to find them, and reads each of them. Each one that uses a local that it does not write itself is checked with the locals at the head commit. Its errors go in the same comment, each one after the name of its file, and the Check fails with "This change breaks a policy file". When GitHub cannot list every file of the head commit (a very large Repo), the Check fails with that same title.
 - Open Ship looks for a Policy file in each folder above a changed file. A pull request that changes files in many folders makes more GitHub API calls.
 
 ### How old a result may be
@@ -577,6 +578,8 @@ Open Ship refuses a Policy past one of these limits, with an error that names th
 | Classifier runs that a Policy asks for | 32 |
 | Policy files that hold the changed files of one pull request (the root Policy and the Nested Policies) | 1,024 |
 | Size of those Policy files together | 8 MiB |
+
+For a pull request that changes a Policy, the two Policy file limits also count the changed Policies and the Nested Policies below them at the head commit. For a change to the root Policy, that is each Policy file of the Repo.
 
 ### Large pull requests and shared head commits
 

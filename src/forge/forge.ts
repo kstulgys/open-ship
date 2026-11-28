@@ -264,6 +264,8 @@ export interface Forge {
 	pushCommits(repo: RepoRef, push: PushCommits): Promise<void>;
 	/** The text of a file at a ref (branch, tag or commit), or `undefined` when the file does not exist. */
 	readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined>;
+	/** The path of every file at a ref (branch, tag or commit), or `undefined` when the Forge cannot list them all. */
+	listFiles(repo: RepoRef, ref: string): Promise<readonly string[] | undefined>;
 	editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment>;
 	/** The name of the Repo's default branch. */
 	getDefaultBranch(repo: RepoRef): Promise<string>;

@@ -173,6 +173,114 @@ describe("Nested Policies", () => {
 		});
 	});
 
+	describe("a pull request that changes a Policy above unchanged Nested Policies", () => {
+		const HEAD = "head1".padEnd(40, "0");
+		const strict = { verdict: { open_ship: "comments", seats: 1 } };
+		const usesStrict = { version: 1, mode: "enforce", rules: [{ purpose: "Billing", paths: ["**"], use: ["@strict"] }] };
+
+		/** Open a pull request that changes the root Policy to `root` at its head commit. */
+		async function changeRoot(t: TestInstance, root: Record<string, unknown>): Promise<FakePullRequest> {
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf(".open-ship/approvals.yml") });
+			t.forge.setPolicy(REPO, root, pr.headSha);
+			await t.sendPullRequest("opened", pr);
+			return pr;
+		}
+
+		/** Write a Nested Policy on the default branch and, unchanged, at the head commit. */
+		function setUnchanged(t: TestInstance, folder: string, policy: Record<string, unknown>): void {
+			setNestedPolicy(t, folder, policy);
+			setNestedPolicy(t, folder, policy, HEAD);
+		}
+
+		it("fails when the root Policy removes a local that an unchanged Nested Policy uses, and names that Policy", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
+			setUnchanged(t, "services/billing", usesStrict);
+
+			const pr = await changeRoot(t, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
+			expect(pr.headSha).toBe(HEAD);
+
+			const check = await t.approvalsCheck(pr, "This change breaks a policy file");
+			expect(check.conclusion).toBe("failure");
+			const [comment] = t.forge.comments(REPO, 1);
+			expect(comment!.body).toContain(`In \`${BILLING_POLICY}\`: \`rules[0].use[0]\`: @strict is not a local`);
+		});
+
+		it("gives no Policy errors comment when the root Policy keeps the locals that the Nested Policies use", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
+			setUnchanged(t, "services/billing", usesStrict);
+
+			const pr = await changeRoot(t, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Two people", ["**"], "approves", 2)] });
+			await t.approvalsCheck(pr, "Waiting on human review from any person who is not an author (0/1)");
+			expect(t.forge.comments(REPO, 1)).toEqual([]);
+		});
+
+		it("does not report an unchanged Nested Policy that uses no local of a Policy above it", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
+			setUnchanged(t, "services/search", { version: 1, mode: "enforce", rules: [{ ...rule("Search", ["**"], "approves"), nested: "sideways" }] });
+
+			const pr = await changeRoot(t, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
+			await t.approvalsCheck(pr, "Waiting on human review from any person who is not an author (0/1)");
+			expect(t.forge.comments(REPO, 1)).toEqual([]);
+		});
+
+		it("re-checks the unchanged Nested Policies below a changed Nested Policy", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] }, HEAD);
+			setNestedPolicy(t, "services", { version: 1, mode: "enforce", locals: { strict }, rules: [] });
+			setUnchanged(t, "services/billing", usesStrict);
+
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf("services/.open-ship/approvals.yml") });
+			setNestedPolicy(t, "services", { version: 1, mode: "enforce", rules: [] }, pr.headSha);
+			await t.sendPullRequest("opened", pr);
+
+			await t.approvalsCheck(pr, "This change breaks a policy file");
+			const [comment] = t.forge.comments(REPO, 1);
+			expect(comment!.body).toContain("`services/.open-ship/approvals.yml` in this pull request has 2 errors");
+			expect(comment!.body).toContain(`In \`${BILLING_POLICY}\`: \`rules[0].use[0]\`: @strict is not a local`);
+		});
+
+		it("counts the Nested Policies below the changed Policy in the limit of 1,024 Policy files", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
+			for (let i = 0; i < 1024; i++) setUnchanged(t, `teams/t${i}`, { version: 1, mode: "enforce", rules: [] });
+
+			const pr = await changeRoot(t, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
+			await t.approvalsCheck(pr, "This change breaks a policy file");
+			const [comment] = t.forge.comments(REPO, 1);
+			expect(comment!.body).toContain("Open Ship found 1,025 Policy files; a Repo may have at most 1,024");
+		});
+
+		it("counts the Nested Policies below the changed Policy in the limit of 8 MiB", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
+			const big = `# ${"x".repeat(440 * 1024)}\nversion: 1\nmode: enforce\n`;
+			for (let i = 0; i < 19; i++) {
+				for (const ref of ["main", HEAD]) t.forge.setFile(REPO, ref, `teams/t${i}/.open-ship/approvals.yml`, big);
+			}
+
+			const pr = await changeRoot(t, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
+			await t.approvalsCheck(pr, "This change breaks a policy file");
+			const [comment] = t.forge.comments(REPO, 1);
+			expect(comment!.body).toMatch(/the Policy files of a Repo may be at most 8 MiB/);
+		});
+
+		it("fails closed when the Forge cannot list every file at the head commit", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
+			setUnchanged(t, "services/billing", usesStrict);
+			t.forge.refuseListing(REPO, HEAD);
+
+			const pr = await changeRoot(t, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
+			await t.approvalsCheck(pr, "This change breaks a policy file");
+			const [comment] = t.forge.comments(REPO, 1);
+			expect(comment!.body).toContain("Open Ship cannot list every file at the head commit");
+		});
+	});
+
 	describe("The Check mode under a root Policy in Observe mode", () => {
 		function observeRootEnforcingBilling(t: TestInstance): void {
 			t.forge.setPolicy(REPO, { version: 1, mode: "observe", rules: [rule("Routine", ["**"], "approves")] });

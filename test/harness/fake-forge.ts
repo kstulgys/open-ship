@@ -209,11 +209,18 @@ export class FakeForge implements Forge, ForgeSignIn {
 	#writeErrors = new Map<FailingOperation, Error[]>();
 
 	readonly #readFailures = new Map<string, string>();
+	/** The refs (`owner/repo@ref`) whose files `listFiles` cannot list in full, as for a very large GitHub tree. */
+	readonly #unlistable = new Set<string>();
 
 	/** The time of a submitted review, in epoch milliseconds. The Instance test harness sets its test clock here. */
 	now: () => number = () => Date.now();
 
 	/** Each read of `path`, in any Repo and at any ref, throws an error with `message`, as a Forge outage would. */
+	/** Make `listFiles` at a ref answer that it cannot list every file. */
+	refuseListing(repo: string, ref: string): void {
+		this.#unlistable.add(`${repo}@${ref}`);
+	}
+
 	failReads(path: string, message: string): void {
 		this.#readFailures.set(path, message);
 	}
@@ -987,6 +994,12 @@ export class FakeForge implements Forge, ForgeSignIn {
 		const failure = this.#readFailures.get(path);
 		if (failure !== undefined) throw new Error(failure);
 		return this.#files.get(`${repoFullName(repo)}@${ref}:${path}`);
+	}
+
+	async listFiles(repo: RepoRef, ref: string): Promise<readonly string[] | undefined> {
+		if (this.#unlistable.has(`${repoFullName(repo)}@${ref}`)) return undefined;
+		const prefix = `${repoFullName(repo)}@${ref}:`;
+		return [...this.#files.keys()].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
 	}
 
 	async getBranchSha(repo: RepoRef, branch: string): Promise<string> {

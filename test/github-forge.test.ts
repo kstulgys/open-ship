@@ -102,6 +102,52 @@ describe("the GitHub Forge and GitHub Actions jobs", () => {
 	});
 });
 
+/** The git trees API: a full tree for the commit `full`, and a truncated one for `large`, as GitHub gives a very large tree. */
+async function startTreeApi(): Promise<{ server: Server; url: string }> {
+	const server = createServer((req, res) => {
+		const send = (status: number, body: unknown) =>
+			res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+		const url = new URL(req.url ?? "/", "http://localhost");
+		if (req.method === "GET" && url.pathname === "/repos/acme/app/installation") return send(200, { id: 7 });
+		if (req.method === "POST" && url.pathname === "/app/installations/7/access_tokens") {
+			return send(201, { token: "installation-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+		}
+		const tree = /^\/repos\/acme\/app\/git\/trees\/(\w+)$/.exec(url.pathname);
+		if (req.method === "GET" && tree && url.searchParams.get("recursive") !== null) {
+			const entries = [
+				{ path: ".open-ship", type: "tree" },
+				{ path: ".open-ship/approvals.yml", type: "blob" },
+				{ path: "services/billing/.open-ship/approvals.yml", type: "blob" },
+				{ path: "vendor/lib", type: "commit" },
+			];
+			return send(200, { sha: tree[1], tree: entries, truncated: tree[1] === "large" });
+		}
+		send(404, { message: "Not Found" });
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+describe("the GitHub Forge file listing", () => {
+	let api: { server: Server; url: string };
+	let forge: Forge;
+	beforeEach(async () => {
+		api = await startTreeApi();
+		forge = createGitHubForge({ appId: "1", privateKey, webhookSecret: "unused", baseUrl: api.url }, { log: () => {} });
+	});
+	afterEach(async () => {
+		await new Promise<void>((resolve) => api.server.close(() => resolve()));
+	});
+
+	it("lists the files of a commit from the recursive git tree, without folders and submodules", async () => {
+		expect(await forge.listFiles(REPO, "full")).toEqual([".open-ship/approvals.yml", "services/billing/.open-ship/approvals.yml"]);
+	});
+
+	it("gives no listing when GitHub truncates the tree", async () => {
+		expect(await forge.listFiles(REPO, "large")).toBeUndefined();
+	});
+});
+
 describe("the GitHub Forge log", () => {
 	let api: { server: Server; url: string };
 	let forge: Forge;
