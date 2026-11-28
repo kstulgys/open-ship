@@ -33,8 +33,9 @@ Commands:
                             Create the GitHub App from a manifest and write its ID and keys for the Instance config.
                             Open the printed local page in a browser. --github-url is for GitHub Enterprise Server.
   login <provider> [--config <path>]
-                            Sign in to a model subscription (anthropic, openai-codex, github-copilot, openrouter)
-                            and store the sign-in, encrypted, in the data folder.
+                            Sign in to a model subscription and store the sign-in, encrypted, in the data folder.
+                            Tested with anthropic, openai-codex, github-copilot and openrouter. The other OAuth
+                            providers of pi-ai also work.
   check-config [--config <path>] [--skip-sandbox]
                             Validate the Instance config and make one test call per Credential. Print the
                             Personal sign-in settings, with no call on a Personal sign-in. Start one Sandbox,
