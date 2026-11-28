@@ -173,15 +173,7 @@ export function mergeQueueStampResult(rootMode: PolicyMode, pulls: readonly Queu
 		.join("\n");
 	const enforced = pulls.filter((p) => p.mode === "enforce");
 	const mode: PolicyMode = enforced.length > 0 || (pulls.length === 0 && rootMode === "enforce") ? "enforce" : "observe";
-	const result = (conclusion: CheckConclusion, title: string, summary: string): CheckResult => ({
-		status: "completed",
-		conclusion,
-		title,
-		summary,
-		approve: false,
-		classifiers: new Map(),
-		advisory: new Map(),
-	});
+	const result = (conclusion: CheckConclusion, title: string, summary: string) => completedResult(conclusion, title, summary);
 	if (mode === "observe") {
 		return result(
 			"neutral",
@@ -610,28 +602,14 @@ function countFact(fact: CountFact, all: readonly DiffFile[], rule: readonly Dif
 
 /** The result for a pull request whose own change to a policy file is not valid. */
 export function breaksPolicyResult(mode: PolicyMode, errors: readonly string[]): CheckResult {
-	return inMode(mode, {
-		status: "completed",
-		conclusion: "failure",
-		title: TITLES.breaksPolicy(),
-		summary: ["This pull request changes policy files, and the new files have errors:", "", ...errors.map((e) => `- ${e}`)].join("\n"),
-		approve: false,
-		classifiers: new Map(),
-		advisory: new Map(),
-	});
+	const summary = ["This pull request changes policy files, and the new files have errors:", "", ...errors.map((e) => `- ${e}`)].join("\n");
+	return inMode(mode, completedResult("failure", TITLES.breaksPolicy(), summary));
 }
 
 /** The result for a pull request with `MAX_CHANGED_FILES` changed files or more: the Policy is not evaluated. */
 export function tooLargeResult(mode: PolicyMode, changedFiles: number): CheckResult {
-	return inMode(mode, {
-		status: "completed",
-		conclusion: "failure",
-		title: TITLES.tooLarge(),
-		summary: `This pull request changes ${changedFiles.toLocaleString("en-US")} files. Open Ship evaluates the Policy only for a pull request with fewer than ${MAX_CHANGED_FILES.toLocaleString("en-US")} changed files. Split it into smaller pull requests.`,
-		approve: false,
-		classifiers: new Map(),
-		advisory: new Map(),
-	});
+	const summary = `This pull request changes ${changedFiles.toLocaleString("en-US")} files. Open Ship evaluates the Policy only for a pull request with fewer than ${MAX_CHANGED_FILES.toLocaleString("en-US")} changed files. Split it into smaller pull requests.`;
+	return inMode(mode, completedResult("failure", TITLES.tooLarge(), summary));
 }
 
 /**
@@ -640,58 +618,44 @@ export function tooLargeResult(mode: PolicyMode, changedFiles: number): CheckRes
  */
 export function withheldResult(others: readonly number[], headSha: string): CheckResult {
 	const list = others.map((n) => `#${n}`).join(", ");
-	return {
-		status: "completed",
-		conclusion: "neutral",
-		title: TITLES.withheld(),
-		summary: `Open pull request ${list} has the same head commit, ${shortSha(headSha)}. An approval of one commit would cover each of these pull requests, so Open Ship does not evaluate the Policy and does not approve. Open Ship evaluates again when only one open pull request has this head commit.`,
-		approve: false,
-		classifiers: new Map(),
-		advisory: new Map(),
-	};
+	const summary = `Open pull request ${list} has the same head commit, ${shortSha(headSha)}. An approval of one commit would cover each of these pull requests, so Open Ship does not evaluate the Policy and does not approve. Open Ship evaluates again when only one open pull request has this head commit.`;
+	return completedResult("neutral", TITLES.withheld(), summary);
 }
 
 /** The result when the Policy on the default branch, at `path`, is not valid. */
 export function unusablePolicyResult(mode: PolicyMode, path: string, errors: readonly string[]): CheckResult {
-	return inMode(mode, {
-		status: "completed",
-		conclusion: "failure",
-		title: TITLES.unusablePolicy(),
-		summary: [`\`${path}\` on the default branch has errors, so Open Ship cannot evaluate it:`, "", ...errors.map((e) => `- ${e}`)].join(
-			"\n",
-		),
-		approve: false,
-		classifiers: new Map(),
-		advisory: new Map(),
-	});
+	const summary = [`\`${path}\` on the default branch has errors, so Open Ship cannot evaluate it:`, "", ...errors.map((e) => `- ${e}`)].join("\n");
+	return inMode(mode, completedResult("failure", TITLES.unusablePolicy(), summary));
 }
 
 /** The result when an error ended the evaluation: the Check fails, so that nothing passes without the Policy. */
 export function unfinishedResult(mode: PolicyMode, error: string): CheckResult {
-	return inMode(mode, {
-		status: "completed",
-		conclusion: "failure",
-		title: TITLES.didNotFinish(error),
-		summary: `Open Ship could not finish the evaluation of the Policy: ${error}\n\nPush a commit, or comment \`@open-ship approvals rerun\`, to evaluate it again.`,
-		approve: false,
-		classifiers: new Map(),
-		advisory: new Map(),
-	});
+	const summary = `Open Ship could not finish the evaluation of the Policy: ${error}\n\nPush a commit, or comment \`@open-ship approvals rerun\`, to evaluate it again.`;
+	return inMode(mode, completedResult("failure", TITLES.didNotFinish(error), summary));
 }
 
 /** In Observe mode the Check ends neutral and Open Ship never approves. */
 function inMode(mode: PolicyMode, result: CheckResult): CheckResult {
 	if (mode === "enforce") return result;
+	const summary = `Observe mode: this Check never blocks and Open Ship never approves. In Enforce mode the result would be: ${result.title}.\n\n${result.summary}`;
+	return completedResult("neutral", TITLES.observe(result.title), summary, result);
+}
+
+/**
+ * A completed result with which Open Ship never approves. The Classifier results, the kept results and `expiresAt`
+ * come from `from` when it is given; otherwise there are none.
+ */
+function completedResult(conclusion: CheckConclusion, title: string, summary: string, from?: CheckResult): CheckResult {
 	return {
 		status: "completed",
-		conclusion: "neutral",
-		title: TITLES.observe(result.title),
-		summary: `Observe mode: this Check never blocks and Open Ship never approves. In Enforce mode the result would be: ${result.title}.\n\n${result.summary}`,
+		conclusion,
+		title,
+		summary,
 		approve: false,
-		classifiers: result.classifiers,
-		advisory: result.advisory,
-		...(result.kept && { kept: result.kept }),
-		...(result.expiresAt !== undefined && { expiresAt: result.expiresAt }),
+		classifiers: from?.classifiers ?? new Map(),
+		advisory: from?.advisory ?? new Map(),
+		...(from?.kept && { kept: from.kept }),
+		...(from?.expiresAt !== undefined && { expiresAt: from.expiresAt }),
 	};
 }
 
