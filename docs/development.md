@@ -1,6 +1,6 @@
 # Development
 
-Node 22.19 or later runs the TypeScript source directly.
+Node 24 or later runs the TypeScript source directly.
 
 ```sh
 npm ci
