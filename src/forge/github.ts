@@ -582,6 +582,14 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			}
 		},
 
+		async listFiles(repo: RepoRef, ref: string): Promise<readonly string[] | undefined> {
+			const octokit = await client(repo);
+			const { data } = await octokit.rest.git.getTree({ owner: repo.owner, repo: repo.name, tree_sha: ref, recursive: "true" });
+			// GitHub gives a part of a very large tree and marks it truncated.
+			if (data.truncated) return undefined;
+			return data.tree.filter((entry) => entry.type === "blob" && entry.path !== undefined).map((entry) => entry.path!);
+		},
+
 		async replyToReviewComment(pr: PullRequestRef, commentId: number, body: string): Promise<void> {
 			const octokit = await client(pr.repo);
 			await octokit.rest.pulls.createReplyForReviewComment({

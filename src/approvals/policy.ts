@@ -299,17 +299,8 @@ export type PoliciesResult =
 export function parsePolicies(files: readonly PolicyFile[]): PoliciesResult {
 	const ordered = [...files].sort((a, b) => folderDepth(a.folder) - folderDepth(b.folder) || a.folder.localeCompare(b.folder));
 	const root = ordered[0]?.path ?? POLICY_PATH;
-	const bytes = files.reduce((n, f) => n + Buffer.byteLength(f.text, "utf8"), 0);
-	if (files.length > POLICY_LIMITS.policyFiles) {
-		return { ok: false, path: root, errors: [`Policy files: Open Ship found ${count(files.length)} Policy files; a Repo may have at most ${count(POLICY_LIMITS.policyFiles)}`] };
-	}
-	if (bytes > POLICY_LIMITS.policyFilesBytes) {
-		return {
-			ok: false,
-			path: root,
-			errors: [`Policy files: the Policy files are ${count(bytes)} bytes in all; the Policy files of a Repo may be at most ${binarySize(POLICY_LIMITS.policyFilesBytes)} (${count(POLICY_LIMITS.policyFilesBytes)} bytes)`],
-		};
-	}
+	const limit = policyFilesLimitError(files.length, policyFilesBytes(files));
+	if (limit !== undefined) return { ok: false, path: root, errors: [limit] };
 	const locals = new Map<string, PolicyLocals>();
 	const policies: PlacedPolicy[] = [];
 	for (const file of ordered) {
@@ -321,6 +312,45 @@ export function parsePolicies(files: readonly PolicyFile[]): PoliciesResult {
 		policies.push({ folder: file.folder, path: file.path, policy: parsed.policy });
 	}
 	return { ok: true, policies };
+}
+
+/** The bytes of Policy files, in all. */
+export function policyFilesBytes(files: readonly PolicyFile[]): number {
+	return files.reduce((n, f) => n + Buffer.byteLength(f.text, "utf8"), 0);
+}
+
+/**
+ * The error of Policy files past the limit on Policy files per Repo (`files` files) or on their bytes in all
+ * (`bytes`); `undefined` when they are in the limits. Give no `bytes` to check only the number of files.
+ */
+export function policyFilesLimitError(files: number, bytes = 0): string | undefined {
+	if (files > POLICY_LIMITS.policyFiles) {
+		return `Policy files: Open Ship found ${count(files)} Policy files; a Repo may have at most ${count(POLICY_LIMITS.policyFiles)}`;
+	}
+	if (bytes > POLICY_LIMITS.policyFilesBytes) {
+		return `Policy files: the Policy files are ${count(bytes)} bytes in all; the Policy files of a Repo may be at most ${binarySize(POLICY_LIMITS.policyFilesBytes)} (${count(POLICY_LIMITS.policyFilesBytes)} bytes)`;
+	}
+	return undefined;
+}
+
+/**
+ * Whether a Rule of a Policy text uses a local that the Policy does not write itself: a local of a Policy above it.
+ * A text that is not a YAML mapping uses none.
+ */
+export function usesInheritedLocal(text: string): boolean {
+	let raw: unknown;
+	try {
+		raw = parse(text);
+	} catch {
+		return false;
+	}
+	const isMapping = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+	if (!isMapping(raw)) return false;
+	const own = isMapping(raw.locals) ? Object.keys(raw.locals) : [];
+	const rules = Array.isArray(raw.rules) ? raw.rules : [];
+	return rules.some(
+		(rule) => isMapping(rule) && Array.isArray(rule.use) && rule.use.some((item) => typeof item === "string" && item.startsWith("@") && !own.includes(item.slice(1))),
+	);
 }
 
 /**
