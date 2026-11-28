@@ -71,4 +71,4 @@ This tutorial takes the docs of `acme/app` to be in `docs/`, its code to be in `
 - [Approvals Commands](../approvals.md#approvals-commands): `approvals rerun`, `approvals resolve` and the re-run button.
 - [Conditions and overrides](../approvals/conditions.md): the other facts that a condition reads, `open-ship/code_review.severity`, and [Finding resolution](../approvals/conditions.md#finding-resolution).
 - [Reuse after a push](../approvals/reuse.md): keep approvals after a small push.
-- The [tutorials](../tutorials.md) list the next tutorial: a custom Classifier that rates how risky each pull request is.
+- [05: Gate risky changes with a custom Classifier](05-custom-classifier.md): the next tutorial, a custom Classifier that rates how risky each pull request is.

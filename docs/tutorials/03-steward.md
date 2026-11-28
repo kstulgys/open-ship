@@ -54,7 +54,7 @@ This tutorial continues on the Instance of tutorial 01. You turn on the Steward 
 
 7. Start a new session with the Command. Comment `@open-ship steward`. The person who comments the Command is the Payer of the session.
 
-   **Check:** the comment gets the eyes reaction, the `open-ship-steward` label is on the pull request again, and the pull request has a comment that starts with `**Open Ship Steward** is on this pull request. No check failed on`.
+   **Check:** the comment gets the eyes reaction, the `open-ship-steward` label is on the pull request again, and the pull request has a comment that starts with `**Open Ship Steward** is on this pull request. No check failed on`. When a check failed or the Review left an Important Finding open, the session starts a round for it at once, in place of this comment, and the round ends with a comment that starts with `**Open Ship Steward** pushed`.
 
 8. Add a Sandbox environment with the private npm token. This step is for the Operator. On Railway, add the variable `NPM_TOKEN` to the service, with the npm token as its value. Then add the `environments` lines under `sandbox` in `OPEN_SHIP_CONFIG_YAML`, and deploy:
 
@@ -101,4 +101,4 @@ The Steward runs in `acme/app` when a person adds the `open-ship-steward` label 
 - [Sandbox backend](../steward/sandbox.md): the `docker` form of a Sandbox environment, and its `network` setting.
 - [E2B](../steward/remote-sandboxes.md#e2b): E2B templates and the E2B settings of the Instance config.
 - [Spend limits](../credentials.md#spend-limits): the Steward Spend limit for a Repo and for one pull request.
-- The [tutorials](../tutorials.md) list the next tutorial.
+- [04: Auto-approve docs changes and gate code changes](04-approve-docs-gate-code.md): the next tutorial.
