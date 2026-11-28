@@ -11,7 +11,7 @@ This README is the hosting guide for an Operator. An Instance is one Docker imag
 - A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
 - The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
 - On a platform with no file editor, put the whole Instance config in the environment variable `OPEN_SHIP_CONFIG_YAML` in place of the file. When this variable is set, `serve`, `check-config`, `login` and `personal-sign-ins` read the Instance config from it, and do not read `$OPEN_SHIP_CONFIG` or `--config`. A relative path in it, such as `data_dir: ./`, starts at the working directory, which is `/data` in the image. An invalid config in the variable gives the same errors as an invalid file. `setup` does not run while the variable is set, because it cannot write to a variable. It prints the `github` lines to add to the variable.
-- A health check for the platform, if it has one: `GET /healthz`. It answers 200 with `{"status":"ok"}` when the SQLite storage answers a read, and 503 with `{"status":"failing"}` when it does not. It needs no sign-in and writes no log line.
+- A health check for the platform, if it has one: `GET /healthz`. It answers 200 with `{"status":"ok"}` when the SQLite storage answers a read, and 503 with `{"status":"failing"}` when it does not. While the Instance waits for setup (see "Create the GitHub App"), it answers 200 with `{"status":"setup"}`, so that the platform does not restart the Instance. It needs no sign-in and writes no log line.
 - The environment variables that the Instance config names, such as the model API keys. `open-ship.example.env` lists the ones that the example config needs.
 
 ## Run one replica only
@@ -22,7 +22,27 @@ The reason is storage. All Run state is in pi-durable on one SQLite file, and pi
 
 The settings below keep one replica on each platform: `replicas: 1` in Compose, one Machine with `--ha=false` on Fly, one replica on Railway, and a StatefulSet with `replicas: 1` on Kubernetes.
 
-## Create the GitHub App with `setup`
+## Create the GitHub App
+
+There are two ways to create the GitHub App. Both send the same manifest to GitHub, so the app gets the same permissions and events:
+
+- The setup page of the deployed Instance. Use it when you cannot run Docker on your computer, for example on Railway.
+- The `setup` command on your computer or on the Instance host.
+
+### On the Instance: the setup page
+
+When the Instance config does not exist, or sets no `github.app_id`, `serve` starts in setup state. In setup state, the Instance answers only `/setup` and `/healthz` (200 with `{"status":"setup"}`). It answers each other path, webhooks too, with 503.
+
+1. Deploy the Instance with no `github` block in the Instance config, or with only `github.base_url` for GitHub Enterprise Server.
+2. At start, the Instance makes a Setup token: 32 random bytes in `<data_dir>/setup-token`, mode 0600. It writes the setup URL with the token to the log, such as `http://0.0.0.0:3000/setup?token=<token>`. When `dashboard.public_url` is set, the log uses it. Otherwise, put the public URL of the Instance in place of the host and port. The token stays the same after a restart, until setup ends.
+3. Open the setup URL. Without the token, or with a wrong one, the page answers 403. The page takes the public URL from the address in your browser. To change it, or to create the app in an organization, use **Change the settings**.
+4. Select **Continue to GitHub**, check the app name, and select **Create GitHub App**. GitHub sends you back to `<public URL>/setup/callback`. The Instance refuses a callback with a state value that does not come from the Setup token, and then writes nothing.
+5. The Instance writes the keys to `<data_dir>/github-app/` as `setup` does. When the Instance config is a file that the Instance can write, it sets the `github` keys in that file as `setup` does. When the file does not exist, it creates it from the example, with `data_dir` set to the data folder of setup state (`./data` next to the config file by default). When the Instance config comes from `OPEN_SHIP_CONFIG_YAML` or from a file that the Instance cannot write, the page shows the `github` lines to put in the config. Then it deletes the Setup token file.
+6. Restart the Instance, and install the app on your Repos from the link on the page.
+
+When a GitHub App is set, `/setup` answers 404.
+
+### On your computer: `setup`
 
 The `setup` command creates the GitHub App from a manifest, so you do not set permissions, events and the webhook URL by hand. It serves a local page. The page sends you to GitHub with the app settings filled in. After you select **Create GitHub App**, GitHub sends you back to the local page, and `setup`:
 
