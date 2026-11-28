@@ -1,17 +1,17 @@
 # 06: Who pays and how much
 
-This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-review.md) costs in a month, and lets each Member pay for their own Runs. You set an Instance Spend limit and Repo Spend limits for `acme/app`, turn on the dashboard, and read what each Agent cost on its Spend and Review pages. Then you turn on Personal sign-ins: a Member connects their own model subscription, their subscription pays for the Runs that they cause, and with `fallback: none` the Instance Credential never pays.
+This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-review.md) costs in a month, and lets each Member pay for their own Runs. You set an Instance Spend limit and Repo Spend limits for `acme/app`. Then you turn on the dashboard, and read what each Agent cost on its Spend and Review pages. Last, you turn on Personal sign-ins. A Member connects their own model subscription, and their subscription pays for the Runs that they cause. With `fallback: none`, the Instance Credential never pays.
 
 ## Before you start
 
-- The Instance from [tutorial 01](01-first-review.md), with at least one Review on a pull request in `acme/app`. The GitHub App must be installed on the organization `acme`: the dashboard checks with it that each person who signs in is a member of `acme`.
+- The Instance from [tutorial 01](01-first-review.md), with at least one Review on a pull request in `acme/app`. The GitHub App must be installed on the organization `acme`. The dashboard uses it to check that each person who signs in is a member of `acme`.
 - Access to the variables of the service on Railway.
 - Membership of the organization `acme`, and write access to `acme/app`.
 - A Claude Pro or Max subscription, for the Personal sign-in in step 6.
 
 ## Steps
 
-1. Set the Instance Spend limit. In `OPEN_SHIP_CONFIG_YAML` on Railway, add `spend_limit`, the most US dollars that the whole Instance can spend in one calendar month (UTC). Deploy again.
+1. Set the Instance Spend limit. In `OPEN_SHIP_CONFIG_YAML` on Railway, add `spend_limit`. It is the most US dollars that the whole Instance can spend in one calendar month (UTC). Deploy again.
 
    ```yaml
    # OPEN_SHIP_CONFIG_YAML (part): add spend_limit, keep the other lines
@@ -20,9 +20,9 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    When the limit is reached, all Agents stop until the first day of the next month. A Run that stops posts a comment on the pull request that names the limit.
 
-   **Check:** the deploy log shows `Open Ship listening on`, and `curl https://<service>.up.railway.app/healthz` answers `{"status":"ok"}`. An amount that is not a number stops the Instance, and the log shows `spend_limit: must be a number of US dollars, 0 or more`.
+   **Done when:** the deploy log shows `Open Ship listening on`, and `curl https://<service>.up.railway.app/healthz` answers `{"status":"ok"}`. An amount that is not a number stops the Instance, and the log shows `spend_limit: must be a number of US dollars, 0 or more`.
 
-2. Set the Repo Spend limits. In `acme/app`, open a pull request that adds `spend_limits` to `.open-ship/config.yml` (create the file when the Repo has none). `review`, `steward` and `approvals` limit the Spend of one Agent in the Repo for one month. `steward_per_pull_request` limits the Steward Spend on one pull request over its whole life. A limit of 0 turns that Agent off in the Repo.
+2. Set the Repo Spend limits. In `acme/app`, open a pull request that adds `spend_limits` to `.open-ship/config.yml` (create the file when the Repo has none). `review` and `steward` limit the Spend of one Agent in the Repo for one month. `steward_per_pull_request` limits the Steward Spend on one pull request over its whole life. [Spend limits](../credentials.md#spend-limits) gives the other limits.
 
    ```yaml
    # .open-ship/config.yml (part): add spend_limits, keep the other keys
@@ -32,7 +32,9 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
      steward_per_pull_request: 5
    ```
 
-   **Check:** Open Ship posts no comment that starts with `` **Open Ship**: `.open-ship/config.yml` in this pull request has ``. That comment lists the errors of a Repo config that is not valid. Merge the pull request: Open Ship reads the Repo config from the base branch.
+   Merge the pull request. Open Ship reads the Repo config from the base branch.
+
+   **Done when:** the `Open Ship Review` Check of the pull request shows a result, and the pull request has no comment that starts with `` **Open Ship**: `.open-ship/config.yml` in this pull request has ``. When it has such a comment, fix each error that the comment lists, and push. The comment then says `` **Open Ship**: `.open-ship/config.yml` in this pull request is valid (at <sha>). `` The default branch of `acme/app` has the `spend_limits` lines.
 
 3. Turn on the dashboard. Open the settings of the GitHub App `open-ship-acme` on GitHub, and copy its **Client ID**. In `OPEN_SHIP_CONFIG_YAML`, add the `dashboard` block with that Client ID and the public domain of the service, and deploy again. The setup page of tutorial 01 wrote the client secret to `/data/github-app/client-secret`, and added `https://<service>.up.railway.app/auth/callback` to the app as its callback URL.
 
@@ -47,11 +49,11 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    Open `https://<service>.up.railway.app/`, and sign in with GitHub.
 
-   **Check:** the page **Runs** lists the Review from tutorial 01, and the top of the page shows `Signed in as <login>`. The page **Membership not confirmed** means that the GitHub App is not installed on the organization `acme`.
+   **Done when:** the page **Runs** lists the Review from tutorial 01, and the top of the page shows `Signed in as <login>`. The page **Membership not confirmed** means that the GitHub App is not installed on the organization `acme`.
 
 4. Select **Spend** at the top of the dashboard, then **Review**. The Spend page gives the Spend of each Agent in each Repo for one month. The Review page gives the Reviews of each Repo for one month, their Findings by Severity and the average cost of one Review. **Earlier month** and **Later month** select the month.
 
-   **Check:** the page **Spend <YYYY-MM>** has a row for `acme/app` with a cost in the `review` column, and the page **Review <YYYY-MM>** has a row for `acme/app` with 1 or more in the `Reviews` column.
+   **Done when:** the page **Spend <YYYY-MM>** has a row for `acme/app` with a cost in the `review` column. The page **Review <YYYY-MM>** has a row for `acme/app` with 1 or more in the `Reviews` column.
 
 5. Turn on Personal sign-ins. On Railway, set the variable `OPEN_SHIP_SIGN_IN_KEY` to a long random secret, for example the output of this command:
 
@@ -59,7 +61,7 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
    openssl rand -base64 32
    ```
 
-   The key encrypts the Personal sign-ins on the volume. Keep it with your other secrets. In `OPEN_SHIP_CONFIG_YAML`, add `personal_sign_ins`, and give the `lens` Model role a `personal` map: for each provider of a Personal sign-in, the model that the role calls on it. The `verifier` and `steward` roles use the `lens` role, because this Instance config does not map them. When your Instance config maps more Model roles, such as `classifier` from tutorial 05, give each one a `personal` map too. Deploy again.
+   The key encrypts the Personal sign-ins on the volume. Keep it with your other secrets. In `OPEN_SHIP_CONFIG_YAML`, add `personal_sign_ins`, and give the `lens` Model role a `personal` map. The map names the model that the role calls for each provider of a Personal sign-in. The `verifier` and `steward` roles use the `lens` role, because this Instance config does not map them. Your Instance config can map more Model roles, such as `classifier` from tutorial 05. Give each one a `personal` map too. Deploy again.
 
    ```yaml
    # OPEN_SHIP_CONFIG_YAML (part): add personal_sign_ins and the personal map of lens, keep the other lines
@@ -70,19 +72,19 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
          anthropic: claude-haiku-4-5
    ```
 
-   > **Terms risk.** When an automated service uses a consumer subscription, this can break the terms of the provider, also when each person pays only for their own work. Read [Sign in to a model subscription](../credentials/subscription-sign-in.md) before you turn Personal sign-ins on. The "My sign-in" page tells each Member this before they connect.
+   > When an automated service uses a consumer subscription, this can break the terms of the provider. This is also true when each person pays only for their own work. Read [Sign in to a model subscription](../credentials/subscription-sign-in.md) before you turn Personal sign-ins on. The "My sign-in" page tells each Member this before they connect.
 
-   **Check:** the top of the dashboard shows **My sign-in**, and the page **My sign-in** says `You have no Personal sign-in. Runs that you cause use the Instance Credential.` When the key variable is not set, the Instance does not start, and the log shows `sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set; it holds the key of the Personal sign-ins`.
+   **Done when:** the top of the dashboard shows **My sign-in**. The page **My sign-in** says `You have no Personal sign-in. Runs that you cause use the Instance Credential.` When the key variable is not set, the Instance does not start, and the log shows `sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set; it holds the key of the Personal sign-ins`.
 
 6. Connect your Personal sign-in. On **My sign-in**, select **Connect Anthropic (Claude Pro/Max)**. Select **Open the sign-in page of the provider**, and sign in to Anthropic. Copy the code that Anthropic shows, paste it into the field `Paste the code Anthropic shows after you sign in:`, and select **Send**.
 
-   **Check:** under **Your sign-in**, the table shows the provider `anthropic` and the state `working`.
+   **Done when:** under **Your sign-in**, the table shows the provider `anthropic` and the state `working`.
 
-7. See who pays. The Member who causes a Run is its Payer: the person who opens the pull request pays for its automatic Review, and the person who comments a Command or adds the `open-ship-steward` label pays for the Run that it starts. Open a new pull request in `acme/app`. Its automatic Review is yours, so your Personal sign-in pays for it. The Spend limits do not count the Spend that a Personal sign-in pays for.
+7. See who pays. Open a new pull request in `acme/app`. You opened it, so you are the Payer of its automatic Review, and your Personal sign-in pays for it. [Personal sign-ins](../credentials/personal-sign-ins.md) gives the Payer of each kind of Run. The Spend limits do not count the Spend that a Personal sign-in pays for.
 
-   **Check:** the details of the `Open Ship Review` Check of the pull request show `Paid by @<login> (anthropic subscription)`, and the Run page on the dashboard shows the same line. On the Spend page, **My Spend** shows the tokens that your Personal sign-in paid for.
+   **Done when:** the details of the `Open Ship Review` Check of the pull request show `Paid by @<login> (anthropic subscription)`, and the Run page on the dashboard shows the same line. On the Spend page, **My Spend** shows the tokens that your Personal sign-in paid for.
 
-8. Stop the Instance Credential from paying. With the default fallback `instance`, the Instance Credential pays for each Run whose Payer has no working Personal sign-in, and for each Run with no Payer, such as on a pull request that a bot opened. With `fallback: none`, these Runs do not start. Set the fallback in `OPEN_SHIP_CONFIG_YAML`, and deploy again.
+8. Stop the Instance Credential from paying. With the default fallback `instance`, the Instance Credential pays for each Run whose Payer has no working Personal sign-in. It also pays for each Run with no Payer, such as on a pull request that a bot opened. With `fallback: none`, these Runs do not start. Set the fallback in `OPEN_SHIP_CONFIG_YAML`, and deploy again.
 
    ```yaml
    # OPEN_SHIP_CONFIG_YAML (part): set the fallback of personal_sign_ins, keep the other lines
@@ -92,7 +94,7 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    To see the result, select **Disconnect** on **My sign-in**, and open a new pull request in `acme/app`.
 
-   **Check:** the `Open Ship Review` Check has the title `Not started: no Personal sign-in pays`, and the pull request has the comment `**Open Ship** did not start this Review: @<login> has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @<login>, connect your subscription on My sign-in, then start the Run again: https://<service>.up.railway.app/me/sign-in`. Connect your sign-in again as in step 6, and comment `@open-ship review` on the pull request: the new Review shows `Paid by @<login> (anthropic subscription)`.
+   **Done when:** the `Open Ship Review` Check has the title `Not started: no Personal sign-in pays`, and the pull request has the comment `**Open Ship** did not start this Review: @<login> has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @<login>, connect your subscription on My sign-in, then start the Run again: https://<service>.up.railway.app/me/sign-in`. Then connect your sign-in again as in step 6, and comment `@open-ship review` on the pull request. The new Review shows `Paid by @<login> (anthropic subscription)`.
 
 ## What you have now
 
@@ -101,6 +103,6 @@ The Instance spends at most $100 in a month, and the Agents in `acme/app` have t
 ## Next
 
 - [Credentials and Spend](../credentials.md#spend-limits): how Open Ship counts Spend, when a Review is skipped, and what a Paused Steward session is.
-- [Personal sign-ins](../credentials/personal-sign-ins.md): the Payer of each kind of Run, the providers that a `personal` map accepts, the [Fallback](../credentials/personal-sign-ins.md#fallback), a rejected sign-in, and how an Operator lists and removes Personal sign-ins.
+- [Personal sign-ins](../credentials/personal-sign-ins.md): the Payer of each kind of Run, the providers that a `personal` map accepts, and the [Fallback](../credentials/personal-sign-ins.md#fallback). It also tells what happens to a rejected sign-in, and how an Operator lists and removes Personal sign-ins.
 - [Dashboard](../dashboard.md): the Runs list, the live view, and the dashboard sign-in.
 - [07: Let each team own its folder](07-nested-policies.md): the next tutorial.
