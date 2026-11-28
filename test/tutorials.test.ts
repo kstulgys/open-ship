@@ -411,6 +411,16 @@ describe("Tutorial 01", () => {
 	});
 });
 
+// A config change on Fly is one edit of open-ship.yml and one fly secrets set, in each tutorial that changes it.
+describe.each(["05-custom-classifier.md", "06-spend-and-payers.md"])("Tutorial %s", (page) => {
+	const tutorial = readFileSync(join(TUTORIALS, page), "utf8");
+
+	it("changes the Instance config with fly secrets set, and names no Railway service URL", () => {
+		expect(tutorial).toContain("fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml");
+		expect(tutorial).not.toContain(".up.railway.app");
+	});
+});
+
 describe("The tutorial check", () => {
 	const page = join(TUTORIALS, "check.md");
 	const check = (markdown: string) => checkPage(markdown, page, TRIGGER_PHRASE);
