@@ -116,7 +116,7 @@ export interface GitHubSettings {
 	readonly savedIn?: string;
 }
 
-export const SANDBOX_BACKENDS = ["docker", "local", "e2b"] as const;
+export const SANDBOX_BACKENDS = ["docker", "local", "e2b", "sprites"] as const;
 export type SandboxBackendName = (typeof SANDBOX_BACKENDS)[number];
 
 export const SANDBOX_NETWORKS = ["on", "off"] as const;
@@ -136,7 +136,10 @@ export interface SandboxEnvironment {
 	readonly setup: string | undefined;
 	/** The variables that each command in the Sandbox gets, by name, with values from the Instance environment. */
 	readonly env: Readonly<Record<string, string>>;
-	/** `off`: the Sandbox has no network (on `e2b`: no internet access). The `local` backend cannot turn it off. */
+	/**
+	 * `off`: the Sandbox has no network (on `e2b`: no internet access). The `local` backend cannot turn it off, and the
+	 * `sprites` backend refuses it.
+	 */
 	readonly network: SandboxNetwork;
 }
 
@@ -163,6 +166,8 @@ export interface SandboxSettings {
 	readonly dockerHost: RemoteDockerHost | undefined;
 	/** The E2B account of the `e2b` backend; `undefined` on the other backends. */
 	readonly e2b: E2bSettings | undefined;
+	/** The Fly account of the `sprites` backend; `undefined` on the other backends. */
+	readonly sprites: SpritesSettings | undefined;
 }
 
 /**
@@ -176,6 +181,21 @@ export interface E2bSettings {
 	/** The domain of a self-hosted E2B; `undefined` for E2B's own service. */
 	readonly domain: string | undefined;
 }
+
+/**
+ * The Fly account of the `sprites` backend (ADR 0007). Only the Instance's own Sprites calls use the token: it never
+ * enters a Sprite.
+ */
+export interface SpritesSettings {
+	/** The environment variable that holds the Sprites token. */
+	readonly tokenEnv: string;
+	readonly token: string;
+	/** The Sprites API, such as a proxy or a test server; `undefined` for Fly's own service. */
+	readonly apiUrl: string | undefined;
+}
+
+/** The variable that holds the Sprites token when `sandbox.sprites.token_env` names none. */
+export const DEFAULT_SPRITES_TOKEN_ENV = "SPRITES_TOKEN";
 
 /** The variable that holds the E2B API key when `sandbox.e2b.api_key_env` names none. */
 export const DEFAULT_E2B_API_KEY_ENV = "E2B_API_KEY";
@@ -635,6 +655,7 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 			"docker_cert_dir",
 			"docker_ssh_key_file",
 			"e2b",
+			"sprites",
 		]) ?? {};
 	const cpus = sandbox.cpus;
 	if (cpus !== undefined && (typeof cpus !== "number" || !(cpus > 0))) v.fail("sandbox.cpus", "must be a number above 0");
@@ -653,6 +674,12 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 			if (sandbox[key] !== undefined) v.fail(`sandbox.${key}`, "applies only to the docker backend; on the e2b backend the E2B template sets it");
 		}
 	}
+	if (backend === "sprites") {
+		// Fly sets the size of each Sprite.
+		for (const key of ["memory", "cpus"]) {
+			if (sandbox[key] !== undefined) v.fail(`sandbox.${key}`, "applies only to the docker backend; on the sprites backend Fly sets the size of the Sprite");
+		}
+	}
 	const environments = readEnvironments(v, sandbox, secrets, backend);
 	const defaultEnvironment =
 		v.string("sandbox.default_environment", sandbox.default_environment ?? DEFAULT_SANDBOX_ENVIRONMENT) ?? DEFAULT_SANDBOX_ENVIRONMENT;
@@ -668,7 +695,21 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 		cpus: typeof cpus === "number" && cpus > 0 ? cpus : undefined,
 		dockerHost: readDockerHost(v, sandbox, backend, baseDir),
 		e2b: readE2b(v, sandbox, backend),
+		sprites: readSprites(v, sandbox, backend),
 	};
+}
+
+/** `sandbox.sprites`: the Sprites token and an optional API URL. The token must be set when the backend is `sprites`. */
+function readSprites(v: Validator, sandbox: Raw, backend: SandboxBackendName): SpritesSettings | undefined {
+	if (backend !== "sprites") {
+		if (sandbox.sprites !== undefined) v.fail("sandbox.sprites", "applies only to the sprites backend");
+		return undefined;
+	}
+	const sprites = v.object("sandbox.sprites", sandbox.sprites ?? {}, ["token_env", "api_url"]) ?? {};
+	const token = v.secret("sandbox.sprites.token_env", sprites.token_env ?? DEFAULT_SPRITES_TOKEN_ENV);
+	const apiUrl = v.optionalString("sandbox.sprites.api_url", sprites.api_url)?.replace(/\/+$/, "");
+	if (apiUrl !== undefined && !/^https?:\/\//.test(apiUrl)) v.fail("sandbox.sprites.api_url", "must be an http or https URL");
+	return token && { tokenEnv: token.env, token: token.value, apiUrl };
 }
 
 /** `sandbox.e2b`: the E2B API key and an optional domain. The key must be set when the backend is `e2b`. */
@@ -753,6 +794,7 @@ function readEnvironments(
 		v.fail("sandbox.image", `set sandbox.image or sandbox.environments.${DEFAULT_SANDBOX_ENVIRONMENT}, not both`);
 	}
 	if (backend === "e2b" && sandbox.image !== undefined) v.fail("sandbox.image", IMAGE_ON_E2B);
+	if (backend === "sprites" && sandbox.image !== undefined) v.fail("sandbox.image", `applies only to the docker backend; ${NO_IMAGE_ON_SPRITES}`);
 	const image = v.string("sandbox.image", sandbox.image ?? DEFAULT_SANDBOX_IMAGE) ?? DEFAULT_SANDBOX_IMAGE;
 	result.set(DEFAULT_SANDBOX_ENVIRONMENT, {
 		name: DEFAULT_SANDBOX_ENVIRONMENT,
@@ -772,7 +814,10 @@ function readEnvironments(
 		if (!entry) continue;
 		// Each backend reads its own key, so a key of the other backend would have no effect.
 		if (backend === "e2b" && entry.image !== undefined) v.fail(join(path, "image"), IMAGE_ON_E2B);
-		if (backend !== "e2b" && entry.template !== undefined) {
+		if (backend === "sprites") {
+			if (entry.image !== undefined) v.fail(join(path, "image"), `applies only to the docker backend; ${NO_IMAGE_ON_SPRITES}`);
+			if (entry.template !== undefined) v.fail(join(path, "template"), `applies only to the e2b backend; ${NO_IMAGE_ON_SPRITES}`);
+		} else if (backend !== "e2b" && entry.template !== undefined) {
 			v.fail(join(path, "template"), "applies only to the e2b backend; on the docker backend a Sandbox environment names an image");
 		}
 		result.set(name, {
@@ -783,11 +828,16 @@ function readEnvironments(
 			env: readEnvironmentVariables(v, join(path, "env"), entry.env, secrets),
 			network: readNetwork(v, join(path, "network"), entry.network),
 		});
+		// The sprites backend sets no deny policy yet: a Sprite with network off would keep its network, so it is refused.
+		if (backend === "sprites" && result.get(name)?.network === "off") {
+			v.fail(join(path, "network"), "off does not work on the sprites backend yet; a Sprite keeps its network");
+		}
 	}
 	return result;
 }
 
 const IMAGE_ON_E2B = "applies only to the docker backend; on the e2b backend a Sandbox environment names a template";
+const NO_IMAGE_ON_SPRITES = "on the sprites backend a Sandbox environment has no image, and its setup script prepares the Sprite";
 
 /** The Instance's own secrets never enter a Sandbox (ADR 0003, ADR 0005), so a name in `secrets` is refused. */
 function readEnvironmentVariables(v: Validator, path: string, raw: unknown, secrets: ReadonlyMap<string, string>): Record<string, string> {
@@ -822,9 +872,8 @@ function readNetwork(v: Validator, path: string, raw: unknown): SandboxNetwork {
 
 /**
  * The environment variables that hold the Instance's own secrets, with what each one holds: the GitHub App keys, the
- * dashboard client secret, the sign-in key, the API key of each Credential, the Docker daemon settings and the E2B API
- * key. No Sandbox
- * environment may name them.
+ * dashboard client secret, the sign-in key, the API key of each Credential, the Docker daemon settings, the E2B API key
+ * and the Sprites token. No Sandbox environment may name them.
  */
 function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credential>, signIns: SignInSettings): Map<string, string> {
 	const names = new Map<string, string>();
@@ -848,6 +897,9 @@ function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credenti
 	const sandbox = isRaw(top.sandbox) ? top.sandbox : {};
 	const e2b = isRaw(sandbox.e2b) ? sandbox.e2b : {};
 	add(e2b.api_key_env ?? DEFAULT_E2B_API_KEY_ENV, "the E2B API key");
+	// The Sprites token can start more Sprites on the Fly account, so it also stays out of each Sandbox (ADR 0007).
+	const sprites = isRaw(sandbox.sprites) ? sandbox.sprites : {};
+	add(sprites.token_env ?? DEFAULT_SPRITES_TOKEN_ENV, "the Sprites token");
 	return names;
 }
 

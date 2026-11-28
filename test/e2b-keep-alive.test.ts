@@ -66,6 +66,7 @@ const SETTINGS: SandboxSettings = {
 	cpus: undefined,
 	dockerHost: undefined,
 	e2b: { apiKeyEnv: "E2B_API_KEY", apiKey: "e2b_not_a_real_key", domain: undefined },
+	sprites: undefined,
 };
 
 describe("e2b Sandbox lifetime", () => {

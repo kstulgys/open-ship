@@ -87,7 +87,8 @@ function sandboxEnvironmentLines(config: InstanceConfig): string[] {
 		const variables = names.length === 0 ? "no variables" : `variables ${names.join(", ")}`;
 		const setup = e.setup === undefined ? "no setup script" : "a setup script";
 		const name = e.name === defaultEnvironment ? `${e.name} (the default)` : e.name;
-		const from = config.sandbox.backend === "e2b" ? `template ${e.template}` : `image ${e.image}`;
+		const { backend } = config.sandbox;
+		const from = backend === "e2b" ? `template ${e.template}` : backend === "sprites" ? "base Sprite" : `image ${e.image}`;
 		return `Sandbox environment ${name}: ${from}, network ${e.network}, ${variables}, ${setup}`;
 	});
 }

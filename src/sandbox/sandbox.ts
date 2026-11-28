@@ -16,6 +16,7 @@ import {
 } from "../instance-config/instance-config.ts";
 import { exists } from "../shared/files.ts";
 import { e2bBackend } from "./e2b.ts";
+import { spritesBackend } from "./sprites.ts";
 
 import {
 	checkId,
@@ -41,6 +42,8 @@ export function createSandboxBackend(settings: SandboxSettings, dataDir: string)
 			return dockerBackend(settings, dataDir);
 		case "e2b":
 			return e2bBackend(settings, dataDir);
+		case "sprites":
+			return spritesBackend(settings, dataDir);
 		case "local":
 			return localBackend(settings, join(dataDir, "sandboxes"));
 	}
