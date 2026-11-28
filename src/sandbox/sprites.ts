@@ -39,9 +39,10 @@ const NAME_PREFIX = "open-ship-";
 const CHUNK = 1024 * 1024;
 /**
  * A command that reads the variables of the Sandbox environment from stdin, then runs its arguments. The variables do
- * not go in the exec URL, where proxies and logs could see them.
+ * not go in the exec URL, where proxies and logs could see them. `cat` reads stdin, because `/dev/stdin` cannot be
+ * opened when stdin is a socket.
  */
-const WITH_VARIABLES = 'set -a; . /dev/stdin; set +a; exec "$@"';
+const WITH_VARIABLES = 'set -a; eval "$(cat)"; set +a; exec "$@"';
 
 /** Where things are in one Sprite. The Sprite's own user runs every command, so they are all in its home folder. */
 interface Place {
@@ -107,7 +108,7 @@ async function command(
 	return { exitCode, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) };
 }
 
-/** `env` as shell assignments that `WITH_VARIABLES` reads, without the names that `fixed` sets. */
+/** `env` as shell assignments that `WITH_VARIABLES` runs, without the names that `fixed` sets. */
 function variables(env: Readonly<Record<string, string>>, fixed: Readonly<Record<string, string>>): Uint8Array {
 	const lines = Object.entries(env)
 		.filter(([name]) => !(name in fixed))
