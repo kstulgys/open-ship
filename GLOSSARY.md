@@ -12,6 +12,10 @@ _Avoid_: tenant, server, installation
 The person who deploys an Instance and edits its Instance config.
 _Avoid_: admin, owner
 
+**Setup state**:
+The state of an Instance that has no GitHub App. In it, the Instance answers only the setup page and the health check, and does no work for a Repo.
+_Avoid_: setup mode, first-run mode
+
 **Setup token**:
 A one-time secret that an Instance with no GitHub App writes to its log. Only a person with the Setup token can create the GitHub App from the setup page of the Instance.
 _Avoid_: password, admin key
