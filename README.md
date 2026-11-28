@@ -6,7 +6,7 @@ This README is the hosting guide for an Operator. An Instance is one Docker imag
 
 ## What an Instance needs
 
-- One container of the image in this repository (`Dockerfile`). Build it yourself, or use the prebuilt image `ghcr.io/kstulgys/open-ship` (see "Prebuilt image"). It runs Node 22 as the non-root user `node` (uid 1000).
+- One container of the image in this repository (`Dockerfile`). Build it yourself, or use the prebuilt image `ghcr.io/kstulgys/open-ship` after the Operator releases it with `scripts/release.sh` (see "Prebuilt image"). It runs Node 22 as the non-root user `node` (uid 1000).
 - One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`), the encrypted Personal sign-ins (`personal-sign-ins/`), and work folders such as `checkouts/`. The image can run with a read-only root file system. The SQLite storage keeps the ID of each handled webhook delivery for 30 days, so that a GitHub redelivery starts nothing twice. Then the Instance deletes the ID, at boot and once a day.
 - A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
 - The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
@@ -847,7 +847,7 @@ sandbox:
 - `serve` and `check-config` refuse a `tcp://` host without `docker_cert_dir`, `docker_cert_dir` with a host that is not `tcp://`, `docker_ssh_key_file` with a host that is not `ssh://`, and these keys with the `local` backend.
 - Only the Instance's own docker commands get these settings. For them, the Instance sets `DOCKER_HOST`, and for `tcp://` also `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH`. Without `docker_host`, those commands get the Docker variables of the Instance environment, as before.
 - The TLS files and the SSH key never enter a Sandbox. The backend sends the code into the container with `docker cp` and uses no bind mount from the Instance file system, because a remote daemon cannot see it. `serve` and `check-config` refuse a Sandbox environment that names `DOCKER_HOST`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`, `DOCKER_CONTEXT` or `DOCKER_CONFIG`.
-- The image has an SSH client. For `ssh://`, the Instance keeps an ssh wrapper and a `known_hosts` file in `<data_dir>/docker-ssh`. The first connection records the host key, and ssh refuses a host key that changes after that. To trust the host key before the first connection, put its line in `<data_dir>/docker-ssh/known_hosts`.
+- The image has an SSH client. For `ssh://`, the Instance keeps an ssh wrapper and a `known_hosts` file in `<data_dir>/docker-ssh`. The wrapper runs ssh with `StrictHostKeyChecking=accept-new`: ssh trusts the host key that it gets on the first connection with no check, records it, and refuses a host key that changes after that. To trust the host key before the first connection, put its line in `<data_dir>/docker-ssh/known_hosts`.
 - The Sandbox containers and their images are on the remote host, and `sandbox.memory` and `sandbox.cpus` apply there.
 
 **Warning:** a user who can reach a Docker daemon has root on its host. Use a host that runs only the Sandboxes, and give the SSH key or the TLS client files only to the Instance.
@@ -919,7 +919,7 @@ The dashboard cannot change settings or start Runs: it answers only GET and HEAD
 
 ## Prebuilt image
 
-Each release of the image is on the GitHub container registry at `ghcr.io/kstulgys/open-ship`, for `linux/amd64` and `linux/arm64`. A release has a version tag, such as `ghcr.io/kstulgys/open-ship:0.1.0`, and moves the `latest` tag to it. Deploy a version tag, so that a restart does not change the version. The prebuilt image has no Instance config of yours. Put the Instance config on the data volume as `/data/open-ship.yml`, or in `OPEN_SHIP_CONFIG_YAML`.
+The prebuilt image is not published yet. It is on the GitHub container registry at `ghcr.io/kstulgys/open-ship` after the Operator runs `scripts/release.sh` (see below), for `linux/amd64` and `linux/arm64`. Until then, build the image from source with the `Dockerfile` (see "VPS with Docker Compose"), or release it to your own account. A release has a version tag, such as `ghcr.io/kstulgys/open-ship:0.1.0`, and moves the `latest` tag to it. Deploy a version tag, so that a restart does not change the version. The prebuilt image has no Instance config of yours. Put the Instance config on the data volume as `/data/open-ship.yml`, or in `OPEN_SHIP_CONFIG_YAML`.
 
 To release an image to your own account or organization, run `scripts/release.sh` on your computer. The repository does not use GitHub Actions. First sign in to ghcr.io with a token that has the `write:packages` scope:
 
@@ -1032,7 +1032,7 @@ A Fly volume can mount with root as its owner. If the log says that `/data` is n
 
 ## Railway
 
-Railway has no Docker daemon, so the Steward runs its Sandboxes on E2B (see "E2B"). This guide starts from the prebuilt image (see "Prebuilt image") and needs no copy of this repository. It goes from an empty Railway project to a first Review.
+Railway has no Docker daemon, so the Steward runs its Sandboxes on E2B (see "E2B"). This guide starts from the prebuilt image (see "Prebuilt image") and needs no copy of this repository. The image must be on ghcr.io first: the Operator runs `scripts/release.sh`. When you release it to your own account, use `ghcr.io/<owner>/open-ship:<version>` in step 1. It goes from an empty Railway project to a first Review.
 
 1. Create an empty project on Railway. In it, add a service from the Docker image `ghcr.io/kstulgys/open-ship:<version>`.
 2. Add a volume to the service, mounted at `/data`.
