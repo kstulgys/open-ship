@@ -52,12 +52,6 @@ describe("sprites Sandbox backend settings", () => {
 		);
 	});
 
-	it("refuses network off on the sprites backend, so a Sprite never runs with a network that the Operator turned off", async () => {
-		await expectRefused(
-			onSprites({ environments: { ci: { network: "off" } } }),
-			"sandbox.environments.ci.network: off does not work on the sprites backend yet; a Sprite keeps its network",
-		);
-	});
 
 	it("refuses memory, cpus and e2b keys on the sprites backend, and sprites keys on another backend", async () => {
 		await expectRefused(onSprites({ memory: "4g" }), "sandbox.memory: applies only to the docker backend; on the sprites backend Fly sets the size of the Sprite");
@@ -94,14 +88,14 @@ describe("sprites Sandbox backend settings", () => {
 
 	it("shows each Sandbox environment of the sprites backend in check-config, never the token", async () => {
 		instance = await TestInstance.start({
-			...onSprites({ environments: { ci: { setup: "npm ci\n" } } }),
+			...onSprites({ environments: { ci: { setup: "npm ci\n", network: "off" } } }),
 			boot: false,
 		});
 
 		const output = await instance.checkConfigOutput({ skipSandbox: true });
 
 		expect(output.stdout).toContain("Sandbox environment default (the default): base Sprite, network on, no variables, no setup script");
-		expect(output.stdout).toContain("Sandbox environment ci: base Sprite, network on, no variables, a setup script");
+		expect(output.stdout).toContain("Sandbox environment ci: base Sprite, network off, no variables, a setup script");
 		expect(output.stdout).toContain("Sandbox backend sprites: not checked (--skip-sandbox)");
 		expect(output.stdout).not.toContain("sprites_not_a_real_token");
 		expect(output.code).toBe(0);

@@ -137,8 +137,8 @@ export interface SandboxEnvironment {
 	/** The variables that each command in the Sandbox gets, by name, with values from the Instance environment. */
 	readonly env: Readonly<Record<string, string>>;
 	/**
-	 * `off`: the Sandbox has no network (on `e2b`: no internet access). The `local` backend cannot turn it off, and the
-	 * `sprites` backend refuses it.
+	 * `off`: the Sandbox has no network (on `e2b`: no internet access; on `sprites`: a network policy that denies every
+	 * domain). The `local` backend cannot turn it off.
 	 */
 	readonly network: SandboxNetwork;
 }
@@ -828,10 +828,6 @@ function readEnvironments(
 			env: readEnvironmentVariables(v, join(path, "env"), entry.env, secrets),
 			network: readNetwork(v, join(path, "network"), entry.network),
 		});
-		// The sprites backend sets no deny policy yet: a Sprite with network off would keep its network, so it is refused.
-		if (backend === "sprites" && result.get(name)?.network === "off") {
-			v.fail(join(path, "network"), "off does not work on the sprites backend yet; a Sprite keeps its network");
-		}
 	}
 	return result;
 }

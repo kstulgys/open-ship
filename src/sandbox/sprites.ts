@@ -11,13 +11,17 @@
 //
 // The variables of a Sandbox environment go to each command on its stdin, never in the exec URL, which carries only the
 // fixed variables.
+//
+// For `network: off`, the backend sets a network policy that denies every domain before the Sprite runs a command, and
+// reads it back. When the Sprite reports another policy, `create` and `open` throw, so the round stops before the
+// model runs.
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import { packagedDaemon } from "@earendil-works/pi-env";
-import type { Sprite, SpritesClient } from "@fly/sprites";
+import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
@@ -35,6 +39,24 @@ import {
 
 /** Every Sprite that Open Ship makes has a name that starts with this, so an Operator can tell them apart. */
 const NAME_PREFIX = "open-ship-";
+/**
+ * The network policy of a Sandbox environment with `network: off`: it denies every domain. An empty policy means no
+ * limit on Sprites, so the backend never sends one for `network: off`.
+ */
+const DENY_ALL: NetworkPolicy = { rules: [{ domain: "*", action: "deny" }] };
+/**
+ * Whether `policy` blocks every domain: it denies `*` and allows nothing. The Sprites API can give the policy back in
+ * another form than it got it, so this compares the rules, not the JSON.
+ */
+function deniesAll(policy: NetworkPolicy | undefined): boolean {
+	const rules = Array.isArray(policy?.rules) ? policy.rules : [];
+	return (
+		rules.length > 0 &&
+		rules.every((rule) => rule.action === "deny") &&
+		rules.some((rule) => rule.domain === "*" && rule.include === undefined)
+	);
+}
+
 /** The largest piece of a stream that one exec frame carries. */
 const CHUNK = 1024 * 1024;
 /**
@@ -175,6 +197,17 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		if (r.exitCode !== 0) throw new Error(`Cannot write ${path} in the Sprite: ${r.stderr.toString("utf8").trim()}`);
 	}
 
+	/**
+	 * Read the network policy of the Sprite back. When it is not the deny policy, throw: the round stops before the model
+	 * runs, so `network: off` never runs with the network on.
+	 */
+	async function confirmDeny(sprite: Sprite): Promise<void> {
+		const policy = await sprite.getNetworkPolicy();
+		if (!deniesAll(policy)) {
+			throw new Error(`network: off, but the Sprite did not report the deny policy. It reports ${JSON.stringify(policy)}`);
+		}
+	}
+
 	/** Remove the Sprite `name`. A Sprite that is already gone is no error. */
 	async function remove(name: string): Promise<void> {
 		const sprites = await sdk();
@@ -242,7 +275,16 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		const { place, rest } = await discover(sprite, `; cat "$HOME/.open-ship/ready" 2>/dev/null || printf '\\n%s' not-ready`);
 		if (rest.endsWith("\nnot-ready")) return undefined;
 		const environment = environmentOf(settings, rest.trim());
-		return environment && make(id, sprite, place, environment);
+		if (!environment) return undefined;
+		if (environment.network === "off") {
+			// After a restart, the Sprite must still deny the network. When it does not, it is removed.
+			await confirmDeny(sprite).catch(async (error: unknown) => {
+				bridges.close(id);
+				await remove(sprite.name).catch(() => undefined);
+				throw error;
+			});
+		}
+		return make(id, sprite, place, environment);
 	}
 
 	return {
@@ -275,6 +317,11 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 				throw described(error);
 			});
 			try {
+				// The deny policy comes first, so no command runs in the Sprite with the network on.
+				if (environment.network === "off") {
+					await sprite.updateNetworkPolicy(DENY_ALL);
+					await confirmDeny(sprite);
+				}
 				const { place } = await discover(sprite);
 				await must(sprite, place, ["mkdir", "-p", place.workspace, place.tmp], environment, place.home);
 				const arch = daemonArch(await must(sprite, place, ["uname", "-m"], environment, place.home));

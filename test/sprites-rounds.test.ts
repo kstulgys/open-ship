@@ -86,6 +86,8 @@ describe("Steward rounds on the sprites backend (fake Sprites API)", () => {
 			expect(commits[0]).toMatchObject({ subject: "Start the sum at 0", parents: [pr.headSha] });
 			expect(await instance.forge.fileAt("acme/app", commits[0]!.sha, "src/sum.ts")).toContain("let total = 0;");
 			expect(stewardSprites()).toHaveLength(1);
+			// With the network on, the Sprite keeps the network policy that it has.
+			expect(sprites.policyUpdates).toEqual([]);
 			expect(Math.max(...sprites.execs.map((e) => e.stdinBytes))).toBeGreaterThan(16 * MIB);
 			// The token goes only in the Authorization header of the Sprites API; the variables go on stdin.
 			for (const exec of sprites.execs) {
@@ -93,6 +95,49 @@ describe("Steward rounds on the sprites backend (fake Sprites API)", () => {
 				expect(exec.url).not.toContain("canary-sprites-variable-1");
 				expect(Object.values(exec.env ?? {}).join("\n")).not.toContain(TOKEN);
 			}
+		},
+		120_000,
+	);
+
+	it(
+		"turns the network off with a policy that denies every domain before the Sprite runs a command, and the round runs",
+		async () => {
+			instance = await TestInstance.start(onSprites({ environments: { ci: { network: "off" } }, default_environment: "ci" }));
+			const pr = await failingPullRequest(instance.forge, 64);
+			const seen: ToolResultSeen[] = [];
+			instance.steward.replyWithToolCall("bash", { command: "git log --oneline -1" });
+			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked with the network off." });
+
+			await instance.sendComment(pr, "@open-ship steward");
+			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).length > 0 && instance!.steward.pending === 0, 60_000);
+
+			expect(seen[0]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("Change for pull request 64") });
+			expect(stewardSprites()).toHaveLength(1);
+			expect(sprites.policyUpdates).toEqual([
+				{ sprite: stewardSprites()[0], policy: { rules: [{ domain: "*", action: "deny" }] }, execsBefore: 0 },
+			]);
+		},
+		120_000,
+	);
+
+	it(
+		"stops the round before the model runs and posts an error comment when the Sprite does not report the deny policy",
+		async () => {
+			instance = await TestInstance.start(onSprites({ environments: { ci: { network: "off" } }, default_environment: "ci" }));
+			// The Sprite reports the empty policy, which means no limit.
+			sprites.reportedPolicy = { rules: [] };
+			const pr = await failingPullRequest(instance.forge, 65);
+			instance.steward.replyWithToolCall("bash", { command: "echo the model ran" });
+
+			await instance.sendComment(pr, "@open-ship steward");
+			const failed = (body: string) => body.includes("failed with an error");
+			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => failed(c.body)), 60_000);
+			await instance.forge.waitFor(() => stewardSprites().length > 0 && sprites.live().length === 0, 30_000);
+
+			expect(instance.steward.calls).toBe(0);
+			const comment = instance.forge.comments(pr.repo, pr.number).find((c) => failed(c.body))!;
+			expect(comment.body).toContain("did not report the deny policy");
+			expect(await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha)).toEqual([]);
 		},
 		120_000,
 	);
@@ -137,11 +182,11 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 		await rm(dataDir, { recursive: true, force: true });
 	});
 
-	function settings(): SandboxSettings {
+	function settings(network: "on" | "off" = "on"): SandboxSettings {
 		return {
 			backend: "sprites",
 			allowUnsafeLocal: false,
-			environments: new Map([["default", { name: "default", image: "", template: "base", setup: undefined, env: {}, network: "on" }]]),
+			environments: new Map([["default", { name: "default", image: "", template: "base", setup: undefined, env: {}, network }]]),
 			defaultEnvironment: "default",
 			memory: undefined,
 			cpus: undefined,
@@ -173,6 +218,24 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 		const again = await createSandboxBackend(settings(), dataDir).open(spec.id);
 		expect(await again?.head()).toBe(pr.headSha);
 		await again!.dispose();
+		expect(sprites.live()).toEqual([]);
+	});
+
+	it("reads the deny policy back after a restart, and removes a Sprite that no longer reports it", async () => {
+		const pr = await failingPullRequest(forge, 66);
+		const spec = {
+			id: "steward-network-off",
+			bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
+			branch: pr.headRef,
+			sha: pr.headSha,
+			environment: "default",
+		};
+		await createSandboxBackend(settings("off"), dataDir).create(spec);
+		expect(await (await createSandboxBackend(settings("off"), dataDir).open(spec.id))?.head()).toBe(pr.headSha);
+
+		sprites.reportedPolicy = { rules: [{ domain: "*", action: "allow" }] };
+
+		await expect(createSandboxBackend(settings("off"), dataDir).open(spec.id)).rejects.toThrow("did not report the deny policy");
 		expect(sprites.live()).toEqual([]);
 	});
 });

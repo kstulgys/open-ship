@@ -17,6 +17,14 @@ const STDERR = 2;
 const EXIT = 3;
 const STDIN_EOF = 4;
 
+/** One network policy that the API got for a Sprite. */
+export interface FakePolicyUpdate {
+	readonly sprite: string;
+	readonly policy: unknown;
+	/** How many commands the Sprite ran before it got the policy. */
+	readonly execsBefore: number;
+}
+
 /** One command that a Sprite ran, as the exec request gave it. */
 export interface FakeSpriteExec {
 	readonly sprite: string;
@@ -34,6 +42,8 @@ interface FakeSprite {
 	readonly name: string;
 	readonly home: string;
 	readonly processes: Set<ChildProcess>;
+	/** The network policy that the Sprite has. A new Sprite has the empty policy, which means no limit. */
+	policy: unknown;
 }
 
 export class FakeSprites {
@@ -51,6 +61,13 @@ export class FakeSprites {
 	readonly execs: FakeSpriteExec[] = [];
 	/** The Authorization header of each request, in order. */
 	readonly authorizations: string[] = [];
+	/** Each network policy that the API got, in order. */
+	readonly policyUpdates: FakePolicyUpdate[] = [];
+	/**
+	 * When set, the API reports this network policy for each Sprite instead of the policy that the Sprite has, as a
+	 * Sprite that did not apply its policy would.
+	 */
+	reportedPolicy: unknown;
 
 	private constructor(root: string, token: string) {
 		this.#root = root;
@@ -114,7 +131,7 @@ export class FakeSprites {
 	async #create(name: string): Promise<FakeSprite> {
 		const home = join(this.#root, name, "home");
 		await mkdir(home, { recursive: true });
-		const sprite = { name, home, processes: new Set<ChildProcess>() };
+		const sprite: FakeSprite = { name, home, processes: new Set<ChildProcess>(), policy: { rules: [] } };
 		this.#sprites.set(name, sprite);
 		this.created.push(name);
 		return sprite;
@@ -151,6 +168,14 @@ export class FakeSprites {
 		if (request.method === "GET" && rest === "") return send(response, 200, spriteJson(sprite.name));
 		if (request.method === "DELETE" && rest === "") {
 			await this.#remove(sprite.name);
+			response.writeHead(204).end();
+			return;
+		}
+		if (request.method === "GET" && rest === "/policy/network") return send(response, 200, this.reportedPolicy ?? sprite.policy);
+		if (request.method === "POST" && rest === "/policy/network") {
+			sprite.policy = JSON.parse(await body(request));
+			const execsBefore = this.execs.filter((e) => e.sprite === sprite.name).length;
+			this.policyUpdates.push({ sprite: sprite.name, policy: sprite.policy, execsBefore });
 			response.writeHead(204).end();
 			return;
 		}
