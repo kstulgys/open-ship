@@ -379,6 +379,31 @@ describe("The Fly page", () => {
 	});
 });
 
+// Tutorial 01 runs on Fly. The Fly page is the one place for the fly.toml and the image tag, so the tutorial links to it
+// and copies neither. Its Instance config has no Sandbox, because the Steward is off until tutorial 03.
+describe("Tutorial 01", () => {
+	const tutorial = readFileSync(join(TUTORIALS, "01-first-review.md"), "utf8");
+
+	it("links to the Fly page, and copies no fly.toml and no image tag", () => {
+		expect(tutorial).toContain("](../hosting/fly.md");
+		expect(snippets(tutorial).filter((s) => s.lang === "toml")).toEqual([]);
+		expect(tutorial).not.toContain("ghcr.io/kstulgys/open-ship:");
+	});
+
+	it("links to the Railway, Compose and Kubernetes pages as other hosts", () => {
+		for (const page of ["railway.md", "compose.md", "kubernetes.md"]) expect(tutorial).toContain(`](../hosting/${page}`);
+	});
+
+	it("gives an Instance config with no Sandbox and asks for no E2B key", () => {
+		const configs = snippets(tutorial)
+			.filter((s) => s.lang === "yaml" && kindOf(FILE_COMMENT.exec(s.text.split("\n", 1)[0]!.trim())?.[1] ?? "") === "instance")
+			.map((s) => parse(s.text) as Record<string, unknown>);
+		expect(configs.length).toBeGreaterThan(0);
+		for (const config of configs) expect(Object.keys(config)).not.toContain("sandbox");
+		expect(tutorial).not.toContain("E2B_API_KEY");
+	});
+});
+
 describe("The tutorial check", () => {
 	const page = join(TUTORIALS, "check.md");
 	const check = (markdown: string) => checkPage(markdown, page, TRIGGER_PHRASE);
