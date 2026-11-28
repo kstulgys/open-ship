@@ -132,6 +132,31 @@ describe("sprites Sandbox backend on a fake Sprites API", () => {
 		expect(sprites.live()).toEqual([]);
 	});
 
+	it("check-config starts its Sprite with the deny policy when the default Sandbox environment has network: off", async () => {
+		instance = await TestInstance.start({ ...onFake({ environments: { default: { network: "off" } } }), boot: false });
+
+		const output = await instance.checkConfigOutput();
+
+		expect(output.stdout).toMatch(/Sandbox backend sprites, environment default: working, git version \d/);
+		expect(output.code).toBe(0);
+		expect(sprites.policyUpdates).toEqual([
+			{ sprite: sprites.created[0], policy: { rules: [{ domain: "*", action: "deny" }] }, execsBefore: 0 },
+		]);
+		expect(sprites.live()).toEqual([]);
+	});
+
+	it("check-config prints failing and removes the Sprite when it does not report the deny policy", async () => {
+		instance = await TestInstance.start({ ...onFake({ environments: { default: { network: "off" } } }), boot: false });
+		sprites.reportedPolicy = { rules: [] };
+
+		const output = await instance.checkConfigOutput();
+
+		expect(output.stdout).toContain("Sandbox backend sprites, environment default: failing: network: off, but the Sprite did not report the deny policy");
+		expect(output.code).toBe(1);
+		expect(sprites.created).toHaveLength(1);
+		expect(sprites.live()).toEqual([]);
+	});
+
 	it("check-config prints failing with the Sprites error for a wrong token", async () => {
 		instance = await TestInstance.start({ ...onFake({}, {}, "fake-org/1/revoked"), boot: false });
 

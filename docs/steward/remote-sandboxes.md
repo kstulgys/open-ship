@@ -97,7 +97,7 @@ sandbox:
 - Commands run as the default user of the Sprite, in `~/workspace`. The Sprite name is `open-ship-<Sandbox id>`, so a round finds its Sprite again after an Instance restart. When a round ends, the Instance removes its Sprite. Before it makes a Sprite, it removes a half-made Sprite with the same name that a crash left.
 - A Sprite pauses after about 30 seconds with no running command, and keeps its disk. A coding tool session keeps one command open, so the Sprite does not pause while the Steward works.
 - Only the Instance's own Sprites calls use the token. `serve` and `check-config` refuse a Sandbox environment that names the token variable, on each backend.
-- `check-config` starts one Sprite, runs `git --version` in it and removes it. A wrong token prints `failing` with the Sprites error, such as `Sprites API error 401: authentication failed`.
+- `check-config` starts one Sprite of the default Sandbox environment, runs `git --version` in it and removes it. With `network: off`, the Sprite gets the deny policy first. A wrong token prints `failing` with the Sprites error, such as `Sprites API error 401: authentication failed`.
 
 Plan limits and prices, checked on 2026-11-29 at [docs.fly.io/about/free-plan](https://docs.fly.io/about/free-plan) and [fly.io/sprites](https://fly.io/sprites/):
 

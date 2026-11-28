@@ -208,6 +208,13 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		}
 	}
 
+	/** For `network: off`, set the deny policy and read it back. It comes first, so no command runs in the Sprite with the network on. */
+	async function denyIfOff(sprite: Sprite, environment: SandboxEnvironment): Promise<void> {
+		if (environment.network !== "off") return;
+		await sprite.updateNetworkPolicy(DENY_ALL);
+		await confirmDeny(sprite);
+	}
+
 	/** Remove the Sprite `name`. A Sprite that is already gone is no error. */
 	async function remove(name: string): Promise<void> {
 		const sprites = await sdk();
@@ -290,16 +297,16 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 	return {
 		kind: "sprites",
 		open,
-		async check() {
+		async check(environment) {
 			const sprites = await sdk();
 			const name = nameOf(`check-${randomBytes(6).toString("hex")}`);
 			const sprite = await sprites.createSprite(name).catch((error: unknown) => {
 				throw described(error);
 			});
 			try {
-				const r = await command(sprite, ["git", "--version"], {});
-				if (r.exitCode !== 0) throw new Error(`git --version failed in the Sprite: ${r.stderr.toString("utf8").trim()}`);
-				return r.stdout.toString("utf8").trim();
+				await denyIfOff(sprite, environment);
+				const { place } = await discover(sprite);
+				return await must(sprite, place, ["git", "--version"], environment, place.home);
 			} finally {
 				await remove(name).catch(() => undefined);
 			}
@@ -317,11 +324,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 				throw described(error);
 			});
 			try {
-				// The deny policy comes first, so no command runs in the Sprite with the network on.
-				if (environment.network === "off") {
-					await sprite.updateNetworkPolicy(DENY_ALL);
-					await confirmDeny(sprite);
-				}
+				await denyIfOff(sprite, environment);
 				const { place } = await discover(sprite);
 				await must(sprite, place, ["mkdir", "-p", place.workspace, place.tmp], environment, place.home);
 				const arch = daemonArch(await must(sprite, place, ["uname", "-m"], environment, place.home));
