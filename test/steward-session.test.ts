@@ -178,6 +178,9 @@ describe("A Steward session ends", () => {
 		// The limit counts the whole life of the pull request, not one calendar month.
 		expect(commentsMatching(instance, pr, /Steward Spend limit of this pull request is reached/)).toBe(1);
 		expect(commentsMatching(instance, pr, /month/)).toBe(0);
+		// This limit ends the session: it is not Paused.
+		expect(commentsMatching(instance, pr, /paused/)).toBe(0);
+		await instance.forge.waitFor((f) => f.labels(pr.repo, pr.number).length === 0);
 		await instance.sendComment(pr, "@open-ship steward");
 		await pause(500);
 		expect(instance.steward.calls).toBe(calls);
@@ -570,5 +573,114 @@ describe("The Steward mode of the Repo config", () => {
 		for (const pr of [excluded, optedOut, draft, included]) await instance.sendPullRequest("synchronize", pr);
 		await waiting(instance, included);
 		for (const pr of [excluded, optedOut, draft]) expect(instance.forge.comments("acme/app", pr.number)).toHaveLength(0);
+	});
+});
+
+describe("A Steward session pauses at a monthly Spend limit", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	const PRICES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
+	const PAUSED = /\*\*Open Ship Steward\*\* paused/;
+
+	/**
+	 * A session whose first round passes the Repo monthly Steward limit at its first model call, in November 2026. The
+	 * limit is less than one model call costs.
+	 */
+	async function pausedSession(number: number): Promise<FakePullRequest> {
+		instance = await TestInstance.start();
+		instance.now = new Date("2026-11-20T10:00:00Z");
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward: 0.000001 } });
+		instance.steward.prices = PRICES;
+		const pr = await gitPullRequest(instance, number);
+		await failCheckBeforeStart(instance, pr);
+		instance.steward.replyWithToolCall("read", { path: "src/sum.ts" });
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, PAUSED) === 1);
+		// The session goes to sleep after the comment.
+		await pause(300);
+		return pr;
+	}
+
+	it("posts one comment, keeps the watching label and removes the working label, then resumes in the next month", async () => {
+		const pr = await pausedSession(160);
+		await instance!.forge.waitFor(() => !instance!.forge.labels(pr.repo, pr.number).includes("open-ship-steward-working"));
+		const i = instance!;
+		expect(i.steward.calls).toBe(1);
+		const [paused] = i.forge.comments(pr.repo, pr.number).filter((c) => PAUSED.test(c.body));
+		expect(paused!.body).toContain("the Steward Spend limit of this Repo for November 2026 is reached");
+		expect(paused!.body).toMatch(/push, a comment, a Command or a failing check/);
+		expect(i.forge.labels(pr.repo, pr.number)).toEqual(["open-ship-steward"]);
+
+		// Two more events while the limit holds: no new comment and no model call.
+		await i.sendPullRequest("synchronize", pr);
+		await pause(300);
+		await i.sendComment(pr, "@open-ship start the sum at 0");
+		await pause(500);
+		expect(commentsMatching(i, pr, PAUSED)).toBe(1);
+		expect(i.steward.calls).toBe(1);
+		expect(i.forge.labels(pr.repo, pr.number)).toEqual(["open-ship-steward"]);
+
+		// December has no Spend yet: a push resumes the session, and it fixes the failing check it held.
+		i.now = new Date("2026-12-01T00:00:00Z");
+		i.steward.prices = undefined;
+		scriptFix(i);
+		await i.sendPullRequest("synchronize", pr);
+		await i.forge.waitFor((f) => f.pushes.length === 1 && i.steward.pending === 0);
+		const commits = await i.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
+		expect(commits[0]).toMatchObject({ subject: "Start the sum at 0" });
+		expect(commentsMatching(i, pr, PAUSED)).toBe(1);
+		expect(commentsMatching(i, pr, /ended the session|stopped/)).toBe(0);
+		await i.forge.waitFor((f) => !f.labels(pr.repo, pr.number).includes("open-ship-steward-working"));
+		expect(i.forge.labels(pr.repo, pr.number)).toEqual(["open-ship-steward"]);
+	});
+
+	it("ends after 7 days with no activity", async () => {
+		const pr = await pausedSession(161);
+		const i = instance!;
+		i.clock.advance(6 * DAY);
+		await pause(300);
+		expect(commentsMatching(i, pr, /ended the session after 7 days/)).toBe(0);
+
+		i.clock.advance(DAY + 60_000);
+		await i.forge.waitFor(() => commentsMatching(i, pr, /ended the session after 7 days with no activity/) === 1);
+		await i.forge.waitFor((f) => f.labels(pr.repo, pr.number).length === 0);
+		expect(i.steward.calls).toBe(1);
+	});
+
+	it("ends at once at `@open-ship stop`", async () => {
+		const pr = await pausedSession(162);
+		const i = instance!;
+		await i.sendComment(pr, "@open-ship stop");
+		await i.forge.waitFor(() => commentsMatching(i, pr, /`@open-ship stop` ended the session/) === 1);
+		await i.forge.waitFor((f) => f.labels(pr.repo, pr.number).length === 0);
+
+		// A later month and a push start nothing: the session has ended.
+		i.now = new Date("2026-12-01T00:00:00Z");
+		i.steward.prices = undefined;
+		scriptFix(i);
+		await i.sendPullRequest("synchronize", pr);
+		await pause(500);
+		expect(i.steward.calls).toBe(1);
+		expect(i.forge.pushes).toEqual([]);
+	});
+
+	it("pauses at the Instance Spend limit for the month", async () => {
+		instance = await TestInstance.start({ config: (c) => (c.spend_limit = 0.000001) });
+		instance.now = new Date("2026-11-20T10:00:00Z");
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
+		instance.steward.prices = PRICES;
+		const pr = await gitPullRequest(instance, 163);
+		await failCheckBeforeStart(instance, pr);
+		instance.steward.replyWithToolCall("read", { path: "src/sum.ts" });
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, PAUSED) === 1);
+		const [paused] = instance.forge.comments(pr.repo, pr.number).filter((c) => PAUSED.test(c.body));
+		expect(paused!.body).toContain("the Instance Spend limit for November 2026 is reached");
+		await instance.forge.waitFor((f) => !f.labels(pr.repo, pr.number).includes("open-ship-steward-working"));
+		expect(instance.forge.labels(pr.repo, pr.number)).toEqual(["open-ship-steward"]);
 	});
 });

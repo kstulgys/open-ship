@@ -3,8 +3,9 @@
 // it has not tried, a merge conflict with the base branch, or an instruction from `@open-ship <instruction>`), it runs one round: a model fixes the pull
 // request in a fresh Sandbox and asks the Instance to push. `steward.update_branch` in the Repo config sets whether it
 // merges the base branch in only for a conflict, also when the head branch is behind (with no model call), or never.
-// The session ends at `@open-ship stop`, when the label is removed, when the pull request closes, at its Spend limit,
-// or after 7 days with no activity.
+// The session ends at `@open-ship stop`, when the label is removed, when the pull request closes, at the Steward Spend
+// limit of the pull request, or after 7 days with no activity. An Instance or Repo monthly Spend limit does not end it:
+// the session is Paused. It says so once, sleeps, and goes on at the next event when Spend allows.
 //
 // The Sandbox never holds the Forge token (ADR 0003). The push tool runs on the Instance: it takes the Sandbox commits
 // as a git bundle, checks them in a host mirror, and pushes them to the head branch only, as a fast-forward.
@@ -223,6 +224,10 @@ type StewardState = {
 	classifiers?: ClassifierWork[];
 	/** The base branch commit that the `update` step merges into a head branch that is behind it (`update_branch: behind`). */
 	update?: Conflict | null;
+	/** A monthly Spend limit stopped the last round or the start of it, and the session said so. A round that runs clears it. */
+	paused?: boolean;
+	/** How many times the session said that it paused, so each pause comment has its own marker. */
+	pauses?: number;
 };
 
 /** What the push tool reads and updates: the pull request and the head commit that the next push builds on. */
@@ -576,6 +581,30 @@ export function createStewardEngine(options: {
 				await clearLabels(input);
 				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+			},
+			/**
+			 * A monthly Spend limit stopped a round or the start of one: the session is Paused. It keeps its watching label
+			 * and the work it holds, says once why it waits, and sleeps until an event wakes it.
+			 */
+			async pause(input, state, run, stop) {
+				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+				await setLabel(input, STEWARD_WORKING_LABEL, false);
+				let next = state;
+				if (!state.paused) {
+					const pauses = (state.pauses ?? 0) + 1;
+					await postOnce(
+						run,
+						input,
+						`pause ${pauses}`,
+						`**Open Ship Steward** paused: ${stop.message}\n\nThe session did not end. A push, a comment, a Command or a failing check wakes it. When Spend allows, it works on what it holds; when not, it sleeps again with no new comment. \`${triggerPhrase} stop\` ends the session, and it ends after 7 days with no activity.`,
+					);
+					next = { ...state, paused: true, pauses };
+				}
+				// A new round number: a round that the limit stopped keeps its model call under the old one.
+				return {
+					next: "wait",
+					state: { ...next, round: state.round + 1, head: null, recheckAt: null, mergeChecks: 0, idleUntil: run.now() + STEWARD_IDLE_MS },
+				};
 			},
 		},
 		async fail(input, state, run, error) {
@@ -1035,6 +1064,7 @@ function afterRound(state: StewardState, attemptedFailures: readonly string[], c
 		head: null,
 		failures: [],
 		conflict: null,
+		paused: false,
 		reviewComments: [],
 		findings: [],
 		classifiers: [],
