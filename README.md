@@ -1066,6 +1066,7 @@ Railway has no Docker daemon, so the Steward runs its Sandboxes on E2B (see "E2B
    - The model API key of each Credential, here `ANTHROPIC_API_KEY`.
    - `E2B_API_KEY`: the E2B API key, for the Steward (see "E2B").
    - `RAILWAY_RUN_UID=0`. Railway mounts a volume with root as the owner, and the `node` user of the image cannot write to it. With this variable, the container runs as root on Railway.
+   - `PORT=3000`. Railway sends the health check to the port in `PORT`. Without it, the health check fails and Railway stops the deployment.
 4. In the service settings, set the health check path to `/healthz`, and keep one replica (see "Run one replica only").
 5. Generate a public domain for the service, with the target port 3000. Deploy the service.
 6. Find the setup URL in the deploy log, such as `http://0.0.0.0:3000/setup?token=<token>`. Open it with the public domain in place of `http://0.0.0.0:3000`: `https://<service>.up.railway.app/setup?token=<token>`. Create the GitHub App as in "On the Instance: the setup page". The app keys go to `/data/github-app/` on the volume. The page shows the `github` lines, because the Instance cannot write to `OPEN_SHIP_CONFIG_YAML`.
