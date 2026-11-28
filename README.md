@@ -6,7 +6,7 @@ This README is the hosting guide for an Operator. An Instance is one Docker imag
 
 ## What an Instance needs
 
-- One container of the image in this repository (`Dockerfile`). It runs Node 22 as the non-root user `node` (uid 1000).
+- One container of the image in this repository (`Dockerfile`). Build it yourself, or use the prebuilt image `ghcr.io/kstulgys/open-ship` (see "Prebuilt image"). It runs Node 22 as the non-root user `node` (uid 1000).
 - One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`), the encrypted Personal sign-ins (`personal-sign-ins/`), and work folders such as `checkouts/`. The image can run with a read-only root file system. The SQLite storage keeps the ID of each handled webhook delivery for 30 days, so that a GitHub redelivery starts nothing twice. Then the Instance deletes the ID, at boot and once a day.
 - A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
 - The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
@@ -916,6 +916,26 @@ GitHub sends people back to `<public_url>/auth/callback`. `setup` adds this call
 
 The dashboard cannot change settings or start Runs: it answers only GET and HEAD requests (ADR 0002). The one exception: with Personal sign-ins on, "My sign-in" takes POST requests to connect or disconnect the Member's own Personal sign-in (ADR 0004). The live view uses a WebSocket at `/live`. After a reconnect or a restart of the Instance, the page connects again and shows the current state of the Run. Streamed text reaches storage within about 1 second, so a crash can lose the last second of streamed text from the view.
 
+## Prebuilt image
+
+Each release of the image is on the GitHub container registry at `ghcr.io/kstulgys/open-ship`, for `linux/amd64` and `linux/arm64`. A release has a version tag, such as `ghcr.io/kstulgys/open-ship:0.1.0`, and moves the `latest` tag to it. Deploy a version tag, so that a restart does not change the version. The prebuilt image has no Instance config of yours. Put the Instance config on the data volume as `/data/open-ship.yml`, or in `OPEN_SHIP_CONFIG_YAML`.
+
+To release an image to your own account or organization, run `scripts/release.sh` on your computer. The repository does not use GitHub Actions. First sign in to ghcr.io with a token that has the `write:packages` scope:
+
+```sh
+gh auth refresh -s write:packages
+gh auth token | docker login ghcr.io -u <github user> --password-stdin
+scripts/release.sh <owner> <version>              # CI, build, push
+scripts/release.sh --no-push <owner> <version>    # CI and build only, no push
+```
+
+- The script runs `scripts/ci.sh` first. When CI fails, it stops and pushes nothing.
+- Then it builds the image for `linux/amd64` and `linux/arm64` with `docker buildx`, and pushes `ghcr.io/<owner>/open-ship:<version>` and `ghcr.io/<owner>/open-ship:latest`. It writes `<owner>` in lowercase, because ghcr.io takes only lowercase names.
+- With `--no-push`, it runs CI and builds for both platforms, and pushes nothing.
+- With no owner or no version, it prints the usage line and does nothing.
+
+The build for a second platform needs QEMU on the computer, such as `docker run --privileged --rm tonistiigi/binfmt --install arm64` on an amd64 computer. It also needs a buildx builder for more than one platform: the Docker Desktop builder, the containerd image store, or `docker buildx create --use`. GitHub makes a new package private. To let Railway or another host pull the image with no credentials, set the package visibility to public in the package settings on GitHub.
+
 ## VPS with Docker Compose
 
 `compose.yaml` runs one Instance with the data folder `./data` on the host.
@@ -1005,19 +1025,62 @@ On Fly, keep the Instance config in your own copy of this repository as `open-sh
    docker volume rm open-ship-setup
    ```
 
+To deploy the prebuilt image (see "Prebuilt image") in place of a build of your copy, add `[build]` with `image = "ghcr.io/kstulgys/open-ship:<version>"` to `fly.toml`. The prebuilt image has no `open-ship.yml` of yours, so put the Instance config in a Fly secret: `fly secrets set OPEN_SHIP_CONFIG_YAML="$(cat open-ship.yml)"`. The Instance then does not read `OPEN_SHIP_CONFIG`.
+
 A Fly volume can mount with root as its owner. If the log says that `/data` is not writable, set the owner once with `fly ssh console -C "chown -R 1000:1000 /data"`.
 
 ## Railway
 
-1. Create the GitHub App on your own computer as in Fly step 1, with `--url https://<service>.up.railway.app`. Commit `open-ship.yml` with `private_key_env` and `webhook_secret_env` to your copy of this repository.
-2. Create a service from your repository. Railway builds the `Dockerfile`.
-3. Add a volume to the service, mounted at `/data`.
-4. Set the variables: `OPEN_SHIP_CONFIG=/app/open-ship.yml`, the model API keys, `GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET`. Railway mounts volumes with root as the owner, so also set `RAILWAY_RUN_UID=0`. The container then runs as root on Railway.
-5. Keep the replica count at 1, and generate a public domain for port 3000.
+Railway has no Docker daemon, so the Steward runs its Sandboxes on E2B (see "E2B"). This guide starts from the prebuilt image (see "Prebuilt image") and needs no copy of this repository. It goes from an empty Railway project to a first Review.
+
+1. Create an empty project on Railway. In it, add a service from the Docker image `ghcr.io/kstulgys/open-ship:<version>`.
+2. Add a volume to the service, mounted at `/data`.
+3. Set these variables on the service:
+   - `OPEN_SHIP_CONFIG_YAML`: the Instance config, with no `github` block. The Instance then starts in setup state. Start from this config, and set your Repos in `repos`:
+
+     ```yaml
+     data_dir: /data
+     server:
+       host: 0.0.0.0
+       port: 3000
+     credentials:
+       anthropic:
+         type: api_key
+         env: ANTHROPIC_API_KEY
+     model_roles:
+       lens:
+         provider: anthropic
+         model: claude-haiku-4-5
+         credential: anthropic
+     repos:
+       - acme/app
+     # Each connected Repo with no .open-ship/config.yml gets this Repo config.
+     repo_defaults:
+       review:
+         trigger: once
+     sandbox:
+       backend: e2b
+     ```
+
+   - The model API key of each Credential, here `ANTHROPIC_API_KEY`.
+   - `E2B_API_KEY`: the E2B API key, for the Steward (see "E2B").
+   - `RAILWAY_RUN_UID=0`. Railway mounts a volume with root as the owner, and the `node` user of the image cannot write to it. With this variable, the container runs as root on Railway.
+4. In the service settings, set the health check path to `/healthz`, and keep one replica (see "Run one replica only").
+5. Generate a public domain for the service, with the target port 3000. Deploy the service.
+6. Find the setup URL in the deploy log, such as `http://0.0.0.0:3000/setup?token=<token>`. Open it with the public domain in place of `http://0.0.0.0:3000`: `https://<service>.up.railway.app/setup?token=<token>`. Create the GitHub App as in "On the Instance: the setup page". The app keys go to `/data/github-app/` on the volume. The page shows the `github` lines, because the Instance cannot write to `OPEN_SHIP_CONFIG_YAML`.
+7. Add the `github` lines to `OPEN_SHIP_CONFIG_YAML`, and deploy again. The Instance starts with the GitHub App. `GET /healthz` now answers `{"status":"ok"}`.
+8. Install the app on your Repos from the link on the setup page. Open Ship serves only the Repos that `repos` lists.
+9. Open a pull request in one of the Repos. The Review posts the `Open Ship Review` Check and its comments. To use the Steward, turn it on in a Repo (see "Turn on the Steward in a Repo"). Its rounds run on E2B.
+
+Railway docs check, 2026-11-28: a redeploy of a service with a volume stops the old deployment before the new deployment starts. The [volume caveats](https://docs.railway.com/volumes/reference#caveats) say: "To prevent data corruption, we prevent multiple deployments from being active and mounted to the same service. This means that there will be a small amount of downtime when re-deploying a service that has a volume attached, even if there is a healthcheck endpoint configured." So two Instances never write to the volume at the same time. During the downtime, GitHub cannot deliver webhooks. Redeliver a failed delivery from the **Advanced** page of the GitHub App settings. The same page also says that replicas cannot be used with volumes.
+
+A deploy from your own copy of this repository builds the `Dockerfile` and reads `railway.json`. It sets the health check path `/healthz`, one replica, and `requiredMountPath: /data`, so that Railway does not deploy the service with no volume at `/data`. Railway marks this file format (Config as Code) as deprecated: a new service cannot opt in, and Railway reads the file only until 2027-01-01. So also check the health check path and the replica count in the service settings.
+
+To deploy a new version, change the image tag of the service. To go back to a version, set its tag again.
 
 ## Kubernetes
 
-Run one Pod with a persistent volume: a StatefulSet with `replicas: 1`. A StatefulSet stops the old Pod before it starts the new one, so two Instances never write to the volume at the same time. Put the Instance config in a ConfigMap and the keys in a Secret. Create the GitHub App as in Fly step 1.
+Run one Pod with a persistent volume: a StatefulSet with `replicas: 1`. A StatefulSet stops the old Pod before it starts the new one, so two Instances never write to the volume at the same time. Put the Instance config in a ConfigMap and the keys in a Secret. Create the GitHub App as in Fly step 1. Use the prebuilt image `ghcr.io/kstulgys/open-ship:<version>` (see "Prebuilt image"), or an image that you build and push to your own registry.
 
 ```yaml
 apiVersion: apps/v1
@@ -1039,7 +1102,7 @@ spec:
         fsGroup: 1000
       containers:
         - name: open-ship
-          image: <registry>/open-ship:<tag>
+          image: ghcr.io/kstulgys/open-ship:<version> # or <registry>/open-ship:<tag> from your own build
           ports: [{ containerPort: 3000 }]
           env:
             - { name: OPEN_SHIP_CONFIG, value: /config/open-ship.yml }
@@ -1116,8 +1179,8 @@ bash test/image/smoke.sh open-ship    # needs Docker and an image built as open-
 CI runs on your machine, not on GitHub Actions. Run it before you push:
 
 ```sh
-npm run ci                  # npm ci, typecheck, tests, then the compose.yaml check, the image build and the image smoke test (needs Docker)
-SKIP_IMAGE=1 npm run ci     # with no Docker: install, typecheck and tests only
+npm run ci                  # npm ci, the railway.json check, typecheck, tests, then the compose.yaml check, the image build and the image smoke test (needs Docker)
+SKIP_IMAGE=1 npm run ci     # with no Docker: install, railway.json check, typecheck and tests only
 ```
 
 With Docker, the tests also run the Steward in the Docker Sandbox. Without Docker, that test is skipped.
