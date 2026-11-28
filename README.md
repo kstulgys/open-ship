@@ -244,6 +244,8 @@ When GitHub answers with a server error (5xx), a rate limit (429) or a network e
 
 A Review follows `REVIEW.md` and the agent instruction files `AGENTS.md` and `CLAUDE.md`. Open Ship reads them from the base branch, at the root and in each parent folder of a changed file. A file in a folder applies to the files in that folder and below it. Write in them what the Review must check, what it must skip, and how to rate Severity. A pull request that changes one of these files does not change its own Review.
 
+Open Ship leaves out the instruction files in a folder with one of these names, and in each folder below it: `test`, `tests`, `__tests__`, `testdata`, `fixtures`, `__fixtures__`, `golden`, `corpus`, `snapshots`, `__snapshots__`, `example`, `examples`, `sample`, `samples`, `demo`, `demos`, `generated`, `vendor`, `third_party`, `third-party`, `thirdparty`, `node_modules`, `bower_components`, `external`, `extern`, `deps`, `godeps`, `pods`, `carthage`, `site-packages`, `contrib`. A name matches the whole folder name at any depth, in any case: `Tests/` is left out, and `integration-tests/` is not. Test, example, generated and third-party code thus cannot change the Review. The root files and the files that the root `REVIEW.md` includes are never left out.
+
 Open Ship reads at most 20,000 characters from one file and 60,000 characters from all files together, from the root down. It also reads only the 30 folders nearest the root. When a limit cuts text, the review summary and the Check details say which file was cut.
 
 To keep the instructions in several files, write a line that holds only `@<path>` in the root `REVIEW.md`, for example `@docs/review/security.md`. Open Ship then reads the file at that path from the Repo root. It reads the file from the base branch too, so a pull request cannot change an included file for its own Review. The rules for includes are:
@@ -288,6 +290,8 @@ rules:
 Only approvals of the head commit count, and only from people with write access. A Rule can keep the approvals of the earlier head commit after a push with `reuse` (see [Reuse after a push](#reuse-after-a-push)). A person with write access who opens a pull request fills one Seat, unless the People list excludes the authors. One approval fills at most one Seat of a Rule.
 
 A file that no Rule covers asks nobody, and Open Ship does not approve a pull request that has one. When every Rule that applies says `approves` and every Seat is filled, Open Ship posts an approving review. Open Ship dismisses that review when a new commit is pushed, unless each Rule that applies keeps its approvals with `reuse`.
+
+When GitHub refuses to dismiss Open Ship's approval in Enforce mode, the Check waits with the title "Open Ship's approval still stands; dismiss it", and its summary names the review. Dismiss that review on the pull request: Open Ship then evaluates the Policy again. Each evaluation also tries the dismissal again, and the Check shows the result of the Policy when the approval is gone.
 
 ### Conditions and overrides
 

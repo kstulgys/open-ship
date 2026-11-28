@@ -54,7 +54,25 @@ const MARKERS = [
 	"INCLUDE-NINTH",
 	"INCLUDE-LONG",
 	"INCLUDE-NESTED",
+	"TESTS-REVIEW",
+	"VENDOR-CLAUDE",
+	"VENDOR-LIB-AGENTS",
+	"UPPER-TESTS",
+	"INTEGRATION-TESTS",
+	"FIXTURE-INCLUDED",
 ];
+
+/** A diff that adds one line to a new file at `path`. */
+function addedFile(path: string): string {
+	return `diff --git a/${path} b/${path}
+new file mode 100644
+index 0000000..6666666
+--- /dev/null
++++ b/${path}
+@@ -0,0 +1 @@
++export const value = 1;
+`;
+}
 
 describe("Review instructions", () => {
 	let instance: TestInstance | undefined;
@@ -271,5 +289,52 @@ ${DEFAULT_DIFF}`,
 		expect(markersSeen(t, 10)).toEqual(["INCLUDED-RULE"]);
 		const check = t.forge.checks("acme/app").find((c) => c.headSha === pr.headSha)!;
 		expect(check.output!.summary).not.toContain("docs/review/more.md");
+	});
+	it("leaves out instruction files in excluded folders and below them", async () => {
+		const { t } = await start();
+		t.forge.setFile("acme/app", "main", "AGENTS.md", "Root agent rule.");
+		t.forge.setFile("acme/app", "main", "tests/REVIEW.md", "TESTS-REVIEW");
+		t.forge.setFile("acme/app", "main", "vendor/CLAUDE.md", "VENDOR-CLAUDE");
+		t.forge.setFile("acme/app", "main", "vendor/lib/AGENTS.md", "VENDOR-LIB-AGENTS");
+		const pr = t.forge.addPullRequest({
+			repo: "acme/app",
+			number: 11,
+			diff: `${addedFile("tests/sum.test.ts")}${addedFile("vendor/lib/pad.ts")}${DEFAULT_DIFF}`,
+			files: { "tests/sum.test.ts": "export const value = 1;\n", "vendor/lib/pad.ts": "export const value = 1;\n", "src/sum.ts": SUM },
+		});
+
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(markersSeen(t, 11)).toEqual(["Root agent rule."]);
+	});
+
+	it("matches an excluded folder name in any case, and only the whole name", async () => {
+		const { t } = await start();
+		t.forge.setFile("acme/app", "main", "Tests/CLAUDE.md", "UPPER-TESTS");
+		t.forge.setFile("acme/app", "main", "integration-tests/REVIEW.md", "INTEGRATION-TESTS");
+		const pr = t.forge.addPullRequest({
+			repo: "acme/app",
+			number: 12,
+			diff: `${addedFile("Tests/a.ts")}${addedFile("integration-tests/b.ts")}${DEFAULT_DIFF}`,
+			files: { "Tests/a.ts": "export const value = 1;\n", "integration-tests/b.ts": "export const value = 1;\n", "src/sum.ts": SUM },
+		});
+
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(markersSeen(t, 12)).toEqual(["INTEGRATION-TESTS"]);
+	});
+
+	it("reads a file in an excluded folder that the root REVIEW.md includes", async () => {
+		const { t } = await start();
+		t.forge.setFile("acme/app", "main", "REVIEW.md", "@fixtures/rules.md");
+		t.forge.setFile("acme/app", "main", "fixtures/rules.md", "FIXTURE-INCLUDED");
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 13 });
+
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(markersSeen(t, 13)).toEqual(["FIXTURE-INCLUDED"]);
 	});
 });
