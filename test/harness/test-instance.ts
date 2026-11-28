@@ -2,7 +2,7 @@ import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stringify } from "yaml";
-import { loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
+import { instanceConfigSource, loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
 import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
 import { type CommandOutput, checkConfigCommand, listPersonalSignInsCommand, removePersonalSignInCommand } from "../../src/operator-commands.ts";
@@ -32,6 +32,11 @@ export interface TestInstanceOptions {
 	readonly restoreData?: string;
 	/** Runs before the first boot, for example to script a model reply that a resumed Run needs. */
 	readonly prepare?: (instance: TestInstance) => void;
+	/**
+	 * Where the Instance config goes: a file at `configPath` (default), or the `OPEN_SHIP_CONFIG_YAML` environment
+	 * variable with no file. With `env`, `data_dir` becomes an absolute path in the temporary folder.
+	 */
+	readonly configIn?: "file" | "env";
 }
 
 export interface SendOptions {
@@ -132,11 +137,14 @@ export class TestInstance {
 		const config = TestInstance.defaultConfig();
 		options.config?.(config);
 		const configPath = join(folder, "open-ship.yml");
-		await writeFile(configPath, stringify(config));
+		const inEnv = options.configIn === "env";
+		if (inEnv) config.data_dir = resolve(folder, String(config.data_dir));
+		else await writeFile(configPath, stringify(config));
 		const env: Record<string, string | undefined> = {
 			GITHUB_APP_PRIVATE_KEY: "unused-in-tests",
 			GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
 			SCRIPTED_API_KEY: "scripted-key",
+			...(inEnv && { OPEN_SHIP_CONFIG_YAML: stringify(config) }),
 			...options.env,
 		};
 		const dataDir = resolve(folder, String(config.data_dir));
@@ -218,7 +226,7 @@ export class TestInstance {
 	/** Run `check-config` against this Instance's config, and return what it prints. */
 	async checkConfigOutput(): Promise<CommandOutput> {
 		const config = await loadInstanceConfig(this.configPath, this.env);
-		return checkConfigCommand(config, this.configPath, { extraProviders: this.#extraProviders() });
+		return checkConfigCommand(config, instanceConfigSource(this.configPath, this.env), { extraProviders: this.#extraProviders() });
 	}
 
 	/** Run `personal-sign-ins list` against this Instance's config and data folder, and return what it prints. */

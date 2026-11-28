@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Start the Open Ship image the way the hosting guide does, with the example Instance config and environment.
 # Check that it serves webhooks, runs as a non-root user and writes only to /data. Then back up the data volume,
-# restore it to a new volume and start a new container on the copy, as the guide's restore procedure does.
+# restore it to a new volume and start a new container on the copy, as the guide's restore procedure does. Last, start
+# the image with the Instance config in OPEN_SHIP_CONFIG_YAML and no config file, and call /healthz.
 # Usage: test/image/smoke.sh [image]   (run from the repository root; needs Docker and curl)
 set -euo pipefail
 
@@ -12,12 +13,14 @@ first=open-ship-smoke-$run_id
 second=open-ship-smoke-restored-$run_id
 volume=open-ship-smoke-data-$run_id
 restored=open-ship-smoke-restored-data-$run_id
+from_env=open-ship-smoke-env-$run_id
+env_volume=open-ship-smoke-env-data-$run_id
 port=""
 backup_dir=""
 
 cleanup() {
-	docker rm -f "$first" "$second" >/dev/null 2>&1 || true
-	docker volume rm -f "$volume" "$restored" >/dev/null 2>&1 || true
+	docker rm -f "$first" "$second" "$from_env" >/dev/null 2>&1 || true
+	docker volume rm -f "$volume" "$restored" "$env_volume" >/dev/null 2>&1 || true
 	rm -rf "$backup_dir"
 }
 trap cleanup EXIT
@@ -43,10 +46,12 @@ wait_for_instance() {
 	fail "$name did not serve webhooks (last HTTP status: ${code:-none})"
 }
 
+# start <container> <volume> [more docker run options]
 start() {
 	local name=$1 vol=$2
+	shift 2
 	docker run -d --name "$name" --read-only -p "127.0.0.1::3000" \
-		--env-file open-ship.example.env -v "$vol:/data" "$image" >/dev/null
+		--env-file open-ship.example.env "$@" -v "$vol:/data" "$image" >/dev/null
 	port=$(docker port "$name" 3000/tcp | head -n 1)
 	port=${port##*:}
 	wait_for_instance "$name"
@@ -76,4 +81,14 @@ docker run --rm -v "$restored:/data" -v "$backup_dir:/backup:ro" alpine \
 echo "--- Start a new container on the restored volume"
 start "$second" "$restored"
 docker exec "$second" test -s /data/state.sqlite || fail "the restored volume has no state.sqlite"
+docker rm -f "$second" >/dev/null
+
+echo "--- Start the image with the Instance config in OPEN_SHIP_CONFIG_YAML, on a volume with no config file"
+config_yaml=$(docker run --rm --entrypoint cat "$image" /app/open-ship.example.yml)
+docker volume create "$env_volume" >/dev/null
+start "$from_env" "$env_volume" -e "OPEN_SHIP_CONFIG_YAML=$config_yaml"
+docker exec "$from_env" test ! -e /data/open-ship.yml || fail "the volume has a config file"
+health=$(curl -s -w ' %{http_code}' "http://127.0.0.1:$port/healthz")
+[ "$health" = '{"status":"ok"} 200' ] || fail "/healthz answered: $health"
+echo "/healthz: $health"
 echo "OK"

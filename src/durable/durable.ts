@@ -5,6 +5,7 @@
 // again from its start after a restart, so a step must make its side effects idempotent (Forge writes look for what
 // an earlier attempt wrote before they write).
 import { mkdir } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import {
@@ -431,6 +432,28 @@ type TaskInput = { runName: string; input: Json; paidBy?: PaidBy };
 /** `cursor`: the sequence number of the last event the Run took. `sleeps`: how many times the task went to sleep. */
 type TaskState = { phase: string; state: Json; cursor?: number; sleeps?: number };
 
+/** The SQLite file of the Durable runtime in the data folder. */
+function storageFile(dataDir: string): string {
+	return join(dataDir, "state.sqlite");
+}
+
+/**
+ * True when the SQLite storage in `dataDir` answers a read. It reads with a new read-only connection, because the
+ * connection of the runtime can answer from its cache after the file is gone or broken.
+ */
+export function storageAnswers(dataDir: string): boolean {
+	let db: DatabaseSync | undefined;
+	try {
+		db = new DatabaseSync(storageFile(dataDir), { readOnly: true });
+		db.prepare("SELECT count(*) FROM sqlite_master").get();
+		return true;
+	} catch {
+		return false;
+	} finally {
+		db?.close();
+	}
+}
+
 export async function openDurableRuntime(options: OpenDurableOptions): Promise<DurableRuntime> {
 	const { models } = options;
 	const workspaces = workspaceEnvs(options.workspaces ?? (async () => undefined));
@@ -472,7 +495,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 		}),
 	);
 	await mkdir(options.dataDir, { recursive: true });
-	const storage = await openNodeSqliteStorage(join(options.dataDir, "state.sqlite"));
+	const storage = await openNodeSqliteStorage(storageFile(options.dataDir));
 	const harness = await Harness.open(
 		storage,
 		{

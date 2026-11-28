@@ -1,6 +1,6 @@
 // The text that the Operator commands print: `check-config` and `personal-sign-ins`. The command line prints it, and
 // tests read it through the TestInstance, so both see the same lines.
-import { InstanceConfigError, type InstanceConfig, mappedRole, type ModelRoleName } from "./instance-config/instance-config.ts";
+import { CONFIG_YAML_ENV, InstanceConfigError, type InstanceConfig, mappedRole, type ModelRoleName } from "./instance-config/instance-config.ts";
 import {
 	checkCredentials,
 	type CreateModelsOptions,
@@ -19,21 +19,26 @@ export interface CommandOutput {
 /**
  * `check-config`: one test call for each Credential, then the Personal sign-in settings. It makes no call on a
  * Personal sign-in, and no call on a Credential with `fallback: none`. Exit code 1 when a Credential fails, or when
- * the Models module refuses the config.
+ * the Models module refuses the config. `configSource` is what `instanceConfigSource` gives: the config file, or
+ * `OPEN_SHIP_CONFIG_YAML`.
  */
 export async function checkConfigCommand(
 	config: InstanceConfig,
-	configPath: string,
+	configSource: string,
 	options: CreateModelsOptions = {},
 ): Promise<CommandOutput> {
 	let report: Awaited<ReturnType<typeof checkCredentials>>;
 	try {
-		report = await checkCredentials(config, { ...options, source: configPath });
+		report = await checkCredentials(config, { ...options, source: configSource });
 	} catch (error) {
 		if (error instanceof InstanceConfigError) return { code: 1, stdout: "", stderr: `${error.message}\n` };
 		throw error;
 	}
-	const lines = [`Instance config ${configPath} is valid.`];
+	const lines = [
+		configSource === CONFIG_YAML_ENV
+			? `Instance config from the environment variable ${CONFIG_YAML_ENV} is valid. The config file is not read.`
+			: `Instance config ${configSource} is valid.`,
+	];
 	for (const check of report) {
 		const name = `Credential ${check.credential} (${check.type})`;
 		if (check.status === "unused") lines.push(`${name}: unused, no Model role names it`);
