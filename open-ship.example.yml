@@ -25,7 +25,7 @@ credentials:
     type: api_key
     env: ANTHROPIC_API_KEY
   # A Subscription sign-in, stored by "open-ship login <provider>". Read the
-  # terms risk in the README first.
+  # terms risk in docs/credentials.md first.
   # claude:
   #   type: subscription
   #   provider: anthropic
@@ -112,7 +112,7 @@ tips: on
 # each round of a Steward session; the image needs git. local runs commands in a
 # folder on the host with no isolation: model commands can read the data folder,
 # including the GitHub App private key. Use it only for development and tests; it
-# needs allow_unsafe_local: true. See "Sandbox backend" in README.md.
+# needs allow_unsafe_local: true. See "Sandbox backend" in docs/steward.md.
 sandbox:
   backend: docker
   # allow_unsafe_local: true
@@ -123,7 +123,7 @@ sandbox:
   # A Docker daemon on another host, for a platform with no Docker daemon:
   # ssh://user@host, or tcp://host:port with TLS. Only the Instance's own docker
   # commands use these keys; they never enter a Sandbox. See "Remote Docker
-  # host" in README.md.
+  # host" in docs/steward.md.
   # docker_host: ssh://deploy@docker.example.com
   # docker_ssh_key_file: /data/docker-ssh-key
   # docker_host: tcp://docker.example.com:2376
@@ -131,7 +131,7 @@ sandbox:
   # backend: e2b runs each round in an E2B Sandbox, with no Docker daemon. A
   # Sandbox environment then names an E2B template, not an image, and
   # sandbox.image, memory and cpus do not apply. The E2B API key never enters
-  # a Sandbox. See "E2B" in README.md.
+  # a Sandbox. See "E2B" in docs/steward.md.
   # e2b:
   #   api_key_env: E2B_API_KEY   # the default
   #   domain: e2b.example.com    # only for a self-hosted E2B
@@ -140,7 +140,7 @@ sandbox:
   # environment and send it out, so name only scoped, low-risk secrets. An
   # environment cannot name the GitHub App keys, the sign-in key, the
   # variable of a Credential or the E2B API key. See "Sandbox environments" in
-  # README.md.
+  # docs/steward.md.
   # environments:
   #   node-private:
   #     image: node:22-bookworm
@@ -179,7 +179,7 @@ sandbox:
 # or the opener of the pull request for an automatic Run) then calls the model
 # that the "personal" map of each Model role names for the provider of the
 # Payer's sign-in. Needs the dashboard block and the sign-in key. Read the
-# terms risk in the README first.
+# terms risk in docs/credentials.md first.
 # personal_sign_ins:
 #   # What pays when the Payer has no working Personal sign-in, or when a Model
 #   # role has no model for the provider of the Payer's sign-in: instance (the

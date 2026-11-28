@@ -1,0 +1,51 @@
+# Development
+
+Node 22.19 or later runs the TypeScript source directly.
+
+```sh
+npm ci
+npm test
+npm run typecheck
+node src/cli.ts serve --config open-ship.yml
+bash test/image/smoke.sh open-ship    # needs Docker, curl and an image built as open-ship
+```
+
+CI runs on your machine, not on GitHub Actions. Run it before you push:
+
+```sh
+npm run ci                  # npm ci, the railway.json check, typecheck, tests, then the compose.yaml check, the image build and the image smoke test (needs Docker and curl)
+SKIP_IMAGE=1 npm run ci     # with no Docker: install, railway.json check, typecheck and tests only
+```
+
+With Docker, the tests also run the Steward in the Docker Sandbox. Without Docker, that test is skipped.
+
+## Contract tests against real GitHub
+
+`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, `getCommitDiff`, `listFiles`, the counts of changed files and commits from `getPullRequest`, `listOpenPullRequestsWithHead`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, `unresolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a status change of a completed Check that keeps its output and external ID, a failed check from another app that has no GitHub Actions job, `listSuiteChecks` with the `check_suite.rerequested` delivery of "Re-run all checks", the `check_run.rerequested` delivery of the re-run button, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`), `listOpenPullRequests`, the `push` delivery with the paths that its commits add, `addLabel` and `removeLabel` with the `pull_request.labeled` delivery of the App's own label change, whose sender is a Bot, and `addReaction` with the `eyes` and `confused` reactions. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+
+```sh
+OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
+  OPEN_SHIP_GITHUB_CONTRACT=1 npx vitest run test/github-contract.test.ts
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OPEN_SHIP_GITHUB_CONTRACT` | (unset) | `1` runs the file. Without it, the file is skipped. |
+| `OPEN_SHIP_CONTRACT_PRIVATE_KEY` | (required) | The test GitHub App's private key, as PEM or as base64 of the PEM. |
+| `OPEN_SHIP_CONTRACT_APP_ID` | `5941680` | The test GitHub App. |
+| `OPEN_SHIP_CONTRACT_REPO` | `kstulgys/open-ship-contract` | The scratch Repo. The App must be installed on it. |
+| `OPEN_SHIP_CONTRACT_ACTIONS_JOB` | (unset) | The ID of a failed GitHub Actions job in the scratch Repo, from a workflow job that always fails. With it, the test runs the failed job again and waits for a new attempt of its workflow run. This starts a GitHub Actions run in the scratch Repo. Without it, that test is skipped. |
+| `OPEN_SHIP_CONTRACT_USER_TOKEN` | (unset) | A token of a person with write access to the scratch Repo, for example `"$(gh auth token)"`. With it, the test also checks that a thread that a person starts is not `mine`. Without it, that test is skipped. |
+
+The test opens a pull request on a new branch. When it ends, it deletes its comments, closes the pull request and deletes the branch. The `open-ship-steward-working` label stays in the scratch Repo. GitHub keeps the closed pull request, its review and its check runs.
+
+## Contract tests against real E2B
+
+`test/e2b-contract.test.ts` runs the `e2b` backend against real E2B. A Steward round on `e2b` clones the pull request, runs a command, commits, and the Instance pushes the commit to the fake Forge. A second round on an environment with `network: off` shows that a network call fails, that the setup script and the variables of the environment work, and that the E2B key variable is not in the Sandbox environment. It also runs the backend check with the key and with a wrong key. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+
+```sh
+E2B_API_KEY="<your value>" \
+  OPEN_SHIP_E2B_CONTRACT=1 npx vitest run test/e2b-contract.test.ts
+```
+
+Without `E2B_API_KEY`, only the wrong-key check runs. Each test removes the E2B Sandboxes that it starts.

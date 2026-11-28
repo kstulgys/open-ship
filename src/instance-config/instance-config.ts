@@ -720,7 +720,7 @@ function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credenti
 	const github = (isRaw(top.github) ? top.github : {}) as Raw;
 	add(github.private_key_env, "the GitHub App private key");
 	add(github.webhook_secret_env, "the webhook secret");
-	// The names that the README and the example environment file use, also when the Instance config reads key files.
+	// The names that the docs and the example environment file use, also when the Instance config reads key files.
 	add("GITHUB_APP_PRIVATE_KEY", "the GitHub App private key");
 	add("GITHUB_WEBHOOK_SECRET", "the webhook secret");
 	add(signIns.keyEnv, "the sign-in key");

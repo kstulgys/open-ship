@@ -2,7 +2,7 @@
 # Release the Open Ship image to the GitHub container registry. The repository does not use GitHub Actions:
 # run this script on your own computer. It runs scripts/ci.sh, then builds the image for linux/amd64 and linux/arm64
 # and pushes ghcr.io/<owner>/open-ship:<version> and ghcr.io/<owner>/open-ship:latest. When CI fails, it pushes nothing.
-# Before a push, sign in to ghcr.io with a token that has the write:packages scope (see "Prebuilt image" in README.md).
+# Before a push, sign in to ghcr.io with a token that has the write:packages scope (see "Prebuilt image" in docs/hosting.md).
 # Usage: scripts/release.sh <owner> <version>              (CI, build, push)
 #        scripts/release.sh --no-push <owner> <version>    (CI and build only, no push)
 set -euo pipefail

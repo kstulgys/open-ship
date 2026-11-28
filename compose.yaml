@@ -1,4 +1,4 @@
-# Docker Compose for one Open Ship Instance on a VPS. See README.md.
+# Docker Compose for one Open Ship Instance on a VPS. See docs/hosting.md.
 services:
   open-ship:
     build: .
