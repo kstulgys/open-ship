@@ -38,7 +38,7 @@ To host the Instance on Docker Compose, Fly or Kubernetes, replace steps 1 and 2
 
    **Done when:** the page **Create the Open Ship GitHub App** says that GitHub sends webhooks to `https://<service>.up.railway.app/webhooks/github`, and the app belongs to the organization `acme`.
 
-4. Select **Continue to GitHub**. GitHub shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App**. GitHub sends you back to the Instance.
+4. Select **Continue to GitHub**. GitHub shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App for acme**. GitHub sends you back to the Instance.
 
    **Done when:** the page **GitHub App created** shows the `github` lines, and the deploy log shows `Created the GitHub App <app name> (app ID <id>). Restart the Instance to start Open Ship with it.`
 
