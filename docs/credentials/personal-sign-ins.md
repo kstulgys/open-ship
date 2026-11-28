@@ -8,7 +8,8 @@ With Personal sign-ins, each Member connects their own model subscription on the
 
 A pull request that a bot opened gives no Payer to these automatic Runs. Runs with no Payer, and Runs whose Payer has no working Personal sign-in, use the fallback (see [Fallback](#fallback) below): by default the Instance Credential of each Model role. A Run keeps its Payer until it ends, also after a restart.
 
-> **Terms risk.** When an automated service uses a consumer subscription, this can break the terms of the provider, also when each person pays only for their own work. The "My sign-in" page tells each Member this before they connect.
+> [!WARNING]
+> When an automated service uses a consumer subscription, this can break the terms of the provider, also when each person pays only for their own work. The "My sign-in" page tells each Member this before they connect.
 
 1. Turn on the dashboard (see [Dashboard](../dashboard.md)). Members connect their sign-ins there.
 2. Set the sign-in key, as for a Subscription sign-in: `OPEN_SHIP_SIGN_IN_KEY`, or the variable that `sign_in_key_env` names. The same key encrypts the Personal sign-ins.
