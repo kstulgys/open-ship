@@ -8,7 +8,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
-import { CONFIG_YAML_ENV, configFromEnv, type Env } from "../instance-config/instance-config.ts";
+import {
+	CONFIG_YAML_ENV,
+	configFromEnv,
+	DEFAULT_DATA_DIR,
+	DEFAULT_SERVER_HOST,
+	DEFAULT_SERVER_PORT,
+	type Env,
+} from "../instance-config/instance-config.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { appManifest, exchangeCode, githubUrls, manifestForm, newAppUrl, page, writeAppKeys, writeGitHubKeys } from "./setup.ts";
 
@@ -68,9 +75,9 @@ export async function readSetupState(
 	const dashboard = isMapping(raw.dashboard) ? raw.dashboard : {};
 	const writable = !fromEnv && (await canWrite(text === undefined ? dirname(path) : path));
 	return {
-		dataDir: resolve(baseDir, typeof raw.data_dir === "string" ? raw.data_dir : "./data"),
-		host: typeof server.host === "string" ? server.host : (defaults.host ?? "0.0.0.0"),
-		port: typeof server.port === "number" ? server.port : (defaults.port ?? 3000),
+		dataDir: resolve(baseDir, typeof raw.data_dir === "string" ? raw.data_dir : DEFAULT_DATA_DIR),
+		host: typeof server.host === "string" ? server.host : (defaults.host ?? DEFAULT_SERVER_HOST),
+		port: typeof server.port === "number" ? server.port : (defaults.port ?? DEFAULT_SERVER_PORT),
 		...(typeof github.base_url === "string" && { apiUrl: github.base_url }),
 		...(typeof dashboard.public_url === "string" && { publicUrl: dashboard.public_url.replace(/\/+$/, "") }),
 		target: writable ? { kind: "file", path } : { kind: "lines", source: fromEnv ? CONFIG_YAML_ENV : path },
