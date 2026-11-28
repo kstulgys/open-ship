@@ -10,6 +10,7 @@ import { Octokit } from "@octokit/rest";
 import type { GitHubSettings } from "../instance-config/instance-config.ts";
 import { git, GitError, gitBytes, isAncestor } from "../git/git.ts";
 import type {
+	CommentReaction,
 	CheckFailure,
 	CheckRun,
 	CreateCheck,
@@ -705,6 +706,12 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				if ((error as { status?: number }).status === 404) return;
 				throw error;
 			}
+		},
+
+		async addReaction(repo: RepoRef, commentId: number, reaction: CommentReaction): Promise<void> {
+			const octokit = await client(repo);
+			// GitHub answers 200 with the reaction that exists when the App already reacted the same way.
+			await octokit.rest.reactions.createForIssueComment({ owner: repo.owner, repo: repo.name, comment_id: commentId, content: reaction });
 		},
 
 		async editComment(repo: RepoRef, commentId: number, body: string): Promise<IssueComment> {

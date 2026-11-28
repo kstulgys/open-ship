@@ -4,7 +4,7 @@
 // says, or when a person asks (`@open-ship steward` or the `open-ship-steward` label), and sends later events and
 // Commands (`@open-ship stop`, `@open-ship <instruction>`) to the session.
 import { changedPaths } from "../forge/diff.ts";
-import { type CheckRun, canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
+import { type CheckRun, canWrite, type CommentReaction, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
 import type { ApprovalsRequest } from "../approvals/approvals.ts";
 import type { MergeGroupRequest } from "../approvals/merge-queue.ts";
 import { APPROVALS_CHECK_NAME } from "../approvals/outcome.ts";
@@ -72,6 +72,9 @@ export interface Dispatcher {
 	dispatch(event: ForgeEvent): Promise<void>;
 }
 
+/** What Open Ship did with a Command: it took it, or refused it (it answered with a refusal, or the Command does nothing). */
+type CommandOutcome = "taken" | "refused";
+
 /** A Command: the first word after the trigger phrase, in lower case, and the rest of the first line. */
 export interface Command {
 	readonly name: string;
@@ -98,9 +101,6 @@ const REVIEW_MODES: Readonly<Record<string, ReviewCommandMode>> = {
 	off: "stop",
 	pause: "stop",
 };
-
-/** Command words that are never a Steward instruction, aliases included. */
-const RESERVED_COMMANDS = new Set(["review", "steward", "stop", "approve", "approvals", "watch", "unwatch"]);
 
 /**
  * The Command that an alias stands for. The Steward Command words of Claude Ship work here too: `steward stop`,
@@ -140,8 +140,11 @@ export function createDispatcher(options: {
 	readonly spend?: SpendGuard;
 	/** The Review level of a Review whose request names none, for the expected cost of one Review. */
 	readonly reviewLevel: ReviewLevel;
+	/** Where the Dispatcher writes a log line. Default: `console.error`. */
+	readonly log?: (message: string) => void;
 }): Dispatcher {
 	const { forge, targets } = options;
+	const log = options.log ?? ((message: string) => console.error(message));
 	const repoConfig = (repo: RepoRef, ref: string) => loadRepoConfig(forge, repo, ref, options.repoDefaults);
 	// Every Agent switch check goes through this gate.
 	const agents = createAgentGate(forge, options.triggerPhrase, options.agents);
@@ -344,47 +347,55 @@ export function createDispatcher(options: {
 		const parsed = parseCommand(event.comment.body, options.triggerPhrase);
 		if (parsed === undefined || parsed.name === "") return;
 		const command = commandOfAlias(parsed);
-		const mode = command.name === "review" ? reviewCommandMode(command.args) : undefined;
-		if (command.name === "review" && mode === undefined) return;
-		if (!["review", "steward", "stop", "approve", "approvals"].includes(command.name) && RESERVED_COMMANDS.has(command.name)) return;
-		// Commands from users who cannot push are ignored, so outside text cannot start work that pushes code.
+		// Commands from users who cannot push are ignored, so outside text cannot start work that pushes code. They get
+		// no reaction either.
 		if (!canWrite(await forge.getPermission(event.repo, event.comment.author))) return;
+		const outcome = await takeCommand(event, command);
+		await react(event, outcome === "taken" ? "eyes" : "confused");
+	}
+
+	/**
+	 * Take a Command from a person with write access. `refused`: Open Ship answered it with a refusal (an Agent that is
+	 * off, a Steward that is off in the Repo, a Finding ID that is not known), or the Command does nothing.
+	 */
+	async function takeCommand(event: CommentEvent, command: Command): Promise<CommandOutcome> {
 		const ref: PullRequestRef = { repo: event.repo, number: event.number };
 		if (command.name === "approve" || command.name === "approvals") {
-			if (await agents.refuses(ref, "approvals")) return;
-			await dispatchApprovalsCommand(event, command, ref);
-			return;
+			if (await agents.refuses(ref, "approvals")) return "refused";
+			return dispatchApprovalsCommand(event, command, ref);
 		}
 		if (command.name === "steward") {
-			if (await agents.refuses(ref, "steward")) return;
+			if (await agents.refuses(ref, "steward")) return "refused";
 			const pr = await forge.getPullRequest(ref);
 			const config = await repoConfig(event.repo, pr.baseRef);
-			if (await stewardOff(ref, config, pr.baseRef)) return;
+			if (await stewardOff(ref, config, pr.baseRef)) return "refused";
 			const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
 			// The commenter pays for the whole session.
 			await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.comment.author }, pr.baseRef, pr.headSha, limits);
-			return;
+			return "taken";
 		}
 		if (command.name === "stop") {
 			// With the Steward off, `stop` gets the one comment, and still ends a session that started before.
 			await agents.refuses(ref, "steward");
-			await targets.signalSteward(ref, event.deliveryId, { type: "stop", reason: "command" });
-			return;
+			const signalled = await targets.signalSteward(ref, event.deliveryId, { type: "stop", reason: "command" });
+			return signalled === "no-run" ? "refused" : "taken";
 		}
 		if (command.name !== "review") {
-			if (await agents.refuses(ref, "steward")) return;
+			if (await agents.refuses(ref, "steward")) return "refused";
 			// Any other Command steers the Steward session, when one runs. The whole comment is the instruction.
 			const text = event.comment.body.trimStart().slice(options.triggerPhrase.length).trim();
-			await targets.signalSteward(ref, event.deliveryId, { type: "instruction", text, author: event.comment.author });
-			return;
+			const signalled = await targets.signalSteward(ref, event.deliveryId, { type: "instruction", text, author: event.comment.author });
+			return signalled === "no-run" ? "refused" : "taken";
 		}
 
-		if (await agents.refuses(ref, "review")) return;
+		const mode = reviewCommandMode(command.args);
+		if (mode === undefined) return "refused";
+		if (await agents.refuses(ref, "review")) return "refused";
 		const pr = await forge.getPullRequest(ref);
-		if (!pr.open) return;
+		if (!pr.open) return "refused";
 		if (mode === "stop") {
 			await targets.setReviewSubscription(ref, null);
-			return;
+			return "taken";
 		}
 		if (mode === "always") await targets.setReviewSubscription(ref, event.comment.author);
 		const config = await repoConfig(event.repo, pr.baseRef);
@@ -401,6 +412,17 @@ export function createDispatcher(options: {
 			},
 			config.kind === "ok" ? config.config.spendLimits : {},
 		);
+		return "taken";
+	}
+
+	/** Put a reaction on the comment of a Command. A reaction that the Forge refuses writes a log line and changes nothing else. */
+	async function react(event: CommentEvent, reaction: CommentReaction): Promise<void> {
+		try {
+			await forge.addReaction(event.repo, event.comment.id, reaction);
+		} catch (error) {
+			const where = `comment ${event.comment.id} on ${repoFullName(event.repo)}#${event.number}`;
+			log(`Could not add the ${reaction} reaction to ${where}: ${(error as Error).message}`);
+		}
 	}
 
 	/**
@@ -408,24 +430,24 @@ export function createDispatcher(options: {
 	 * `@open-ship approvals rerun [sha]` runs the Classifiers again; a full SHA also vouches for that commit of a fork
 	 * pull request. Both evaluate the Policy again.
 	 */
-	async function dispatchApprovalsCommand(event: CommentEvent, command: Command, ref: PullRequestRef): Promise<void> {
+	async function dispatchApprovalsCommand(event: CommentEvent, command: Command, ref: PullRequestRef): Promise<CommandOutcome> {
 		const pr = await forge.getPullRequest(ref);
-		if (!pr.open) return;
+		if (!pr.open) return "refused";
 		const [first, second, ...rest] = command.args.trim().split(/\s+/).filter((w) => w !== "");
 		const request = { repo: event.repo, number: event.number, headSha: pr.headSha, deliveryId: event.deliveryId };
 		if (command.name === "approvals" && first?.toLowerCase() === "resolve") {
 			const words = command.args.trim().split(/[\s,]+/).slice(1).filter((w) => w !== "");
-			await resolveFindings(event, ref, pr.headSha, words, request);
-			return;
+			return resolveFindings(event, ref, pr.headSha, words, request);
 		}
 		if (command.name === "approve") {
-			if (second !== undefined || (first !== undefined && !SHA.test(first))) return;
+			if (second !== undefined || (first !== undefined && !SHA.test(first))) return "refused";
 			const sha = (first ?? pr.headSha).toLowerCase();
 			await targets.evaluateApprovals({ ...request, action: { type: "approve", commentId: event.comment.id, author: event.comment.author, sha } });
-			return;
+			return "taken";
 		}
-		if (first?.toLowerCase() !== "rerun" || rest.length > 0 || (second !== undefined && !SHA.test(second))) return;
+		if (first?.toLowerCase() !== "rerun" || rest.length > 0 || (second !== undefined && !SHA.test(second))) return "refused";
 		await targets.evaluateApprovals({ ...request, action: { type: "rerun", ...(second !== undefined && { sha: second.toLowerCase() }) } });
+		return "taken";
 	}
 
 	/**
@@ -433,7 +455,13 @@ export function createDispatcher(options: {
 	 * many IDs, or an ID that is no Finding here, resolves nothing and gets one reply that says why. In a Repo with no
 	 * Policy, the Approvals Run resolves the threads and replies once that no Approvals result changes.
 	 */
-	async function resolveFindings(event: CommentEvent, ref: PullRequestRef, headSha: string, words: readonly string[], request: ApprovalsRequest): Promise<void> {
+	async function resolveFindings(
+		event: CommentEvent,
+		ref: PullRequestRef,
+		headSha: string,
+		words: readonly string[],
+		request: ApprovalsRequest,
+	): Promise<CommandOutcome> {
 		const ids = [...new Set(words.map((w) => w.toLowerCase()))];
 		let why: string | undefined;
 		if (words.length === 0 || words.length > MAX_RESOLVE_IDS) {
@@ -454,11 +482,13 @@ export function createDispatcher(options: {
 		if (why === undefined) {
 			// In a Repo with no Policy, the Approvals Run replies: its one read of the Policy decides.
 			await targets.evaluateApprovals({ ...request, action: { type: "resolve", ids, author: event.comment.author, commentId: event.comment.id } });
-			return;
+			return "taken";
 		}
 		const marker = resolveReplyMarker(event.comment.id);
-		if ((await forge.listComments(ref)).some((c) => c.body.includes(marker))) return;
-		await forge.postComment(ref, `**Open Ship** did not resolve any Finding: ${why}\n\n${marker}`);
+		if (!(await forge.listComments(ref)).some((c) => c.body.includes(marker))) {
+			await forge.postComment(ref, `**Open Ship** did not resolve any Finding: ${why}\n\n${marker}`);
+		}
+		return "refused";
 	}
 
 	/** Editing or deleting an `@open-ship approve` comment takes the approval back. */

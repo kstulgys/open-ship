@@ -109,6 +109,9 @@ export interface PostApproval {
 	readonly body: string;
 }
 
+/** A reaction that Open Ship puts on a comment: `eyes` when it takes a Command, `confused` when it refuses one. */
+export type CommentReaction = "eyes" | "confused";
+
 export type Permission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
 
 /** The login of the person who opened a pull request; `undefined` when a bot opened it, so no Member pays for its Runs. */
@@ -303,4 +306,6 @@ export interface Forge {
 	addLabel(pr: PullRequestRef, label: string): Promise<void>;
 	/** Remove a label from a pull request. Removing a label that is not on the pull request does nothing. */
 	removeLabel(pr: PullRequestRef, label: string): Promise<void>;
+	/** Add a reaction to a top-level comment of a pull request. Adding a reaction that the comment has does nothing. */
+	addReaction(repo: RepoRef, commentId: number, reaction: CommentReaction): Promise<void>;
 }

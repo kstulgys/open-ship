@@ -394,6 +394,23 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		});
 	}, SLOW);
 
+	it("adds the eyes and confused reactions to a comment, each twice, and GitHub keeps one of each from the App", async () => {
+		const comment = await forge.postComment(pr, "A comment for the reaction contract test");
+		issueComments.push(comment.id);
+
+		// GitHub answers 200 with the reaction that exists when the App adds the same reaction again.
+		await forge.addReaction(repo, comment.id, "eyes");
+		await forge.addReaction(repo, comment.id, "eyes");
+		await forge.addReaction(repo, comment.id, "confused");
+		await forge.addReaction(repo, comment.id, "confused");
+
+		const { data: reactions } = await octokit.rest.reactions.listForIssueComment({ owner, repo: name, comment_id: comment.id });
+		expect(reactions.map((r) => ({ content: r.content, user: r.user?.login })).sort((a, b) => a.content.localeCompare(b.content))).toEqual([
+			{ content: "confused", user: comment.author },
+			{ content: "eyes", user: comment.author },
+		]);
+	}, SLOW);
+
 	it("parses the issue_comment.edited and .deleted deliveries that GitHub sends", async () => {
 		const comment = await forge.postComment(pr, "First text");
 		issueComments.push(comment.id);

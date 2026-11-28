@@ -5,6 +5,7 @@ import { stringify } from "yaml";
 import type {
 	CheckFailure,
 	CheckRun,
+	CommentReaction,
 	CreateCheck,
 	Forge,
 	IssueComment,
@@ -66,7 +67,8 @@ export type HeldOperation =
 	| "postApproval"
 	| "dismissReview"
 	| "addLabel"
-	| "removeLabel";
+	| "removeLabel"
+	| "addReaction";
 
 /** The operations that `failNext` can make fail: each write that `holdNext` can hold, and the download of a commit. */
 export type FailingOperation = HeldOperation | "downloadCommit";
@@ -191,6 +193,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 	readonly #suites = new Map<string, number>();
 	readonly #reviews: FakeReview[] = [];
 	readonly #comments: FakeComment[] = [];
+	/** The reactions of the Instance on each comment (`repo#commentId`), in the order it added them. */
+	readonly #reactions = new Map<string, CommentReaction[]>();
 	readonly #threads: FakeThread[] = [];
 	readonly #files = new Map<string, string>();
 	readonly #permissions = new Map<string, Permission>();
@@ -386,6 +390,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 	/** Every top-level comment the Instance posted on a pull request, in posting order. */
 	comments(repo: string, pullNumber: number): readonly FakeComment[] {
 		return this.#comments.filter((c) => c.repo === repo && c.pullNumber === pullNumber);
+	}
+
+	/** The reactions that the Instance put on a comment, in the order it added them. */
+	reactions(repo: string, commentId: number): readonly CommentReaction[] {
+		return [...(this.#reactions.get(`${repo}#${commentId}`) ?? [])];
 	}
 
 	/** The labels on a pull request now, in the order they were added. */
@@ -1014,6 +1023,16 @@ export class FakeForge implements Forge, ForgeSignIn {
 		this.#labels.set(key, (this.#labels.get(key) ?? []).filter((l) => l !== label));
 		this.#changed();
 		await this.#afterWrite("removeLabel");
+	}
+
+	async addReaction(repo: RepoRef, commentId: number, reaction: CommentReaction): Promise<void> {
+		this.#beforeWrite("addReaction");
+		const key = `${repoFullName(repo)}#${commentId}`;
+		const reactions = this.#reactions.get(key) ?? [];
+		// As on GitHub, the same reaction from the same app counts once.
+		if (!reactions.includes(reaction)) this.#reactions.set(key, [...reactions, reaction]);
+		this.#changed();
+		await this.#afterWrite("addReaction");
 	}
 
 	async readFile(repo: RepoRef, path: string, ref: string): Promise<string | undefined> {

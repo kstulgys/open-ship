@@ -217,6 +217,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		forge,
 		spend: spendGuard,
 		reviewLevel: config.review.level,
+		log: (message) => log(message),
 		targets: {
 			startReview: (request, spendStopped) => review.start(runtime, request, spendStopped),
 			skipReview: (request, stop) => review.skip(request, stop),
