@@ -114,6 +114,9 @@ export async function startSetupState(
 			res.writeHead(503, { "content-type": "text/plain; charset=utf-8" }).end("Open Ship waits for setup: no GitHub App is set.");
 			return;
 		}
+		// The setup pages carry the Setup token and the app keys: no cache keeps them, and no link sends their URL on.
+		res.setHeader("cache-control", "no-store");
+		res.setHeader("referrer-policy", "no-referrer");
 		if (finished || token === undefined) {
 			page(res, 409, "Setup has ended", "<p>The GitHub App exists. Restart the Instance to start Open Ship with it.</p>");
 			return;
