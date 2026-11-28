@@ -33,7 +33,7 @@ import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { botLogin, type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
 import { REVIEW_CHECK_NAME, type ReviewRequest, SKIPPED_SUFFIX } from "../review/review.ts";
 import { type RepoSpendLimits, type SpendAccount, type SpendGuard, type SpendStop, spendMarker } from "../spend/spend.ts";
-import { STEWARD_LABEL, type StewardEvent, stewardOptedOut, type StewardRequest } from "../steward/steward.ts";
+import { STEWARD_LABEL, type StewardEvent, stewardOptedOut, type StewardRequest, type StewardRequestResult } from "../steward/steward.ts";
 
 export type CommentEvent = Extract<ForgeEvent, { kind: "issue_comment.created" }>;
 
@@ -59,7 +59,7 @@ export interface DispatchTargets {
 	 * Start a Steward session on a pull request: a person with write access asked, or the Repo config's Steward mode.
 	 * The Durable runtime calls `spendStopped` only when the Instance Credential may pay for it.
 	 */
-	startSteward(request: StewardRequest, spendStopped: SpendStopped): Promise<unknown>;
+	startSteward(request: StewardRequest, spendStopped: SpendStopped): Promise<StewardRequestResult>;
 	/** Send an event to the Steward session of a pull request, when one runs; `no-run` when none runs. */
 	signalSteward(pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<SignalRunResult>;
 	/** A branch moved: the Steward sessions of pull requests with this base branch look for a merge conflict. */
@@ -373,7 +373,8 @@ export function createDispatcher(options: {
 
 	/**
 	 * Take a Command from a person with write access. `refused`: Open Ship answered it with a refusal (an Agent that is
-	 * off, a Steward that is off in the Repo, a Finding ID that is not known), or the Command does nothing.
+	 * off, a Steward that is off in the Repo or will not work on the pull request, a Spend stop, a Finding ID that is not
+	 * known), or the Command does nothing.
 	 */
 	async function takeCommand(event: CommentEvent, command: Command): Promise<CommandOutcome> {
 		const ref: PullRequestRef = { repo: event.repo, number: event.number };
@@ -388,8 +389,10 @@ export function createDispatcher(options: {
 			if (await stewardOff(ref, config, pr.baseRef)) return "refused";
 			const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
 			// The commenter pays for the whole session.
-			await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.comment.author }, pr.baseRef, pr.headSha, limits);
-			return "taken";
+			const started = await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.comment.author }, pr.baseRef, pr.headSha, limits);
+			// A refusal (a fork, a bot's pull request, an author without write access, a closed pull request) and a Spend stop
+			// start no session. A redelivered webhook still gets eyes.
+			return started === "refused" || started === "spend-stopped" ? "refused" : "taken";
 		}
 		if (command.name === "stop") {
 			// With the Steward off, `stop` gets the one comment, and still ends a session that started before.
@@ -579,10 +582,10 @@ export function createDispatcher(options: {
 		baseRef: string,
 		headSha: string,
 		limits: RepoSpendLimits | undefined,
-	): Promise<void> {
+	): Promise<StewardRequestResult> {
 		const { pr } = request;
 		const account: SpendAccount = { agent: "steward", repo: repoFullName(pr.repo), pullRequest: pr.number, baseRef };
-		await targets.startSteward(request, () => spendStopped(account, limits, headSha, "the Steward"));
+		return targets.startSteward(request, () => spendStopped(account, limits, headSha, "the Steward"));
 	}
 
 	/**

@@ -4,6 +4,7 @@ import { TestInstance } from "./harness/test-instance.ts";
 
 const REPO = "acme/app";
 const MAINTAINER = "maintainer";
+const STEWARD_MANUAL = { review: { trigger: "manual" }, steward: { mode: "manual" } };
 
 describe("Reactions on Commands", () => {
 	let instance: TestInstance | undefined;
@@ -45,6 +46,54 @@ describe("Reactions on Commands", () => {
 		const comments = t.forge.comments(REPO, 2);
 		expect(comments).toHaveLength(1);
 		expect(comments[0]!.body).toMatch(/Steward is off in this repository/);
+	});
+
+	const refusals = [
+		{ name: "a fork pull request", pr: { headRepo: "stranger/app" } },
+		{ name: "a pull request that a bot opened", pr: { author: "dependabot[bot]", authorType: "Bot" as const } },
+		{ name: "a pull request whose author has no write access", pr: { author: "newcomer" } },
+		{ name: "a closed pull request", pr: { open: false } },
+	];
+
+	for (const [i, c] of refusals.entries()) {
+		it(`puts confused on \`@open-ship steward\` that the Steward refuses for ${c.name}`, async () => {
+			const t = await start(STEWARD_MANUAL);
+			t.forge.setPermission(REPO, "newcomer", "read");
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 10 + i, ...c.pr });
+
+			const sent = await t.sendComment(pr, "@open-ship steward", { author: MAINTAINER });
+			await t.forge.waitFor((f) => f.reactions(REPO, sent.commentId).length > 0);
+
+			expect(t.forge.reactions(REPO, sent.commentId)).toEqual(["confused"]);
+			expect(t.steward.calls).toBe(0);
+		});
+	}
+
+	it("puts confused on `@open-ship steward` that a Steward Spend limit stops", async () => {
+		const t = await start({ review: { trigger: "manual" }, steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0 } });
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 20 });
+
+		const sent = await t.sendComment(pr, "@open-ship steward", { author: MAINTAINER });
+		await t.forge.waitFor((f) => f.reactions(REPO, sent.commentId).length > 0);
+
+		expect(t.forge.reactions(REPO, sent.commentId)).toEqual(["confused"]);
+		expect(t.forge.comments(REPO, 20).map((c) => c.body)).toEqual([expect.stringContaining("did not start the Steward")]);
+	});
+
+	it("puts eyes on `@open-ship steward` when a Steward session runs already", async () => {
+		const t = await start(STEWARD_MANUAL);
+		const pr = await t.forge.addGitPullRequest(
+			{ repo: REPO, number: 21 },
+			{ base: { "src/sum.ts": "export const zero = 0;\n" }, head: { "src/sum.ts": "export const zero = 1;\n" } },
+		);
+		const first = await t.sendComment(pr, "@open-ship steward", { author: MAINTAINER });
+		await t.forge.waitFor((f) => f.comments(REPO, 21).some((c) => /waits for/i.test(c.body)));
+
+		const second = await t.sendComment(pr, "@open-ship steward", { author: MAINTAINER });
+		await t.forge.waitFor((f) => f.reactions(REPO, second.commentId).length > 0);
+
+		expect(t.forge.reactions(REPO, first.commentId)).toEqual(["eyes"]);
+		expect(t.forge.reactions(REPO, second.commentId)).toEqual(["eyes"]);
 	});
 
 	it("puts confused on `@open-ship approvals resolve` with one known and one unknown Finding ID", async () => {
