@@ -4,6 +4,7 @@
 import type { Json, RunContext } from "../durable/durable.ts";
 import type { Forge, PullRequestRef } from "../forge/forge.ts";
 import { type FindingResolutions, listFindings } from "./code-review.ts";
+import { POLICY_PATH } from "./policy.ts";
 import { pullRequestKey } from "./records.ts";
 
 /**
@@ -11,13 +12,14 @@ import { pullRequestKey } from "./records.ts";
  * fills a Seat for its author on `sha` (a full or short SHA). `revoke`: the comment was edited or deleted. `rerun`:
  * `@open-ship approvals rerun [sha]` runs the Classifiers again; a full SHA from a maintainer also vouches for that
  * commit of a fork pull request. `resolve`: `@open-ship approvals resolve <ids>` records a Finding resolution by
- * `author` for each Finding and resolves its thread.
+ * `author` for each Finding and resolves its thread; `commentId` is the Command's comment, which a reply answers. A
+ * Run from before `commentId` existed has none, and gets no reply.
  */
 export type ApprovalsAction =
 	| { readonly type: "approve"; readonly commentId: number; readonly author: string; readonly sha: string }
 	| { readonly type: "revoke"; readonly commentId: number }
 	| { readonly type: "rerun"; readonly sha?: string }
-	| { readonly type: "resolve"; readonly ids: readonly string[]; readonly author: string };
+	| { readonly type: "resolve"; readonly ids: readonly string[]; readonly author: string; readonly commentId?: number };
 
 /** A Seat filled by `@open-ship approve`, by comment ID. `at`: when Open Ship took the Command, for `max_age`. */
 export type CommentApprovals = Record<string, { author: string; sha: string; at?: number }>;
@@ -64,6 +66,26 @@ export async function applyAction(forge: Forge, ref: PullRequestRef, headSha: st
 		const requests = (value ?? []) as string[];
 		return requests.includes(run.runName) ? requests : [...requests, run.runName];
 	});
+}
+
+/** The marker of the one reply to an `@open-ship approvals resolve` comment, so a redelivery does not post it twice. */
+export function resolveReplyMarker(commentId: number): string {
+	return `<!-- open-ship-resolve: ${commentId} -->`;
+}
+
+/**
+ * Answer an action in a Repo with no Policy, where Approvals evaluates nothing and posts nothing. `resolve` gets one
+ * reply: the threads are resolved, but no Approvals result changes. Other actions get none.
+ */
+export async function answerWithoutPolicy(forge: Forge, ref: PullRequestRef, defaultBranch: string, action: ApprovalsAction | undefined): Promise<void> {
+	if (action?.type !== "resolve" || action.commentId === undefined) return;
+	const marker = resolveReplyMarker(action.commentId);
+	if ((await forge.listComments(ref)).some((c) => c.body.includes(marker))) return;
+	const list = action.ids.map((id) => `\`${id}\``).join(", ");
+	await forge.postComment(
+		ref,
+		`**Open Ship** resolves the thread of ${list}. This repository has no Approvals Policy (\`${POLICY_PATH}\` on \`${defaultBranch}\`), so the resolution changes no Approvals result.\n\n${marker}`,
+	);
 }
 
 /** The Seats that `@open-ship approve` comments fill on the pull request. */

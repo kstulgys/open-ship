@@ -21,7 +21,7 @@ import { errorText } from "../shared/errors.ts";
 import { evaluationClassifiers } from "./classifier-calls.ts";
 import type { ClassifierRequest, LoadedClassifier } from "./classifiers.ts";
 import type { RequestReview } from "./code-review.ts";
-import { type ApprovalsAction, applyAction, readCommentApprovals } from "./commands.ts";
+import { answerWithoutPolicy, type ApprovalsAction, applyAction, readCommentApprovals } from "./commands.ts";
 import { CODE_REVIEW } from "./conditions.ts";
 import {
 	breaksPolicyResult,
@@ -114,7 +114,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 				await oneAtATime(`${input.owner}/${input.repo}#${input.number}`, async () => {
 					const ref: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
 					if (input.action) await applyAction(forge, ref, input.headSha, input.action, run);
-					await evaluate(ref, input.headSha, run);
+					await evaluate(ref, input.headSha, run, input.action);
 				});
 				return { done: true };
 			},
@@ -127,8 +127,11 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		},
 	});
 
-	/** Evaluate the Policy for the head commit `headSha` of a pull request, and write the result. */
-	async function evaluate(ref: PullRequestRef, headSha: string, run: RunContext): Promise<void> {
+	/**
+	 * Evaluate the Policy for the head commit `headSha` of a pull request, and write the result. In a Repo with no
+	 * Policy, nothing is written, and only `action` can get an answer.
+	 */
+	async function evaluate(ref: PullRequestRef, headSha: string, run: RunContext, action?: ApprovalsAction): Promise<void> {
 		const { repo } = ref;
 		const pr = await forge.getPullRequest(ref);
 		if (!pr.open) {
@@ -139,12 +142,15 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		if (pr.headSha !== headSha) return;
 		const defaultBranch = await forge.getDefaultBranch(repo);
 		const reviews = await forge.listSubmittedReviews(ref);
+		const withoutPolicy = () => answerWithoutPolicy(forge, ref, defaultBranch, action);
 		// One approval of a commit would count for every open pull request with that head commit.
-		if (await withheld.withhold(ref, pr.headSha, defaultBranch, reviews, run)) return;
+		const shared = await withheld.withhold(ref, pr.headSha, defaultBranch, reviews, run);
+		if (shared === "no-policy") return withoutPolicy();
+		if (shared === "withheld") return;
 		// A change this large is not read at all: its diff is too big to fetch and to judge.
 		if (pr.changedFiles >= MAX_CHANGED_FILES) {
 			const found = await readPolicy(forge, repo, defaultBranch);
-			if (found === undefined) return;
+			if (found === undefined) return withoutPolicy();
 			const result = tooLargeResult(await policyFiles.pullRequestMode(ref, defaultBranch, found), pr.changedFiles);
 			await output.publish(ref, pr.headSha, result, reviews);
 			return;
@@ -157,7 +163,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		// The rules that apply are the ones on the default branch, never the pull request's own. The root Policy turns
 		// Approvals on; the Nested Policies in the folders above the changed files join it.
 		const found = await readPolicy(forge, repo, defaultBranch);
-		if (found === undefined) return;
+		if (found === undefined) return withoutPolicy();
 		const all = await readPolicyFiles(forge, repo, defaultBranch, files, found);
 		const head = await trackHead(run, ref, pr.headSha, diff);
 		const parsed = parsePolicies(all);

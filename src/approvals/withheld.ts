@@ -14,9 +14,10 @@ export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsReque
 	const { publish } = createApprovalsOutput(forge);
 
 	/**
-	 * Withhold the pull request when other open pull requests have its head commit, and return true: write the Withheld
-	 * result (in a Repo with a Policy), and evaluate again each other pull request that is not Withheld yet. Otherwise
-	 * evaluate again the pull requests that were withheld with this one, and return false.
+	 * Withhold the pull request when other open pull requests have its head commit: write the Withheld result, evaluate
+	 * again each other pull request that is not Withheld yet, and return `withheld`. In a Repo with no Policy, write
+	 * nothing and return `no-policy`. Otherwise evaluate again the pull requests that were withheld with this one, and
+	 * return `alone`.
 	 */
 	async function withhold(
 		ref: PullRequestRef,
@@ -24,14 +25,14 @@ export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsReque
 		defaultBranch: string,
 		reviews: readonly SubmittedReview[],
 		run: RunContext,
-	): Promise<boolean> {
+	): Promise<"withheld" | "no-policy" | "alone"> {
 		const { repo } = ref;
 		const sharing = (await forge.listOpenPullRequestsWithHead(repo, headSha)).filter((n) => n !== ref.number);
 		if (sharing.length === 0) {
 			await release(ref, run);
-			return false;
+			return "alone";
 		}
-		if ((await readPolicy(forge, repo, defaultBranch)) === undefined) return true;
+		if ((await readPolicy(forge, repo, defaultBranch)) === undefined) return "no-policy";
 		await publish(ref, headSha, withheldResult(sharing, headSha), reviews);
 		await run.writeRecord(withheldKey(ref), { sha: headSha, with: sharing });
 		// The other pull requests are withheld too; each one that is not yet is evaluated again.
@@ -40,7 +41,7 @@ export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsReque
 			if (check?.output?.title === TITLES.withheld()) continue;
 			await evaluate?.({ repo, number: other, headSha, deliveryId: `${run.runName}/withheld/${other}` });
 		}
-		return true;
+		return "withheld";
 	}
 
 	/**

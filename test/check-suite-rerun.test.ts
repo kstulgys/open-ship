@@ -101,6 +101,55 @@ describe("Re-run all checks", () => {
 		expect(reviewChecks(t, pr)).toMatchObject([{ id: check!.id, status: "completed" }]);
 	});
 
+	it("starts one Review for the Review Check and the Skipped Check of one commit", async () => {
+		const t = await start();
+		const pr = await opened(t, 3);
+		await t.forge.createCheck(
+			{ owner: "acme", name: "app" },
+			{
+				name: "Open Ship Review",
+				headSha: pr.headSha,
+				externalId: `${REPO}#3/review/${pr.headSha}/skipped`,
+				status: "completed",
+				conclusion: "neutral",
+				output: { title: "Skipped: Spend left is below the cost of one Review", summary: "Skipped." },
+			},
+		);
+		const lensCalls = t.lens.calls;
+		t.lens.replyWithFindings([]);
+		t.classifier.replyWithClassification({ risk: "low" });
+
+		await t.sendCheckSuiteRerun(pr);
+		await t.forge.waitFor((f) => f.reviews(REPO, 3).length === 2);
+		await t.settle();
+
+		expect(t.forge.reviews(REPO, 3)).toHaveLength(2);
+		// One Lens call for the new Review, and one for the sentinel Review of settle().
+		expect(t.lens.calls).toBe(lensCalls + 2);
+	});
+
+	it("re-runs the Checks of each pull request whose head commit is the suite's commit", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		const headSha = "shared1".padEnd(40, "0");
+		const prs = [t.forge.addPullRequest({ repo: REPO, number: 4, headSha }), t.forge.addPullRequest({ repo: REPO, number: 5, headSha })];
+		for (const pr of prs) {
+			t.lens.replyWithFindings([]);
+			await t.sendPullRequest("opened", pr);
+			await t.reviewCompleted(pr);
+		}
+		await t.settle();
+
+		t.lens.replyWithFindings([]);
+		await t.sendCheckSuiteRerun(prs[0]!);
+
+		await t.forge.waitFor(
+			(f) => f.reviews(REPO, 4).length === 2 && f.reviews(REPO, 5).length === 2 && reviewChecks(t, prs[0]!).every((c) => c.status === "completed"),
+		);
+		// Each pull request keeps its own Review Check on the shared commit.
+		expect(reviewChecks(t, prs[0]!).map((c) => c.externalId).sort()).toEqual([`${REPO}#4/review/${headSha}`, `${REPO}#5/review/${headSha}`]);
+	});
+
 	const ignored: { name: string; send: (t: TestInstance, pr: FakePullRequest) => Promise<unknown> }[] = [
 		{ name: "a bot", send: (t, pr) => t.sendCheckSuiteRerun(pr, { author: "helper[bot]", authorType: "Bot" }) },
 		{

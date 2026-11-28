@@ -8,8 +8,7 @@ import { type CheckRun, canWrite, type Forge, openerOf, type PullRequest, type P
 import type { ApprovalsRequest } from "../approvals/approvals.ts";
 import type { MergeGroupRequest } from "../approvals/merge-queue.ts";
 import { APPROVALS_CHECK_NAME } from "../approvals/outcome.ts";
-import { POLICY_PATH } from "../approvals/policy.ts";
-import { readPolicy } from "../approvals/policy-files.ts";
+import { resolveReplyMarker } from "../approvals/commands.ts";
 import { listFindings, MAX_RESOLVE_IDS } from "../approvals/code-review.ts";
 import { FINDING_ID } from "../review/findings.ts";
 import type { ReviewLevel } from "../instance-config/instance-config.ts";
@@ -432,7 +431,7 @@ export function createDispatcher(options: {
 	/**
 	 * `@open-ship approvals resolve <id> [<id>...]`: 1 to 8 Finding IDs of this pull request. A Command that names too
 	 * many IDs, or an ID that is no Finding here, resolves nothing and gets one reply that says why. In a Repo with no
-	 * Policy, the threads are resolved, and one reply says that no Approvals result changes.
+	 * Policy, the Approvals Run resolves the threads and replies once that no Approvals result changes.
 	 */
 	async function resolveFindings(event: CommentEvent, ref: PullRequestRef, headSha: string, words: readonly string[], request: ApprovalsRequest): Promise<void> {
 		const ids = [...new Set(words.map((w) => w.toLowerCase()))];
@@ -452,18 +451,14 @@ export function createDispatcher(options: {
 				}
 			}
 		}
-		let reply = `**Open Ship** did not resolve any Finding: ${why}`;
 		if (why === undefined) {
-			await targets.evaluateApprovals({ ...request, action: { type: "resolve", ids, author: event.comment.author } });
-			// With no Policy, Approvals evaluates nothing and posts nothing, so the Command would get no answer.
-			const defaultBranch = await forge.getDefaultBranch(ref.repo);
-			if ((await readPolicy(forge, ref.repo, defaultBranch)) !== undefined) return;
-			const list = ids.map((id) => `\`${id}\``).join(", ");
-			reply = `**Open Ship** resolves the thread of ${list}. This repository has no Approvals Policy (\`${POLICY_PATH}\` on \`${defaultBranch}\`), so the resolution changes no Approvals result.`;
+			// In a Repo with no Policy, the Approvals Run replies: its one read of the Policy decides.
+			await targets.evaluateApprovals({ ...request, action: { type: "resolve", ids, author: event.comment.author, commentId: event.comment.id } });
+			return;
 		}
-		const marker = `<!-- open-ship-resolve: ${event.comment.id} -->`;
+		const marker = resolveReplyMarker(event.comment.id);
 		if ((await forge.listComments(ref)).some((c) => c.body.includes(marker))) return;
-		await forge.postComment(ref, `${reply}\n\n${marker}`);
+		await forge.postComment(ref, `**Open Ship** did not resolve any Finding: ${why}\n\n${marker}`);
 	}
 
 	/** Editing or deleting an `@open-ship approve` comment takes the approval back. */
