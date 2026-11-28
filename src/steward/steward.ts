@@ -17,6 +17,7 @@ import {
 	defineHostTool,
 	defineWorkflow,
 	type DurableRuntime,
+	type HostToolCall,
 	type Json,
 	type RunContext,
 	type SignalRunResult,
@@ -379,6 +380,19 @@ export function createStewardEngine(options: {
 		await rm(mirrorOf(sandboxId), { recursive: true, force: true });
 	}
 
+	/**
+	 * Refuse a tool call after the session ended: a stop, a removed label or a closed pull request ends the session at
+	 * once, so nothing is pushed, posted or run again after it. `nothing` says what the tool did not do. Returns the
+	 * pull request as the Forge reports it now.
+	 */
+	async function refuseAfterEnd(scope: StewardScope, call: HostToolCall, nothing: string): Promise<PullRequest> {
+		const repo = { owner: scope.owner, name: scope.repo };
+		const stops = Number((await call.readRecord(stopsKey(repo, scope.number))) ?? 0);
+		const pull = stops > (scope.stopsAtStart ?? 0) ? undefined : await forge.getPullRequest({ repo, number: scope.number });
+		if (!pull?.open) throw new Error(`Refused: the Steward session has ended. ${nothing} Call finish_steward.`);
+		return pull;
+	}
+
 	const push = defineHostTool<{ message?: string; branch?: string; force?: boolean; tag?: string }>({
 		name: "push",
 		description:
@@ -396,13 +410,7 @@ export function createStewardEngine(options: {
 			if (args.branch !== undefined && args.branch !== scope.headRef) {
 				throw new Error(`Refused: the Steward pushes only to the pull request head branch \`${scope.headRef}\`.`);
 			}
-			const repo = { owner: scope.owner, name: scope.repo };
-			const pr = { repo, number: scope.number };
-			// A stop, a removed label or a closed pull request ends the session at once: nothing is pushed after it.
-			const stops = Number((await call.readRecord(stopsKey(repo, scope.number))) ?? 0);
-			if (stops > (scope.stopsAtStart ?? 0) || !(await forge.getPullRequest(pr)).open) {
-				throw new Error("Refused: the Steward session has ended. Nothing was pushed. Call finish_steward.");
-			}
+			await refuseAfterEnd(scope, call, "Nothing was pushed.");
 			let pushed: { newSha: string; commits: number } | undefined;
 			try {
 				pushed = await pushSandbox(scope, args.message?.trim() || "Fix failing checks");
@@ -486,12 +494,8 @@ export function createStewardEngine(options: {
 				throw new Error(`Refused: ${args.comment_id} is not a review comment that this round answers. Use an ID from the prompt.`);
 			}
 			if (!args.body?.trim()) throw new Error("The reply is empty.");
-			const repo = { owner: scope.owner, name: scope.repo };
-			const pr = { repo, number: scope.number };
-			const stops = Number((await call.readRecord(stopsKey(repo, scope.number))) ?? 0);
-			if (stops > (scope.stopsAtStart ?? 0) || !(await forge.getPullRequest(pr)).open) {
-				throw new Error("Refused: the Steward session has ended. Nothing was posted. Call finish_steward.");
-			}
+			const pr = { repo: { owner: scope.owner, name: scope.repo }, number: scope.number };
+			await refuseAfterEnd(scope, call, "Nothing was posted.");
 			// A call that a restart cut off may have posted already.
 			const marker = `<!-- ${MARKER}: ${scope.runName} reply ${args.comment_id} -->`;
 			const threads = await forge.listReviewThreads(pr);
@@ -511,12 +515,7 @@ export function createStewardEngine(options: {
 		async execute(args, call) {
 			const scope = call.scope as StewardScope;
 			const repo = { owner: scope.owner, name: scope.repo };
-			const pr = { repo, number: scope.number };
-			const stops = Number((await call.readRecord(stopsKey(repo, scope.number))) ?? 0);
-			const pull = await forge.getPullRequest(pr);
-			if (stops > (scope.stopsAtStart ?? 0) || !pull.open) {
-				throw new Error("Refused: the Steward session has ended. Nothing ran again. Call finish_steward.");
-			}
+			const pull = await refuseAfterEnd(scope, call, "Nothing ran again.");
 			const name = args.check_name?.trim() ?? "";
 			const key = rerunKey(repo, pull.headSha, name);
 			if ((await call.readRecord(key)) !== null) {
