@@ -81,6 +81,26 @@ describe("A refused dismissal of Open Ship's approval", () => {
 		expect(second).toMatchObject({ state: "approved", commitId: pushed.headSha });
 	});
 
+	it("holds the Check of a pull request that is Withheld, when GitHub refuses to dismiss its approval", async () => {
+		const t = await start("enforce");
+		const shared = "shared".padEnd(40, "0");
+		const first = t.forge.addPullRequest({ repo: REPO, number: 5, headSha: shared, headRef: "one" });
+		await t.sendPullRequest("opened", first);
+		await t.sendReview(first, { author: "maintainer", state: "approved" });
+		await t.sendReview(first, { author: "reviewer", state: "approved" });
+		await t.approvalsCheck(first, "Passed and approved by Open Ship");
+		const [approval] = t.forge.approvals(REPO, 5);
+		t.forge.failNext("dismissReview", REFUSED);
+		const second = t.forge.addPullRequest({ repo: REPO, number: 6, headSha: shared, headRef: "two" });
+		await t.sendPullRequest("opened", second);
+
+		const check = await t.approvalsCheck(first, HELD);
+
+		expect(check.status).toBe("in_progress");
+		expect(check.output?.summary).toContain(`review ${approval!.id}`);
+		expect(t.forge.approvals(REPO, 5)).toMatchObject([{ id: approval!.id, state: "approved" }]);
+	});
+
 	it("changes nothing in Observe mode, where Open Ship never approves", async () => {
 		const t = await start("observe");
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 4 });
