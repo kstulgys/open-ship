@@ -5,8 +5,11 @@
 // Commands (`@open-ship stop`, `@open-ship <instruction>`) to the session.
 import { changedPaths } from "../forge/diff.ts";
 import { type CheckRun, canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
-import { APPROVALS_CHECK_NAME, type ApprovalsRequest, type MergeGroupRequest, readPolicy } from "../approvals/approvals.ts";
+import type { ApprovalsRequest } from "../approvals/approvals.ts";
+import type { MergeGroupRequest } from "../approvals/merge-queue.ts";
+import { APPROVALS_CHECK_NAME } from "../approvals/outcome.ts";
 import { POLICY_PATH } from "../approvals/policy.ts";
+import { readPolicy } from "../approvals/policy-files.ts";
 import { listFindings, MAX_RESOLVE_IDS } from "../approvals/code-review.ts";
 import { FINDING_ID } from "../review/findings.ts";
 import type { ReviewLevel } from "../instance-config/instance-config.ts";
