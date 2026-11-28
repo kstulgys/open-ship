@@ -3,3 +3,4 @@ dist/
 data/
 *.sqlite
 *.sqlite-*
+.scratch/
