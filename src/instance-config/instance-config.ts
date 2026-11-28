@@ -114,7 +114,7 @@ export interface GitHubSettings {
 	readonly baseUrl: string | undefined;
 }
 
-export const SANDBOX_BACKENDS = ["docker", "local"] as const;
+export const SANDBOX_BACKENDS = ["docker", "local", "e2b"] as const;
 export type SandboxBackendName = (typeof SANDBOX_BACKENDS)[number];
 
 export const SANDBOX_NETWORKS = ["on", "off"] as const;
@@ -126,13 +126,15 @@ export type SandboxNetwork = (typeof SANDBOX_NETWORKS)[number];
  */
 export interface SandboxEnvironment {
 	readonly name: string;
-	/** Docker image of the Sandbox; it needs git. The `local` backend does not use it. */
+	/** Docker image of the Sandbox; it needs git. Only the `docker` backend uses it. */
 	readonly image: string;
+	/** E2B template ID of the Sandbox; it needs git. Only the `e2b` backend uses it. */
+	readonly template: string;
 	/** A shell script that runs in the workspace at the start of each round, before the model's first command. */
 	readonly setup: string | undefined;
 	/** The variables that each command in the Sandbox gets, by name, with values from the Instance environment. */
 	readonly env: Readonly<Record<string, string>>;
-	/** `off`: the Sandbox has no network. The `local` backend cannot turn it off. */
+	/** `off`: the Sandbox has no network (on `e2b`: no internet access). The `local` backend cannot turn it off. */
 	readonly network: SandboxNetwork;
 }
 
@@ -157,7 +159,27 @@ export interface SandboxSettings {
 	readonly cpus: number | undefined;
 	/** The Docker daemon of the `docker` backend on another host; `undefined` for the daemon that the Instance environment names. */
 	readonly dockerHost: RemoteDockerHost | undefined;
+	/** The E2B account of the `e2b` backend; `undefined` on the other backends. */
+	readonly e2b: E2bSettings | undefined;
 }
+
+/**
+ * The E2B account of the `e2b` backend (ADR 0006). Only the Instance's own E2B calls use the key: it never enters a
+ * Sandbox.
+ */
+export interface E2bSettings {
+	/** The environment variable that holds the E2B API key. */
+	readonly apiKeyEnv: string;
+	readonly apiKey: string;
+	/** The domain of a self-hosted E2B; `undefined` for E2B's own service. */
+	readonly domain: string | undefined;
+}
+
+/** The variable that holds the E2B API key when `sandbox.e2b.api_key_env` names none. */
+export const DEFAULT_E2B_API_KEY_ENV = "E2B_API_KEY";
+
+/** The E2B template of a Sandbox environment that names none: E2B's own base template, which has git. */
+export const DEFAULT_E2B_TEMPLATE = "base";
 
 /**
  * A Docker daemon on another host (ADR 0006). Only the Instance's own docker commands get these settings: the TLS
@@ -492,6 +514,7 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 			"docker_host",
 			"docker_cert_dir",
 			"docker_ssh_key_file",
+			"e2b",
 		]) ?? {};
 	const cpus = sandbox.cpus;
 	if (cpus !== undefined && (typeof cpus !== "number" || !(cpus > 0))) v.fail("sandbox.cpus", "must be a number above 0");
@@ -504,7 +527,13 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 			"local runs model commands on this host with no isolation; set sandbox.allow_unsafe_local: true to use it (development and tests only)",
 		);
 	}
-	const environments = readEnvironments(v, sandbox, secrets);
+	if (backend === "e2b") {
+		// The E2B template sets the size of the Sandbox.
+		for (const key of ["memory", "cpus"]) {
+			if (sandbox[key] !== undefined) v.fail(`sandbox.${key}`, "applies only to the docker backend; on the e2b backend the E2B template sets it");
+		}
+	}
+	const environments = readEnvironments(v, sandbox, secrets, backend);
 	const defaultEnvironment =
 		v.string("sandbox.default_environment", sandbox.default_environment ?? DEFAULT_SANDBOX_ENVIRONMENT) ?? DEFAULT_SANDBOX_ENVIRONMENT;
 	if (sandbox.default_environment !== undefined && !environments.has(defaultEnvironment)) {
@@ -518,7 +547,20 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 		memory: v.optionalString("sandbox.memory", sandbox.memory),
 		cpus: typeof cpus === "number" && cpus > 0 ? cpus : undefined,
 		dockerHost: readDockerHost(v, sandbox, backend, baseDir),
+		e2b: readE2b(v, sandbox, backend),
 	};
+}
+
+/** `sandbox.e2b`: the E2B API key and an optional domain. The key must be set when the backend is `e2b`. */
+function readE2b(v: Validator, sandbox: Raw, backend: SandboxBackendName): E2bSettings | undefined {
+	if (backend !== "e2b") {
+		if (sandbox.e2b !== undefined) v.fail("sandbox.e2b", "applies only to the e2b backend");
+		return undefined;
+	}
+	const e2b = v.object("sandbox.e2b", sandbox.e2b ?? {}, ["api_key_env", "domain"]) ?? {};
+	const key = v.secret("sandbox.e2b.api_key_env", e2b.api_key_env ?? DEFAULT_E2B_API_KEY_ENV);
+	const domain = v.optionalString("sandbox.e2b.domain", e2b.domain);
+	return key && { apiKeyEnv: key.env, apiKey: key.value, domain };
 }
 
 /**
@@ -578,26 +620,45 @@ function readable(path: string): boolean {
  * The Sandbox environments. The old `sandbox.image` key defines the environment `default`, which always exists: from
  * `sandbox.image`, from `environments.default`, or with the default image and nothing else.
  */
-function readEnvironments(v: Validator, sandbox: Raw, secrets: ReadonlyMap<string, string>): Map<string, SandboxEnvironment> {
+function readEnvironments(
+	v: Validator,
+	sandbox: Raw,
+	secrets: ReadonlyMap<string, string>,
+	backend: SandboxBackendName,
+): Map<string, SandboxEnvironment> {
 	const result = new Map<string, SandboxEnvironment>();
 	// The keys are the environment names, which have no fixed list: each name is checked below.
 	const all = sandbox.environments === undefined ? {} : (v.mapping("sandbox.environments", sandbox.environments) ?? {});
 	if (sandbox.image !== undefined && all[DEFAULT_SANDBOX_ENVIRONMENT] !== undefined) {
 		v.fail("sandbox.image", `set sandbox.image or sandbox.environments.${DEFAULT_SANDBOX_ENVIRONMENT}, not both`);
 	}
+	if (backend === "e2b" && sandbox.image !== undefined) v.fail("sandbox.image", IMAGE_ON_E2B);
 	const image = v.string("sandbox.image", sandbox.image ?? DEFAULT_SANDBOX_IMAGE) ?? DEFAULT_SANDBOX_IMAGE;
-	result.set(DEFAULT_SANDBOX_ENVIRONMENT, { name: DEFAULT_SANDBOX_ENVIRONMENT, image, setup: undefined, env: {}, network: "on" });
+	result.set(DEFAULT_SANDBOX_ENVIRONMENT, {
+		name: DEFAULT_SANDBOX_ENVIRONMENT,
+		image,
+		template: DEFAULT_E2B_TEMPLATE,
+		setup: undefined,
+		env: {},
+		network: "on",
+	});
 	for (const [name, value] of Object.entries(all)) {
 		const path = join("sandbox.environments", name);
 		if (!/^[a-z0-9][a-z0-9_-]*$/.test(name)) {
 			v.fail(path, "the name must use lower-case letters, digits, - and _");
 			continue;
 		}
-		const entry = v.object(path, value ?? {}, ["image", "setup", "env", "network"]);
+		const entry = v.object(path, value ?? {}, ["image", "template", "setup", "env", "network"]);
 		if (!entry) continue;
+		// Each backend reads its own key, so a key of the other backend would have no effect.
+		if (backend === "e2b" && entry.image !== undefined) v.fail(join(path, "image"), IMAGE_ON_E2B);
+		if (backend !== "e2b" && entry.template !== undefined) {
+			v.fail(join(path, "template"), "applies only to the e2b backend; on the docker backend a Sandbox environment names an image");
+		}
 		result.set(name, {
 			name,
 			image: v.string(join(path, "image"), entry.image ?? DEFAULT_SANDBOX_IMAGE) ?? DEFAULT_SANDBOX_IMAGE,
+			template: v.string(join(path, "template"), entry.template ?? DEFAULT_E2B_TEMPLATE) ?? DEFAULT_E2B_TEMPLATE,
 			setup: v.optionalString(join(path, "setup"), entry.setup),
 			env: readEnvironmentVariables(v, join(path, "env"), entry.env, secrets),
 			network: readNetwork(v, join(path, "network"), entry.network),
@@ -605,6 +666,8 @@ function readEnvironments(v: Validator, sandbox: Raw, secrets: ReadonlyMap<strin
 	}
 	return result;
 }
+
+const IMAGE_ON_E2B = "applies only to the docker backend; on the e2b backend a Sandbox environment names a template";
 
 /** The Instance's own secrets never enter a Sandbox (ADR 0003, ADR 0005), so a name in `secrets` is refused. */
 function readEnvironmentVariables(v: Validator, path: string, raw: unknown, secrets: ReadonlyMap<string, string>): Record<string, string> {
@@ -639,7 +702,8 @@ function readNetwork(v: Validator, path: string, raw: unknown): SandboxNetwork {
 
 /**
  * The environment variables that hold the Instance's own secrets, with what each one holds: the GitHub App keys, the
- * dashboard client secret, the sign-in key, the API key of each Credential and the Docker daemon settings. No Sandbox
+ * dashboard client secret, the sign-in key, the API key of each Credential, the Docker daemon settings and the E2B API
+ * key. No Sandbox
  * environment may name them.
  */
 function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credential>, signIns: SignInSettings): Map<string, string> {
@@ -660,6 +724,10 @@ function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credenti
 	}
 	// The docker backend gives these to its own docker commands; a remote Docker host makes them reach the TLS files.
 	for (const name of DOCKER_SETTING_NAMES) add(name, "the Docker daemon settings of the Instance");
+	// The E2B API key can start more Sandboxes, so it stays out of each Sandbox on each backend (ADR 0006).
+	const sandbox = isRaw(top.sandbox) ? top.sandbox : {};
+	const e2b = isRaw(sandbox.e2b) ? sandbox.e2b : {};
+	add(e2b.api_key_env ?? DEFAULT_E2B_API_KEY_ENV, "the E2B API key");
 	return names;
 }
 

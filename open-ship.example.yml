@@ -128,14 +128,24 @@ sandbox:
   # docker_ssh_key_file: /data/docker-ssh-key
   # docker_host: tcp://docker.example.com:2376
   # docker_cert_dir: /data/docker-certs   # ca.pem, cert.pem and key.pem
+  # backend: e2b runs each round in an E2B Sandbox, with no Docker daemon. A
+  # Sandbox environment then names an E2B template, not an image, and
+  # sandbox.image, memory and cpus do not apply. The E2B API key never enters
+  # a Sandbox. See "E2B" in README.md.
+  # e2b:
+  #   api_key_env: E2B_API_KEY   # the default
+  #   domain: e2b.example.com    # only for a self-hosted E2B
   # Named Sandbox environments. A Repo config selects one with
   # steward.environment. Model-written code can read every variable of an
   # environment and send it out, so name only scoped, low-risk secrets. An
-  # environment cannot name the GitHub App keys, the sign-in key or the
-  # variable of a Credential. See "Sandbox environments" in README.md.
+  # environment cannot name the GitHub App keys, the sign-in key, the
+  # variable of a Credential or the E2B API key. See "Sandbox environments" in
+  # README.md.
   # environments:
   #   node-private:
   #     image: node:22-bookworm
+  #     # On the e2b backend, an E2B template in place of the image:
+  #     # template: open-ship-node
   #     # A shell script that runs in the checkout at the start of each round.
   #     setup: |
   #       npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"

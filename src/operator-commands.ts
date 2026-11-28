@@ -86,13 +86,15 @@ function sandboxEnvironmentLines(config: InstanceConfig): string[] {
 		const variables = names.length === 0 ? "no variables" : `variables ${names.join(", ")}`;
 		const setup = e.setup === undefined ? "no setup script" : "a setup script";
 		const name = e.name === defaultEnvironment ? `${e.name} (the default)` : e.name;
-		return `Sandbox environment ${name}: image ${e.image}, network ${e.network}, ${variables}, ${setup}`;
+		const from = config.sandbox.backend === "e2b" ? `template ${e.template}` : `image ${e.image}`;
+		return `Sandbox environment ${name}: ${from}, network ${e.network}, ${variables}, ${setup}`;
 	});
 }
 
 function backendName(config: InstanceConfig): string {
-	const { backend, dockerHost } = config.sandbox;
-	return dockerHost ? `Sandbox backend ${backend} on ${dockerHost.url}` : `Sandbox backend ${backend}`;
+	const { backend, dockerHost, e2b } = config.sandbox;
+	const on = dockerHost?.url ?? e2b?.domain;
+	return on ? `Sandbox backend ${backend} on ${on}` : `Sandbox backend ${backend}`;
 }
 
 /** Start one Sandbox of the default Sandbox environment, run `git --version` in it and remove it. */

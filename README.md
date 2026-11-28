@@ -745,6 +745,7 @@ The Steward follows `.open-ship/steward.md`, `AGENTS.md` and `CLAUDE.md` from th
 A Steward session runs model-written commands in a Sandbox. `sandbox.backend` in the Instance config selects where the Sandbox runs:
 
 - `docker` (default): one container for each round of a Steward session, from the image of its Sandbox environment (the image needs git). `sandbox.memory` and `sandbox.cpus` set its limits. The container gets the code as a git bundle and has no Forge token. Of the Instance environment, it gets only the variables that its Sandbox environment names. The network is on unless the Sandbox environment turns it off.
+- `e2b`: one E2B Sandbox for each round of a Steward session, from the E2B template of its Sandbox environment. It is for a platform with no Docker daemon, such as Railway. See "E2B".
 - `local`: a folder in `<data_dir>/sandboxes` on the Instance host. It does not isolate anything. Model commands run as the Instance user, so they can read the data folder, the GitHub App private key and the Instance environment. It passes the variables of the Sandbox environment, runs its setup script and ignores its image. It cannot turn the network off. Use it only for development and tests.
 
 `serve` and `check-config` refuse the `local` backend unless the Instance config opts in:
@@ -787,13 +788,13 @@ steward:
 
 - Without `steward.environment`, a Repo gets `sandbox.default_environment`. Its default is `default`.
 - The environment `default` always exists. The old `sandbox.image` key sets its image; without the key, the image is `node:22-bookworm`. You can also define `environments.default` yourself, but not together with `sandbox.image`.
-- An environment with no `image` uses `node:22-bookworm`.
+- An environment with no `image` uses `node:22-bookworm`. On the `e2b` backend, an environment names a `template` in place of an `image` (see "E2B").
 - A variable that an environment names must be set when `serve` and `check-config` start.
 - When the setup script fails, the round ends: the Steward posts a comment with the end of its output and runs no model. Files that the setup script adds, such as `node_modules`, stay out of the Steward's commits.
 - The Repo config check comment lists a `steward.environment` that the Instance config does not define. A Steward round on such a Repo config posts an error comment and runs no model.
 - `check-config` prints each environment with the names of its variables, never their values.
 
-**Warning:** model-written code can read every secret of a Sandbox environment and send it out. The network is on by default, and a setup script or a test can also send a value out. Give an environment only scoped, low-risk secrets, such as a read-only package registry token, and never a token that can push code or change settings. The Forge token, the GitHub App keys, the webhook secret, the dashboard client secret, the sign-in key, the API key of each Credential and the remote Docker host settings never enter a Sandbox: `serve` and `check-config` refuse an environment that names one of their variables (ADR 0005, ADR 0006).
+**Warning:** model-written code can read every secret of a Sandbox environment and send it out. The network is on by default, and a setup script or a test can also send a value out. Give an environment only scoped, low-risk secrets, such as a read-only package registry token, and never a token that can push code or change settings. The Forge token, the GitHub App keys, the webhook secret, the dashboard client secret, the sign-in key, the API key of each Credential, the remote Docker host settings and the E2B API key never enter a Sandbox: `serve` and `check-config` refuse an environment that names one of their variables (ADR 0005, ADR 0006).
 
 ### Docker socket
 
@@ -829,6 +830,42 @@ sandbox:
 - The Sandbox containers and their images are on the remote host, and `sandbox.memory` and `sandbox.cpus` apply there.
 
 **Warning:** a user who can reach a Docker daemon has root on its host. Use a host that runs only the Sandboxes, and give the SSH key or the TLS client files only to the Instance.
+
+### E2B
+
+The `e2b` backend runs each round of a Steward session in an [E2B](https://e2b.dev) Sandbox. It needs no Docker daemon, so it works on Railway, Fly and Kubernetes (see [ADR 0006](docs/adr/0006-sandboxes-off-the-instance-host.md)). Make an E2B API key in your E2B account and put it in the Instance environment:
+
+```yaml
+sandbox:
+  backend: e2b
+  e2b:
+    # The variable that holds the E2B API key. Default: E2B_API_KEY.
+    api_key_env: E2B_API_KEY
+    # Only for a self-hosted E2B. Default: E2B's own service.
+    # domain: e2b.example.com
+  environments:
+    default:
+      # An E2B template ID or name. The template needs git. Default: base.
+      template: base
+    node-private:
+      template: open-ship-node
+      setup: |
+        npm ci
+      env: [NPM_TOKEN]
+      # off turns off the internet access of the E2B Sandbox.
+      network: off
+```
+
+- A Sandbox environment names an E2B `template` in place of an `image`. Make a template with the tools that a Repo needs, as you make an image for the `docker` backend. An environment with no `template` uses E2B's `base` template.
+- `serve` and `check-config` refuse `image` and `sandbox.image` on the `e2b` backend, `template` on the other backends, `sandbox.e2b` on the other backends, and an unset key variable.
+- `sandbox.memory` and `sandbox.cpus` do not apply: the template sets the size of the Sandbox. `serve` and `check-config` refuse them on the `e2b` backend.
+- The setup script, the variables of the Sandbox environment and `network` work as on the `docker` backend. `network: off` turns off the internet access of the E2B Sandbox.
+- The Sandbox gets the code as a git bundle and gives the new commits back as a git bundle. The Instance pushes them with the app token, as on the `docker` backend (ADR 0003).
+- Commands run as `root` in `/workspace`. An E2B Sandbox lives for at most one hour after the last time the Instance used it. When E2B removed it, the next round makes a new one.
+- Only the Instance's own E2B calls use the key. `serve` and `check-config` refuse a Sandbox environment that names the key variable, on each backend.
+- `check-config` starts one E2B Sandbox of the default Sandbox environment, runs `git --version` in it and removes it. A wrong key prints `failing` with the E2B error.
+
+**Warning:** model-written code in the Sandbox can read every variable of its Sandbox environment and send it out, as on the `docker` backend (ADR 0005). E2B runs the Sandbox, so E2B can see the code and those variables. The E2B API key can start more Sandboxes on your account and so cost money: give it only to the Instance.
 
 ## Dashboard
 
@@ -1084,6 +1121,17 @@ OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \
 | `OPEN_SHIP_CONTRACT_USER_TOKEN` | (unset) | A token of a person with write access to the scratch Repo, for example `"$(gh auth token)"`. With it, the test also checks that a thread that a person starts is not `mine`. Without it, that test is skipped. |
 
 The test opens a pull request on a new branch. When it ends, it deletes its comments, closes the pull request and deletes the branch. The `open-ship-steward-working` label stays in the scratch Repo. GitHub keeps the closed pull request, its review and its check runs.
+
+### Contract tests against real E2B
+
+`test/e2b-contract.test.ts` runs the `e2b` backend against real E2B. A Steward round on `e2b` clones the pull request, runs a command, commits, and the Instance pushes the commit to the fake Forge. A second round on an environment with `network: off` shows that a network call fails, that the setup script and the variables of the environment work, and that the E2B key variable is not in the Sandbox environment. It also runs the backend check with the key and with a wrong key. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+
+```sh
+E2B_API_KEY="<your value>" \
+  OPEN_SHIP_E2B_CONTRACT=1 npx vitest run test/e2b-contract.test.ts
+```
+
+Without `E2B_API_KEY`, only the wrong-key check runs. Each test removes the E2B Sandboxes that it starts.
 
 ## License
 
