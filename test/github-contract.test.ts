@@ -56,6 +56,7 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 	let forge: Forge;
 	let pr: PullRequestRef;
 	let headSha: string;
+	let baseSha: string;
 	let branchCreated = false;
 	const issueComments: number[] = [];
 
@@ -74,7 +75,8 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 
 		const base = await forge.getDefaultBranch(repo);
 		const { data: baseRef } = await octokit.rest.git.getRef({ owner, repo: name, ref: `heads/${base}` });
-		await octokit.rest.git.createRef({ owner, repo: name, ref: `refs/heads/${branch}`, sha: baseRef.object.sha });
+		baseSha = baseRef.object.sha;
+		await octokit.rest.git.createRef({ owner, repo: name, ref: `refs/heads/${branch}`, sha: baseSha });
 		branchCreated = true;
 		const { data: file } = await octokit.rest.repos.createOrUpdateFileContents({
 			owner,
@@ -117,6 +119,11 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 	it("reads the commit that a branch with a slash in its name points at", async () => {
 		expect(await forge.getBranchSha(repo, branch)).toBe(headSha);
 	});
+
+	it("reads the diff from a commit to a later one, and none from a commit to an earlier one", async () => {
+		expect(await forge.getCommitDiff(repo, baseSha, headSha)).toContain(`+++ b/${path}`);
+		expect(await forge.getCommitDiff(repo, headSha, baseSha)).toBeUndefined();
+	}, SLOW);
 
 	it("lists the files of a head commit, with the file that the commit adds", async () => {
 		const files = await forge.listFiles(repo, headSha);
