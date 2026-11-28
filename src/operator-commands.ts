@@ -1,6 +1,13 @@
 // The text that the Operator commands print: `check-config` and `personal-sign-ins`. The command line prints it, and
 // tests read it through the TestInstance, so both see the same lines.
-import { CONFIG_YAML_ENV, InstanceConfigError, type InstanceConfig, mappedRole, type ModelRoleName } from "./instance-config/instance-config.ts";
+import {
+	CONFIG_YAML_ENV,
+	environmentStart,
+	InstanceConfigError,
+	type InstanceConfig,
+	mappedRole,
+	type ModelRoleName,
+} from "./instance-config/instance-config.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import {
 	checkCredentials,
@@ -87,8 +94,7 @@ function sandboxEnvironmentLines(config: InstanceConfig): string[] {
 		const variables = names.length === 0 ? "no variables" : `variables ${names.join(", ")}`;
 		const setup = e.setup === undefined ? "no setup script" : "a setup script";
 		const name = e.name === defaultEnvironment ? `${e.name} (the default)` : e.name;
-		const { backend } = config.sandbox;
-		const from = backend === "e2b" ? `template ${e.template}` : backend === "sprites" ? "base Sprite" : `image ${e.image}`;
+		const from = environmentStart(config.sandbox.backend, e);
 		return `Sandbox environment ${name}: ${from}, network ${e.network}, ${variables}, ${setup}`;
 	});
 }

@@ -668,16 +668,10 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 			"local runs model commands on this host with no isolation; set sandbox.allow_unsafe_local: true to use it (development and tests only)",
 		);
 	}
-	if (backend === "e2b") {
-		// The E2B template sets the size of the Sandbox.
+	const { sizedBy } = BACKEND_KEYS[backend];
+	if (sizedBy !== undefined) {
 		for (const key of ["memory", "cpus"]) {
-			if (sandbox[key] !== undefined) v.fail(`sandbox.${key}`, "applies only to the docker backend; on the e2b backend the E2B template sets it");
-		}
-	}
-	if (backend === "sprites") {
-		// Fly sets the size of each Sprite.
-		for (const key of ["memory", "cpus"]) {
-			if (sandbox[key] !== undefined) v.fail(`sandbox.${key}`, "applies only to the docker backend; on the sprites backend Fly sets the size of the Sprite");
+			if (sandbox[key] !== undefined) v.fail(`sandbox.${key}`, `applies only to the docker backend; on the ${backend} backend ${sizedBy}`);
 		}
 	}
 	const environments = readEnvironments(v, sandbox, secrets, backend);
@@ -701,24 +695,30 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 
 /** `sandbox.sprites`: the Sprites token and an optional API URL. The token must be set when the backend is `sprites`. */
 function readSprites(v: Validator, sandbox: Raw, backend: SandboxBackendName): SpritesSettings | undefined {
-	if (backend !== "sprites") {
-		if (sandbox.sprites !== undefined) v.fail("sandbox.sprites", "applies only to the sprites backend");
-		return undefined;
-	}
-	const sprites = v.object("sandbox.sprites", sandbox.sprites ?? {}, ["token_env", "api_url"]) ?? {};
+	const sprites = readAccount(v, sandbox, backend, "sprites", ["token_env", "api_url"]);
+	if (!sprites) return undefined;
 	const token = v.secret("sandbox.sprites.token_env", sprites.token_env ?? DEFAULT_SPRITES_TOKEN_ENV);
 	const apiUrl = v.optionalString("sandbox.sprites.api_url", sprites.api_url)?.replace(/\/+$/, "");
 	if (apiUrl !== undefined && !/^https?:\/\//.test(apiUrl)) v.fail("sandbox.sprites.api_url", "must be an http or https URL");
 	return token && { tokenEnv: token.env, token: token.value, apiUrl };
 }
 
-/** `sandbox.e2b`: the E2B API key and an optional domain. The key must be set when the backend is `e2b`. */
-function readE2b(v: Validator, sandbox: Raw, backend: SandboxBackendName): E2bSettings | undefined {
-	if (backend !== "e2b") {
-		if (sandbox.e2b !== undefined) v.fail("sandbox.e2b", "applies only to the e2b backend");
+/**
+ * The account keys of a hosted backend (`sandbox.e2b`, `sandbox.sprites`). On another backend they would have no
+ * effect, so they are refused there, and the result is `undefined`.
+ */
+function readAccount(v: Validator, sandbox: Raw, backend: SandboxBackendName, owner: "e2b" | "sprites", keys: readonly string[]): Raw | undefined {
+	if (backend !== owner) {
+		if (sandbox[owner] !== undefined) v.fail(`sandbox.${owner}`, `applies only to the ${owner} backend`);
 		return undefined;
 	}
-	const e2b = v.object("sandbox.e2b", sandbox.e2b ?? {}, ["api_key_env", "domain"]) ?? {};
+	return v.object(`sandbox.${owner}`, sandbox[owner] ?? {}, keys) ?? {};
+}
+
+/** `sandbox.e2b`: the E2B API key and an optional domain. The key must be set when the backend is `e2b`. */
+function readE2b(v: Validator, sandbox: Raw, backend: SandboxBackendName): E2bSettings | undefined {
+	const e2b = readAccount(v, sandbox, backend, "e2b", ["api_key_env", "domain"]);
+	if (!e2b) return undefined;
 	const key = v.secret("sandbox.e2b.api_key_env", e2b.api_key_env ?? DEFAULT_E2B_API_KEY_ENV);
 	const domain = v.optionalString("sandbox.e2b.domain", e2b.domain);
 	return key && { apiKeyEnv: key.env, apiKey: key.value, domain };
@@ -793,8 +793,7 @@ function readEnvironments(
 	if (sandbox.image !== undefined && all[DEFAULT_SANDBOX_ENVIRONMENT] !== undefined) {
 		v.fail("sandbox.image", `set sandbox.image or sandbox.environments.${DEFAULT_SANDBOX_ENVIRONMENT}, not both`);
 	}
-	if (backend === "e2b" && sandbox.image !== undefined) v.fail("sandbox.image", IMAGE_ON_E2B);
-	if (backend === "sprites" && sandbox.image !== undefined) v.fail("sandbox.image", `applies only to the docker backend; ${NO_IMAGE_ON_SPRITES}`);
+	if (sandbox.image !== undefined) refuseUnread(v, "sandbox.image", "image", backend);
 	const image = v.string("sandbox.image", sandbox.image ?? DEFAULT_SANDBOX_IMAGE) ?? DEFAULT_SANDBOX_IMAGE;
 	result.set(DEFAULT_SANDBOX_ENVIRONMENT, {
 		name: DEFAULT_SANDBOX_ENVIRONMENT,
@@ -813,12 +812,8 @@ function readEnvironments(
 		const entry = v.object(path, value ?? {}, ["image", "template", "setup", "env", "network"]);
 		if (!entry) continue;
 		// Each backend reads its own key, so a key of the other backend would have no effect.
-		if (backend === "e2b" && entry.image !== undefined) v.fail(join(path, "image"), IMAGE_ON_E2B);
-		if (backend === "sprites") {
-			if (entry.image !== undefined) v.fail(join(path, "image"), `applies only to the docker backend; ${NO_IMAGE_ON_SPRITES}`);
-			if (entry.template !== undefined) v.fail(join(path, "template"), `applies only to the e2b backend; ${NO_IMAGE_ON_SPRITES}`);
-		} else if (backend !== "e2b" && entry.template !== undefined) {
-			v.fail(join(path, "template"), "applies only to the e2b backend; on the docker backend a Sandbox environment names an image");
+		for (const key of ["image", "template"] as const) {
+			if (entry[key] !== undefined) refuseUnread(v, join(path, key), key, backend);
 		}
 		result.set(name, {
 			name,
@@ -832,8 +827,56 @@ function readEnvironments(
 	return result;
 }
 
-const IMAGE_ON_E2B = "applies only to the docker backend; on the e2b backend a Sandbox environment names a template";
-const NO_IMAGE_ON_SPRITES = "on the sprites backend a Sandbox environment has no image, and its setup script prepares the Sprite";
+/** The backend that reads each key of a Sandbox environment that says where the Sandbox starts from. */
+const STARTS_FROM_KEYS = { image: "docker", template: "e2b" } as const;
+
+/** What a Sandbox environment says on each backend in place of the keys of another backend. */
+interface BackendKeys {
+	/** The keys of `STARTS_FROM_KEYS` that the backend reads. `serve` and `check-config` refuse the others. */
+	readonly reads: readonly (keyof typeof STARTS_FROM_KEYS)[];
+	/** What stands in for an image on the backend: the end of the refusal of a key that it does not read. */
+	readonly startsFrom: string;
+	/** What `check-config` shows as the start of a Sandbox environment. */
+	readonly shows: (environment: SandboxEnvironment) => string;
+	/** What sets the size of a Sandbox in place of `sandbox.memory` and `sandbox.cpus`; `undefined` when the backend reads them. */
+	readonly sizedBy: string | undefined;
+}
+
+const DOCKER_KEYS: BackendKeys = {
+	reads: ["image"],
+	startsFrom: "on the docker backend a Sandbox environment names an image",
+	shows: (e) => `image ${e.image}`,
+	sizedBy: undefined,
+};
+
+const BACKEND_KEYS: Readonly<Record<SandboxBackendName, BackendKeys>> = {
+	docker: DOCKER_KEYS,
+	// The local backend takes the keys of the docker backend, so one Instance config works on both.
+	local: DOCKER_KEYS,
+	e2b: {
+		reads: ["template"],
+		startsFrom: "on the e2b backend a Sandbox environment names a template",
+		shows: (e) => `template ${e.template}`,
+		sizedBy: "the E2B template sets it",
+	},
+	sprites: {
+		reads: [],
+		startsFrom: "on the sprites backend a Sandbox environment has no image, and its setup script prepares the Sprite",
+		shows: () => "base Sprite",
+		sizedBy: "Fly sets the size of the Sprite",
+	},
+};
+
+/** Refuse `key` at `path` when `backend` does not read it, because it would have no effect. */
+function refuseUnread(v: Validator, path: string, key: keyof typeof STARTS_FROM_KEYS, backend: SandboxBackendName): void {
+	const keys = BACKEND_KEYS[backend];
+	if (!keys.reads.includes(key)) v.fail(path, `applies only to the ${STARTS_FROM_KEYS[key]} backend; ${keys.startsFrom}`);
+}
+
+/** What a Sandbox environment starts from on `backend`, as `check-config` shows it: an image, a template or a base Sprite. */
+export function environmentStart(backend: SandboxBackendName, environment: SandboxEnvironment): string {
+	return BACKEND_KEYS[backend].shows(environment);
+}
 
 /** The Instance's own secrets never enter a Sandbox (ADR 0003, ADR 0005), so a name in `secrets` is refused. */
 function readEnvironmentVariables(v: Validator, path: string, raw: unknown, secrets: ReadonlyMap<string, string>): Record<string, string> {
