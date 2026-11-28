@@ -188,6 +188,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 	 * ways. The command's stdin takes bytes only after its WebSocket opens.
 	 */
 	async function serveDaemon(socket: Socket, sprite: Sprite, place: Place): Promise<void> {
+		socket.on("error", () => socket.destroy());
 		const first = await daemonRequest(socket);
 		const cmd = sprite.spawn(place.daemon, first.line.split(" "), { cwd: place.workspace, env: { ...place.env } });
 		cmd.on("error", () => socket.destroy());
@@ -239,7 +240,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		if (!sprite) return undefined;
 		// One command reads the place of the Sprite and its ready file; a Sprite with no ready file is half-made.
 		const { place, rest } = await discover(sprite, `; cat "$HOME/.open-ship/ready" 2>/dev/null || printf '\\n%s' not-ready`);
-		if (rest.endsWith("\nnot-ready") || rest === "not-ready") return undefined;
+		if (rest.endsWith("\nnot-ready")) return undefined;
 		const environment = environmentOf(settings, rest.trim());
 		return environment && make(id, sprite, place, environment);
 	}
