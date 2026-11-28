@@ -205,6 +205,12 @@ export interface WorkflowSpend<I, S> {
 	readonly free?: readonly string[];
 	/** Clean up and tell the pull request why the Run stopped. */
 	stop(input: I, state: S, run: RunContext, stop: RunStop): Promise<void>;
+	/**
+	 * A monthly Spend limit (`RunStop.monthly`) stopped the step: with `pause`, the Run does not end. `pause` gets the
+	 * state from before the step and gives the next step, as a step does, usually a sleep. Without it, `stop` runs.
+	 * `pause` may run again after a restart, so its writes must be idempotent.
+	 */
+	pause?(input: I, state: S, run: RunContext, stop: RunStop): Promise<StepResult<S>>;
 }
 
 /** Where the Durable runtime reports the Spend of each subagent, and asks whether a Run may continue. */
@@ -666,22 +672,38 @@ function workflowTask(
 			};
 			// A Run that nothing pays for does only its first step (the Review creates its Check there), then ends.
 			if (workflow.spend && name !== workflow.start && paidBy.type === "none") return stopRun(notPaidStop(paidBy, mySignInUrl));
+			// A monthly limit pauses a workflow that can pause; each other stop ends the Run.
+			const spendStop = (limit: SpendStop): RunStop => ({
+				reason: "spend",
+				title: "Stopped: Spend limit reached",
+				message: limit.message,
+				...(limit.monthly && { monthly: true }),
+			});
+			const pause = (stop: RunStop) => (stop.monthly && workflow.spend?.pause ? workflow.spend.pause : undefined);
+			let result: StepResult<Json> | undefined;
 			const limit = spend && account && limited ? await spend.check(account) : undefined;
-			if (limit) return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: limit.message });
+			if (limit) {
+				const stop = spendStop(limit);
+				const paused = pause(stop);
+				if (!paused) return stopRun(stop);
+				result = await paused(input.input, checkpoint.state, run, stop);
+			}
 			const failRun = async (state: Json, error: unknown): Promise<void> => {
 				onError(error);
 				await workflow.fail!(input.input, state, run, error);
 				const message = error instanceof Error ? error.message : String(error);
 				return rt.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message } } }), c);
 			};
-			let result: StepResult<Json>;
-			for (let attempt = 1; ; attempt++) {
+			for (let attempt = 1; result === undefined; attempt++) {
 				try {
 					result = await step(input.input, checkpoint.state, run);
-					break;
 				} catch (error) {
 					if (error instanceof SpendLimitReached && workflow.spend) {
-						return stopRun({ reason: "spend", title: "Stopped: Spend limit reached", message: error.stop.message });
+						const stop = spendStop(error.stop);
+						const paused = pause(stop);
+						if (!paused) return stopRun(stop);
+						result = await paused(input.input, checkpoint.state, run, stop);
+						break;
 					}
 					if (error instanceof PersonalSignInRejected) {
 						if (!workflow.spend) throw error;
@@ -700,22 +722,23 @@ function workflowTask(
 					return failRun(checkpoint.state, error);
 				}
 			}
+			const outcome: StepResult<Json> = result;
 			try {
 				await rt.commit(async (tx: any) => {
 					if (inbox.taken > inbox.cursor) {
 						const doc = await tx.doc(Inbox, input.runName, null);
 						doc.events = doc.events.filter((e: { seq: number }) => e.seq > inbox.taken).map((e: any) => copyJson(e));
 					}
-					if ("done" in result) return { status: "terminal", outcome: { status: "completed", result: null } };
+					if ("done" in outcome) return { status: "terminal", outcome: { status: "completed", result: null } };
 					const sleeps = checkpoint.sleeps ?? 0;
-					const next: TaskState = { phase: result.next, state: result.state, cursor: inbox.taken, sleeps };
-					if (!result.sleep) return { status: "running", checkpoint: next };
+					const next: TaskState = { phase: outcome.next, state: outcome.state, cursor: inbox.taken, sleeps };
+					if (!outcome.sleep) return { status: "running", checkpoint: next };
 					// An event that came after the step read the Inbox ends the sleep at once: the next step takes it.
 					const pending = (await tx.doc(Inbox, input.runName, null)).events.some((e: { seq: number }) => e.seq > inbox.taken);
 					if (pending) return { status: "running", checkpoint: next };
 					return {
 						status: "sleeping",
-						...(result.sleep.until !== undefined && { until: result.sleep.until }),
+						...(outcome.sleep.until !== undefined && { until: outcome.sleep.until }),
 						signals: [Wake.key(`sleep-${sleeps + 1}`)],
 						checkpoint: { ...next, sleeps: sleeps + 1 },
 					};
@@ -746,6 +769,8 @@ export interface RunStop {
 	readonly reason: "spend" | "not-paid" | "sign-in-rejected";
 	readonly title: string;
 	readonly message: string;
+	/** A monthly Spend limit: Spend starts again in the next calendar month (UTC). */
+	readonly monthly?: boolean;
 }
 
 type PersonalPaidBy = Extract<PaidBy, { type: "personal" }>;

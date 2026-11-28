@@ -79,6 +79,11 @@ export interface SpendStop {
 	 * the Review is skipped before it starts.
 	 */
 	readonly skip?: boolean;
+	/**
+	 * `true` when the limit is for a calendar month (the Instance limit or a monthly Repo limit): Spend starts again in
+	 * the next month. A Run that can wait (a Steward session) pauses at such a limit and does not end.
+	 */
+	readonly monthly?: boolean;
 }
 
 /** The number of earlier Reviews whose mean cost is the expected cost of one Review. */
@@ -136,10 +141,11 @@ export function createSpendGuard(options: {
 				if (spent >= instanceLimit) {
 					return {
 						message: `the Instance Spend limit ${when} is reached (${usd(spent)} of ${usd(instanceLimit)}). ${resets} ${raise}`,
+						monthly: true,
 					};
 				}
 				const below = belowExpected(instanceLimit - spent);
-				if (below) return { skip: true, message: `the Instance Spend limit ${when} ${below}. ${resets} ${raise}` };
+				if (below) return { skip: true, monthly: true, message: `the Instance Spend limit ${when} ${below}. ${resets} ${raise}` };
 			}
 			const repoLimits =
 				limits ?? (account.baseRef === undefined ? undefined : await options.repoLimits(account.repo, account.baseRef));
@@ -150,10 +156,11 @@ export function createSpendGuard(options: {
 				if (spent >= agentLimit) {
 					return {
 						message: `the ${AGENT_LABELS[account.agent]} Spend limit of this Repo ${when} is reached (${usd(spent)} of ${usd(agentLimit)}). ${resets} ${raise}`,
+						monthly: true,
 					};
 				}
 				const below = belowExpected(agentLimit - spent);
-				if (below) return { skip: true, message: `the ${AGENT_LABELS[account.agent]} Spend limit of this Repo ${when} ${below}. ${resets} ${raise}` };
+				if (below) return { skip: true, monthly: true, message: `the ${AGENT_LABELS[account.agent]} Spend limit of this Repo ${when} ${below}. ${resets} ${raise}` };
 			}
 			const perPullRequest = repoLimits?.stewardPerPullRequest;
 			if (account.agent === "steward" && account.pullRequest !== undefined && perPullRequest !== undefined) {
