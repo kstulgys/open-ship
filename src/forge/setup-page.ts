@@ -135,14 +135,18 @@ export async function startSetupState(
 			return;
 		}
 		finished = true;
+		let done: { body: string; created: string };
 		try {
-			await finish(res, code);
+			done = await finish(code);
 		} catch (error) {
 			finished = false;
 			throw error;
 		}
+		// The Setup token is gone before the answer goes out, so a client that reads the answer never finds it.
 		token = undefined;
 		await rm(tokenFile, { force: true });
+		page(res, 200, "GitHub App created", done.body);
+		options.log(done.created);
 	}
 
 	function setupPage(req: IncomingMessage, res: ServerResponse, url: URL, token: string): void {
@@ -172,37 +176,33 @@ ${manifestForm(newAppUrl(githubUrl, org, stateOf(token)), manifest)}
 		);
 	}
 
-	async function finish(res: ServerResponse, code: string): Promise<void> {
+	/** Create the GitHub App from the code that GitHub sent, write its keys, and return the page that says what comes next. */
+	async function finish(code: string): Promise<{ body: string; created: string }> {
 		const app = await exchangeCode(code, apiUrl);
 		const files = await writeAppKeys(settings.dataDir, app);
 		const installUrl = `${app.html_url}/installations/new`;
 		const install = `<p>Next, <a href="${escapeHtml(installUrl)}">install the app</a> on the Repos that Open Ship serves, and add each Repo to <code>repos:</code> in the Instance config.</p>`;
+		const created = `Created the GitHub App ${app.slug ?? app.id} (app ID ${app.id}). Restart the Instance to start Open Ship with it.`;
 		if (settings.target.kind === "file") {
 			await writeGitHubKeys(settings.target.path, { appId: app.id, files }, { dataDir: settings.dataDir });
-			page(
-				res,
-				200,
-				"GitHub App created",
-				`<p>Open Ship wrote the app keys to <code>${escapeHtml(dirname(files.keyFile))}</code> and the <code>github</code> keys to <code>${escapeHtml(settings.target.path)}</code>. Restart the Instance to start Open Ship with the app.</p>${install}`,
-			);
-		} else {
-			const lines = [
-				"github:",
-				`  app_id: ${app.id}`,
-				`  private_key_file: ${files.keyFile}`,
-				`  webhook_secret_file: ${files.secretFile}`,
-				...(settings.apiUrl !== undefined ? [`  base_url: ${settings.apiUrl}`] : []),
-			].join("\n");
-			page(
-				res,
-				200,
-				"GitHub App created",
-				`<p>Open Ship wrote the app keys to <code>${escapeHtml(dirname(files.keyFile))}</code>. It cannot write the Instance config in <code>${escapeHtml(settings.target.source)}</code>. Put these lines in it, in place of its <code>github</code> block:</p>
+			return {
+				created,
+				body: `<p>Open Ship wrote the app keys to <code>${escapeHtml(dirname(files.keyFile))}</code> and the <code>github</code> keys to <code>${escapeHtml(settings.target.path)}</code>. Restart the Instance to start Open Ship with the app.</p>${install}`,
+			};
+		}
+		const lines = [
+			"github:",
+			`  app_id: ${app.id}`,
+			`  private_key_file: ${files.keyFile}`,
+			`  webhook_secret_file: ${files.secretFile}`,
+			...(settings.apiUrl !== undefined ? [`  base_url: ${settings.apiUrl}`] : []),
+		].join("\n");
+		return {
+			created,
+			body: `<p>Open Ship wrote the app keys to <code>${escapeHtml(dirname(files.keyFile))}</code>. It cannot write the Instance config in <code>${escapeHtml(settings.target.source)}</code>. Put these lines in it, in place of its <code>github</code> block:</p>
 <pre id="github-lines">${escapeHtml(lines)}</pre>
 <p>Restart the Instance to start Open Ship with the app.</p>${install}`,
-			);
-		}
-		options.log(`Created the GitHub App ${app.slug ?? app.id} (app ID ${app.id}). Restart the Instance to start Open Ship with it.`);
+		};
 	}
 
 	await new Promise<void>((resolveListen, reject) => {
