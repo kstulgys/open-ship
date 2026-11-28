@@ -340,6 +340,24 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			return found ? toCheck(found as CheckRunData) : undefined;
 		},
 
+		async listSuiteChecks(repo: RepoRef, suiteId: number): Promise<readonly CheckRun[]> {
+			const octokit = await client(repo);
+			const runs = await octokit.paginate(octokit.rest.checks.listForSuite, {
+				owner: repo.owner,
+				repo: repo.name,
+				check_suite_id: suiteId,
+				filter: "all",
+				per_page: 100,
+			});
+			// updateCheck can add a run with the same external ID; keep only the newest (highest ID) of each.
+			const newest = new Map<string, CheckRunData>();
+			for (const run of [...runs].sort((a, b) => b.id - a.id) as CheckRunData[]) {
+				const key = run.external_id ?? `id:${run.id}`;
+				if (!newest.has(key)) newest.set(key, run);
+			}
+			return [...newest.values()].map(toCheck);
+		},
+
 		async createCheck(repo: RepoRef, check: CreateCheck): Promise<CheckRun> {
 			const octokit = await client(repo);
 			const { data } = await octokit.rest.checks.create({

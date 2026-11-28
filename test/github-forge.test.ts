@@ -62,6 +62,20 @@ async function startChecksApi(reruns: string[]): Promise<{ server: Server; url: 
 			});
 			return send(200, { total_count: 2, check_runs: [run(901, "test", "github-actions"), run(902, "deploy", "other-ci")] });
 		}
+		if (req.method === "GET" && url.pathname === "/repos/acme/app/check-suites/55/check-runs") {
+			const run = (id: number, externalId: string, status: string) => ({
+				id,
+				name: "Open Ship Review",
+				head_sha: "abc123",
+				external_id: externalId,
+				status,
+				conclusion: status === "completed" ? "neutral" : null,
+				output: { title: null, summary: null, text: null },
+			});
+			// A Check that moved from completed back to in_progress is a new run with the same external ID.
+			const runs = [run(301, "acme/app#1/review/abc123", "completed"), run(305, "acme/app#1/review/abc123", "in_progress"), run(302, "acme/app#2/review/abc123", "completed")];
+			return send(200, { total_count: runs.length, check_runs: runs });
+		}
 		if (req.method === "GET" && url.pathname === "/repos/acme/app/actions/jobs/901/logs") {
 			return res.writeHead(200, { "content-type": "text/plain" }).end("connect ETIMEDOUT");
 		}
@@ -93,6 +107,14 @@ describe("the GitHub Forge and GitHub Actions jobs", () => {
 		expect(await forge.listCheckFailures(REPO, "abc123")).toEqual([
 			{ name: "test", summary: "test failed", log: "connect ETIMEDOUT", jobId: 901 },
 			{ name: "deploy", summary: "deploy failed", log: "check output" },
+		]);
+	});
+
+	it("lists the newest run of each external ID in a check suite", async () => {
+		const checks = await forge.listSuiteChecks(REPO, 55);
+		expect(checks.map((c) => [c.id, c.externalId, c.status])).toEqual([
+			[305, "acme/app#1/review/abc123", "in_progress"],
+			[302, "acme/app#2/review/abc123", "completed"],
 		]);
 	});
 

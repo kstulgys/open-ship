@@ -10,7 +10,7 @@ import type { SubmittedReviewState } from "../../src/forge/forge.ts";
 import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakeReviewComment } from "./fake-forge.ts";
 import { TestClock } from "./test-clock.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
-import { checkRunPayload, checkRunRerequestedPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
+import { checkRunPayload, checkRunRerequestedPayload, checkSuiteRerequestedPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
@@ -311,6 +311,17 @@ export class TestInstance {
 	async sendCheckRerun(pr: FakePullRequest, check: FakeCheck, options: CommentOptions = {}): Promise<{ status: number }> {
 		const sender = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
 		return this.sendWebhook("check_run", checkRunRerequestedPayload(pr, check, sender), options);
+	}
+
+	/**
+	 * A person clicks "Re-run all checks" on the check suite of the Instance's GitHub App on a commit of the pull request
+	 * (default: its head commit): send the `check_suite.rerequested` webhook. The sender defaults to `maintainer`.
+	 */
+	async sendCheckSuiteRerun(pr: FakePullRequest, options: CommentOptions & { readonly headSha?: string } = {}): Promise<{ status: number }> {
+		const sender = { login: options.author ?? "maintainer", type: options.authorType ?? ("User" as const) };
+		const headSha = options.headSha ?? pr.headSha;
+		const suite = { id: this.forge.checkSuiteId(pr.repo, headSha), headSha };
+		return this.sendWebhook("check_suite", checkSuiteRerequestedPayload(pr, suite, sender), options);
 	}
 
 	/** Send a `pull_request` webhook that adds or removes a label; the sender defaults to `maintainer`. */

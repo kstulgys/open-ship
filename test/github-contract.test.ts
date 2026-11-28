@@ -350,6 +350,50 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 		});
 	}, SLOW);
 
+	it("lists the checks of the App's check suite, and parses the check_suite.rerequested delivery of \"Re-run all checks\"", async () => {
+		const externalId = `${owner}/${name}#${pr.number}/approvals/${headSha}`;
+		const check = await forge.createCheck(repo, {
+			name: "Open Ship contract suite re-run",
+			headSha,
+			externalId,
+			status: "completed",
+			conclusion: "neutral",
+			output: { title: "Done", summary: "The contract test asks GitHub to re-run the check suite of this Check." },
+		});
+		const { data } = await octokit.rest.checks.get({ owner, repo: name, check_run_id: check.id });
+		const suiteId = Number(data.check_suite?.id);
+		expect((await forge.listSuiteChecks(repo, suiteId)).map((c) => c.externalId)).toContain(externalId);
+
+		// The API call does what the "Re-run all checks" button does; the sender is then the App, not a person.
+		await octokit.request("POST /repos/{owner}/{repo}/check-suites/{check_suite_id}/rerequest", { owner, repo: name, check_suite_id: suiteId });
+
+		const event = await eventually("the check_suite.rerequested delivery", async () => {
+			const { data: list } = await app.octokit.request("GET /app/hook/deliveries", { per_page: 50 });
+			for (const d of list.filter((d) => d.event === "check_suite" && d.action === "rerequested")) {
+				const { data: one } = await app.octokit.request("GET /app/hook/deliveries/{delivery_id}", { delivery_id: d.id as number });
+				const payload = one.request.payload as { check_suite?: { id?: number } } | null;
+				if (payload?.check_suite?.id !== suiteId) continue;
+				const raw = JSON.stringify(payload);
+				const result = await readWebhook(
+					WEBHOOK_SECRET,
+					{ "x-hub-signature-256": await sign(WEBHOOK_SECRET, raw), "x-github-delivery": d.guid, "x-github-event": d.event },
+					raw,
+				);
+				if (!result.ok) throw new Error(result.reason);
+				return result.event;
+			}
+			return undefined;
+		});
+		expect(event).toMatchObject({
+			kind: "check_suite.rerequested",
+			repo: { owner, name },
+			suiteId,
+			headSha,
+			pullRequests: [pr.number],
+			sender: { isBot: true },
+		});
+	}, SLOW);
+
 	it("parses the issue_comment.edited and .deleted deliveries that GitHub sends", async () => {
 		const comment = await forge.postComment(pr, "First text");
 		issueComments.push(comment.id);

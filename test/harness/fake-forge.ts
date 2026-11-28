@@ -185,6 +185,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 
 	readonly #pulls = new Map<string, FakePullRequest>();
 	readonly #checks: FakeCheck[] = [];
+	/** The check suite of the Instance's GitHub App on each commit (`repo@sha`), by suite ID. */
+	readonly #suites = new Map<string, number>();
 	readonly #reviews: FakeReview[] = [];
 	readonly #comments: FakeComment[] = [];
 	readonly #threads: FakeThread[] = [];
@@ -353,6 +355,17 @@ export class FakeForge implements Forge, ForgeSignIn {
 
 	checks(repo?: string): readonly FakeCheck[] {
 		return this.#checks.filter((c) => repo === undefined || c.repo === repo);
+	}
+
+	/** The ID of the check suite of the Instance's GitHub App on a commit. GitHub makes one suite for each app and commit. */
+	checkSuiteId(repo: string, headSha: string): number {
+		const key = `${repo}@${headSha}`;
+		let id = this.#suites.get(key);
+		if (id === undefined) {
+			id = 90_000 + this.#suites.size;
+			this.#suites.set(key, id);
+		}
+		return id;
 	}
 
 	/** Every review the Instance posted, in posting order. */
@@ -705,6 +718,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 
 	async findCheck(repo: RepoRef, headSha: string, externalId: string): Promise<CheckRun | undefined> {
 		return this.#checks.find((c) => c.repo === repoFullName(repo) && c.headSha === headSha && c.externalId === externalId);
+	}
+
+	async listSuiteChecks(repo: RepoRef, suiteId: number): Promise<readonly CheckRun[]> {
+		const key = [...this.#suites].find(([, id]) => id === suiteId)?.[0];
+		return this.#checks.filter((c) => `${c.repo}@${c.headSha}` === key && c.repo === repoFullName(repo));
 	}
 
 	async createCheck(repo: RepoRef, check: CreateCheck): Promise<CheckRun> {

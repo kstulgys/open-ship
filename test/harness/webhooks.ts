@@ -112,6 +112,31 @@ export function checkRunRerequestedPayload(
 	};
 }
 
+/**
+ * A GitHub-shaped `check_suite` webhook payload with the action `rerequested`: `sender` clicked "Re-run all checks" on
+ * the check suite of the Instance's GitHub App on a commit of a pull request. GitHub lists no pull request of a fork.
+ */
+export function checkSuiteRerequestedPayload(
+	pr: FakePullRequest,
+	suite: { readonly id: number; readonly headSha: string },
+	sender: { readonly login: string; readonly type: "User" | "Bot" },
+): Record<string, unknown> {
+	const { check_run: run, ...rest } = checkRunPayload(pr, { name: "", conclusion: "neutral", action: "rerequested" });
+	return {
+		...rest,
+		check_suite: {
+			id: suite.id,
+			head_branch: pr.headRef,
+			head_sha: suite.headSha,
+			status: "completed",
+			conclusion: "neutral",
+			pull_requests: (run as { pull_requests: unknown[] }).pull_requests,
+			app: { id: 1, slug: "open-ship" },
+		},
+		sender,
+	};
+}
+
 /** A GitHub-shaped `pull_request_review_comment` webhook payload for a new review comment. */
 export function reviewCommentPayload(pr: FakePullRequest, comment: FakeReviewComment): Record<string, unknown> {
 	const base = pullRequestPayload("created", pr);

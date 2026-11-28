@@ -4,14 +4,16 @@
 // says, or when a person asks (`@open-ship steward` or the `open-ship-steward` label), and sends later events and
 // Commands (`@open-ship stop`, `@open-ship <instruction>`) to the session.
 import { changedPaths } from "../forge/diff.ts";
-import { canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
-import { APPROVALS_CHECK_NAME, type ApprovalsRequest, type MergeGroupRequest } from "../approvals/approvals.ts";
+import { type CheckRun, canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
+import { APPROVALS_CHECK_NAME, type ApprovalsRequest, type MergeGroupRequest, readPolicy } from "../approvals/approvals.ts";
+import { POLICY_PATH } from "../approvals/policy.ts";
 import { listFindings, MAX_RESOLVE_IDS } from "../approvals/code-review.ts";
 import { FINDING_ID } from "../review/findings.ts";
 import type { ReviewLevel } from "../instance-config/instance-config.ts";
 import type {
 	CheckRerunEvent,
 	CheckRunEvent,
+	CheckSuiteRerunEvent,
 	CommentChangeEvent,
 	ForgeEvent,
 	LabelEvent,
@@ -151,6 +153,7 @@ export function createDispatcher(options: {
 			else if ("previousBody" in event) await dispatchCommentChange(event);
 			else if (event.kind === "check_run.completed") await dispatchCheckRun(event);
 			else if (event.kind === "check_run.rerequested") await dispatchCheckRerun(event);
+			else if (event.kind === "check_suite.rerequested") await dispatchSuiteRerun(event);
 			else if (event.kind === "push") await targets.stewardBaseMoved?.(event.repo, event.branch, event.deliveryId);
 			else if (event.kind === "pull_request_review_comment.created") await dispatchReviewComment(event);
 			else if ("review" in event) await dispatchReview(event);
@@ -225,32 +228,62 @@ export function createDispatcher(options: {
 	 */
 	async function dispatchCheckRerun(event: CheckRerunEvent): Promise<void> {
 		if (event.sender.isBot) return;
-		if (event.name !== REVIEW_CHECK_NAME && event.name !== APPROVALS_CHECK_NAME) return;
-		const number = checkPullRequest(event);
-		if (number === undefined) return;
+		const check: RerunCheck = { name: event.name, externalId: event.externalId, headSha: event.headSha };
+		if (checkPullRequest(event.repo, check) === undefined) return;
 		if (!canWrite(await forge.getPermission(event.repo, event.sender.login))) return;
-		const ref: PullRequestRef = { repo: event.repo, number };
+		await rerunCheck(event.repo, check, event.sender.login, event.deliveryId);
+	}
+
+	/**
+	 * The "Re-run all checks" button: each Open Ship Check in the suite works as its own re-run button, with the same
+	 * rules. The Review Check and the Skipped Check of one commit start one Review.
+	 */
+	async function dispatchSuiteRerun(event: CheckSuiteRerunEvent): Promise<void> {
+		if (event.sender.isBot) return;
+		const checks = (await forge.listSuiteChecks(event.repo, event.suiteId)).filter(
+			(c) => c.headSha === event.headSha && checkPullRequest(event.repo, rerunCheckOf(c)) !== undefined,
+		);
+		if (checks.length === 0) return;
+		if (!canWrite(await forge.getPermission(event.repo, event.sender.login))) return;
+		const started = new Set<string>();
+		for (const check of checks.map(rerunCheckOf)) {
+			const target = reviewCheckOf(check.externalId);
+			if (started.has(target)) continue;
+			started.add(target);
+			// One delivery asks for several Runs: each gets its own request ID.
+			await rerunCheck(event.repo, check, event.sender.login, `${event.deliveryId}/${target}`);
+		}
+	}
+
+	/**
+	 * Re-run one Open Ship Check for `clicker`, who has write access. A Check of a commit that is no longer the head
+	 * commit, or of a closed pull request, starts nothing.
+	 */
+	async function rerunCheck(repo: RepoRef, check: RerunCheck, clicker: string, deliveryId: string): Promise<void> {
+		const number = checkPullRequest(repo, check);
+		if (number === undefined) return;
+		const ref: PullRequestRef = { repo, number };
 		const pr = await forge.getPullRequest(ref);
-		if (!pr.open || pr.headSha !== event.headSha) return;
-		if (await agentOff(ref, event.name === APPROVALS_CHECK_NAME ? "approvals" : "review")) return;
-		if (event.name === APPROVALS_CHECK_NAME) {
-			await targets.evaluateApprovals({ repo: event.repo, number, headSha: pr.headSha, deliveryId: event.deliveryId, action: { type: "rerun" } });
+		if (!pr.open || pr.headSha !== check.headSha) return;
+		if (await agentOff(ref, check.name === APPROVALS_CHECK_NAME ? "approvals" : "review")) return;
+		if (check.name === APPROVALS_CHECK_NAME) {
+			await targets.evaluateApprovals({ repo, number, headSha: pr.headSha, deliveryId, action: { type: "rerun" } });
 			return;
 		}
-		const config = await repoConfig(event.repo, pr.baseRef);
+		const config = await repoConfig(repo, pr.baseRef);
 		const level = config.kind === "ok" ? config.config.review.level : undefined;
 		await startReview(
 			{
-				repo: event.repo,
-				pullRequest: pullRequestInfo(event.repo, pr),
-				deliveryId: event.deliveryId,
+				repo,
+				pullRequest: pullRequestInfo(repo, pr),
+				deliveryId,
 				level,
 				trigger: "command",
 				// The person who clicked pays for the Review they asked for.
-				payer: event.sender.login,
+				payer: clicker,
 				// A re-run of the Skipped Check starts the Review that was skipped, on the Review Check of the head commit,
 				// which `open-ship/code_review` reads. The expected cost is checked again.
-				check: event.externalId.endsWith(SKIPPED_SUFFIX) ? event.externalId.slice(0, -SKIPPED_SUFFIX.length) : event.externalId,
+				check: reviewCheckOf(check.externalId),
 			},
 			config.kind === "ok" ? config.config.spendLimits : {},
 		);
@@ -393,7 +426,8 @@ export function createDispatcher(options: {
 
 	/**
 	 * `@open-ship approvals resolve <id> [<id>...]`: 1 to 8 Finding IDs of this pull request. A Command that names too
-	 * many IDs, or an ID that is no Finding here, resolves nothing and gets one reply that says why.
+	 * many IDs, or an ID that is no Finding here, resolves nothing and gets one reply that says why. In a Repo with no
+	 * Policy, the threads are resolved, and one reply says that no Approvals result changes.
 	 */
 	async function resolveFindings(event: CommentEvent, ref: PullRequestRef, headSha: string, words: readonly string[], request: ApprovalsRequest): Promise<void> {
 		const ids = [...new Set(words.map((w) => w.toLowerCase()))];
@@ -413,13 +447,18 @@ export function createDispatcher(options: {
 				}
 			}
 		}
+		let reply = `**Open Ship** did not resolve any Finding: ${why}`;
 		if (why === undefined) {
 			await targets.evaluateApprovals({ ...request, action: { type: "resolve", ids, author: event.comment.author } });
-			return;
+			// With no Policy, Approvals evaluates nothing and posts nothing, so the Command would get no answer.
+			const defaultBranch = await forge.getDefaultBranch(ref.repo);
+			if ((await readPolicy(forge, ref.repo, defaultBranch)) !== undefined) return;
+			const list = ids.map((id) => `\`${id}\``).join(", ");
+			reply = `**Open Ship** resolves the thread of ${list}. This repository has no Approvals Policy (\`${POLICY_PATH}\` on \`${defaultBranch}\`), so the resolution changes no Approvals result.`;
 		}
 		const marker = `<!-- open-ship-resolve: ${event.comment.id} -->`;
 		if ((await forge.listComments(ref)).some((c) => c.body.includes(marker))) return;
-		await forge.postComment(ref, `**Open Ship** did not resolve any Finding: ${why}\n\n${marker}`);
+		await forge.postComment(ref, `${reply}\n\n${marker}`);
 	}
 
 	/** Editing or deleting an `@open-ship approve` comment takes the approval back. */
@@ -574,13 +613,27 @@ export function createDispatcher(options: {
 	}
 }
 
+/** What a re-run reads of an Open Ship Check. */
+type RerunCheck = { readonly name: string; readonly externalId: string; readonly headSha: string };
+
+function rerunCheckOf(check: CheckRun): RerunCheck {
+	return { name: check.name, externalId: check.externalId ?? "", headSha: check.headSha };
+}
+
+/** The external ID of the Review Check that a re-run completes: the Skipped Check's Review is on the Review Check. */
+function reviewCheckOf(externalId: string): string {
+	return externalId.endsWith(SKIPPED_SUFFIX) ? externalId.slice(0, -SKIPPED_SUFFIX.length) : externalId;
+}
+
 /**
- * The pull request of an Open Ship Check: the number in its external ID (`owner/repo#n/review/<sha>` or
- * `owner/repo#n/approvals/<sha>`), which a Check of a fork pull request also has. `undefined` for a Check of another Repo.
+ * The pull request of an Open Ship Review or Approvals Check: the number in its external ID (`owner/repo#n/review/<sha>`
+ * or `owner/repo#n/approvals/<sha>`), which a Check of a fork pull request also has. `undefined` for another Check, or
+ * a Check of another Repo.
  */
-function checkPullRequest(event: CheckRerunEvent): number | undefined {
-	const match = /^([^#]+)#(\d+)\/(?:review|approvals)\//.exec(event.externalId);
-	if (match?.[1]?.toLowerCase() !== repoFullName(event.repo).toLowerCase()) return undefined;
+function checkPullRequest(repo: RepoRef, check: RerunCheck): number | undefined {
+	if (check.name !== REVIEW_CHECK_NAME && check.name !== APPROVALS_CHECK_NAME) return undefined;
+	const match = /^([^#]+)#(\d+)\/(?:review|approvals)\//.exec(check.externalId);
+	if (match?.[1]?.toLowerCase() !== repoFullName(repo).toLowerCase()) return undefined;
 	return Number(match[2]);
 }
 

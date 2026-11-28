@@ -1,0 +1,144 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { FakeCheck, FakePullRequest } from "./harness/fake-forge.ts";
+import { TestInstance } from "./harness/test-instance.ts";
+
+// The "Re-run all checks" button on the page of an Open Ship Check sends `check_suite.rerequested` for the check suite
+// of the GitHub App. Each Open Ship Check in the suite works as its own re-run button: the Review Check as
+// `@open-ship review`, the Approvals Check as `@open-ship approvals rerun`.
+
+const REPO = "acme/app";
+
+/** A Classifier that rates how risky a change is. */
+const CHANGE_RISK = {
+	version: 1,
+	description: "How risky is this change to ship?",
+	model: "classifier",
+	prompt: "Rate how risky this change is to ship. high: it touches sign-in or billing.",
+	outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
+};
+
+/** Two people approve a change, or one person when the change is not risky. */
+const RELAX_ON_LOW_RISK = {
+	version: 1,
+	mode: "enforce",
+	rules: [
+		{
+			purpose: "Code changes",
+			paths: ["**"],
+			verdict: { open_ship: "comments", seats: 2 },
+			override: [{ if: "repo/change_risk <= medium", verdict: { seats: 1 } }],
+		},
+	],
+};
+
+const PASSED = "Passed with no approval from Open Ship";
+const TWO_SEATS = "Waiting on human review from any person (1/2)";
+
+function reviewChecks(t: TestInstance, pr: FakePullRequest): readonly FakeCheck[] {
+	return t.forge.checks(REPO).filter((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
+}
+
+describe("Re-run all checks", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	/** An Instance where each pull request gets an automatic Review and an Approvals Check that reads `repo/change_risk`. */
+	async function start(): Promise<TestInstance> {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		t.forge.setPolicy(REPO, RELAX_ON_LOW_RISK);
+		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
+		return t;
+	}
+
+	/** Open a pull request and wait until its Review and its Approvals Check are done. */
+	async function opened(t: TestInstance, number: number): Promise<FakePullRequest> {
+		const pr = t.forge.addPullRequest({ repo: REPO, number });
+		t.lens.replyWithFindings([]);
+		t.classifier.replyWithClassification({ risk: "low" });
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+		await t.approvalsCheck(pr, PASSED);
+		await t.settle();
+		return pr;
+	}
+
+	it("starts a Review on the Review Check and runs the Classifiers of the Approvals Check again", async () => {
+		const t = await start();
+		const pr = await opened(t, 1);
+		const [check] = reviewChecks(t, pr);
+		t.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		t.verifier.judge(() => "confirmed");
+		t.classifier.replyWithClassification({ risk: "high" });
+
+		const response = await t.sendCheckSuiteRerun(pr);
+		expect(response.status).toBe(202);
+
+		await t.approvalsCheck(pr, TWO_SEATS);
+		await t.forge.waitFor((f) => f.reviews(REPO, 1).length === 2 && reviewChecks(t, pr).every((c) => c.status === "completed"));
+		expect(reviewChecks(t, pr)).toMatchObject([{ id: check!.id, status: "completed", conclusion: "neutral" }]);
+		expect(t.classifier.calls).toBe(2);
+	});
+
+	it("works on a fork pull request, whose suite GitHub sends with no pull requests", async () => {
+		const t = await start();
+		// A fork pull request gets no automatic Review: a maintainer asks for one.
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 2, headRepo: "outsider/app" });
+		await t.sendPullRequest("opened", pr);
+		t.lens.replyWithFindings([]);
+		await t.sendComment(pr, "@open-ship review");
+		await t.reviewCompleted(pr);
+		await t.settle();
+		const [check] = reviewChecks(t, pr);
+		t.lens.replyWithFindings([]);
+
+		await t.sendCheckSuiteRerun(pr);
+
+		await t.forge.waitFor((f) => f.reviews(REPO, 2).length === 2 && reviewChecks(t, pr).every((c) => c.status === "completed"));
+		expect(reviewChecks(t, pr)).toMatchObject([{ id: check!.id, status: "completed" }]);
+	});
+
+	const ignored: { name: string; send: (t: TestInstance, pr: FakePullRequest) => Promise<unknown> }[] = [
+		{ name: "a bot", send: (t, pr) => t.sendCheckSuiteRerun(pr, { author: "helper[bot]", authorType: "Bot" }) },
+		{
+			name: "a person without write access",
+			send: (t, pr) => {
+				t.forge.setPermission(REPO, "reader", "read");
+				return t.sendCheckSuiteRerun(pr, { author: "reader" });
+			},
+		},
+		{
+			name: "the suite of a commit that is no longer the head commit",
+			send: (t, pr) => {
+				const old = pr.headSha;
+				t.forge.push(pr, { headSha: "push3".padEnd(40, "0") });
+				return t.sendCheckSuiteRerun(pr, { headSha: old });
+			},
+		},
+		{
+			name: "the suite of a closed pull request",
+			send: (t, pr) => {
+				t.forge.close(pr);
+				return t.sendCheckSuiteRerun(pr);
+			},
+		},
+	];
+	for (const [index, row] of ignored.entries()) {
+		it(`starts nothing for ${row.name}`, async () => {
+			const t = await start();
+			const pr = await opened(t, 10 + index);
+			const lensCalls = t.lens.calls;
+
+			await row.send(t, pr);
+			await t.settle();
+
+			expect(t.forge.reviews(REPO, pr.number)).toHaveLength(1);
+			// The sentinel Review of settle() is the one more Lens call.
+			expect(t.lens.calls).toBe(lensCalls + 1);
+			expect(t.classifier.calls).toBe(1);
+		});
+	}
+});

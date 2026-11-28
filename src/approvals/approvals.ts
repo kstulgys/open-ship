@@ -1055,7 +1055,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 }
 
 /** The root Policy at a ref: `.open-ship/approvals.yml`, or `.open-ship/approvals.yaml` when the first does not exist. */
-function readPolicy(forge: Forge, repo: RepoRef, ref: string): Promise<PolicyFile | undefined> {
+export function readPolicy(forge: Forge, repo: RepoRef, ref: string): Promise<PolicyFile | undefined> {
 	return readPolicyIn(forge, repo, "", ref);
 }
 

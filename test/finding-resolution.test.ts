@@ -157,6 +157,25 @@ describe("Finding IDs and Finding resolution", () => {
 		});
 	}
 
+	it("in a Repo with no Policy, resolves the thread and replies that no Approvals result changes", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
+		t.lens.replyWithFindings([IMPORTANT]);
+		const pr = await open(t, 5);
+		await t.reviewCompleted(pr);
+		const id = findingIds(t, pr).get(2)!;
+
+		await t.sendComment(pr, `@open-ship approvals resolve ${id}`, { author: "lead" });
+		await t.forge.waitFor(() => thread(t, pr, 2)?.resolved === true);
+		await t.settle();
+
+		const texts = t.forge.comments(REPO, pr.number).filter((c) => c.body.includes(id)).map((c) => c.body);
+		expect(texts).toHaveLength(1);
+		expect(texts[0]).toContain("has no Approvals Policy");
+		expect(texts[0]).toContain("`.open-ship/approvals.yml`");
+		expect(approvalsCheck(t, pr)).toBeUndefined();
+	});
+
 	it("replies with the reason to a Command with more than eight IDs or with an unknown ID, and resolves nothing", async () => {
 		const t = await start(relaxOnCleanReview({ resolution: ["lead"] }));
 		t.lens.replyWithFindings([IMPORTANT]);

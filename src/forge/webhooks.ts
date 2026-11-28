@@ -68,6 +68,20 @@ export type CheckRerunEvent = {
 	readonly sender: { readonly login: string; readonly isBot: boolean };
 };
 
+/**
+ * A person clicked "Re-run all checks" on a check suite. GitHub sends this delivery only to the app that owns the
+ * suite, so each check in it is one of the Instance's own. The suite of a fork pull request has no `pullRequests`.
+ */
+export type CheckSuiteRerunEvent = {
+	readonly kind: "check_suite.rerequested";
+	readonly deliveryId: string;
+	readonly repo: RepoRef;
+	readonly suiteId: number;
+	readonly headSha: string;
+	readonly pullRequests: readonly number[];
+	readonly sender: { readonly login: string; readonly isBot: boolean };
+};
+
 /** A new review comment on a line of a pull request: a new thread, or a reply in one. */
 export type ReviewCommentEvent = {
 	readonly kind: "pull_request_review_comment.created";
@@ -113,6 +127,7 @@ export type ForgeEvent =
 	| LabelEvent
 	| CheckRunEvent
 	| CheckRerunEvent
+	| CheckSuiteRerunEvent
 	| PushEvent
 	| MergeGroupEvent
 	| ReviewCommentEvent
@@ -284,6 +299,18 @@ function toEvent(name: string, deliveryId: string, payload: Record<string, any>)
 			externalId: String(check.external_id ?? ""),
 			headSha: String(check.head_sha ?? ""),
 			pullRequests: (check.pull_requests ?? []).map((p: { number: number }) => Number(p.number)),
+			sender: { login: payload.sender?.login ?? "", isBot: payload.sender?.type === "Bot" },
+		};
+	}
+	if (name === "check_suite" && payload.action === "rerequested") {
+		const suite = payload.check_suite;
+		return {
+			kind: "check_suite.rerequested",
+			deliveryId,
+			repo: { owner: payload.repository.owner.login, name: payload.repository.name },
+			suiteId: Number(suite.id),
+			headSha: String(suite.head_sha ?? ""),
+			pullRequests: (suite.pull_requests ?? []).map((p: { number: number }) => Number(p.number)),
 			sender: { login: payload.sender?.login ?? "", isBot: payload.sender?.type === "Bot" },
 		};
 	}

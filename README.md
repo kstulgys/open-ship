@@ -225,6 +225,7 @@ People with write access can comment these Commands on a pull request, also in a
 - `@open-ship review always`: start a Review now and on each push.
 - `@open-ship review stop` (or `off`, `pause`): end the Reviews on each push.
 - The re-run button on the "Open Ship Review" Check: start a new Review of that head commit, as `@open-ship review` does. The same rules apply: you need write access, a Review of that commit must not run already, and you are the Payer. The new Review completes the same Check. A Check of an older commit starts nothing.
+- "Re-run all checks" on the page of an Open Ship Check: each Open Ship Check of that commit works as its own re-run button, with the same rules. The Review Check starts a Review, and the Approvals Check works as `@open-ship approvals rerun`. A commit that is no longer the head commit, or a closed pull request, starts nothing.
 
 The Review Check has the title "Review queued" when the Review starts, and "Review in progress" when the first Lens starts. When the Review ends, the title gives the result.
 
@@ -312,7 +313,7 @@ When a Rule reads a Classifier, Open Ship posts one comment on the pull request 
 
 ### Finding resolution
 
-A person with write access can resolve Findings with no code change: `@open-ship approvals resolve <id> [<id>...]` takes 1 to 8 Finding IDs of the pull request. Open Ship resolves the thread of each Finding and evaluates the Policy again. A Command with more than 8 IDs, a text that is not a Finding ID, or an ID that is no Finding of the pull request resolves nothing, and Open Ship replies with the reason.
+A person with write access can resolve Findings with no code change: `@open-ship approvals resolve <id> [<id>...]` takes 1 to 8 Finding IDs of the pull request. Open Ship resolves the thread of each Finding and evaluates the Policy again. A Command with more than 8 IDs, a text that is not a Finding ID, or an ID that is no Finding of the pull request resolves nothing, and Open Ship replies with the reason. In a Repo with no Policy, Open Ship resolves the threads and replies once that the resolution changes no Approvals result.
 
 A Finding resolution counts only for a Rule whose `findings.resolution` names the person who resolved the Finding. For that Rule, the Finding no longer counts toward `open-ship/code_review` and `open-ship/code_review.severity`, or toward `repo/<name>.severity` for a Finding of a custom Classifier. A Rule with no `findings.resolution` lets nobody resolve: the thread is resolved, but no answer changes.
 
@@ -548,7 +549,7 @@ People with write access can comment these Commands on a pull request:
 
 - `@open-ship approve`: fills a Seat for you on the latest commit, as an approving review would. `@open-ship approve <sha>` fills it on the named commit only. Edit or delete the comment to take the approval back.
 - `@open-ship approvals rerun`: runs the custom Classifiers and the Diff Classifier of the head commit again, and evaluates the Policy again. `@open-ship approvals rerun <full sha>` also vouches for that commit of a fork pull request.
-- The re-run button on the "Open Ship Approvals" Check: works as `@open-ship approvals rerun` on the head commit. It does not vouch for a fork commit.
+- The re-run button on the "Open Ship Approvals" Check: works as `@open-ship approvals rerun` on the head commit. It does not vouch for a fork commit. "Re-run all checks" does the same for the Approvals Check, and starts a Review for the Review Check.
 - `@open-ship approvals resolve <id> [<id>...]`: resolves 1 to 8 Findings by their IDs, such as `f-1a2b3c4d`, and evaluates the Policy again. The resolution counts only where the Rule's `findings.resolution` names you. See [Finding resolution](#finding-resolution).
 
 ### Protected files
@@ -986,7 +987,7 @@ With Docker, the tests also run the Steward in the Docker Sandbox. Without Docke
 
 ### Contract tests against real GitHub
 
-`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a failed check from another app that has no GitHub Actions job, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`), and `addLabel` and `removeLabel` with the `pull_request.labeled` delivery of the App's own label change, whose sender is a Bot. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a failed check from another app that has no GitHub Actions job, `listSuiteChecks` with the `check_suite.rerequested` delivery of "Re-run all checks", the `check_run.rerequested` delivery of the re-run button, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`), and `addLabel` and `removeLabel` with the `pull_request.labeled` delivery of the App's own label change, whose sender is a Bot. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
 
 ```sh
 OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \

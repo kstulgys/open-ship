@@ -237,6 +237,11 @@ export interface Forge {
 	downloadCommit(repo: RepoRef, sha: string, destination: string): Promise<void>;
 	/** The check run on a head commit with this external ID, if one exists. */
 	findCheck(repo: RepoRef, headSha: string, externalId: string): Promise<CheckRun | undefined>;
+	/**
+	 * The checks in a check suite of the Instance's GitHub App: the newest run of each external ID. A suite holds the
+	 * checks of one app on one commit.
+	 */
+	listSuiteChecks(repo: RepoRef, suiteId: number): Promise<readonly CheckRun[]>;
 	createCheck(repo: RepoRef, check: CreateCheck): Promise<CheckRun>;
 	updateCheck(repo: RepoRef, checkId: number, change: UpdateCheck): Promise<CheckRun>;
 	listReviews(pr: PullRequestRef): Promise<readonly PostedReview[]>;
