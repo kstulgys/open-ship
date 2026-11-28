@@ -6,15 +6,15 @@ This tutorial adds a question that a model answers on each code pull request in 
 
 - The Policy in Enforce mode and the branch protection rule for `main` from [tutorial 04](04-approve-docs-gate-code.md).
 - The second person with write access from tutorial 04. That person fills the Seat on the pull request in step 2.
-- Access to the variables of the service on Railway, for the Instance config in step 1. Edit `OPEN_SHIP_CONFIG_YAML` in the **Variables** tab in block style, as in [Change the Instance config after deploy](../hosting/railway.md#change-the-instance-config-after-deploy).
+- The folder of the Instance from [tutorial 01](01-first-review.md), with `open-ship.yml` and `fly.toml`, for the Instance config in step 1. Change the Instance config as in [Change the Instance config](../hosting/fly.md#change-the-instance-config): edit `open-ship.yml`, then send it to Fly with `fly secrets set`.
 - The Steward on in `acme/app` with `steward.mode: manual` in `.open-ship/config.yml`, as in [tutorial 03](03-steward.md). Steps 4 to 6 need a Steward session.
 
 ## Steps
 
-1. The Operator maps the `classifier` Model role. A custom Classifier names the Model role that it runs on, and the `classifier` role has no fallback to another role. In `OPEN_SHIP_CONFIG_YAML` on Railway, add the role under `model_roles`, keep the other lines, and deploy again:
+1. The Operator maps the `classifier` Model role. A custom Classifier names the Model role that it runs on, and the `classifier` role has no fallback to another role. In `open-ship.yml`, add the role under `model_roles`, and keep the other lines:
 
    ```yaml
-   # OPEN_SHIP_CONFIG_YAML (part): add the classifier role under model_roles, keep the other lines
+   # open-ship.yml (part): add the classifier role under model_roles, keep the other lines
    model_roles:
      classifier:
        provider: anthropic
@@ -22,9 +22,15 @@ This tutorial adds a question that a model answers on each code pull request in 
        credential: anthropic
    ```
 
+   Send the Instance config to Fly. Fly then restarts the Machine:
+
+   ```sh
+   fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml
+   ```
+
    The role uses the `anthropic` Credential from tutorial 01, so the Instance Credential pays for each Classifier run. The built-in Classifier `open-ship/diff` also uses this role.
 
-   **Done when:** the deploy log shows `Open Ship listening on`, and `curl https://<service>.up.railway.app/healthz` answers `{"status":"ok"}`. When the provider has no model with the name that you typed, the Instance does not start, and the log shows `model_roles.classifier.model: provider anthropic has no model`.
+   **Done when:** `fly logs --no-tail` shows `Open Ship listening on`, and `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`. When the provider has no model with the name that you typed, the Instance does not start, and `fly logs --no-tail` shows `model_roles.classifier.model: provider anthropic has no model`.
 
 2. Push a branch that adds the Classifier definition and changes the Policy, and open a pull request. The definition is `def.yml` in a folder with the name of the Classifier:
 

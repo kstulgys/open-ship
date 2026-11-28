@@ -324,6 +324,13 @@ describe("The tutorials", () => {
 		expect(checkLinks(readme, README)).toEqual([]);
 	});
 
+	it("name tutorial 01 first in the Deploy section of the README, which keeps the Railway button", () => {
+		const deploy = /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
+		const links = [...deploy.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]);
+		expect(links[0], "the first link of the Deploy section").toBe("docs/tutorials/01-first-review.md");
+		expect(links).toContain("https://railway.com/deploy/open-ship");
+	});
+
 	// The pages build on each other, so one reader walks them in order: a Nested Policy inherits from a root Policy that an
 	// earlier page wrote.
 	const problems = checkPages(
