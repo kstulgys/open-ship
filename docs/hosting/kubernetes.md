@@ -1,6 +1,6 @@
 # Kubernetes
 
-Run one Pod with a persistent volume: a StatefulSet with `replicas: 1`. A StatefulSet stops the old Pod before it starts the new one, so two Instances never write to the volume at the same time. Put the Instance config in a ConfigMap and the keys in a Secret. Create the GitHub App as in step 1 of [Fly](fly.md). Use the prebuilt image `ghcr.io/kstulgys/open-ship:<version>` (see [Prebuilt image](../hosting.md#prebuilt-image)), or an image that you build and push to your own registry.
+Run one Pod with a persistent volume: a StatefulSet with `replicas: 1`. A StatefulSet stops the old Pod before it starts the new one, so two Instances never write to the volume at the same time. Put the Instance config in a ConfigMap and the keys in a Secret. Create the GitHub App with `setup` on your computer (see [On your computer: `setup`](../configure.md#on-your-computer-setup)). Use the prebuilt image `ghcr.io/kstulgys/open-ship:<version>` (see [Prebuilt image](../hosting.md#prebuilt-image)), or an image that you build and push to your own registry.
 
 ```yaml
 apiVersion: apps/v1

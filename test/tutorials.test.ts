@@ -324,6 +324,13 @@ describe("The tutorials", () => {
 		expect(checkLinks(readme, README)).toEqual([]);
 	});
 
+	it("name tutorial 01 first in the Deploy section of the README, which keeps the Railway button", () => {
+		const deploy = /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
+		const links = [...deploy.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]);
+		expect(links[0], "the first link of the Deploy section").toBe("docs/tutorials/01-first-review.md");
+		expect(links).toContain("https://railway.com/deploy/open-ship");
+	});
+
 	// The pages build on each other, so one reader walks them in order: a Nested Policy inherits from a root Policy that an
 	// earlier page wrote.
 	const problems = checkPages(
@@ -332,6 +339,85 @@ describe("The tutorials", () => {
 	);
 	it.each(pages.map((page, i) => [page, i] as const))("%s: each snippet, Command and link works", async (_page, i) => {
 		expect((await problems)[i]).toEqual([]);
+	});
+});
+
+/** The keys of each table of a TOML snippet, as raw text with the quotes of a string taken off. It reads `fly.toml` and no more. */
+function tomlTables(text: string): Map<string, Map<string, string>> {
+	const tables = new Map<string, Map<string, string>>([["", new Map()]]);
+	let current = tables.get("")!;
+	for (const line of text.split("\n")) {
+		const header = /^\s*(\[\[?[^\]]+\]\]?)\s*(?:#.*)?$/.exec(line);
+		if (header) {
+			current = new Map();
+			tables.set(header[1]!, current);
+			continue;
+		}
+		const pair = /^\s*([\w.-]+)\s*=\s*(.*?)\s*(?:#.*)?$/.exec(line);
+		if (pair) current.set(pair[1]!, pair[2]!.replace(/^"(.*)"$/, "$1"));
+	}
+	return tables;
+}
+
+// The Fly page is the one place that names the image tag for Fly, as the Railway page is for the template. Its fly.toml
+// must keep one Machine that never stops, with the volume at /data.
+describe("The Fly page", () => {
+	const flyToml = snippets(readFileSync(join(ROOT, "docs", "hosting", "fly.md"), "utf8")).find((s) => s.lang === "toml" && s.text.includes("[build]"));
+	const tables = tomlTables(flyToml?.text ?? "");
+	const value = (table: string, key: string) => tables.get(table)?.get(key);
+
+	it("gives a fly.toml that deploys a version tag of the prebuilt image", () => {
+		expect(flyToml, "a toml snippet with [build]").toBeDefined();
+		expect(value("[build]", "image")).toMatch(/^ghcr\.io\/kstulgys\/open-ship:\d+\.\d+\.\d+$/);
+	});
+
+	it("mounts the volume at /data, sends to port 3000 and keeps one Machine running", () => {
+		expect(value("[[mounts]]", "destination")).toBe("/data");
+		expect(value("[http_service]", "internal_port")).toBe("3000");
+		expect(value("[http_service]", "auto_stop_machines")).toBe("off");
+		expect(value("[http_service]", "min_machines_running")).toBe("1");
+	});
+
+	it("names the image tag that the Railway page names for the template", () => {
+		const railway = readFileSync(join(ROOT, "docs", "hosting", "railway.md"), "utf8");
+		const railwayImage = /The template uses the image `(ghcr\.io\/kstulgys\/open-ship:[^`]+)`/.exec(railway)?.[1];
+		expect(railwayImage, "the image on the Railway page").toBeDefined();
+		expect(value("[build]", "image")).toBe(railwayImage);
+	});
+});
+
+// Tutorial 01 runs on Fly. The Fly page is the one place for the fly.toml and the image tag, so the tutorial links to it
+// and copies neither. Its Instance config has no Sandbox, because the Steward is off until tutorial 03.
+describe("Tutorial 01", () => {
+	const tutorial = readFileSync(join(TUTORIALS, "01-first-review.md"), "utf8");
+
+	it("links to the Fly page, and copies no fly.toml and no image tag", () => {
+		expect(tutorial).toContain("](../hosting/fly.md");
+		expect(snippets(tutorial).filter((s) => s.lang === "toml")).toEqual([]);
+		expect(tutorial).not.toContain("ghcr.io/kstulgys/open-ship:");
+	});
+
+	it("links to the Railway, Compose and Kubernetes pages as other hosts", () => {
+		for (const page of ["railway.md", "compose.md", "kubernetes.md"]) expect(tutorial).toContain(`](../hosting/${page}`);
+	});
+
+	it("gives an Instance config with no Sandbox and asks for no E2B key", () => {
+		const configs = snippets(tutorial)
+			.filter((s) => s.lang === "yaml" && kindOf(FILE_COMMENT.exec(s.text.split("\n", 1)[0]!.trim())?.[1] ?? "") === "instance")
+			.map((s) => parse(s.text) as Record<string, unknown>);
+		expect(configs.length).toBeGreaterThan(0);
+		for (const config of configs) expect(Object.keys(config)).not.toContain("sandbox");
+		expect(tutorial).not.toContain("E2B_API_KEY");
+	});
+});
+
+// A config change on Fly is one edit of open-ship.yml and one fly secrets set, in each tutorial that changes it.
+describe.each(["05-custom-classifier.md", "06-spend-and-payers.md"])("Tutorial %s", (page) => {
+	const tutorial = readFileSync(join(TUTORIALS, page), "utf8");
+
+	it("changes the Instance config with fly secrets set, and names no Railway service URL", () => {
+		expect(tutorial).toContain("fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml");
+		expect(tutorial).not.toContain(".up.railway.app");
 	});
 });
 

@@ -5,22 +5,28 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 ## Before you start
 
 - The Instance from [tutorial 01](01-first-review.md), with at least one Review on a pull request in `acme/app`. The GitHub App must be installed on the organization `acme`. The dashboard uses it to check that each person who signs in is a member of `acme`.
-- Access to the variables of the service on Railway. Edit `OPEN_SHIP_CONFIG_YAML` in the **Variables** tab in block style, as in [Change the Instance config after deploy](../hosting/railway.md#change-the-instance-config-after-deploy).
+- The folder of the Instance from [tutorial 01](01-first-review.md), with `open-ship.yml` and `fly.toml`. Change the Instance config as in [Change the Instance config](../hosting/fly.md#change-the-instance-config): edit `open-ship.yml`, then send it to Fly with `fly secrets set`.
 - Membership of the organization `acme`, and write access to `acme/app`.
 - A Claude Pro or Max subscription, for the Personal sign-in in step 6.
 
 ## Steps
 
-1. Set the Instance Spend limit. In `OPEN_SHIP_CONFIG_YAML` on Railway, add `spend_limit`. It is the most US dollars that the whole Instance can spend in one calendar month (UTC). Deploy again.
+1. Set the Instance Spend limit. In `open-ship.yml`, add `spend_limit`. It is the most US dollars that the whole Instance can spend in one calendar month (UTC).
 
    ```yaml
-   # OPEN_SHIP_CONFIG_YAML (part): add spend_limit, keep the other lines
+   # open-ship.yml (part): add spend_limit, keep the other lines
    spend_limit: 100
+   ```
+
+   Send the Instance config to Fly. Fly then restarts the Machine:
+
+   ```sh
+   fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml
    ```
 
    When the limit is reached, all Agents stop until the first day of the next month. A Run that stops posts a comment on the pull request that names the limit.
 
-   **Done when:** the deploy log shows `Open Ship listening on`, and `curl https://<service>.up.railway.app/healthz` answers `{"status":"ok"}`. An amount that is not a number stops the Instance, and the log shows `spend_limit: must be a number of US dollars, 0 or more`.
+   **Done when:** `fly logs --no-tail` shows `Open Ship listening on`, and `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`. An amount that is not a number stops the Instance, and `fly logs --no-tail` shows `spend_limit: must be a number of US dollars, 0 or more`.
 
 2. Set the Repo Spend limits. In `acme/app`, open a pull request that adds `spend_limits` to `.open-ship/config.yml` (create the file when the Repo has none). `review` and `steward` limit the Spend of one Agent in the Repo for one month. `steward_per_pull_request` limits the Steward Spend on one pull request over its whole life. [Spend limits](../credentials.md#spend-limits) gives the other limits.
 
@@ -36,16 +42,22 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    **Done when:** the `Open Ship Review` Check of the pull request shows a result, and the pull request has no comment that starts with `` **Open Ship**: `.open-ship/config.yml` in this pull request has ``. When it has such a comment, fix each error that the comment lists, and push. The comment then says `` **Open Ship**: `.open-ship/config.yml` in this pull request is valid (at <sha>). `` The default branch of `acme/app` has the `spend_limits` lines.
 
-3. Turn on the dashboard. In `OPEN_SHIP_CONFIG_YAML`, add the `dashboard` block with the public domain of the service, and deploy again. The setup page of tutorial 01 wrote the client ID and the client secret of the GitHub App to `/data/github-app/`, and the Instance reads them from there. The setup page also added `https://<service>.up.railway.app/auth/callback` to the app as its callback URL.
+3. Turn on the dashboard. In `open-ship.yml`, add the `dashboard` block with the Fly domain of the Instance. The setup page of tutorial 01 wrote the client ID and the client secret of the GitHub App to `/data/github-app/`, and the Instance reads them from there. The setup page also added `https://<app>.fly.dev/auth/callback` to the app as its callback URL.
 
    ```yaml
-   # OPEN_SHIP_CONFIG_YAML (part): add the dashboard block, keep the other lines
+   # open-ship.yml (part): add the dashboard block, keep the other lines
    dashboard:
      organization: acme
-     public_url: https://<service>.up.railway.app
+     public_url: https://<app>.fly.dev
    ```
 
-   Open `https://<service>.up.railway.app/`, and sign in with GitHub.
+   Send the Instance config to Fly. Fly then restarts the Machine:
+
+   ```sh
+   fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml
+   ```
+
+   Open `https://<app>.fly.dev/`, and sign in with GitHub.
 
    **Done when:** the page **Runs** lists the Review from tutorial 01, and the top of the page shows `Signed in as <login>`. The page **Membership not confirmed** means that the GitHub App is not installed on the organization `acme`.
 
@@ -53,16 +65,17 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    **Done when:** the page **Spend <YYYY-MM>** has a row for `acme/app` with a cost in the `review` column. The page **Review <YYYY-MM>** has a row for `acme/app` with 1 or more in the `Reviews` column.
 
-5. Turn on Personal sign-ins. On Railway, set the variable `OPEN_SHIP_SIGN_IN_KEY` to a long random secret, for example the output of this command:
+5. Turn on Personal sign-ins. Make a long random secret, for example with `openssl`, and set it as the Fly secret `OPEN_SHIP_SIGN_IN_KEY`. `--stage` starts no restart yet. The `fly secrets set` of the Instance config below restarts the Machine once, with both.
 
    ```sh
    openssl rand -base64 32
+   fly secrets set OPEN_SHIP_SIGN_IN_KEY=<key> --stage
    ```
 
-   The key encrypts the Personal sign-ins on the volume. Keep it with your other secrets. In `OPEN_SHIP_CONFIG_YAML`, add `personal_sign_ins`, and give the `lens` Model role a `personal` map. The map names the model that the role calls for each provider of a Personal sign-in. The `verifier` and `steward` roles use the `lens` role, because this Instance config does not map them. Your Instance config can map more Model roles, such as `classifier` from tutorial 05. Give each one a `personal` map too. Deploy again.
+   The key encrypts the Personal sign-ins on the volume. Keep it with your other secrets. In `open-ship.yml`, add `personal_sign_ins`, and give the `lens` Model role a `personal` map. The map names the model that the role calls for each provider of a Personal sign-in. The `verifier` and `steward` roles use the `lens` role, because this Instance config does not map them. Your Instance config can map more Model roles, such as `classifier` from tutorial 05. Give each one a `personal` map too.
 
    ```yaml
-   # OPEN_SHIP_CONFIG_YAML (part): add personal_sign_ins and the personal map of lens, keep the other lines
+   # open-ship.yml (part): add personal_sign_ins and the personal map of lens, keep the other lines
    personal_sign_ins: {}
    model_roles:
      lens:
@@ -70,9 +83,15 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
          anthropic: claude-haiku-4-5
    ```
 
+   Send the Instance config to Fly. Fly then restarts the Machine with the new Instance config and the key:
+
+   ```sh
+   fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml
+   ```
+
    > When an automated service uses a consumer subscription, this can break the terms of the provider. This is also true when each person pays only for their own work. Read [Sign in to a model subscription](../credentials/subscription-sign-in.md) before you turn Personal sign-ins on. The "My sign-in" page tells each Member this before they connect.
 
-   **Done when:** the top of the dashboard shows **My sign-in**. The page **My sign-in** says `You have no Personal sign-in. Runs that you cause use the Instance Credential.` When the key variable is not set, the Instance does not start, and the log shows `sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set; it holds the key of the Personal sign-ins`.
+   **Done when:** the top of the dashboard shows **My sign-in**. The page **My sign-in** says `You have no Personal sign-in. Runs that you cause use the Instance Credential.` When the Fly secret `OPEN_SHIP_SIGN_IN_KEY` is not set, the Instance does not start, and `fly logs --no-tail` shows `sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set; it holds the key of the Personal sign-ins`.
 
 6. Connect your Personal sign-in. On **My sign-in**, select **Connect Anthropic (Claude Pro/Max)**. Select **Open the sign-in page of the provider**, and sign in to Anthropic. Copy the code that Anthropic shows, paste it into the field `Paste the code Anthropic shows after you sign in:`, and select **Send**.
 
@@ -82,17 +101,23 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    **Done when:** the details of the `Open Ship Review` Check of the pull request show `Paid by @<login> (anthropic subscription)`, and the Run page on the dashboard shows the same line. On the Spend page, **My Spend** shows the tokens that your Personal sign-in paid for.
 
-8. Stop the Instance Credential from paying. With the default fallback `instance`, the Instance Credential pays for each Run whose Payer has no working Personal sign-in. It also pays for each Run with no Payer, such as on a pull request that a bot opened. With `fallback: none`, these Runs do not start. Set the fallback in `OPEN_SHIP_CONFIG_YAML`, and deploy again.
+8. Stop the Instance Credential from paying. With the default fallback `instance`, the Instance Credential pays for each Run whose Payer has no working Personal sign-in. It also pays for each Run with no Payer, such as on a pull request that a bot opened. With `fallback: none`, these Runs do not start. Set the fallback in `open-ship.yml`.
 
    ```yaml
-   # OPEN_SHIP_CONFIG_YAML (part): set the fallback of personal_sign_ins, keep the other lines
+   # open-ship.yml (part): set the fallback of personal_sign_ins, keep the other lines
    personal_sign_ins:
      fallback: none
    ```
 
+   Send the Instance config to Fly. Fly then restarts the Machine:
+
+   ```sh
+   fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml
+   ```
+
    To see the result, select **Disconnect** on **My sign-in**, and open a new pull request in `acme/app`.
 
-   **Done when:** the `Open Ship Review` Check has the title `Not started: no Personal sign-in pays`, and the pull request has the comment `**Open Ship** did not start this Review: @<login> has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @<login>, connect your subscription on My sign-in, then start the Run again: https://<service>.up.railway.app/me/sign-in`. Then connect your sign-in again as in step 6, and comment `@open-ship review` on the pull request. The new Review shows `Paid by @<login> (anthropic subscription)`.
+   **Done when:** the `Open Ship Review` Check has the title `Not started: no Personal sign-in pays`, and the pull request has the comment `**Open Ship** did not start this Review: @<login> has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @<login>, connect your subscription on My sign-in, then start the Run again: https://<app>.fly.dev/me/sign-in`. Then connect your sign-in again as in step 6, and comment `@open-ship review` on the pull request. The new Review shows `Paid by @<login> (anthropic subscription)`.
 
 ## What you have now
 
