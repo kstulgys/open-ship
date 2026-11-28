@@ -140,6 +140,7 @@ export const TITLES = {
 	stamped: () => "Stamped for merge queue",
 	notStamped: (numbers: readonly number[]) => `Not stamped: the Approvals Check of ${pullRequestList(numbers)} does not pass`,
 	noQueuedPullRequest: () => "Not stamped: no pull request found in this merge group",
+	approvalStands: () => "Open Ship's approval still stands; dismiss it",
 	policyChanged: () => "Policy changed: not evaluated yet",
 	noPolicy: () => "No Policy",
 } as const;
@@ -645,6 +646,46 @@ export function noPolicyResult(branch: string): CheckResult {
 export function unfinishedResult(mode: PolicyMode, error: string): CheckResult {
 	const summary = `Open Ship could not finish the evaluation of the Policy: ${error}\n\nPush a commit, or comment \`@open-ship approvals rerun\`, to evaluate it again.`;
 	return inMode(mode, completedResult("failure", TITLES.didNotFinish(error), summary));
+}
+
+/** An approving review of Open Ship that GitHub refused to dismiss. */
+export interface RefusedDismissal {
+	readonly reviewId: number;
+	/** The commit that the review approved. */
+	readonly commitId: string;
+	/** Why GitHub refused, as `errorText` writes it. */
+	readonly error: string;
+}
+
+/**
+ * The result when GitHub refused to dismiss an approval of Open Ship that no longer holds. The Check waits, so the stale
+ * approval cannot pass a merge, until a person dismisses the review or a later evaluation dismisses it. `policy` is the
+ * result of the Policy, which the summary shows.
+ */
+export function approvalStandsResult(refused: readonly RefusedDismissal[], policy: CheckResult): CheckResult {
+	const reviews = refused.map((r) => `- Open Ship's approving review ${r.reviewId}, on commit ${shortSha(r.commitId)}: ${r.error}`);
+	const summary = [
+		"GitHub refused to dismiss an approval of Open Ship that no longer holds:",
+		"",
+		...reviews,
+		"",
+		"While that approval stands, it can count toward a merge that the Policy does not allow. Dismiss the review on the pull request. Open Ship then evaluates the Policy again. Each evaluation also tries the dismissal again.",
+		"",
+		`The result of the Policy: ${policy.title}`,
+		"",
+		policy.summary,
+	].join("\n");
+	return {
+		status: "in_progress",
+		conclusion: undefined,
+		title: TITLES.approvalStands(),
+		summary,
+		approve: false,
+		classifiers: policy.classifiers,
+		advisory: policy.advisory,
+		...(policy.kept && { kept: policy.kept }),
+		...(policy.expiresAt !== undefined && { expiresAt: policy.expiresAt }),
+	};
 }
 
 /** In Observe mode the Check ends neutral and Open Ship never approves. */
