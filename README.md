@@ -7,7 +7,7 @@ This README is the hosting guide for an Operator. An Instance is one Docker imag
 ## What an Instance needs
 
 - One container of the image in this repository (`Dockerfile`). Build it yourself, or use the prebuilt image `ghcr.io/kstulgys/open-ship` after the Operator releases it with `scripts/release.sh` (see "Prebuilt image"). It runs Node 22 as the non-root user `node` (uid 1000).
-- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`), the encrypted Personal sign-ins (`personal-sign-ins/`), and work folders such as `checkouts/`. The image can run with a read-only root file system. The SQLite storage keeps the ID of each handled webhook delivery for 30 days, so that a GitHub redelivery starts nothing twice. Then the Instance deletes the ID, at boot and once a day.
+- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, the encrypted Subscription sign-ins (`sign-ins.enc`), the encrypted Personal sign-ins (`personal-sign-ins/`), the Setup token (`setup-token`) until setup ends, and work folders such as `checkouts/`. The image can run with a read-only root file system. The SQLite storage keeps the ID of each handled webhook delivery for 30 days, so that a GitHub redelivery starts nothing twice. Then the Instance deletes the ID, at boot and once a day.
 - A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
 - The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
 - On a platform with no file editor, put the whole Instance config in the environment variable `OPEN_SHIP_CONFIG_YAML` in place of the file. When this variable is set, `serve`, `check-config`, `login` and `personal-sign-ins` read the Instance config from it, and do not read `$OPEN_SHIP_CONFIG` or `--config`. A relative path in it, such as `data_dir: ./`, starts at the working directory, which is `/data` in the image. An invalid config in the variable gives the same errors as an invalid file. `setup` does not run while the variable is set, because it cannot write to a variable. It prints the `github` lines to add to the variable.
@@ -46,8 +46,9 @@ When a GitHub App is set, `/setup` answers 404.
 
 The `setup` command creates the GitHub App from a manifest, so you do not set permissions, events and the webhook URL by hand. It serves a local page. The page sends you to GitHub with the app settings filled in. After you select **Create GitHub App**, GitHub sends you back to the local page, and `setup`:
 
-- writes the private key, the webhook secret and the OAuth client secret to `<data_dir>/github-app/` (mode 0600), and the app ID, slug and client ID to `<data_dir>/github-app/app.json`;
+- writes the private key, the webhook secret and the OAuth client secret to `<data_dir>/github-app/` (mode 0600), and the app ID, slug, client ID and web URL of the app to `<data_dir>/github-app/app.json`;
 - sets `github.app_id`, `github.private_key_file` and `github.webhook_secret_file` in the Instance config, and keeps the comments in the file. When the Instance config does not exist yet, `setup` creates it from the example;
+- sets `github.base_url` to the REST API URL when the GitHub URL is not github.com. The GitHub URL comes from `--github-url`, or from `--api-url` when `--github-url` is not given, so `--api-url` alone can also set `github.base_url`;
 - adds `<public URL>/auth/callback` as the OAuth callback URL of the app, for the dashboard sign-in;
 - prints the link that installs the app on your Repos.
 
@@ -61,8 +62,8 @@ Options:
 | `--org <org>` | Create the app in this organization. Without it, the app belongs to your personal account. |
 | `--name <name>` | The app name. GitHub lets you change it on its page before you create the app. |
 | `--config <path>` | The Instance config to update. The default is `$OPEN_SHIP_CONFIG`, then `./open-ship.yml`. |
-| `--github-url <URL>` | The web URL of GitHub Enterprise Server. `setup` then also sets `github.base_url`. |
-| `--api-url <URL>` | The REST API URL. The default is `https://api.github.com`, or `<github-url>/api/v3` with `--github-url`. With `--github-url`, `setup` writes this URL to `github.base_url`. |
+| `--github-url <URL>` | The web URL of GitHub Enterprise Server. The default is `https://github.com`, or the `--api-url` value without `/api/v3`. |
+| `--api-url <URL>` | The REST API URL. The default is `https://api.github.com`, or `<github-url>/api/v3` with `--github-url`. |
 | `--host`, `--port` | Where the local page listens. The defaults are `127.0.0.1` and `3000`. In a container, use `--host 0.0.0.0`. |
 
 The browser must reach the local page at `http://localhost:<port>`, because GitHub sends the browser back to that address. When `setup` runs on a remote host, open an SSH tunnel first: `ssh -L 3000:localhost:3000 <host>`.
@@ -113,6 +114,8 @@ A Credential pays for model calls. There are two types:
    | `openai-codex` | ChatGPT Plus/Pro (Codex) | Choose the device code login, and enter the code at the URL it shows. |
    | `github-copilot` | GitHub Copilot | Leave the Enterprise domain blank for github.com, then enter the device code. |
    | `openrouter` | OpenRouter | Open the URL, then paste the URL that your browser was sent to. This stores an OpenRouter API key. |
+
+   Open Ship was tested with these 4 providers. `login` also accepts the other OAuth providers of pi-ai.
 
 3. Name the sign-in in the Instance config, and map a Model role to it. The provider of the Model role must be the provider of the sign-in.
 
@@ -319,7 +322,7 @@ rules:
 - `verdict.open_ship`: `approves` (Open Ship may approve), `comments` (Open Ship never approves) or `blocks` (the Check fails). The strictest Verdict of the Rules that apply wins.
 - `verdict.seats`: a number of people, or a list of `{count, from}`. `from` is a People list: `humans`, `bots`, `everyone`, `nobody` (no one; the Seat is never filled), a login (write `@nobody` for a user with that login), `org/team`, `bot:<name>`, `pr/authors` (every commit author and the opener) and `pr/opened_by`. An entry that starts with `!` removes people, for example `!pr/authors`. A bot's approval fills only a Seat whose People list names bots with `bots` or `bot:<name>`; `everyone` does not let a bot fill a Seat.
 
-Only approvals of the head commit count, and only from people with write access. A Rule can keep the approvals of the earlier head commit after a push with `reuse` (see [Reuse after a push](#reuse-after-a-push)). A person with write access who opens a pull request fills one Seat, unless the People list excludes the authors. One approval fills at most one Seat of a Rule.
+Only approvals of the head commit count, and only from people with write access. A bot's approval counts with no write access check, and only in a Seat whose People list names bots. A Rule can keep the approvals of the earlier head commit after a push with `reuse` (see [Reuse after a push](#reuse-after-a-push)). A person with write access who opens a pull request fills one Seat, unless the People list excludes the authors. One approval fills at most one Seat of a Rule.
 
 A file that no Rule covers asks nobody, and Open Ship does not approve a pull request that has one. When every Rule that applies says `approves` and every Seat is filled, Open Ship posts an approving review. Open Ship dismisses that review when a new commit is pushed, unless each Rule that applies keeps its approvals with `reuse`.
 
@@ -350,7 +353,7 @@ A condition is `true`, `false` or a text. It compares a fact with `=`, `!=`, `<`
 - `open-ship/code_review`: the built-in Classifier. It is `pass` when the Review of the head commit left no Important Finding open, and `fail` otherwise. A condition that reads it starts that Review when none exists, but only where the Repo config allows an automatic Review: the Repo has a Repo config, its `review.trigger` is not `manual`, and the pull request is not a draft and not from a fork. Elsewhere the Classifier has no result until a person comments `@open-ship review`. The Policy is evaluated again when the Review ends. A Review counts against the Review Spend limit. A Finding that a person resolved with a Command stops counting only for a Rule whose `findings.resolution` names that person (see [Finding resolution](#finding-resolution)). A call such as `open-ship/code_review(level=deep)` asks for a Review level (see [Classifier inputs](#classifier-inputs)).
 - `open-ship/code_review.severity`: the worst Severity of the Findings that are still open, on the scale `none` < `nit` < `important`. Pre-existing Findings do not count. All six operators compare the places on the scale, for example `open-ship/code_review.severity <= nit`. It reads the same Review as `open-ship/code_review`.
 
-Parts that read only facts are evaluated first, so a fact that settles a condition starts no Review. While the Review runs, the Check waits with the title "Waiting on open-ship/code_review", and Open Ship does not approve. An override that reads a Review that is still running, or that ended with no result, stops the reading of the overrides: the Rule's own Verdict holds. A Rule whose own `if` needs a Review that ended with no result fails the Check with the title "A classifier had no result".
+Parts that read only facts are evaluated first, so a fact that settles a condition starts no Review. While the Review runs, the Check waits with the title "Waiting on open-ship/code_review", and Open Ship does not approve. The title of a call with input values shows them, for example "Waiting on open-ship/code_review(level=deep)". An override that reads a Review that is still running, or that ended with no result, stops the reading of the overrides: the Rule's own Verdict holds. A Rule whose own `if` needs a Review that ended with no result fails the Check with the title "A classifier had no result".
 
 When a Rule reads a Classifier, Open Ship posts one comment on the pull request that lists each Classifier result and the Policy state, and it edits that comment at each evaluation. When the Check waits on an open Important Finding, and a Steward session runs on the pull request, Open Ship wakes the session to look at the open Important Findings, once per head commit. In the same way, when another answer of a custom Classifier would change the Check result, Open Ship gives the session the Classifier's question and answer, once per head commit. Only enforce mode wakes the Steward. A Check that waits only on people does not wake the Steward.
 
@@ -400,7 +403,7 @@ budget: { time: 300, cost: 2 }   # seconds and US dollars; default 600 and 10
 tools: [code]                    # optional: code, findings and comment (see below)
 ```
 
-- `description`: the question, in one line of at most 1000 characters. The model receives the question with its instructions. In Enforce mode, when the Approvals Check does not pass and another answer would change the Check result, a running Steward session also receives the question.
+- `description`: the question, at most 1000 characters. Write it in one line where you can; Open Ship checks only the length. The model receives the question with its instructions. In Enforce mode, when the Approvals Check does not pass and another answer would change the Check result, a running Steward session also receives the question.
 - `prompt`: the instructions that tell the model how to answer. Write it in `def.yml` or in `prompt.md` beside it, not in both.
 - `outputs`: one or more typed answers. `criteria` is one word of `values` with no order (compare with `=` and `!=`). `ordinal` is one word of `values`, least first (all six operators compare the places on the scale). `numeric` is a whole number from `min` to `max`. An output can also have a `description` for the model. The words `true`, `false`, `error`, `incomplete` and `complete` cannot name an output or be an answer. The word `severity` cannot name an output.
 - `budget`: a run that takes longer than `time` stops with the result `error`. A run that costs more than `cost` stops with the result `incomplete`, and so does a run that ends with no valid answer.
@@ -422,7 +425,7 @@ Open Ship runs a Classifier when a condition needs its answer, and it keeps the 
 
 A pull request that changes a Classifier definition gets a comment that lists its errors, and its Check fails with the title "This change breaks a policy file" until the errors are fixed.
 
-`run` at the top of the Policy sets how the custom Classifiers of one evaluation run. With `sequential` (the default), one Classifier runs at a time: the next one starts when the one that runs has its answer. The built-in Diff Classifier `open-ship/diff` does not wait for them: it runs at once. With `parallel`, Open Ship starts every custom Classifier of each Rule whose paths match a changed file at the same time, also the ones that a condition would not read, so the Check finishes sooner and can cost more.
+`run` at the top of the Policy sets how the custom Classifiers of one evaluation run. With `sequential` (the default), one Classifier runs at a time: the next one starts when the one that runs has its answer. The built-in Diff Classifier `open-ship/diff` does not wait for them: it runs at once. With `parallel`, Open Ship starts every custom Classifier of each Rule whose paths match a changed file at the same time, also the ones that a condition would not read, so the Check finishes sooner and can cost more. After a push, a Classifier whose answer `reuse` keeps does not start again: Open Ship decides the `reuse` condition first, and the Classifier runs only when its answer is not kept.
 
 ```yaml
 version: 1
@@ -818,7 +821,7 @@ steward:
 - The Repo config check comment lists a `steward.environment` that the Instance config does not define. A Steward round on such a Repo config posts an error comment and runs no model.
 - `check-config` prints each environment with the names of its variables, never their values.
 
-**Warning:** model-written code can read every secret of a Sandbox environment and send it out. The network is on by default, and a setup script or a test can also send a value out. Give an environment only scoped, low-risk secrets, such as a read-only package registry token, and never a token that can push code or change settings. The Forge token, the GitHub App keys, the webhook secret, the dashboard client secret, the sign-in key, the API key of each Credential, the remote Docker host settings and the E2B API key never enter a Sandbox: `serve` and `check-config` refuse an environment that names one of their variables (ADR 0005, ADR 0006).
+**Warning:** model-written code can read every secret of a Sandbox environment and send it out. The network is on by default, and a setup script or a test can also send a value out. Give an environment only scoped, low-risk secrets, such as a read-only package registry token, and never a token that can push code or change settings. The Forge token never enters a Sandbox. It is an installation token that Open Ship makes at run time, and no environment variable holds it. The GitHub App keys, the webhook secret, the dashboard client secret, the sign-in key, the API key of each Credential, the remote Docker host settings and the E2B API key also never enter a Sandbox: `serve` and `check-config` refuse an environment that names one of their variables (ADR 0005, ADR 0006).
 
 ### Docker socket
 
@@ -1139,7 +1142,7 @@ Add a Service for port 3000 and an Ingress with TLS at the public URL.
 
 ## Back up and restore the data volume
 
-The data volume holds all state of the Instance: the Runs, the GitHub App keys that `setup` wrote, and the encrypted Subscription sign-ins. A copy of the volume moves the Instance to a new host. On the new host, the Runs that were in progress when the Instance stopped continue from where they stopped.
+The data volume holds all state of the Instance: the Runs, the GitHub App keys that `setup` wrote, the encrypted Subscription sign-ins, the encrypted Personal sign-ins and, until setup ends, the Setup token. A copy of the volume moves the Instance to a new host. On the new host, the Runs that were in progress when the Instance stopped continue from where they stopped.
 
 Stop the Instance before you copy the volume. A copy of a running SQLite file can be inconsistent. On the new host, mount the copy at any path and set `data_dir` to it. A Run keeps the paths of its files relative to the data folder, so a Review in progress continues.
 
@@ -1182,13 +1185,13 @@ npm ci
 npm test
 npm run typecheck
 node src/cli.ts serve --config open-ship.yml
-bash test/image/smoke.sh open-ship    # needs Docker and an image built as open-ship
+bash test/image/smoke.sh open-ship    # needs Docker, curl and an image built as open-ship
 ```
 
 CI runs on your machine, not on GitHub Actions. Run it before you push:
 
 ```sh
-npm run ci                  # npm ci, the railway.json check, typecheck, tests, then the compose.yaml check, the image build and the image smoke test (needs Docker)
+npm run ci                  # npm ci, the railway.json check, typecheck, tests, then the compose.yaml check, the image build and the image smoke test (needs Docker and curl)
 SKIP_IMAGE=1 npm run ci     # with no Docker: install, railway.json check, typecheck and tests only
 ```
 
