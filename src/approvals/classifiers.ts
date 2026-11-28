@@ -26,6 +26,7 @@ import {
 	stopVerb,
 } from "../durable/durable.ts";
 import { type Forge, prOf, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
+import { upsertMarkedComment } from "../forge/marked-comment.ts";
 import { MODEL_ROLE_NAMES, type ModelRoleName } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
 import { commentableLines } from "../review/diff.ts";
@@ -719,9 +720,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 	async function postClassifierComment(pr: PullRequestRef, headSha: string, name: string, text: string): Promise<void> {
 		const marker = classifierCommentMarker(name);
 		const body = `**Open Ship Classifier** \`${REPO_CLASSIFIER_PREFIX}${name}\` on ${shortSha(headSha)}\n\n${text}\n\n${marker}`;
-		const existing = (await forge.listComments(pr)).find((c) => c.body.includes(marker));
-		if (!existing) await forge.postComment(pr, body);
-		else if (existing.body !== body) await forge.editComment(pr.repo, existing.id, body);
+		await upsertMarkedComment(forge, pr, marker, body);
 	}
 
 	/**

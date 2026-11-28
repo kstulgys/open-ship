@@ -2,6 +2,7 @@
 // one comment, which later pushes edit in place.
 import { defineWorkflow, type DurableRuntime, type StartRunResult } from "../durable/durable.ts";
 import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
+import { upsertMarkedComment } from "../forge/marked-comment.ts";
 import { errorText } from "../shared/errors.ts";
 import { parseRepoConfig, REPO_CONFIG_PATH, type RepoConfigOptions } from "./repo-config.ts";
 
@@ -27,10 +28,7 @@ export function createRepoConfigCheck(forge: Forge, options: RepoConfigOptions =
 		async fail(input, _state, _run, error) {
 			const repo = { owner: input.owner, name: input.repo };
 			const pr: PullRequestRef = { repo, number: input.number };
-			const body = failedComment(errorText(error), input.headSha);
-			const existing = (await forge.listComments(pr)).find((c) => c.body.includes(MARKER));
-			if (!existing) await forge.postComment(pr, body);
-			else if (existing.body !== body) await forge.editComment(repo, existing.id, body);
+			await upsertMarkedComment(forge, pr, MARKER, failedComment(errorText(error), input.headSha));
 		},
 		steps: {
 			async check(input) {
@@ -39,15 +37,9 @@ export function createRepoConfigCheck(forge: Forge, options: RepoConfigOptions =
 				const text = await forge.readFile(repo, REPO_CONFIG_PATH, input.headSha);
 				if (text === undefined) return { done: true };
 				const result = parseRepoConfig(text, options);
-				const existing = (await forge.listComments(pr)).find((c) => c.body.includes(MARKER));
-				if (!result.ok) {
-					const body = errorComment(result.errors, input.headSha);
-					if (!existing) await forge.postComment(pr, body);
-					else if (existing.body !== body) await forge.editComment(repo, existing.id, body);
-				} else if (existing) {
-					const body = validComment(input.headSha);
-					if (existing.body !== body) await forge.editComment(repo, existing.id, body);
-				}
+				// A valid Repo config gets no comment, but an earlier comment of errors says that it is valid now.
+				if (!result.ok) await upsertMarkedComment(forge, pr, MARKER, errorComment(result.errors, input.headSha));
+				else await upsertMarkedComment(forge, pr, MARKER, validComment(input.headSha), { create: false });
 				return { done: true };
 			},
 		},
