@@ -335,6 +335,50 @@ describe("The tutorials", () => {
 	});
 });
 
+/** The keys of each table of a TOML snippet, as raw text with the quotes of a string taken off. It reads `fly.toml` and no more. */
+function tomlTables(text: string): Map<string, Map<string, string>> {
+	const tables = new Map<string, Map<string, string>>([["", new Map()]]);
+	let current = tables.get("")!;
+	for (const line of text.split("\n")) {
+		const header = /^\s*(\[\[?[^\]]+\]\]?)\s*(?:#.*)?$/.exec(line);
+		if (header) {
+			current = new Map();
+			tables.set(header[1]!, current);
+			continue;
+		}
+		const pair = /^\s*([\w.-]+)\s*=\s*(.*?)\s*(?:#.*)?$/.exec(line);
+		if (pair) current.set(pair[1]!, pair[2]!.replace(/^"(.*)"$/, "$1"));
+	}
+	return tables;
+}
+
+// The Fly page is the one place that names the image tag for Fly, as the Railway page is for the template. Its fly.toml
+// must keep one Machine that never stops, with the volume at /data.
+describe("The Fly page", () => {
+	const flyToml = snippets(readFileSync(join(ROOT, "docs", "hosting", "fly.md"), "utf8")).find((s) => s.lang === "toml" && s.text.includes("[build]"));
+	const tables = tomlTables(flyToml?.text ?? "");
+	const value = (table: string, key: string) => tables.get(table)?.get(key);
+
+	it("gives a fly.toml that deploys a version tag of the prebuilt image", () => {
+		expect(flyToml, "a toml snippet with [build]").toBeDefined();
+		expect(value("[build]", "image")).toMatch(/^ghcr\.io\/kstulgys\/open-ship:\d+\.\d+\.\d+$/);
+	});
+
+	it("mounts the volume at /data, sends to port 3000 and keeps one Machine running", () => {
+		expect(value("[[mounts]]", "destination")).toBe("/data");
+		expect(value("[http_service]", "internal_port")).toBe("3000");
+		expect(value("[http_service]", "auto_stop_machines")).toBe("off");
+		expect(value("[http_service]", "min_machines_running")).toBe("1");
+	});
+
+	it("names the image tag that the Railway page names for the template", () => {
+		const railway = readFileSync(join(ROOT, "docs", "hosting", "railway.md"), "utf8");
+		const railwayImage = /The template uses the image `(ghcr\.io\/kstulgys\/open-ship:[^`]+)`/.exec(railway)?.[1];
+		expect(railwayImage, "the image on the Railway page").toBeDefined();
+		expect(value("[build]", "image")).toBe(railwayImage);
+	});
+});
+
 describe("The tutorial check", () => {
 	const page = join(TUTORIALS, "check.md");
 	const check = (markdown: string) => checkPage(markdown, page, TRIGGER_PHRASE);
