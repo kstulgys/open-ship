@@ -327,7 +327,7 @@ When GitHub refuses to dismiss Open Ship's approval in Enforce mode, the Check w
 
 ### Conditions and overrides
 
-A Rule can have an `if` condition, and a list of `override` entries. The Rule applies only where its paths match and its `if` is true. A file that a Rule covers, where no Rule applies, fails the Check with the title "No rule applies to <path>". Overrides are read from the top, and the first one whose `if` is true is chosen: each Verdict field that it writes (`open_ship`, `seats`) replaces the Rule's.
+A Rule can have an `if` condition, and a list of `override` entries. The Rule applies only where its paths match and its `if` is true. A file that a Rule covers, where no Rule applies, fails the Check with the title "No rule applies to <path>". Overrides are read from the top, and the first one whose `if` is true is chosen: each Verdict field that it writes (`open_ship`, `seats`, `max_age`) replaces the Rule's.
 
 ```yaml
   - purpose: Code needs two people, or one after a clean Review
@@ -622,6 +622,8 @@ Open Ship refuses a Policy past one of these limits, with an error that names th
 | Locals in a Policy | 512 |
 | Names in one `use` | 8 |
 | Classifier runs that a Policy asks for | 32 |
+| Overrides in a Policy | 128 |
+| Custom Classifiers that a Policy reads | 16 |
 | Policy files that hold the changed files of one pull request (the root Policy and the Nested Policies) | 1,024 |
 | Size of those Policy files together | 8 MiB |
 
@@ -639,9 +641,10 @@ In Observe mode the first two titles start with "(observe mode)" and the Check e
 
 A branch with a merge queue tests a merge group commit before it merges: the base branch with the changes of one or more queued pull requests. When branch protection requires the "Open Ship Approvals" Check, the merge group commit needs that Check too. Open Ship posts it there as the Merge queue stamp:
 
-- "Stamped for merge queue" (success) when the Approvals Check of each pull request in the merge group passes.
+- "Stamped for merge queue" (success) when the Approvals Check of each pull request in Enforce mode passes. A pull request whose Approvals Check is in Observe mode does not count.
 - "Not stamped: the Approvals Check of #<n> does not pass" (failure) when one or more of them waits, fails or has no Approvals Check. The Check summary lists each pull request with the title of its Approvals Check.
-- "(observe mode) Stamped for merge queue" (neutral) when the Policy is in Observe mode.
+- "Not stamped: no pull request found in this merge group" (failure) when Open Ship finds no pull request in the merge group and the root Policy is in Enforce mode.
+- "(observe mode) Stamped for merge queue" (neutral) when no pull request in the merge group is in Enforce mode. A merge group with no pull request gets it when the root Policy is in Observe mode.
 
 A merge group holds the pull request it names and each pull request ahead of it in the queue. Open Ship reads the queue to find them, so the app needs the merge queues read permission. A Repo with no Policy gets no stamp.
 
@@ -656,7 +659,7 @@ A push to the default branch can add, change or remove a Policy file (the root P
 
 For example, after a change from `mode: observe` to `mode: enforce`, the neutral Observe mode Checks become Enforce mode results.
 
-A Classifier answer counts again when the head commit and the Classifier definition did not change, so the Classifier does not run again. A Classifier whose definition changed runs again. A push that changes no Policy file and no Classifier definition starts no Policy change Run. When GitHub cannot list all the changed files of a push (more than 2,048 commits), Open Ship starts the Run. A redelivered push starts no second Run.
+A Classifier answer counts again when the head commit and the Classifier definition did not change, so the Classifier does not run again. A Classifier whose definition changed runs again. A push that changes no Policy file and no Classifier definition starts no Policy change Run. When GitHub cannot list all the changed files of a push (2,048 commits or more), Open Ship starts the Run. A redelivered push starts no second Run.
 
 When the push removes the root Policy, Open Ship evaluates nothing: each Approvals Check from before completes neutral with the title "No Policy", and a pull request with no Approvals Check gets none. With `agents.approvals: off`, a push changes no Check.
 
@@ -674,7 +677,7 @@ agents:
 tips: on
 ```
 
-Each Agent is `on` by default. An Agent that is off starts no Runs. A Command for it (`@open-ship review`, `@open-ship steward` or the `open-ship-steward` label, `@open-ship stop` and its aliases, a Steward instruction, `@open-ship approve`, `@open-ship approvals ...`) gets one comment per pull request that says the Operator turned it off. With `approvals: off`, Open Ship posts no Approvals Check and no Merge queue stamp, and never approves; an Approvals Run that waits for `max_age` ends when it wakes, and a closed pull request starts no evaluation. With `review: off`, a Policy that reads `open-ship/code_review` gets no Review, so that Classifier has no result. A Steward session that runs when you turn the Steward off is not stopped: comment `@open-ship stop` on its pull request. That Command still ends the session, and the one comment says so.
+Each Agent is `on` by default. An Agent that is off starts no Runs. A Command for it (`@open-ship review`, `@open-ship steward` or the `open-ship-steward` label, `@open-ship stop` and its aliases, a Steward instruction, `@open-ship approve`, `@open-ship approvals ...`), and the re-run button of the Review Check or the Approvals Check, get one comment per pull request that says the Operator turned it off. With `approvals: off`, Open Ship posts no Approvals Check and no Merge queue stamp, and never approves; an Approvals Run that waits for `max_age` ends when it wakes, and a closed pull request starts no evaluation. With `review: off`, a Policy that reads `open-ship/code_review` gets no Review, so that Classifier has no result. A Steward session that runs when you turn the Steward off is not stopped: comment `@open-ship stop` on its pull request. That Command still ends the session, and the one comment says so.
 
 `tips: off` stops the tip comments on draft and fork pull requests. Answers to a person, such as the comment for an Agent that is off, are not tips and still post.
 
@@ -702,7 +705,7 @@ The Steward keeps a pull request green and mergeable. It fixes failing checks, r
 - `on`: as `manual`, and also when a pull request opens, reopens or is marked ready for review. A push to an open pull request with no session also starts one, so pull requests that were open before you set the mode get a session at their next push. A push starts a session at most once on each pull request, and never on a pull request where a person stopped a session with `@open-ship stop` or by removing the label.
 - `on-drafts`: as `on`, and also on draft pull requests.
 
-`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. An author can opt one pull request out: with `<!-- open-ship-steward-disable -->` in the pull request description, `on` and `on-drafts` start no session on it. The label and the Command still start one. In a Repo without a Repo config, the label and the Command still start a session. With `agents.steward: off` in the Instance config, no session starts in any Repo (see "Turn an Agent off").
+`steward.authors.include` and `steward.authors.exclude` limit the sessions that `on` and `on-drafts` start by themselves. An author can opt one pull request out: with `<!-- open-ship-steward-disable -->` in the pull request description, `on` and `on-drafts` start no session on it. The label and the Command still start one. In a Repo with no Repo config file and no Default Repo config, the label and the Command still start a session. With `agents.steward: off` in the Instance config, no session starts in any Repo (see "Turn an Agent off").
 
 A session wakes on a failing check, a push, a Command, a push to the base branch, a review comment, a Review with an Important Finding, and an Approvals Check that a custom Classifier holds. It works on each item once:
 
@@ -844,7 +847,7 @@ sandbox:
 ```
 
 - A relative path is relative to the Instance config file. A `unix://` URL also works, for a Docker socket at another path.
-- `serve` and `check-config` refuse a `tcp://` host without `docker_cert_dir`, `docker_cert_dir` with a host that is not `tcp://`, `docker_ssh_key_file` with a host that is not `ssh://`, and these keys with the `local` backend.
+- `serve` and `check-config` refuse a `tcp://` host without `docker_cert_dir`, `docker_cert_dir` with a host that is not `tcp://`, `docker_ssh_key_file` with a host that is not `ssh://`, and these keys with the `local` or `e2b` backend.
 - Only the Instance's own docker commands get these settings. For them, the Instance sets `DOCKER_HOST`, and for `tcp://` also `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH`. Without `docker_host`, those commands get the Docker variables of the Instance environment, as before.
 - The TLS files and the SSH key never enter a Sandbox. The backend sends the code into the container with `docker cp` and uses no bind mount from the Instance file system, because a remote daemon cannot see it. `serve` and `check-config` refuse a Sandbox environment that names `DOCKER_HOST`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`, `DOCKER_CONTEXT` or `DOCKER_CONFIG`.
 - The image has an SSH client. For `ssh://`, the Instance keeps an ssh wrapper and a `known_hosts` file in `<data_dir>/docker-ssh`. The wrapper runs ssh with `StrictHostKeyChecking=accept-new`: ssh trusts the host key that it gets on the first connection with no check, records it, and refuses a host key that changes after that. To trust the host key before the first connection, put its line in `<data_dir>/docker-ssh/known_hosts`.
@@ -882,7 +885,7 @@ sandbox:
 - `sandbox.memory` and `sandbox.cpus` do not apply: the template sets the size of the Sandbox. `serve` and `check-config` refuse them on the `e2b` backend.
 - The setup script, the variables of the Sandbox environment and `network` work as on the `docker` backend. `network: off` turns off the internet access of the E2B Sandbox.
 - The Sandbox gets the code as a git bundle and gives the new commits back as a git bundle. The Instance pushes them with the app token, as on the `docker` backend (ADR 0003).
-- Commands run as `root` in `/workspace`. An E2B Sandbox lives for at most one hour after the last time the Instance used it. While a round uses the Sandbox, the Instance extends this time before each command and every 10 minutes while a coding tool session is open. E2B also limits the whole life of a Sandbox by plan: one hour on the Hobby plan and 24 hours on the Pro plan. When E2B removed the Sandbox, the next round makes a new one.
+- Commands run as `root` in `/workspace`. An E2B Sandbox lives for at most one hour after the last time the Instance used it. While a round uses the Sandbox, the Instance extends this time before a command, at most once in 10 minutes, and every 10 minutes while a coding tool session is open. E2B also limits the whole life of a Sandbox by plan: one hour on the Hobby plan and 24 hours on the Pro plan. When E2B removed the Sandbox, the next round makes a new one.
 - Only the Instance's own E2B calls use the key. `serve` and `check-config` refuse a Sandbox environment that names the key variable, on each backend.
 - `check-config` starts one E2B Sandbox of the default Sandbox environment, runs `git --version` in it and removes it. A wrong key prints `failing` with the E2B error.
 
@@ -895,8 +898,8 @@ The dashboard is a web page on the same port as the webhooks. It only reads, exc
 - the Runs of each Repo and pull request, with their status and Spend. The Runs list shows the newest 50 Runs on each page, with a link to the older Runs. The JSON answer gives the path of the next page in `next`;
 - the Findings that each Review posted, and the Steward pushes with their commits;
 - a live view of each Run: the model output and the tool calls as they stream, for each Lens, verifier or Steward round;
-- the Spend for each Agent and each Repo in a calendar month (UTC). The totals count only the Repos you can read. Calls on a Subscription sign-in show tokens only;
-- the Review page (`/review`): for each Repo you can read and each calendar month (UTC), the number of Reviews, the Findings by Severity, the Findings that a later Review resolved, and the average cost of one Review. A Review counts in the month when it started. A resolved Finding counts in the month of the Review that resolved its thread. The average cost counts only the Reviews with a cost, so a reused Review and a Review on a Subscription sign-in do not count. Select the month as on the Spend page. The JSON answer has the same numbers;
+- the Spend for each Agent and each Repo in a calendar month (UTC). The totals count only the Repos you can read. Calls on a Subscription sign-in or a Personal sign-in show tokens only;
+- the Review page (`/review`): for each Repo you can read and each calendar month (UTC), the number of Reviews, the Findings by Severity, the Findings that a later Review resolved, and the average cost of one Review. A Review counts in the month when it started. A resolved Finding counts in the month of the Review that resolved its thread. The average cost counts only the Reviews with a cost, so a reused Review and a Review that a Personal or Subscription sign-in paid for in full do not count. Select the month as on the Spend page. The JSON answer has the same numbers;
 - with Personal sign-ins, the payer line of each Run, and "My Spend": the tokens that your own Personal sign-in paid for.
 
 To turn the dashboard on, add `dashboard` to the Instance config (see `open-ship.example.yml`):
@@ -919,7 +922,7 @@ The dashboard cannot change settings or start Runs: it answers only GET and HEAD
 
 ## Prebuilt image
 
-The prebuilt image is not published yet. It is on the GitHub container registry at `ghcr.io/kstulgys/open-ship` after the Operator runs `scripts/release.sh` (see below), for `linux/amd64` and `linux/arm64`. Until then, build the image from source with the `Dockerfile` (see "VPS with Docker Compose"), or release it to your own account. A release has a version tag, such as `ghcr.io/kstulgys/open-ship:0.1.0`, and moves the `latest` tag to it. Deploy a version tag, so that a restart does not change the version. The prebuilt image has no Instance config of yours. Put the Instance config on the data volume as `/data/open-ship.yml`, or in `OPEN_SHIP_CONFIG_YAML`.
+The prebuilt image is on the GitHub container registry at `ghcr.io/kstulgys/open-ship`, for `linux/amd64` and `linux/arm64`. The Operator releases it with `scripts/release.sh` (see below). You can also build the image from source with the `Dockerfile` (see "VPS with Docker Compose"), or release it to your own account. A release has a version tag, such as `ghcr.io/kstulgys/open-ship:0.1.0`, and moves the `latest` tag to it. Deploy a version tag, so that a restart does not change the version. The prebuilt image has no Instance config of yours. Put the Instance config on the data volume as `/data/open-ship.yml`, or in `OPEN_SHIP_CONFIG_YAML`.
 
 To release an image to your own account or organization, run `scripts/release.sh` on your computer. The repository does not use GitHub Actions. First sign in to ghcr.io with a token that has the `write:packages` scope:
 
@@ -1032,7 +1035,7 @@ A Fly volume can mount with root as its owner. If the log says that `/data` is n
 
 ## Railway
 
-Railway has no Docker daemon, so the Steward runs its Sandboxes on E2B (see "E2B"). This guide starts from the prebuilt image (see "Prebuilt image") and needs no copy of this repository. The image must be on ghcr.io first: the Operator runs `scripts/release.sh`. When you release it to your own account, use `ghcr.io/<owner>/open-ship:<version>` in step 1. It goes from an empty Railway project to a first Review.
+Railway has no Docker daemon, so the Steward runs its Sandboxes on E2B (see "E2B"). This guide starts from the prebuilt image (see "Prebuilt image") and needs no copy of this repository. When you release the image to your own account with `scripts/release.sh`, use `ghcr.io/<owner>/open-ship:<version>` in step 1. It goes from an empty Railway project to a first Review.
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/open-ship)
 
@@ -1193,7 +1196,7 @@ With Docker, the tests also run the Steward in the Docker Sandbox. Without Docke
 
 ### Contract tests against real GitHub
 
-`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a failed check from another app that has no GitHub Actions job, `listSuiteChecks` with the `check_suite.rerequested` delivery of "Re-run all checks", the `check_run.rerequested` delivery of the re-run button, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`), `listOpenPullRequests`, the `push` delivery with the paths that its commits add, and `addLabel` and `removeLabel` with the `pull_request.labeled` delivery of the App's own label change, whose sender is a Bot. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+`test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, `getCommitDiff`, `listFiles`, the counts of changed files and commits from `getPullRequest`, `listOpenPullRequestsWithHead`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, `unresolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a status change of a completed Check that keeps its output and external ID, a failed check from another app that has no GitHub Actions job, `listSuiteChecks` with the `check_suite.rerequested` delivery of "Re-run all checks", the `check_run.rerequested` delivery of the re-run button, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`), `listOpenPullRequests`, the `push` delivery with the paths that its commits add, `addLabel` and `removeLabel` with the `pull_request.labeled` delivery of the App's own label change, whose sender is a Bot, and `addReaction` with the `eyes` and `confused` reactions. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
 
 ```sh
 OPEN_SHIP_CONTRACT_PRIVATE_KEY="<your value>" \

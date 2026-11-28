@@ -59,7 +59,7 @@ A Subscription sign-in that one Member connects for themselves on the dashboard.
 _Avoid_: user credential, my subscription, account link
 
 **Payer**:
-The Member whose Personal sign-in pays for a Run. A Command can start a Run, or turn on Runs that start later. The person who commented the Command pays for those Runs. The person who started a Steward session pays for that session. For other automatic Runs, the person who opened the pull request pays. For example, the person who commented the Command `review always` pays for the Reviews on later pushes. A Run that no Member pays for uses a Credential from the Instance config, or does not start when the Personal sign-in fallback is `none`.
+The Member whose Personal sign-in pays for a Run. A Command can start a Run, or turn on Runs that start later. The person who commented the Command pays for those Runs. The person who started a Steward session pays for that session. The person who re-runs the Review Check pays for the Review that it starts. For other automatic Runs, the person who opened the pull request pays. For example, the person who commented the Command `review always` pays for the Reviews on later pushes. A Run that no Member pays for uses a Credential from the Instance config, or does not start when the Personal sign-in fallback is `none`.
 _Avoid_: owner, billed user, sponsor
 
 **Model role**:
@@ -73,7 +73,7 @@ One of the three parts of Open Ship that act on pull requests: Review, Steward a
 _Avoid_: bot, worker
 
 **Run**:
-One unit of Agent work that is kept in durable storage and continues after a restart. A Review, a Steward session, a Classifier run, an Approvals evaluation, a Policy change Run and a Repo config check are each a Run.
+One unit of Agent work that is kept in durable storage and continues after a restart. A Review, a Steward session, a Classifier run, an Approvals evaluation, a Policy change Run and a Repo config check are each a Run. Open Ship also posts each Merge queue stamp in a Run.
 _Avoid_: job, task, execution
 
 **Command**:
@@ -187,7 +187,7 @@ A question about a pull request, with typed answers that Rules can read. A model
 _Avoid_: check, judge, LLM rule
 
 **Classifier run**:
-A Run that gets one Classifier answer for one head commit and one set of Classifier input values. A Classifier with the `findings` or `comment` tool can also post its Findings or one comment on the pull request, except on a fork pull request or for an author without write access.
+A Run that gets one Classifier answer for one head commit and one set of Classifier input values. A Classifier with the `findings` or `comment` tool can also post its Findings or one comment on the pull request, except on a fork pull request or for an author without write access. In Observe mode, it posts no comment.
 _Avoid_: classification
 
 **Classifier input**:
