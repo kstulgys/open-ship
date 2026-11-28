@@ -102,13 +102,13 @@ Edit `open-ship.yml` on your computer, then send it to Fly again:
 fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml
 ```
 
-Fly then restarts the Machine with the new Instance config. Set a new secret that the Instance config names, such as `E2B_API_KEY`, with `fly secrets set <NAME>=<value>` in the same way.
+Fly then restarts the Machine with the new Instance config. Set a new secret that the Instance config names, such as `SPRITES_TOKEN`, with `fly secrets set <NAME>=<value>` in the same way.
 
 **Done when:** `fly logs --no-tail` shows `Open Ship listening on`, and `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`. When the YAML is not valid, the Instance does not start, and the log shows `Invalid Instance config OPEN_SHIP_CONFIG_YAML:`.
 
 ## The Steward on Fly
 
-A Fly Machine has no Docker daemon, so the Steward runs its Sandboxes off the Instance host (see [Sandboxes off the Instance host](../steward/remote-sandboxes.md)).
+A Fly Machine has no Docker daemon, so the Steward runs its Sandboxes off the Instance host. The `sprites` backend runs each round in a Fly Sprite, with a Sprites token from the same Fly account (see [Sprites](../steward/remote-sandboxes.md#sprites)). [Tutorial 03](../tutorials/03-steward.md) turns it on. For a remote Docker host or E2B, see [Sandboxes off the Instance host](../steward/remote-sandboxes.md).
 
 ## Build from your own copy
 

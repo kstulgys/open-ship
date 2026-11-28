@@ -378,6 +378,10 @@ describe("The Fly page", () => {
 		expect(value("[http_service]", "min_machines_running")).toBe("1");
 	});
 
+	it("links to the Sprites section for the Steward", () => {
+		expect(readFileSync(join(ROOT, "docs", "hosting", "fly.md"), "utf8")).toContain("](../steward/remote-sandboxes.md#sprites)");
+	});
+
 	it("names the image tag that the Railway page names for the template", () => {
 		const railway = readFileSync(join(ROOT, "docs", "hosting", "railway.md"), "utf8");
 		const railwayImage = /The template uses the image `(ghcr\.io\/kstulgys\/open-ship:[^`]+)`/.exec(railway)?.[1];
