@@ -109,9 +109,13 @@ function snippets(markdown: string): Snippet[] {
 	return out;
 }
 
-/** What the reader has after the pages before: the root Policy that a Nested Policy inherits its Locals from. */
+/**
+ * What the reader has after the pages before: the root Policy that a Nested Policy inherits its Locals from, and the
+ * Instance config that the earlier snippets built, which a part of the Instance config goes into.
+ */
 interface ReaderState {
 	rootPolicy?: string;
+	instance?: Record<string, unknown>;
 }
 
 /** The problems of one YAML snippet: no file comment, a file with no parser here, or each error of the parser. */
@@ -131,10 +135,12 @@ function checkYaml(snippet: Snippet, state: ReaderState = {}): string[] {
 	if (!isMapping(raw)) return [`line ${snippet.line}: the snippet is not a YAML mapping`];
 	// An Instance config with no `github` block is the one that setup state starts with; it runs once the Operator adds
 	// the `github` lines that the setup page shows.
-	const whole = part ? overlay(WHOLE[kind](), raw) : kind === "instance" && raw.github === undefined ? { ...raw, github: githubLines() } : raw;
+	const base = kind === "instance" && state.instance !== undefined ? state.instance : WHOLE[kind]();
+	const whole = part ? overlay(base, raw) : kind === "instance" && raw.github === undefined ? { ...raw, github: githubLines() } : raw;
 	const text = part ? stringify(whole) : kind === "instance" ? stringify(whole) : snippet.text;
 	const errors = parseAs(kind, file!, kind === "instance" ? stringify(withFiles(whole)) : text, state);
 	if (kind === "policy" && errors.length === 0) state.rootPolicy = text;
+	if (kind === "instance" && errors.length === 0) state.instance = whole;
 	return errors.map((e) => `line ${snippet.line}: ${file}: ${e}`);
 }
 
@@ -287,6 +293,14 @@ describe("The tutorial check", () => {
 	it("checks a part of a file inside a whole file of its kind", () => {
 		expect(check("```yaml\n# OPEN_SHIP_CONFIG_YAML (part)\nrepos:\n  - acme/app\n```\n")).toEqual([]);
 		expect(check("```yaml\n# OPEN_SHIP_CONFIG_YAML (part)\nrepoz:\n  - acme/app\n```\n")[0]).toContain("repoz: unknown key");
+	});
+
+	it("checks a part of the Instance config inside the Instance config that the earlier parts built", () => {
+		const dashboard =
+			"```yaml\n# OPEN_SHIP_CONFIG_YAML (part)\ndashboard:\n  organization: acme\n  client_id: Iv1.0123456789abcdef\n  client_secret_file: /data/github-app/client-secret\n```\n";
+		const personal = "```yaml\n# OPEN_SHIP_CONFIG_YAML (part)\npersonal_sign_ins: {}\n```\n";
+		expect(check(`${dashboard}\n${personal}`)).toEqual([]);
+		expect(check(personal)[0]).toContain("personal_sign_ins: needs the dashboard block");
 	});
 
 	it("parses each Command with the default trigger phrase", () => {
