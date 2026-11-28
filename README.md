@@ -284,6 +284,8 @@ Only approvals of the head commit count, and only from people with write access.
 
 A file that no Rule covers asks nobody, and Open Ship does not approve a pull request that has one. When every Rule that applies says `approves` and every Seat is filled, Open Ship posts an approving review. Open Ship dismisses that review when a new commit is pushed, unless each Rule that applies keeps its approvals with `reuse`.
 
+When GitHub refuses to dismiss Open Ship's approval in Enforce mode, the Check waits with the title "Open Ship's approval still stands; dismiss it", and its summary names the review. Dismiss that review on the pull request: Open Ship then evaluates the Policy again. Each evaluation also tries the dismissal again, and the Check shows the result of the Policy when the approval is gone.
+
 ### Conditions and overrides
 
 A Rule can have an `if` condition, and a list of `override` entries. The Rule applies only where its paths match and its `if` is true. A file that a Rule covers, where no Rule applies, fails the Check with the title "No rule applies to <path>". Overrides are read from the top, and the first one whose `if` is true is chosen: each Verdict field that it writes (`open_ship`, `seats`) replaces the Rule's.

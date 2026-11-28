@@ -3,7 +3,9 @@
 // restart writes nothing twice.
 import { type Forge, type PullRequestRef, type RepoRef, shortSha, type SubmittedReview } from "../forge/forge.ts";
 import { upsertMarkedComment } from "../forge/marked-comment.ts";
-import type { CheckResult } from "./evaluate.ts";
+import { errorText, isTransientError } from "../shared/errors.ts";
+import { approvalStandsResult, type CheckResult, type RefusedDismissal } from "./evaluate.ts";
+import type { PolicyMode } from "./policy.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
@@ -23,19 +25,29 @@ export interface KeptApprovals {
 export function createApprovalsOutput(forge: Forge) {
 	/**
 	 * Write a result for the head commit of a pull request: Open Ship's approval (kept, posted or dismissed), the results
-	 * comment and the Approvals Check, in that order. `reviews` are the reviews of the pull request now.
+	 * comment and the Approvals Check, in that order. `reviews` are the reviews of the pull request now. In Enforce mode
+	 * (`mode`), when GitHub refuses to dismiss an approval of Open Ship, the Check waits until that approval is gone.
 	 */
-	async function publish(ref: PullRequestRef, headSha: string, result: CheckResult, reviews: readonly SubmittedReview[], kept?: KeptApprovals): Promise<void> {
-		const standing = await writeApproval(ref, headSha, result.approve, reviews, kept?.keep, kept?.hold);
+	async function publish(
+		ref: PullRequestRef,
+		headSha: string,
+		result: CheckResult,
+		reviews: readonly SubmittedReview[],
+		kept?: KeptApprovals,
+		mode?: PolicyMode,
+	): Promise<void> {
+		const { standing, refused } = await writeApproval(ref, headSha, result.approve, reviews, kept?.keep, kept?.hold, mode === "enforce");
 		await kept?.record(standing);
-		await writeResults(ref, headSha, result);
-		await writeCheck(ref, headSha, result);
+		const written = refused.length > 0 ? approvalStandsResult(refused, result) : result;
+		await writeResults(ref, headSha, written);
+		await writeCheck(ref, headSha, written);
 	}
 
 	/**
 	 * Keep exactly one approval of Open Ship when the result approves: the one on the head commit, or an earlier one that
 	 * `reuse` keeps (`keep`, by review ID). Leave the ones in `hold` as they are, and dismiss every other one. Returns the
-	 * IDs of the approvals that stand.
+	 * IDs of the approvals that stand, and the dismissals that GitHub refused. With `holdRefused`, a dismissal that GitHub
+	 * refuses (an answer other than a transient error) is returned; without it, the error ends the evaluation.
 	 */
 	async function writeApproval(
 		ref: PullRequestRef,
@@ -44,9 +56,11 @@ export function createApprovalsOutput(forge: Forge) {
 		reviews: readonly SubmittedReview[],
 		keep: ReadonlySet<number> = new Set(),
 		hold: ReadonlySet<number> = new Set(),
-	): Promise<number[]> {
+		holdRefused = false,
+	): Promise<{ standing: number[]; refused: RefusedDismissal[] }> {
 		const active = reviews.filter((r) => r.mine && r.state === "approved");
 		const standing: number[] = [];
+		const refused: RefusedDismissal[] = [];
 		for (const review of active) {
 			if ((approve && (review.commitId === headSha || keep.has(review.id))) || hold.has(review.id)) {
 				standing.push(review.id);
@@ -56,7 +70,12 @@ export function createApprovalsOutput(forge: Forge) {
 				review.commitId === headSha
 					? "The Policy no longer lets Open Ship approve this pull request."
 					: `A new commit was pushed. Open Ship approved ${shortSha(review.commitId)} only.`;
-			await forge.dismissReview(ref, review.id, message);
+			try {
+				await forge.dismissReview(ref, review.id, message);
+			} catch (error) {
+				if (!holdRefused || !refusedByForge(error)) throw error;
+				refused.push({ reviewId: review.id, commitId: review.commitId, error: errorText(error) });
+			}
 		}
 		if (approve && !active.some((r) => standing.includes(r.id) && (r.commitId === headSha || keep.has(r.id)))) {
 			const posted = await forge.postApproval(ref, {
@@ -65,7 +84,7 @@ export function createApprovalsOutput(forge: Forge) {
 			});
 			standing.push(posted.id);
 		}
-		return standing;
+		return { standing, refused };
 	}
 
 	/**
@@ -107,6 +126,12 @@ export function createApprovalsOutput(forge: Forge) {
 	}
 
 	return { publish, writeCheck, upsertCheck };
+}
+
+/** True when the Forge answered with an HTTP status that a second try does not change, as when it refuses a dismissal. */
+function refusedByForge(error: unknown): boolean {
+	const status = typeof error === "object" && error !== null ? (error as { status?: unknown }).status : undefined;
+	return typeof status === "number" && !isTransientError(error);
 }
 
 /** The external ID of the Approvals Check on a head commit of a pull request. */
