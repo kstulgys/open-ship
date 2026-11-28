@@ -56,6 +56,19 @@ describe("open-ship serve", () => {
 		return { exited, output: () => ({ stdout, stderr }) };
 	}
 
+	it("stops with the same error from OPEN_SHIP_CONFIG_YAML as from an invalid file, and ignores the file", async () => {
+		const configPath = await writeConfig();
+		const invalid = serveConfig(join(folder!, "data"));
+		invalid.credentials = { anthropic: { type: "api_key", env: "MISSING_API_KEY" } };
+
+		const run = serve(configPath, { ...SERVE_ENV, OPEN_SHIP_CONFIG_YAML: stringify(invalid) });
+		const code = await run.exited;
+
+		expect(code).toBe(1);
+		expect(run.output().stderr).toContain("Invalid Instance config OPEN_SHIP_CONFIG_YAML:");
+		expect(run.output().stderr).toContain("credentials.anthropic.env: the environment variable MISSING_API_KEY is not set");
+	});
+
 	it("stops with a clear error and exit code 1 when the Instance config is invalid", async () => {
 		const configPath = await writeConfig();
 		const { ANTHROPIC_API_KEY: _, ...env } = SERVE_ENV;
@@ -207,6 +220,21 @@ describe("open-ship check-config", () => {
 		expect(run.code).toBe(1);
 		expect(run.stderr).toContain("model_roles.lens.thinking: must be one of");
 	});
+
+	it("reads OPEN_SHIP_CONFIG_YAML in place of the config file, with the same errors for an invalid config", async () => {
+		const configPath = await writeConfig(() => {});
+		const invalid = serveConfig(join(folder!, "data"));
+		(invalid.model_roles as Record<string, any>).lens.thinking = "very";
+
+		const run = await runCli(["check-config", "--config", configPath], { ...SERVE_ENV, OPEN_SHIP_CONFIG_YAML: stringify(invalid) });
+		const broken = await runCli(["check-config"], { ...SERVE_ENV, OPEN_SHIP_CONFIG_YAML: "data_dir: [unclosed\n" });
+
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("Invalid Instance config OPEN_SHIP_CONFIG_YAML:\n");
+		expect(run.stderr).toContain("model_roles.lens.thinking: must be one of");
+		expect(broken.code).toBe(1);
+		expect(broken.stderr).toContain("Invalid Instance config OPEN_SHIP_CONFIG_YAML:\n  - not valid YAML: ");
+	});
 });
 
 describe("open-ship login", () => {
@@ -335,6 +363,19 @@ describe("open-ship setup", () => {
 		const exited = new Promise<number | null>((resolve) => child!.on("exit", (code) => resolve(code)));
 		return { exited, output: () => ({ stdout, stderr }) };
 	}
+
+	it("refuses to run when OPEN_SHIP_CONFIG_YAML holds the Instance config, and names the github lines to add", async () => {
+		const run = await runCli(["setup", "--url", "https://open-ship.example.com", "--port", "0"], {
+			PATH: process.env.PATH ?? "",
+			OPEN_SHIP_CONFIG_YAML: stringify(serveConfig("/data")),
+		});
+
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("OPEN_SHIP_CONFIG_YAML");
+		expect(run.stderr).toContain(
+			"github:\n  app_id: <app ID>\n  private_key_env: GITHUB_APP_PRIVATE_KEY\n  webhook_secret_env: GITHUB_WEBHOOK_SECRET\n",
+		);
+	});
 
 	it("stops with exit code 1 when the public URL is missing", async () => {
 		const run = setup([]);

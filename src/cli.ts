@@ -5,7 +5,14 @@ import { createInterface, type Interface } from "node:readline";
 import { parseArgs } from "node:util";
 import { createGitHubForge } from "./forge/github.ts";
 import { startSetup } from "./forge/setup.ts";
-import { type InstanceConfig, InstanceConfigError, loadInstanceConfig } from "./instance-config/instance-config.ts";
+import {
+	CONFIG_YAML_ENV,
+	configFromEnv,
+	type InstanceConfig,
+	InstanceConfigError,
+	instanceConfigSource,
+	loadInstanceConfig,
+} from "./instance-config/instance-config.ts";
 import { bootInstance } from "./instance.ts";
 import { type AuthInteraction, type AuthPrompt, LoginError, signIn } from "./models/models.ts";
 import {
@@ -34,7 +41,8 @@ Commands:
   personal-sign-ins remove <login> [--config <path>]
                             Delete the Personal sign-in of a Member.
 
-The config path defaults to $OPEN_SHIP_CONFIG or ./open-ship.yml.
+The config path defaults to $OPEN_SHIP_CONFIG or ./open-ship.yml. When $OPEN_SHIP_CONFIG_YAML is set, the commands
+read the Instance config from it and not from a file, and setup does not run.
 `;
 
 function configPathOf(args: string[]): { configPath: string; positionals: string[] } {
@@ -148,7 +156,7 @@ function terminalInteraction(rl: Interface): AuthInteraction {
 
 async function checkConfig(args: string[]): Promise<number> {
 	const { configPath } = configPathOf(args);
-	return runCommand(configPath, (config) => checkConfigCommand(config, configPath));
+	return runCommand(configPath, (config) => checkConfigCommand(config, instanceConfigSource(configPath, process.env)));
 }
 
 const PERSONAL_SIGN_INS_USAGE = "Usage: open-ship personal-sign-ins list | remove <login> [--config <path>]";
@@ -206,7 +214,22 @@ async function serve(args: string[]): Promise<number> {
 	return 0;
 }
 
+/** What `setup` prints when `OPEN_SHIP_CONFIG_YAML` holds the Instance config, which setup cannot write. */
+const SETUP_WITH_CONFIG_YAML = `setup does not run while ${CONFIG_YAML_ENV} is set: setup cannot write the Instance config in a variable.
+Run setup on a computer without ${CONFIG_YAML_ENV}. Then add these lines to ${CONFIG_YAML_ENV}, with the app ID that setup prints,
+and put the content of the private-key.pem and webhook-secret files that setup writes in the two variables:
+
+github:
+  app_id: <app ID>
+  private_key_env: GITHUB_APP_PRIVATE_KEY
+  webhook_secret_env: GITHUB_WEBHOOK_SECRET
+`;
+
 async function setup(args: string[]): Promise<number> {
+	if (configFromEnv(process.env)) {
+		console.error(SETUP_WITH_CONFIG_YAML);
+		return 1;
+	}
 	const { values } = parseArgs({
 		args,
 		options: {

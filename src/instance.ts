@@ -6,11 +6,18 @@ import { createApprovalsEngine } from "./approvals/approvals.ts";
 import { createClassifierEngine } from "./approvals/classifiers.ts";
 import { createDashboard, type Dashboard } from "./dashboard/dashboard.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
-import { type Clock, type DurableRuntime, openDurableRuntime } from "./durable/durable.ts";
+import { type Clock, type DurableRuntime, openDurableRuntime, storageAnswers } from "./durable/durable.ts";
 import { type Forge, type ForgeSignIn, openerOf, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readWebhook } from "./forge/webhooks.ts";
-import { type Env, type InstanceConfig, loadInstanceConfig, REVIEW_LEVELS, type ReviewLevel } from "./instance-config/instance-config.ts";
+import {
+	type Env,
+	type InstanceConfig,
+	instanceConfigSource,
+	loadInstanceConfig,
+	REVIEW_LEVELS,
+	type ReviewLevel,
+} from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine, type ReviewRequest, reviewRunName } from "./review/review.ts";
@@ -20,6 +27,7 @@ import { createSpendGuard, SpendLedger } from "./spend/spend.ts";
 import { createStewardEngine } from "./steward/steward.ts";
 
 export const WEBHOOK_PATH = "/webhooks/github";
+export const HEALTH_PATH = "/healthz";
 
 export interface Instance {
 	/** Base URL of the HTTP server. */
@@ -44,7 +52,10 @@ export interface StartInstanceOptions {
 	readonly clock?: Clock;
 }
 
-/** Load the Instance config file, then start the Instance. Throws `InstanceConfigError` for an invalid config. */
+/**
+ * Load the Instance config from `OPEN_SHIP_CONFIG_YAML` or the config file, then start the Instance. Throws
+ * `InstanceConfigError` for an invalid config.
+ */
 export async function bootInstance(options: {
 	readonly configPath: string;
 	readonly env: Env;
@@ -61,7 +72,7 @@ export async function bootInstance(options: {
 		config,
 		forge,
 		extraProviders: options.extraProviders,
-		configSource: options.configPath,
+		configSource: instanceConfigSource(options.configPath, options.env),
 		log: options.log,
 		now: options.now,
 		signIn: options.signIn,
@@ -269,6 +280,10 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	});
 	async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const path = new URL(req.url ?? "/", "http://localhost").pathname;
+		if (req.method === "GET" && path === HEALTH_PATH) {
+			health(res);
+			return;
+		}
 		if (dashboard && path !== WEBHOOK_PATH) {
 			await dashboard.handle(req, res);
 			return;
@@ -285,6 +300,15 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		}
 		await dispatcher.dispatch(result.event);
 		res.writeHead(202).end("accepted");
+	}
+
+	// The platform health check: 200 when the SQLite storage answers a read, 503 when not. It needs no sign-in and logs
+	// nothing, because the platform calls it often.
+	function health(res: ServerResponse): void {
+		const ok = storageAnswers(config.dataDir);
+		res
+			.writeHead(ok ? 200 : 503, { "content-type": "application/json", "cache-control": "no-store" })
+			.end(JSON.stringify({ status: ok ? "ok" : "failing" }));
 	}
 
 	server.on("upgrade", (req, socket) => {

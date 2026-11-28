@@ -219,7 +219,26 @@ export class InstanceConfigError extends Error {
 	}
 }
 
+/** The environment variable that can hold the whole Instance config, for a platform with no file editor. */
+export const CONFIG_YAML_ENV = "OPEN_SHIP_CONFIG_YAML";
+
+/** True when `OPEN_SHIP_CONFIG_YAML` holds the Instance config, so the config file is not read. */
+export function configFromEnv(env: Env): boolean {
+	const text = env[CONFIG_YAML_ENV];
+	return text !== undefined && text.trim() !== "";
+}
+
+/** The name of the place that `loadInstanceConfig` reads: `OPEN_SHIP_CONFIG_YAML` when it is set, else `path`. */
+export function instanceConfigSource(path: string, env: Env): string {
+	return configFromEnv(env) ? CONFIG_YAML_ENV : path;
+}
+
+/**
+ * Load the Instance config from `OPEN_SHIP_CONFIG_YAML` when it is set, else from the file at `path`. A relative path in a
+ * config from the variable starts at the working directory, because no config file gives a folder.
+ */
 export async function loadInstanceConfig(path: string, env: Env): Promise<InstanceConfig> {
+	if (configFromEnv(env)) return parseInstanceConfig(env[CONFIG_YAML_ENV]!, env, { source: CONFIG_YAML_ENV, baseDir: process.cwd() });
 	let text: string;
 	try {
 		text = await readFile(path, "utf8");
