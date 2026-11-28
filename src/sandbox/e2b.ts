@@ -4,15 +4,16 @@
 // gets it.
 //
 // The coding tools reach the Sandbox through a pi-env daemon in it. The pi-env client starts a small local program that
-// connects its stdin and stdout to a Unix socket of this backend, and the backend joins that socket to a terminal in
-// the E2B Sandbox where the daemon runs. The terminal is in raw mode, so the bytes of the pi-env protocol pass unchanged.
-import { randomBytes, createHash } from "node:crypto";
-import { mkdir, readFile, rm } from "node:fs/promises";
-import { createServer, type Server, type Socket } from "node:net";
+// connects its stdin and stdout to a Unix socket of this backend (see daemon-bridge.ts), and the backend joins that
+// socket to a terminal in the E2B Sandbox where the daemon runs. The terminal is in raw mode, so the bytes of the pi-env protocol pass unchanged.
+import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import type { Socket } from "node:net";
 import { join } from "node:path";
 import { packagedDaemon } from "@earendil-works/pi-env";
 import type { ConnectionOpts, Sandbox as E2bSandbox } from "e2b";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
+import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
 	checkId,
 	checkout,
@@ -53,26 +54,12 @@ const KEEP_ALIVE_MS = 10 * 60 * 1000;
 /** The largest input that one request sends to the terminal of a pi-env daemon. */
 const INPUT_CHUNK = 1024 * 1024;
 
-/**
- * The local program that the pi-env client starts: it sends its arguments (`serve --token <hex>`) as the first line,
- * then joins its stdin and stdout to the Unix socket in its first argument.
- */
-const BRIDGE_CLIENT = [
-	'const s = require("node:net").connect(process.argv[1]);',
-	's.write(process.argv.slice(2).join(" ") + "\\n");',
-	"process.stdin.pipe(s);",
-	"s.pipe(process.stdout);",
-	's.on("close", () => process.exit(0));',
-	's.on("error", () => process.exit(1));',
-].join(" ");
-
 export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxBackend {
 	const e2b = settings.e2b;
 	if (!e2b) throw new Error("The e2b backend needs sandbox.e2b settings");
 	const connection: ConnectionOpts = { apiKey: e2b.apiKey, ...(e2b.domain !== undefined && { domain: e2b.domain }) };
 	const sdk = () => import("e2b");
-	const bridgeFolder = join(dataDir, "e2b");
-	const bridges = new Map<string, Server>();
+	const bridges = bridgeSockets(join(dataDir, "e2b"));
 	/** The E2B Sandbox of each Sandbox id that this process made, so `open` does not wait for the E2B list to show it. */
 	const made = new Map<string, string>();
 	/** When Open Ship last extended the E2B timeout of each E2B Sandbox, by its E2B id. */
@@ -130,31 +117,9 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 		return r.stdout.trim();
 	}
 
-	/** A short socket path for each Sandbox id: a Unix socket path has a small length limit. */
-	const socketPath = (id: string) => join(bridgeFolder, `${createHash("sha256").update(id).digest("hex").slice(0, 16)}.sock`);
-
 	/** Start the Unix socket that joins pi-env clients to daemons in the E2B Sandbox `sandboxId`, once for each id. */
-	async function ensureBridge(id: string, sandboxId: string): Promise<string> {
-		const path = socketPath(id);
-		if (bridges.has(id)) return path;
-		await mkdir(bridgeFolder, { recursive: true, mode: 0o700 });
-		await rm(path, { force: true });
-		const server = createServer((socket) => {
-			serveDaemon(socket, sandboxId).catch(() => socket.destroy());
-		});
-		bridges.set(id, server);
-		await new Promise<void>((resolve, reject) => {
-			server.once("error", reject);
-			server.listen(path, () => resolve());
-		});
-		// An open socket must not keep the Instance process alive.
-		server.unref();
-		return path;
-	}
-
-	function closeBridge(id: string): void {
-		bridges.get(id)?.close();
-		bridges.delete(id);
+	function ensureBridge(id: string, sandboxId: string): Promise<string> {
+		return bridges.ensure(id, (socket) => serveDaemon(socket, sandboxId));
 	}
 
 	/**
@@ -162,10 +127,8 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 	 * client's bytes wait until the daemon prints its sync line, because the terminal is not in raw mode before that.
 	 */
 	async function serveDaemon(socket: Socket, sandboxId: string): Promise<void> {
-		socket.pause();
-		const first = await firstLine(socket);
-		if (!first || !/^serve --token [0-9a-f]+$/.test(first.line)) throw new Error("Bad pi-env bridge request");
-		const token = first.line.split(" ")[2]!;
+		const first = await daemonRequest(socket);
+		const { token } = first;
 		const { Sandbox } = await sdk();
 		const sandbox = await Sandbox.connect(sandboxId, connection);
 		const queue: Buffer[] = first.rest.length > 0 ? [first.rest] : [];
@@ -232,8 +195,7 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 				id: `sandbox:e2b:${id}`,
 				cwd: WORKSPACE,
 				env: { ...environment.env, ...E2B_ENV },
-				// `env -i`: the local program gets none of the Instance environment.
-				command: ["env", "-i", process.execPath, "-e", BRIDGE_CLIENT, bridge],
+				command: bridgeCommand(bridge),
 			},
 			environment,
 			run: (argv) => exec(sandbox, argv, environment),
@@ -243,7 +205,7 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 			},
 			tmp: "/tmp",
 			async dispose() {
-				closeBridge(id);
+				bridges.close(id);
 				made.delete(id);
 				extended.delete(sandbox.sandboxId);
 				await sandbox.kill();
@@ -293,7 +255,7 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 			// A Sandbox that a crash left half-made is removed first.
 			const { Sandbox } = await sdk();
 			for (const old of await find(spec.id)) await Sandbox.kill(old.sandboxId, connection);
-			closeBridge(spec.id);
+			bridges.close(spec.id);
 			made.delete(spec.id);
 			const sandbox = await start(spec.id, environment);
 			try {
@@ -312,30 +274,4 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 			return make(spec.id, sandbox, environment, await ensureBridge(spec.id, sandbox.sandboxId));
 		},
 	};
-}
-
-/** The first line of `socket`, and the bytes after it. `undefined` when the socket closes first. */
-function firstLine(socket: Socket): Promise<{ line: string; rest: Buffer } | undefined> {
-	return new Promise((resolve) => {
-		let buffer = Buffer.alloc(0);
-		const onData = (data: Buffer) => {
-			buffer = Buffer.concat([buffer, data]);
-			const end = buffer.indexOf(10);
-			if (end === -1) {
-				if (buffer.length > 4096) done(undefined);
-				return;
-			}
-			done({ line: buffer.subarray(0, end).toString("utf8"), rest: buffer.subarray(end + 1) });
-		};
-		const done = (value: { line: string; rest: Buffer } | undefined) => {
-			socket.off("data", onData);
-			socket.off("close", onClose);
-			socket.pause();
-			resolve(value);
-		};
-		const onClose = () => done(undefined);
-		socket.on("data", onData);
-		socket.on("close", onClose);
-		socket.resume();
-	});
 }
