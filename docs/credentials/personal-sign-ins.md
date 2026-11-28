@@ -1,0 +1,84 @@
+# Personal sign-ins
+
+With Personal sign-ins, each Member connects their own model subscription on the dashboard. The Member who causes a Run is its Payer, and the Payer's subscription pays for the Run:
+
+- A Review that a Member asks for with `@open-ship review`: the commenter. After `@open-ship review always`, the commenter also pays for the Reviews on later pushes.
+- A Steward session: the person who added the `open-ship-steward` label or commented `@open-ship steward`, for every round of the session. An instruction from another person does not change the Payer.
+- An automatic Review, a Review that a Policy starts for `open-ship/code_review`, a custom Classifier run, and a Steward session that the Repo config starts: the person who opened the pull request.
+
+A pull request that a bot opened gives no Payer to these automatic Runs. Runs with no Payer, and Runs whose Payer has no working Personal sign-in, use the fallback (see [Fallback](#fallback) below): by default the Instance Credential of each Model role. A Run keeps its Payer until it ends, also after a restart.
+
+> **Terms risk.** When an automated service uses a consumer subscription, this can break the terms of the provider, also when each person pays only for their own work. The "My sign-in" page tells each Member this before they connect.
+
+1. Turn on the dashboard (see [Dashboard](../dashboard.md)). Members connect their sign-ins there.
+2. Set the sign-in key, as for a Subscription sign-in: `OPEN_SHIP_SIGN_IN_KEY`, or the variable that `sign_in_key_env` names. The same key encrypts the Personal sign-ins.
+3. Add `personal_sign_ins` to the Instance config. Give each Model role that Personal sign-ins pay for a `personal` map: for each provider, the model that the role calls on a sign-in of that provider.
+
+   ```yaml
+   personal_sign_ins: {}
+   model_roles:
+     lens:
+       provider: anthropic
+       model: claude-haiku-4-5
+       credential: anthropic
+       personal:
+         anthropic: claude-haiku-4-5
+         openai-codex: gpt-5.6-luna
+   ```
+
+4. Run `open-ship check-config`.
+
+The `personal` map accepts only providers whose sign-in works from a server: `anthropic` (the Member pastes a code), `openai-codex` and `github-copilot` (device codes). The Instance does not start when `personal_sign_ins` is set and the `dashboard` block or the key variable is missing, or when a `personal` map names an unknown provider or model, or a provider with no such sign-in. A Model role with no model for the provider of the Payer's sign-in uses the fallback: with `instance`, its calls use the Instance Credential of the role, and the Spend limits apply to the Run; with `none`, the Run does not start (see [Fallback](#fallback)).
+
+A Member opens "My sign-in" on the dashboard (`/me/sign-in`) and selects a provider. The page offers only the providers that the `personal` maps name. Each provider has its own sign-in flow:
+
+| Provider | Subscription | Flow on "My sign-in" |
+| --- | --- | --- |
+| `anthropic` | Claude Pro/Max | Paste a code. The page links to the sign-in page of Anthropic. Sign in there, copy the code that Anthropic shows, and paste it into the field on the page. |
+| `openai-codex` | ChatGPT Plus/Pro | Device code. The page shows a code and a URL. Open the URL, sign in, and enter the code. The page reloads until the provider accepts the code. |
+| `github-copilot` | GitHub Copilot | Device code, as for `openai-codex`. The sign-in is for github.com. |
+
+When the sign-in is complete, the page shows the provider, the time of connection and the state. A Member has one sign-in flow at a time: the page refuses a second flow until the first one ends. "Cancel the sign-in" stops a flow. Open Ship cancels a flow that waits more than 15 minutes. A restart of the Instance stops a sign-in that is not complete, and the Member must start it again. A new connection replaces the earlier one, also when it is for a different provider. "Disconnect" deletes the Member's sign-in file and cancels a sign-in flow that is in progress. The Runs that start after this use the fallback. These requests are the only writes of the dashboard: each one needs the session cookie and a CSRF token of that session.
+
+Each Member's sign-in is in its own file, `<data_dir>/personal-sign-ins/<login>.enc`, named by the lower-case GitHub login. The format and the lock are the same as for `sign-ins.enc`, so a refresh for one Member never blocks the sign-in of another. The Operator holds the key and can decrypt every Personal sign-in. A Member whose GitHub login changes must connect again. Model calls stay in the Instance process, so the Sandbox never gets a Personal sign-in.
+
+Each Run shows who paid for its model calls, in a payer line: "Paid by @<login> (<provider> subscription)" when a Personal sign-in paid, "Instance Credential" when the Instance Credential paid, or "Not paid: …" when the fallback is `none` and the Run did not start. The line is in the Check details of a Review, in the comments of a Steward session, beside each Classifier answer in the Approvals Check, and on the Run page of the dashboard. On the Spend page, "My Spend" shows the tokens that your own Personal sign-in paid for in the month, by Agent and Repo.
+
+## Fallback
+
+`personal_sign_ins.fallback` sets what happens when the Payer of a Run has no working Personal sign-in, and when a Run has no Payer (for example, a pull request that a bot opened):
+
+- `instance` (the default): the Instance Credential of each Model role pays.
+- `none`: the Instance Credential never pays. The Run does not start and makes no model call. Open Ship posts one comment on the pull request that names the Payer and links to "My sign-in". The Review Check ends neutral with the same text. A Steward session posts only the comment. For Classifier runs, Open Ship posts one comment for each head commit, and the Approvals Check shows the Classifier as `error`. With no Payer, the comment says that no Member pays for the Run. A Run also does not start when the Payer's sign-in works but one of its Model roles has no model for the provider of that sign-in; then the comment names that role.
+
+```yaml
+personal_sign_ins:
+  fallback: none
+```
+
+The link in the comment is `<public_url>/me/sign-in`. Set `dashboard.public_url`, or the comment has only the path `/me/sign-in`.
+
+## When the provider rejects a sign-in
+
+The provider can reject a Personal sign-in, for example when the Member signed out of all sessions, or when another program used the same refresh token. Open Ship counts a refresh as rejected only when the provider answers with the OAuth error `invalid_grant`, `refresh_token_reused`, `invalid_token` or `unauthorized_client`, or with HTTP 401. Then the Run ends: Open Ship posts one comment that names the Member and links to "My sign-in", and the Check of a Review ends neutral. "My sign-in" shows the state `needs reconnect`. Until the Member connects again, the Runs of that Member use the fallback.
+
+To fix this, the Member opens "My sign-in" and connects the subscription again. Do not use the same sign-in in a second program, such as a local agent: Codex refresh tokens change at each refresh, so one of the two programs loses its sign-in.
+
+A usage limit of the plan, and any other refresh error (for example a bare HTTP 400 or 403, or a timeout), does not change the state. The Run reports the provider error as it reports other model errors, and the Review Check says that the Review did not finish.
+
+When a model call fails, the Review Check and the Steward comment name the error: its class (for example `Authentication error` or `Rate limit error`) and the provider message. Open Ship removes anything that looks like a key, a token or a password from the message before it posts it. Run `check-config` to test each Credential.
+
+## List and remove Personal sign-ins
+
+Use these commands in a shell on the Instance host. They need the sign-in key variable.
+
+```sh
+open-ship personal-sign-ins list --config open-ship.yml
+open-ship personal-sign-ins remove <login> --config open-ship.yml
+```
+
+`list` prints one line for each Member who has a Personal sign-in: the login, the provider, the time of connection (ISO 8601, UTC) and the state (`working` or `needs-reconnect`). It prints no token.
+
+`remove` deletes the Personal sign-in of a Member, for example when a person leaves the team. A running Instance sees the change at once: the next Run of that Member pays as for a Member with no Personal sign-in. `remove` exits with code 1 when the Member has no Personal sign-in.
+
+Both commands also work when the Instance config has no `personal_sign_ins`, so you can remove the files after you turn Personal sign-ins off. With Docker Compose, run `docker compose run --rm open-ship personal-sign-ins list`.

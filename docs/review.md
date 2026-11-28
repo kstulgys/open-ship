@@ -70,6 +70,6 @@ To keep the instructions in several files, write a line that holds only `@<path>
 
 ## Earlier Findings
 
-Each Finding shows an ID after its Severity, such as `f-1a2b3c4d`. The ID comes from a hash of the Review Run and the Finding, so it does not change when the Instance restarts. A Finding that a later Review still finds keeps the ID of its open thread. The Approvals Command `@open-ship approvals resolve <id>` names Findings by these IDs (see [Finding resolution](approvals.md#finding-resolution)).
+Each Finding shows an ID after its Severity, such as `f-1a2b3c4d`. The ID comes from a hash of the Review Run and the Finding, so it does not change when the Instance restarts. A Finding that a later Review still finds keeps the ID of its open thread. The Approvals Command `@open-ship approvals resolve <id>` names Findings by these IDs (see [Finding resolution](approvals/conditions.md#finding-resolution)).
 
 Each Review follows up the open threads of the Findings that earlier Reviews posted. When a push fixed a Finding, the Review resolves its thread. When the problem is still there, the thread stays open and the Review does not post the Finding again. Reply in the thread to explain why a Finding is wrong: the next Review reads the reply, and when the reply holds, it does not report the Finding again. The thread stays open, but later Reviews do not read it again until it gets a new reply.

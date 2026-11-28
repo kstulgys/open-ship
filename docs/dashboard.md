@@ -1,6 +1,6 @@
 # Dashboard
 
-The dashboard is a web page on the same port as the webhooks. It only reads, except for "My sign-in" (see [Personal sign-ins](credentials.md#personal-sign-ins)). It shows:
+The dashboard is a web page on the same port as the webhooks. It only reads, except for "My sign-in" (see [Personal sign-ins](credentials/personal-sign-ins.md)). It shows:
 
 - the Runs of each Repo and pull request, with their status and Spend. The Runs list shows the newest 50 Runs on each page, with a link to the older Runs. The JSON answer gives the path of the next page in `next`;
 - the Findings that each Review posted, and the Steward pushes with their commits;

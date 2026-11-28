@@ -5,7 +5,7 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends ca-certificates git ripgrep openssh-client \
 	&& rm -rf /var/lib/apt/lists/*
 # The docker Sandbox backend runs the docker CLI. It reaches the Docker daemon through a socket that the
-# deployment mounts (see compose.yaml and "Sandbox backend" in docs/steward.md), or a remote Docker host through
+# deployment mounts (see compose.yaml and docs/steward/sandbox.md), or a remote Docker host through
 # ssh (openssh-client above) or tcp with TLS (sandbox.docker_host).
 COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
 
