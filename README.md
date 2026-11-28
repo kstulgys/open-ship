@@ -7,7 +7,7 @@ This README is the hosting guide for an Operator. An Instance is one Docker imag
 ## What an Instance needs
 
 - One container of the image in this repository (`Dockerfile`). Build it yourself, or use the prebuilt image `ghcr.io/kstulgys/open-ship` after the Operator releases it with `scripts/release.sh` (see "Prebuilt image"). It runs Node 22 as the non-root user `node` (uid 1000).
-- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, and the encrypted Subscription sign-ins (`sign-ins.enc`), the encrypted Personal sign-ins (`personal-sign-ins/`), and work folders such as `checkouts/`. The image can run with a read-only root file system. The SQLite storage keeps the ID of each handled webhook delivery for 30 days, so that a GitHub redelivery starts nothing twice. Then the Instance deletes the ID, at boot and once a day.
+- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, the encrypted Subscription sign-ins (`sign-ins.enc`), the encrypted Personal sign-ins (`personal-sign-ins/`), the Setup token (`setup-token`) until setup ends, and work folders such as `checkouts/`. The image can run with a read-only root file system. The SQLite storage keeps the ID of each handled webhook delivery for 30 days, so that a GitHub redelivery starts nothing twice. Then the Instance deletes the ID, at boot and once a day.
 - A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
 - The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
 - On a platform with no file editor, put the whole Instance config in the environment variable `OPEN_SHIP_CONFIG_YAML` in place of the file. When this variable is set, `serve`, `check-config`, `login` and `personal-sign-ins` read the Instance config from it, and do not read `$OPEN_SHIP_CONFIG` or `--config`. A relative path in it, such as `data_dir: ./`, starts at the working directory, which is `/data` in the image. An invalid config in the variable gives the same errors as an invalid file. `setup` does not run while the variable is set, because it cannot write to a variable. It prints the `github` lines to add to the variable.
@@ -1139,7 +1139,7 @@ Add a Service for port 3000 and an Ingress with TLS at the public URL.
 
 ## Back up and restore the data volume
 
-The data volume holds all state of the Instance: the Runs, the GitHub App keys that `setup` wrote, and the encrypted Subscription sign-ins. A copy of the volume moves the Instance to a new host. On the new host, the Runs that were in progress when the Instance stopped continue from where they stopped.
+The data volume holds all state of the Instance: the Runs, the GitHub App keys that `setup` wrote, the encrypted Subscription sign-ins, the encrypted Personal sign-ins and, until setup ends, the Setup token. A copy of the volume moves the Instance to a new host. On the new host, the Runs that were in progress when the Instance stopped continue from where they stopped.
 
 Stop the Instance before you copy the volume. A copy of a running SQLite file can be inconsistent. On the new host, mount the copy at any path and set `data_dir` to it. A Run keeps the paths of its files relative to the data folder, so a Review in progress continues.
 
@@ -1182,13 +1182,13 @@ npm ci
 npm test
 npm run typecheck
 node src/cli.ts serve --config open-ship.yml
-bash test/image/smoke.sh open-ship    # needs Docker and an image built as open-ship
+bash test/image/smoke.sh open-ship    # needs Docker, curl and an image built as open-ship
 ```
 
 CI runs on your machine, not on GitHub Actions. Run it before you push:
 
 ```sh
-npm run ci                  # npm ci, the railway.json check, typecheck, tests, then the compose.yaml check, the image build and the image smoke test (needs Docker)
+npm run ci                  # npm ci, the railway.json check, typecheck, tests, then the compose.yaml check, the image build and the image smoke test (needs Docker and curl)
 SKIP_IMAGE=1 npm run ci     # with no Docker: install, railway.json check, typecheck and tests only
 ```
 
