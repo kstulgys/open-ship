@@ -227,6 +227,13 @@ People with write access can comment these Commands on a pull request, also in a
 - The re-run button on the "Open Ship Review" Check: start a new Review of that head commit, as `@open-ship review` does. The same rules apply: you need write access, a Review of that commit must not run already, and you are the Payer. The new Review completes the same Check. A Check of an older commit starts nothing.
 - "Re-run all checks" on the page of an Open Ship Check: each Open Ship Check of that commit works as its own re-run button, with the same rules. The Review Check starts a Review, and the Approvals Check works as `@open-ship approvals rerun`. A commit that is no longer the head commit, or a closed pull request, starts nothing.
 
+Open Ship puts a reaction on each Command comment from a person with write access, so you know that it read the comment. This applies to the Review, Approvals and Steward Commands:
+
+- Eyes: Open Ship took the Command.
+- Confused: Open Ship refused the Command. The Agent is off, the Steward is off in the Repo, a Finding ID is not known, or the Command does nothing, such as `@open-ship review now`, a Command on a closed pull request, or `@open-ship stop` with no Steward session. Look for the reply that says why, when there is one.
+
+A comment from a person without write access gets no reaction. The GitHub App needs no new permission for reactions. When GitHub refuses a reaction, Open Ship writes a log line and does the Command as usual.
+
 The Review Check has the title "Review queued" when the Review starts, and "Review in progress" when the first Lens starts. When the Review ends, the title gives the result.
 
 Open Ship reads the Repo config from the base branch, so a pull request cannot change how it is itself reviewed. When a pull request changes `.open-ship/config.yml`, Open Ship posts a comment that lists each error in the new file. When GitHub errors stop this check, after the same retries as a Review, the comment says "Repo config check did not finish: <error>". A push checks the file again.
@@ -552,6 +559,8 @@ People with write access can comment these Commands on a pull request:
 - The re-run button on the "Open Ship Approvals" Check: works as `@open-ship approvals rerun` on the head commit. It does not vouch for a fork commit. "Re-run all checks" does the same for the Approvals Check, and starts a Review for the Review Check.
 - `@open-ship approvals resolve <id> [<id>...]`: resolves 1 to 8 Findings by their IDs, such as `f-1a2b3c4d`, and evaluates the Policy again. The resolution counts only where the Rule's `findings.resolution` names you. See [Finding resolution](#finding-resolution).
 
+Each Command gets the eyes reaction when Open Ship takes it, and the confused reaction when Open Ship refuses it, as for the Review Commands. `approvals resolve` with one ID that is not known resolves nothing and gets the confused reaction.
+
 ### Protected files
 
 A change to a protected file always needs one person with write access who is not an author, whatever the Policy says, and Open Ship never approves it. The protected files are the Policy and each Nested Policy (both file names), the Classifier definitions in `.open-ship/classifiers/`, the Steward instructions file `.open-ship/steward.md`, `REVIEW.md`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`, symlinks and submodule pointers.
@@ -677,6 +686,8 @@ People with write access can steer it:
 
 - `@open-ship <instruction>`: the next round does what the comment asks, for example `@open-ship rename the helper to parseConfig`. On a pull request with no running session, Open Ship replies that no session took the instruction and says how to start one.
 - `@open-ship stop`, or removing the `open-ship-steward` label: the session ends at once. A push that the session tries after this is refused. `@open-ship steward stop`, `@open-ship unwatch` and `@open-ship watch stop` are aliases of `@open-ship stop`.
+
+`@open-ship steward` gets the eyes reaction when Open Ship starts the session or the session runs already. An instruction and `@open-ship stop` get the eyes reaction when a running session takes them. Each gets the confused reaction when the Steward is off, and an instruction or `stop` also gets it when no session runs.
 
 Two labels show the session on the pull request:
 
