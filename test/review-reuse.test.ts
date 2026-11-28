@@ -93,3 +93,61 @@ describe("A push that leaves the diff the same", () => {
 		expect(t.lens.calls).toBe(calls + 1);
 	});
 });
+
+
+describe("Reuse after a resolved Important thread", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	async function reviewed(number: number, severity: "important" | "nit") {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number });
+		t.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1.", severity }]);
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+		return { t, pr };
+	}
+
+	it("starts a new Review for an empty commit after a person resolved an Important thread", async () => {
+		const { t, pr } = await reviewed(11, "important");
+		const [thread] = t.forge.threads("acme/app", 11);
+		await t.forge.resolveReviewThread({ repo: { owner: "acme", name: "app" }, number: 11 }, thread!.id);
+		const calls = t.lens.calls;
+
+		const pushed = t.forge.push(pr, { headSha: "empty11".padEnd(40, "0") });
+		t.lens.replyWithFindings([]);
+		await t.sendPullRequest("synchronize", pushed);
+		await t.reviewCompleted(pushed);
+
+		expect(reviewChecks(t, pushed)[0]!.output!.title).not.toMatch(/same diff/i);
+		expect(t.lens.calls).toBe(calls + 1);
+	});
+
+	it("reuses the Review when no thread was resolved, and the title says Important Findings are still open", async () => {
+		const { t, pr } = await reviewed(12, "important");
+		const calls = t.lens.calls;
+
+		const pushed = t.forge.push(pr, { headSha: "empty12".padEnd(40, "0") });
+		await t.sendPullRequest("synchronize", pushed);
+		await t.reviewCompleted(pushed);
+
+		expect(reviewChecks(t, pushed)[0]!.output!.title).toBe("Same diff as head120: earlier Review reused, Important Findings still open");
+		expect(t.lens.calls).toBe(calls);
+	});
+
+	it("keeps the plain title when the reused Review has no open Important Finding", async () => {
+		const { t, pr } = await reviewed(13, "nit");
+		const calls = t.lens.calls;
+
+		const pushed = t.forge.push(pr, { headSha: "empty13".padEnd(40, "0") });
+		await t.sendPullRequest("synchronize", pushed);
+		await t.reviewCompleted(pushed);
+
+		expect(reviewChecks(t, pushed)[0]!.output!.title).toBe("Same diff as head130: earlier Review reused");
+		expect(t.lens.calls).toBe(calls);
+	});
+});

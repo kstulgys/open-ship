@@ -102,30 +102,18 @@ export async function startSetup(options: SetupOptions): Promise<Setup> {
 	async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const url = new URL(req.url ?? "/", "http://localhost");
 		if (req.method === "GET" && url.pathname === "/") {
-			const manifest = {
+			const manifest = appManifest({
 				name: options.name ?? (options.org ? `open-ship-${options.org}` : "open-ship"),
-				url: publicUrl,
-				hook_attributes: { url: `${publicUrl}${WEBHOOK_PATH}`, active: true },
-				redirect_url: `${localUrl}/callback`,
-				// The dashboard signs people in with the app's OAuth flow and gets them back here.
-				callback_urls: [`${publicUrl}/auth/callback`],
-				public: false,
-				default_permissions: APP_PERMISSIONS,
-				default_events: APP_EVENTS,
-			};
-			const newAppPath = options.org
-				? `/organizations/${encodeURIComponent(options.org)}/settings/apps/new`
-				: "/settings/apps/new";
-			const action = `${githubUrl}${newAppPath}?state=${state}`;
+				publicUrl,
+				redirectUrl: `${localUrl}/callback`,
+			});
+			const action = newAppUrl(githubUrl, options.org, state);
 			page(
 				res,
 				200,
 				"Create the Open Ship GitHub App",
 				`<p>GitHub opens with the app settings filled in. Check the name, then select <b>Create GitHub App</b>.</p>
-<form id="manifest" method="post" action="${escapeHtml(action)}">
-<input type="hidden" name="manifest" value="${escapeHtml(JSON.stringify(manifest))}">
-<button type="submit">Continue to GitHub</button>
-</form>
+${manifestForm(action, manifest)}
 <script>document.getElementById("manifest").submit();</script>`,
 			);
 			return;
@@ -181,15 +169,128 @@ export async function startSetup(options: SetupOptions): Promise<Setup> {
 
 const DEFAULT_EXAMPLE = fileURLToPath(new URL("../../open-ship.example.yml", import.meta.url));
 
-/** Exchange the manifest code for the new app, write its keys to the data folder and point the Instance config at them. */
-async function createApp(code: string, options: SetupOptions & { githubUrl: string }): Promise<CreatedApp> {
-	const isGitHubCom = options.githubUrl === "https://github.com";
-	const apiUrl = options.apiUrl ?? (isGitHubCom ? "https://api.github.com" : `${options.githubUrl}/api/v3`);
+/** The GitHub App manifest: the app settings that GitHub fills in on its page. */
+export function appManifest(options: { name: string; publicUrl: string; redirectUrl: string }): Record<string, unknown> {
+	return {
+		name: options.name,
+		url: options.publicUrl,
+		hook_attributes: { url: `${options.publicUrl}${WEBHOOK_PATH}`, active: true },
+		redirect_url: options.redirectUrl,
+		// The dashboard signs people in with the app's OAuth flow and gets them back here.
+		callback_urls: [`${options.publicUrl}/auth/callback`],
+		public: false,
+		default_permissions: APP_PERMISSIONS,
+		default_events: APP_EVENTS,
+	};
+}
+
+/** The GitHub page that creates an app from a manifest, for a personal account or for an organization. */
+export function newAppUrl(githubUrl: string, org: string | undefined, state: string): string {
+	const path = org ? `/organizations/${encodeURIComponent(org)}/settings/apps/new` : "/settings/apps/new";
+	return `${githubUrl}${path}?state=${encodeURIComponent(state)}`;
+}
+
+/** The form that posts the manifest to GitHub. */
+export function manifestForm(action: string, manifest: Record<string, unknown>): string {
+	return `<form id="manifest" method="post" action="${escapeHtml(action)}">
+<input type="hidden" name="manifest" value="${escapeHtml(JSON.stringify(manifest))}">
+<button type="submit">Continue to GitHub</button>
+</form>`;
+}
+
+/** The GitHub web URL and REST API URL. Each one comes from the other when it is not given. */
+export function githubUrls(options: { githubUrl?: string; apiUrl?: string }): { githubUrl: string; apiUrl: string; isGitHubCom: boolean } {
+	const apiFromOptions = options.apiUrl?.replace(/\/+$/, "");
+	const githubUrl = (
+		options.githubUrl ??
+		(apiFromOptions === undefined || apiFromOptions === "https://api.github.com" ? "https://github.com" : apiFromOptions.replace(/\/api\/v3$/, ""))
+	).replace(/\/+$/, "");
+	const isGitHubCom = githubUrl === "https://github.com";
+	const apiUrl = apiFromOptions ?? (isGitHubCom ? "https://api.github.com" : `${githubUrl}/api/v3`);
+	return { githubUrl, apiUrl, isGitHubCom };
+}
+
+/** The new app that GitHub returns for a manifest code. */
+export interface AppConversion {
+	readonly id: number;
+	readonly slug?: string | null;
+	readonly pem: string;
+	readonly webhook_secret: string;
+	readonly client_id: string;
+	readonly client_secret: string;
+	readonly html_url: string;
+}
+
+/** Exchange the manifest code for the new app and its keys. */
+export async function exchangeCode(code: string, apiUrl: string): Promise<AppConversion> {
 	const { data } = await new Octokit({ baseUrl: apiUrl }).request("POST /app-manifests/{code}/conversions", { code });
 	if (!data.pem || !data.webhook_secret) throw new Error("GitHub did not return the app keys");
+	return data as AppConversion;
+}
+
+/** The files that `writeAppKeys` writes. */
+export interface AppKeyFiles {
+	readonly keyFile: string;
+	readonly secretFile: string;
+}
+
+/** Write the app keys to `<dataDir>/github-app/`, each with mode 0600, and the app ID, slug and client ID to `app.json`. */
+export async function writeAppKeys(dataDir: string, app: AppConversion): Promise<AppKeyFiles> {
+	const appDir = join(dataDir, "github-app");
+	await mkdir(appDir, { recursive: true, mode: 0o700 });
+	const keyFile = join(appDir, "private-key.pem");
+	const secretFile = join(appDir, "webhook-secret");
+	await writeSecret(keyFile, app.pem);
+	await writeSecret(secretFile, app.webhook_secret);
+	await writeSecret(join(appDir, "client-secret"), app.client_secret);
+	const info = { id: app.id, slug: app.slug, client_id: app.client_id, html_url: app.html_url };
+	await writeFile(join(appDir, "app.json"), `${JSON.stringify(info, null, 2)}\n`);
+	return { keyFile, secretFile };
+}
+
+/**
+ * Set the `github` keys of the new app in the Instance config file, and keep the other lines and the comments. When the
+ * file does not exist, start from the example; `dataDir` then replaces the `data_dir` of the example.
+ */
+export async function writeGitHubKeys(
+	configPath: string,
+	app: { appId: number; files: AppKeyFiles; baseUrl?: string },
+	options: { examplePath?: string; dataDir?: string } = {},
+): Promise<void> {
+	const path = resolve(configPath);
+	const configDir = dirname(path);
+	const fromConfig = (file: string) => {
+		const relativePath = relative(configDir, file);
+		return relativePath.startsWith("..") || isAbsolute(relativePath) ? file : `./${relativePath}`;
+	};
+	let text: string;
+	let created = false;
+	try {
+		text = await readFile(path, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		text = await readFile(options.examplePath ?? DEFAULT_EXAMPLE, "utf8");
+		created = true;
+	}
+	const doc = parseDocument(text);
+	if (created && options.dataDir !== undefined) doc.set("data_dir", fromConfig(options.dataDir));
+	doc.setIn(["github", "app_id"], app.appId);
+	doc.deleteIn(["github", "private_key_env"]);
+	doc.setIn(["github", "private_key_file"], fromConfig(app.files.keyFile));
+	doc.deleteIn(["github", "webhook_secret_env"]);
+	doc.setIn(["github", "webhook_secret_file"], fromConfig(app.files.secretFile));
+	if (app.baseUrl !== undefined) doc.setIn(["github", "base_url"], app.baseUrl);
+	await mkdir(configDir, { recursive: true });
+	await writeFile(`${path}.tmp`, doc.toString());
+	await rename(`${path}.tmp`, path);
+}
+
+/** Exchange the manifest code for the new app, write its keys to the data folder and point the Instance config at them. */
+async function createApp(code: string, options: SetupOptions & { githubUrl: string }): Promise<CreatedApp> {
+	const { apiUrl, isGitHubCom } = githubUrls(options);
+	const data = await exchangeCode(code, apiUrl);
 
 	const configPath = resolve(options.configPath);
-	const configDir = dirname(configPath);
 	let text: string;
 	try {
 		text = await readFile(configPath, "utf8");
@@ -197,31 +298,9 @@ async function createApp(code: string, options: SetupOptions & { githubUrl: stri
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 		text = await readFile(options.examplePath ?? DEFAULT_EXAMPLE, "utf8");
 	}
-	const doc = parseDocument(text);
-	const dataDir = resolve(configDir, String(doc.get("data_dir") ?? "./data"));
-	const appDir = join(dataDir, "github-app");
-	await mkdir(appDir, { recursive: true, mode: 0o700 });
-	const keyFile = join(appDir, "private-key.pem");
-	const secretFile = join(appDir, "webhook-secret");
-	await writeSecret(keyFile, data.pem);
-	await writeSecret(secretFile, data.webhook_secret);
-	await writeSecret(join(appDir, "client-secret"), data.client_secret);
-	const info = { id: data.id, slug: data.slug, client_id: data.client_id, html_url: data.html_url };
-	await writeFile(join(appDir, "app.json"), `${JSON.stringify(info, null, 2)}\n`);
-
-	const fromConfig = (file: string) => {
-		const path = relative(configDir, file);
-		return path.startsWith("..") || isAbsolute(path) ? file : `./${path}`;
-	};
-	doc.setIn(["github", "app_id"], data.id);
-	doc.deleteIn(["github", "private_key_env"]);
-	doc.setIn(["github", "private_key_file"], fromConfig(keyFile));
-	doc.deleteIn(["github", "webhook_secret_env"]);
-	doc.setIn(["github", "webhook_secret_file"], fromConfig(secretFile));
-	if (!isGitHubCom) doc.setIn(["github", "base_url"], apiUrl);
-	await mkdir(configDir, { recursive: true });
-	await writeFile(`${configPath}.tmp`, doc.toString());
-	await rename(`${configPath}.tmp`, configPath);
+	const dataDir = resolve(dirname(configPath), String(parseDocument(text).get("data_dir") ?? "./data"));
+	const files = await writeAppKeys(dataDir, data);
+	await writeGitHubKeys(configPath, { appId: data.id, files, ...(!isGitHubCom && { baseUrl: apiUrl }) }, { examplePath: options.examplePath });
 
 	return { appId: data.id, slug: data.slug ?? "", installUrl: `${data.html_url}/installations/new` };
 }
@@ -232,7 +311,7 @@ async function writeSecret(path: string, value: string): Promise<void> {
 	await rename(`${path}.tmp`, path);
 }
 
-function page(res: ServerResponse, status: number, title: string, body: string): void {
+export function page(res: ServerResponse, status: number, title: string, body: string): void {
 	res
 		.writeHead(status, { "content-type": "text/html; charset=utf-8" })
 		.end(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`);

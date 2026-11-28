@@ -25,7 +25,9 @@ import {
 const USAGE = `Usage: open-ship <command> [options]
 
 Commands:
-  serve [--config <path>]   Start the Instance.
+  serve [--config <path>]   Start the Instance. When the Instance config does not exist or sets no github.app_id,
+                            serve starts in setup state and logs the URL of the setup page, which creates the
+                            GitHub App.
   setup --url <public URL> [--org <org>] [--name <app name>] [--config <path>]
         [--github-url <url>] [--api-url <url>] [--host <host>] [--port <port>]
                             Create the GitHub App from a manifest and write its ID and keys for the Instance config.

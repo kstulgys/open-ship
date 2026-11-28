@@ -14,7 +14,7 @@ import {
 	type StartRunResult,
 	stopVerb,
 } from "../durable/durable.ts";
-import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
+import { type Forge, type PullRequestRef, type RepoRef, type ReviewThread, shortSha } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
 import { mappedRole, type ModelRoleName, type ReviewLevel } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
@@ -125,7 +125,18 @@ type CheckText = { title: string; summary: string; text?: string };
  * The last Review of a pull request that ran its Lenses and has a result, kept as a record. Records from before
  * `runName` and `level` existed give no base for a later Review that covers only the new change.
  */
-type LastReview = { headSha: string; diffHash: string; output: CheckText; runName?: string; level?: ReviewLevel };
+type LastReview = {
+	headSha: string;
+	diffHash: string;
+	output: CheckText;
+	runName?: string;
+	level?: ReviewLevel;
+	/**
+	 * The IDs of the open Important Finding threads of the pull request when the Review completed. When a thread of
+	 * this list is resolved, an unchanged diff does not reuse the Review. Records from before this list reuse as before.
+	 */
+	importantThreads?: string[];
+};
 
 /** The last Review that a later automatic Review builds on: its head commit and its Run name. */
 type Since = { headSha: string; runName: string };
@@ -375,7 +386,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
 					const diffHash = hashDiff(await forge.getPullRequestDiff(pr));
 					const last = (await run.readRecord(lastReviewKey(pr))) as LastReview | null;
-					if (last && last.diffHash === diffHash && last.headSha !== input.headSha) {
+					if (last && (await reuses(forge, pr, last, input.headSha, diffHash))) {
 						return { next: "post", state: { ...state, diffHash, reused: last } };
 					}
 					since = await sinceLastReview(input, last);
@@ -540,13 +551,16 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				const pr: PullRequestRef = { repo, number: input.number };
 				if (state.reused) {
 					const commit = shortSha(state.reused.headSha);
+					const reusedRun = state.reused.runName;
+					const stillOpenFindings = reusedRun === undefined ? [] : await openEarlierFindings(pr, { headSha: state.reused.headSha, runName: reusedRun }, [], (key) => run.readRecord(key));
+					const stillOpen = stillOpenFindings.some((f) => f.severity === "important") ? ", Important Findings still open" : "";
 					await run.writeRecord(reviewAnsweredKey(input.check ?? run.runName), run.now());
 					if (state.checkId !== null) {
 						await forge.updateCheck(repo, state.checkId, {
 							status: "completed",
 							conclusion: "neutral",
 							output: {
-								title: `Same diff as ${commit}: earlier Review reused`,
+								title: `Same diff as ${commit}: earlier Review reused${stillOpen}`,
 								summary: `The diff did not change since ${commit}, so Open Ship reused that Review.\n\n${state.reused.output.summary}`,
 								...(state.reused.output.text !== undefined && { text: state.reused.output.text }),
 							},
@@ -592,7 +606,8 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				const output = checkOutput(open, input.headSha, notes, payerLine(run.paidBy), errors);
 				if (findings !== null) await options.onReviewed?.(run.runName, `${input.owner}/${input.repo}`, input.level);
 				if (findings !== null && state.diffHash !== null) {
-					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output, runName: run.runName, level: input.level };
+					const importantThreads = importantThreadIds(await forge.listReviewThreads(pr));
+					const last: LastReview = { headSha: input.headSha, diffHash: state.diffHash, output, runName: run.runName, level: input.level, importantThreads };
 					await run.writeRecord(lastReviewKey(pr), last);
 				}
 				await removeCheckout(state);
@@ -692,7 +707,25 @@ async function reusable(forge: Forge, runtime: DurableRuntime, request: ReviewRe
 	const pr: PullRequestRef = { repo: request.repo, number: request.pullRequest.number };
 	const last = (await runtime.readRecord(lastReviewKey(pr))) as LastReview | null;
 	if (!last || last.headSha === request.pullRequest.headSha) return false;
-	return last.diffHash === hashDiff(await forge.getPullRequestDiff(pr));
+	return reuses(forge, pr, last, request.pullRequest.headSha, hashDiff(await forge.getPullRequestDiff(pr)));
+}
+
+/**
+ * Whether an automatic Review of `headSha` reuses the last Review: the diff did not change, and no Important thread
+ * of an Open Ship Review that was open when the last Review completed is resolved now.
+ */
+async function reuses(forge: Forge, pr: PullRequestRef, last: LastReview, headSha: string, diffHash: string): Promise<boolean> {
+	if (last.headSha === headSha || last.diffHash !== diffHash) return false;
+	if (!last.importantThreads?.length) return true;
+	const ids = new Set(last.importantThreads);
+	return !(await forge.listReviewThreads(pr)).some((t) => t.resolved && ids.has(t.id));
+}
+
+/** The IDs of the open threads of Important Findings that Open Ship's Reviews started. */
+function importantThreadIds(threads: readonly ReviewThread[]): string[] {
+	return openFindingThreads(threads)
+		.filter((t) => parseFindingComment(t.comments[0]!.body)?.severity === "important")
+		.map((t) => t.id);
 }
 
 function lastReviewKey(pr: PullRequestRef): string {
