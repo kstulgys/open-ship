@@ -12,6 +12,8 @@ export interface PageUser {
 	readonly login: string;
 	/** The Instance has Personal sign-ins on: the header links to "My sign-in". */
 	readonly mySignIn?: boolean;
+	/** Show "Sign out": false when a trusted proxy signs people in, because the dashboard cannot sign them out. */
+	readonly signOut?: boolean;
 }
 
 type RunRow = RunSummary & { spend: SpendTotal };
@@ -31,7 +33,7 @@ export function simplePage(title: string, body: string): string {
 
 export function layout(user: PageUser, title: string, body: string, script = ""): string {
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)} · Open Ship</title><style>${STYLE}</style></head>
-<body><header><b>Open Ship</b><a href="/">Runs</a><a href="/spend">Spend</a><a href="/review">Review</a>${user.mySignIn ? '<a href="/me/sign-in">My sign-in</a>' : ""}<span class="muted">Signed in as ${escapeHtml(user.login)}</span><a href="/auth/logout">Sign out</a></header>
+<body><header><b>Open Ship</b><a href="/">Runs</a><a href="/spend">Spend</a><a href="/review">Review</a>${user.mySignIn ? '<a href="/me/sign-in">My sign-in</a>' : ""}<span class="muted">Signed in as ${escapeHtml(user.login)}</span>${user.signOut === false ? "" : '<a href="/auth/logout">Sign out</a>'}</header>
 <main><h1>${escapeHtml(title)}</h1>${body}</main>${script}</body></html>`;
 }
 

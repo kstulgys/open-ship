@@ -27,4 +27,44 @@ When the Instance config sets no `github.app_id`, the Instance takes the GitHub 
 
 GitHub sends people back to `<public_url>/auth/callback`. `setup` adds this callback URL to the GitHub App. For an app that you made before, add the callback URL in the app settings on GitHub.
 
+## Sign-in through a trusted proxy
+
+A proxy in front of the Instance can do the sign-in in place of GitHub OAuth. The proxy checks who the person is and who may open the dashboard, then sends the person's GitHub login to the Instance in a signed header. The Instance then needs no OAuth client ID or client secret, and it does not check the membership of an organization. Set `sign_in: proxy` and name the environment variable that holds the secret that the proxy signs with:
+
+```yaml
+dashboard:
+  sign_in: proxy                          # default: github
+  proxy_secret_env: OPEN_SHIP_PROXY_SECRET
+  public_url: https://open-ship.example.com
+```
+
+With `sign_in: proxy`, do not set `organization`, `client_id`, `client_secret_env` or `client_secret_file`. The Instance does not start when one of them is set.
+
+The proxy adds this header to each request, including the WebSocket request of the live view:
+
+```text
+X-Open-Ship-Sign-In: <login>:<time>:<signature>
+```
+
+- `<login>` is the GitHub login of the person.
+- `<time>` is the current Unix time in seconds.
+- `<signature>` is the HMAC-SHA256 of `<login>:<time>` with the proxy secret as the key, in lower-case hex (64 characters).
+
+For example, in Node.js:
+
+```js
+import { createHmac } from "node:crypto";
+const time = Math.floor(Date.now() / 1000);
+const signature = createHmac("sha256", secret).update(`${login}:${time}`).digest("hex");
+headers.set("x-open-ship-sign-in", `${login}:${time}:${signature}`);
+```
+
+The Instance accepts a header only when the signature is correct and `<time>` is at most 60 seconds from the clock of the Instance. Sign each request again. The Instance answers 401 to a request with no header or with a header that is not valid, and it does not serve `/auth/login`, `/auth/callback` or `/auth/logout`. The page has no "Sign out" link, because the proxy holds the sign-in.
+
+The proxy must remove each `X-Open-Ship-Sign-In` header that comes from the browser, and the Instance port must be reachable only through the proxy. A person who can send a request to the Instance directly with a valid header can sign in as any login. Keep the proxy secret out of every Sandbox environment: the Instance does not start when a Sandbox environment names its variable.
+
+Each person still sees only the Runs of connected Repos where they have read access. With Personal sign-ins on, "My sign-in" works as with GitHub sign-in. Each write needs the CSRF token from the page. With proxy sign-in, the token belongs to the login, because there is no session cookie.
+
+## Writes and the live view
+
 The dashboard cannot change settings or start Runs: it answers only GET and HEAD requests (ADR 0002). The one exception: with Personal sign-ins on, "My sign-in" takes POST requests to connect or disconnect the Member's own Personal sign-in (ADR 0004). The live view uses a WebSocket at `/live`. After a reconnect or a restart of the Instance, the page connects again and shows the current state of the Run. Streamed text reaches storage within about 1 second, so a crash can lose the last second of streamed text from the view.

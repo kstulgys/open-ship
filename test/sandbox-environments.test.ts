@@ -190,6 +190,18 @@ describe("Sandbox environments in the Instance config", () => {
 		).rejects.toThrow("sandbox.environments.ci.env[0]: DASHBOARD_SECRET holds the dashboard client secret");
 	});
 
+	it("refuses an environment that names the dashboard proxy secret", async () => {
+		await expect(
+			TestInstance.start({
+				config: (c) => {
+					c.dashboard = { sign_in: "proxy", proxy_secret_env: "OPEN_SHIP_PROXY_SECRET" };
+					c.sandbox = { backend: "local", allow_unsafe_local: true, environments: { ci: { env: ["OPEN_SHIP_PROXY_SECRET"] } } };
+				},
+				env: { OPEN_SHIP_PROXY_SECRET: "s" },
+			}),
+		).rejects.toThrow("sandbox.environments.ci.env[0]: OPEN_SHIP_PROXY_SECRET holds the dashboard proxy secret");
+	});
+
 	it("refuses an unknown default environment, a variable that is not set and a network other than on or off", async () => {
 		const error = await TestInstance.start({
 			config: withEnvironments({ ci: { env: ["NOT_SET_ANYWHERE"], network: "sometimes" } }, { default_environment: "cii" }),

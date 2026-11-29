@@ -1,5 +1,5 @@
 // The dashboard: an HTTP and WebSocket server in the Instance process. People sign in with GitHub OAuth through the
-// GitHub App; a member of the organization that the Instance config names sees the Runs of the Repos they can read, a
+// GitHub App, or a trusted proxy in front of the Instance names their GitHub login in a signed header; a member of the organization that the Instance config names sees the Runs of the Repos they can read, a
 // live view of each Run, Findings, Steward pushes, Spend and Review numbers. No route changes Instance state (ADR 0002), with one
 // exception (ADR 0004): with Personal sign-ins on, a Member connects and disconnects their own Personal sign-in on "My sign-in". Those
 // writes need the session cookie and a CSRF token of that session.
@@ -28,6 +28,7 @@ import {
 	renderSpend,
 	simplePage,
 } from "./pages.ts";
+import { PROXY_SIGN_IN_HEADER, readProxySignIn } from "./proxy-sign-in.ts";
 import { cookie, readCookies, SESSION_COOKIE, SESSION_SECONDS, SessionKeys, type SessionUser, STATE_COOKIE } from "./session.ts";
 import { acceptWebSocket, refuseUpgrade, type WebSocketConnection } from "./websocket.ts";
 
@@ -92,7 +93,10 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	const permissions = new Map<string, { readable: boolean; at: number }>();
 	const live = new Set<{ connection: WebSocketConnection; watch?: RunWatch }>();
 	const personal = options.personal;
-	const flows = personal && new ConnectFlows(personal.signIns, options.clock ?? SYSTEM_CLOCK);
+	const clock = options.clock ?? SYSTEM_CLOCK;
+	const flows = personal && new ConnectFlows(personal.signIns, clock);
+	const github = settings.signIn.kind === "github" ? settings.signIn : undefined;
+	const proxy = settings.signIn.kind === "proxy" ? settings.signIn : undefined;
 	let closing = false;
 
 	async function canRead(user: SessionUser, repo: string | undefined): Promise<boolean> {
@@ -131,8 +135,22 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		return (await runs.listRuns()).filter((r) => r.repo !== undefined && repos.has(r.repo.toLowerCase()));
 	}
 
+	/** The signed-in user: from the proxy header with proxy sign-in, else from the session cookie. */
 	function userOf(req: IncomingMessage): SessionUser | undefined {
-		return keys.read(readCookies(req.headers.cookie).get(SESSION_COOKIE));
+		if (proxy) return readProxySignIn(req.headers[PROXY_SIGN_IN_HEADER], proxy.secret, clock.now());
+		return keys.read(sessionOf(req));
+	}
+
+	function sessionOf(req: IncomingMessage): string | undefined {
+		return readCookies(req.headers.cookie).get(SESSION_COOKIE);
+	}
+
+	/**
+	 * What the CSRF token of a write is bound to: the session cookie value, or the login with proxy sign-in, which has no
+	 * session cookie. A cross-site page cannot read the token, so it cannot send a write in the person's name.
+	 */
+	function csrfSubject(req: IncomingMessage, user: SessionUser): string | undefined {
+		return proxy ? `proxy:${user.login.toLowerCase()}` : sessionOf(req);
 	}
 
 	function callbackUrl(req: IncomingMessage): string {
@@ -198,13 +216,13 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		};
 		const path = url.pathname;
 
-		if (path === "/auth/login") {
+		if (github && path === "/auth/login") {
 			const state = randomBytes(16).toString("hex");
-			const location = options.signIn.authorizeUrl({ clientId: settings.clientId, state, redirectUri: callbackUrl(req) });
+			const location = options.signIn.authorizeUrl({ clientId: github.clientId, state, redirectUri: callbackUrl(req) });
 			res.writeHead(302, { location, "set-cookie": cookie(STATE_COOKIE, state, { maxAge: STATE_SECONDS, secure }) }).end();
 			return;
 		}
-		if (path === "/auth/callback") {
+		if (github && path === "/auth/callback") {
 			const state = url.searchParams.get("state");
 			const code = url.searchParams.get("code");
 			const expected = readCookies(req.headers.cookie).get(STATE_COOKIE);
@@ -214,11 +232,11 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			}
 			const clearState = cookie(STATE_COOKIE, "", { maxAge: 0, secure });
 			const user = await options.signIn.signIn({
-				clientId: settings.clientId,
-				clientSecret: settings.clientSecret,
+				clientId: github.clientId,
+				clientSecret: github.clientSecret,
 				code,
 				redirectUri: callbackUrl(req),
-				organization: settings.organization,
+				organization: github.organization,
 			});
 			if (!user) {
 				res.writeHead(400, { ...htmlHeaders(), "set-cookie": clearState }).end(simplePage("Sign-in failed", "<p>GitHub refused the sign-in code. <a href=\"/auth/login\">Sign in again</a>.</p>"));
@@ -226,7 +244,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			}
 			if (user.membership !== "member") {
 				const login = escapeHtml(user.login);
-				const organization = escapeHtml(settings.organization);
+				const organization = escapeHtml(github.organization);
 				const page =
 					user.membership === "not-member"
 						? simplePage("Not a member", `<p>${login} is not a member of the ${organization} organization, so this dashboard does not let you in.</p>`)
@@ -245,7 +263,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 				.end();
 			return;
 		}
-		if (path === "/auth/logout") {
+		if (github && path === "/auth/logout") {
 			res
 				.writeHead(200, { ...htmlHeaders(), "set-cookie": cookie(SESSION_COOKIE, "", { maxAge: 0, secure }) })
 				.end(simplePage("Signed out", "<p>You are signed out. <a href=\"/auth/login\">Sign in again</a>.</p>"));
@@ -253,12 +271,17 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		}
 
 		const user = userOf(req);
+		if (!user && proxy) {
+			const message = "This dashboard takes the sign-in from the proxy in front of it. Open the dashboard through that proxy.";
+			send(401, { error: message }, () => simplePage("Not signed in", `<p>${escapeHtml(message)}</p>`));
+			return;
+		}
 		if (!user) {
 			if (json) send(401, { error: "Sign in first: /auth/login" }, () => "");
 			else res.writeHead(302, { location: "/auth/login" }).end();
 			return;
 		}
-		const page: PageUser = { login: user.login, mySignIn: flows !== undefined };
+		const page: PageUser = { login: user.login, mySignIn: flows !== undefined, signOut: github !== undefined };
 		const notFound = () => send(404, { error: "not found" }, () => layout(page, "Not found", "<p>There is nothing here, or you cannot read the Repo it belongs to.</p>"));
 
 		if (path === "/") {
@@ -303,10 +326,9 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			return;
 		}
 		if (path === "/me/sign-in" && personal && flows) {
-			const session = readCookies(req.headers.cookie).get(SESSION_COOKIE) ?? "";
 			const signIn = await personal.signIns.read(user.login);
 			const data: MySignInData = {
-				csrf: keys.csrf(session),
+				csrf: keys.csrf(csrfSubject(req, user) ?? ""),
 				fallback: personal.fallback,
 				providers: personal.signIns.providers,
 				signIn: signIn ? { provider: signIn.provider, connectedAt: new Date(signIn.connectedAt).toISOString(), state: signIn.state } : null,
@@ -371,9 +393,8 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		};
 		const body = await readForm(req);
 		if (body === undefined) return text(413, "The form is too large.");
-		const session = readCookies(req.headers.cookie).get(SESSION_COOKIE);
-		const user = keys.read(session);
-		if (!user || !keys.checkCsrf(session, body.get("csrf"))) {
+		const user = userOf(req);
+		if (!user || !keys.checkCsrf(csrfSubject(req, user), body.get("csrf"))) {
 			return text(403, "The request has no valid session or CSRF token. Open My sign-in again and send the form from there.");
 		}
 		if (path === "/me/sign-in/connect") {

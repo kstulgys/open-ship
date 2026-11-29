@@ -221,15 +221,31 @@ export const DOCKER_SETTING_NAMES = ["DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER
 
 export const DEFAULT_SANDBOX_IMAGE = "node:22-bookworm";
 
-/** The read-only web dashboard. Sign-in is GitHub OAuth through the GitHub App. */
+export const DASHBOARD_SIGN_INS = ["github", "proxy"] as const;
+
+/** How people sign in to the dashboard (`dashboard.sign_in`). */
+export type DashboardSignIn =
+	| {
+			/** GitHub OAuth through the GitHub App. */
+			readonly kind: "github";
+			/** Only members of this GitHub organization may sign in. */
+			readonly organization: string;
+			/** The OAuth client ID of the GitHub App. */
+			readonly clientId: string;
+			/** The OAuth client secret of the GitHub App, from `client_secret_env` or `client_secret_file`. */
+			readonly clientSecret: string;
+	  }
+	| {
+			/** A trusted proxy in front of the Instance checks who may sign in and names the GitHub login in a signed header. */
+			readonly kind: "proxy";
+			/** The secret that the proxy signs the header with, from `proxy_secret_env`. */
+			readonly secret: string;
+	  };
+
+/** The read-only web dashboard. */
 export interface DashboardSettings {
-	/** Only members of this GitHub organization may sign in. */
-	readonly organization: string;
-	/** The OAuth client ID of the GitHub App. */
-	readonly clientId: string;
-	/** The OAuth client secret of the GitHub App, from `client_secret_env` or `client_secret_file`. */
-	readonly clientSecret: string;
-	/** The public URL of the Instance, for the OAuth callback. Default: the Host header of each request. */
+	readonly signIn: DashboardSignIn;
+	/** The public URL of the Instance, for the OAuth callback and links. Default: the Host header of each request. */
 	readonly publicUrl: string | undefined;
 }
 
@@ -406,7 +422,8 @@ function withSavedApp(top: Raw, app: SavedGitHubApp | undefined): Raw {
 			...github,
 		},
 	};
-	if (isRaw(top.dashboard)) {
+	// With proxy sign-in the dashboard uses no OAuth client of the app.
+	if (isRaw(top.dashboard) && top.dashboard.sign_in !== "proxy") {
 		const dashboard = top.dashboard;
 		result.dashboard = {
 			...(app.clientId !== undefined && { client_id: app.clientId }),
@@ -616,20 +633,31 @@ function readPersonalSignIns(v: Validator, raw: unknown, dataDir: string): Perso
 function readDashboard(v: Validator, raw: unknown, baseDir: string): DashboardSettings | undefined {
 	if (raw === undefined) return undefined;
 	const dashboard = v.object("dashboard", raw, [
+		"sign_in",
 		"organization",
 		"client_id",
 		"client_secret_env",
 		"client_secret_file",
+		"proxy_secret_env",
 		"public_url",
 	]);
 	if (!dashboard) return undefined;
+	const kind = v.oneOf("dashboard.sign_in", dashboard.sign_in ?? "github", DASHBOARD_SIGN_INS);
+	const publicUrl = v.optionalString("dashboard.public_url", dashboard.public_url)?.replace(/\/+$/, "");
+	if (publicUrl !== undefined && !/^https?:\/\//.test(publicUrl)) v.fail("dashboard.public_url", "must be an http or https URL");
+	if (kind === "proxy") {
+		for (const key of ["organization", "client_id", "client_secret_env", "client_secret_file"]) {
+			if (dashboard[key] !== undefined) v.fail(`dashboard.${key}`, "is not used with sign_in: proxy, because the proxy checks who may sign in");
+		}
+		const secret = v.secret("dashboard.proxy_secret_env", dashboard.proxy_secret_env)?.value;
+		return secret === undefined ? undefined : { signIn: { kind: "proxy", secret }, publicUrl };
+	}
+	if (dashboard.proxy_secret_env !== undefined) v.fail("dashboard.proxy_secret_env", "is used only with sign_in: proxy");
 	const organization = v.string("dashboard.organization", dashboard.organization);
 	const clientId = v.string("dashboard.client_id", dashboard.client_id);
 	const clientSecret = v.secretOf("dashboard", dashboard, "client_secret", baseDir)?.trim();
-	const publicUrl = v.optionalString("dashboard.public_url", dashboard.public_url)?.replace(/\/+$/, "");
-	if (publicUrl !== undefined && !/^https?:\/\//.test(publicUrl)) v.fail("dashboard.public_url", "must be an http or https URL");
-	if (!organization || !clientId || !clientSecret) return undefined;
-	return { organization, clientId, clientSecret, publicUrl };
+	if (!kind || !organization || !clientId || !clientSecret) return undefined;
+	return { signIn: { kind: "github", organization, clientId, clientSecret }, publicUrl };
 }
 
 function readSpendLimit(v: Validator, raw: unknown): number | undefined {
@@ -911,8 +939,8 @@ function readNetwork(v: Validator, path: string, raw: unknown): SandboxNetwork {
 
 /**
  * The environment variables that hold the Instance's own secrets, with what each one holds: the GitHub App keys, the
- * dashboard client secret, the sign-in key, the API key of each Credential, the Docker daemon settings, the E2B API key
- * and the Sprites token. No Sandbox environment may name them.
+ * dashboard client secret, the dashboard proxy secret, the sign-in key, the API key of each Credential, the Docker daemon
+ * settings, the E2B API key and the Sprites token. No Sandbox environment may name them.
  */
 function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credential>, signIns: SignInSettings): Map<string, string> {
 	const names = new Map<string, string>();
@@ -926,7 +954,10 @@ function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credenti
 	add("GITHUB_APP_PRIVATE_KEY", "the GitHub App private key");
 	add("GITHUB_WEBHOOK_SECRET", "the webhook secret");
 	add(signIns.keyEnv, "the sign-in key");
-	if (isRaw(top.dashboard)) add(top.dashboard.client_secret_env, "the dashboard client secret");
+	if (isRaw(top.dashboard)) {
+		add(top.dashboard.client_secret_env, "the dashboard client secret");
+		add(top.dashboard.proxy_secret_env, "the dashboard proxy secret");
+	}
 	for (const credential of credentials.values()) {
 		if (credential.type === "api_key") add(credential.env, `the API key of Credential ${credential.name}`);
 	}
