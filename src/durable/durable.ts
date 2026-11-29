@@ -29,7 +29,16 @@ import {
 import { num, obj } from "@earendil-works/pi-schema";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
-import { INSTANCE_PAYS, type InstanceModels, isPaymentRequired, modelErrorText, type PaidBy, type RoleModel } from "../models/models.ts";
+import {
+	INSTANCE_PAYS,
+	type InstanceModels,
+	isPaymentRefusal,
+	isPaymentRequired,
+	modelErrorText,
+	type PaidBy,
+	paymentRefusalText,
+	type RoleModel,
+} from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
 import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
 import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
@@ -488,7 +497,12 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			hooks: [
 				hook(GenerationTask, {
 					// Each model response of a subagent goes to the `agent` call that waits for the subagent, if one does.
-					afterResponse: (message, api) => followers.get(Number(api.conversationId))?.response(message),
+					// pi-durable reads the error text after this hook to decide on a retry, so a 402 gets a text that
+					// it never tries again.
+					afterResponse: (message, api) => {
+						if (message.stopReason === "error" && isPaymentRefusal(message)) message.errorMessage = paymentRefusalText(message.errorMessage);
+						return followers.get(Number(api.conversationId))?.response(message);
+					},
 					// A response reached a Spend limit: the round ends before the next model call.
 					afterTools: (_assistant, _results, api) => {
 						const follower = followers.get(Number(api.conversationId));

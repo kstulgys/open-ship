@@ -1,6 +1,7 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { isPaymentRequired } from "../src/models/models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 // A model provider answers HTTP 402 when the account that pays for the model calls has reached its payment limit.
@@ -52,6 +53,59 @@ const PAUSED = /\*\*Open Ship Steward\*\* paused/;
 function commentsMatching(instance: TestInstance, pr: FakePullRequest, pattern: RegExp): number {
 	return instance.forge.comments(pr.repo, pr.number).filter((c) => pattern.test(c.body)).length;
 }
+
+describe("The 402 check of a model error", () => {
+	it.each([
+		'402 {"error":{"message":"no credit"}}',
+		"Error: 402 Payment Required",
+		"Request failed with status 402",
+		"Request failed with status code 402",
+		'{"status":402,"message":"budget"}',
+		"upstream answered (402)",
+		"HTTP 402",
+		"payment_required",
+	])("finds 402 in %s", (text) => {
+		expect(isPaymentRequired(text)).toBe(true);
+	});
+
+	it.each(["503 Service Unavailable", "the prompt has 4021 tokens", "request id ab402cd", "Provider returned error"])("finds no 402 in %s", (text) => {
+		expect(isPaymentRequired(text)).toBe(false);
+	});
+});
+
+describe("A model call that the provider refuses with 402 and text that looks transient", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	async function reviewStopsAfterOneCall(t: TestInstance, number: number): Promise<void> {
+		t.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number });
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+		await pause(300);
+		expect(t.lens.calls).toBe(1);
+		const [check] = t.forge.checks("acme/app");
+		expect(check).toMatchObject({ status: "completed", conclusion: "neutral", output: { title: "Stopped: model payment limit reached" } });
+	}
+
+	it("is not tried again when the text says 402 Provider returned error", async () => {
+		const t = (instance = await TestInstance.start());
+		t.lens.fallback(() => fauxAssistantMessage("", { stopReason: "error", errorMessage: "402 Provider returned error" }));
+		await reviewStopsAfterOneCall(t, 45);
+	});
+
+	it("is not tried again when only the status of the response says 402", async () => {
+		const t = (instance = await TestInstance.start());
+		t.lens.fallback(() => ({
+			...fauxAssistantMessage("", { stopReason: "error", errorMessage: "Provider returned error" }),
+			diagnostics: [{ type: "provider_error", timestamp: 0, details: { status: 402 } }],
+		}));
+		await reviewStopsAfterOneCall(t, 46);
+	});
+});
 
 describe("A Steward session whose model provider answers 402", () => {
 	let instance: TestInstance | undefined;
