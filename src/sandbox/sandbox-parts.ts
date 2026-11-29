@@ -212,7 +212,7 @@ export async function discoverHome(
 	exec: (argv: readonly string[]) => Promise<RunResult>,
 	readReady?: (path: string) => Promise<string | undefined>,
 ): Promise<{ layout: HomeLayout; readyFor: string | undefined }> {
-	const probe = `printf '%s\\n%s\\n' "$HOME" "$PATH"`;
+	const probe = 'printf "%s\\n%s\\n" "$HOME" "$PATH"';
 	const script = readReady ? probe : `${probe}; f="$HOME/${OWN_FOLDER}/ready"; if [ -f "$f" ]; then echo ready; cat "$f"; fi`;
 	const r = await exec(["sh", "-c", script]);
 	if (r.exitCode !== 0) throw new Error(`The ${what} did not answer: ${r.stderr.trim()}`);
