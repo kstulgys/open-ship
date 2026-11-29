@@ -69,7 +69,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    **Done when:** the page **Create the Open Ship GitHub App** says that GitHub sends webhooks to `https://<app>.fly.dev/webhooks/github`, and the app belongs to the organization `acme`.
 
-7. Select **Continue to GitHub**. GitHub shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App for acme**. GitHub sends you back to the Instance.
+7. Select **Continue to GitHub**. GitHub can first ask you to confirm access with the page **Confirm access**: confirm with a passkey or with another method that the page gives. GitHub then shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App for acme**. GitHub sends you back to the Instance.
 
    **Done when:** the page **GitHub App created** says `Restart (redeploy) the Instance: it then reads the app from that folder`, and `fly logs --no-tail` shows `Created the GitHub App <name> (app ID <id>) in /data/github-app. Restart (redeploy) the Instance: it then reads the app from that folder.` `<name>` is the name of the GitHub App, such as `open-ship-acme`.
 

@@ -7,7 +7,7 @@ This tutorial continues on the Instance of tutorial 01, on Fly. The Operator tur
 - The Instance and the GitHub App of [tutorial 01](01-first-review.md), and the folder of the Instance with `open-ship.yml` and `fly.toml`. Change the Instance config as in [Change the Instance config](../hosting/fly.md#change-the-instance-config): edit `open-ship.yml`, then send it to Fly with `fly secrets set`.
 - A Sprites token from the Fly account of the Instance. Make it at [sprites.dev/account](https://sprites.dev/account). A Fly Machine has no Docker daemon, so the Steward runs its Sandboxes in Fly Sprites. The token comes from the same Fly account, so you need no account with another Sandbox service. The Free plan of Fly allows up to 3 Sprites, and each Steward round uses one (see [Sprites](../steward/remote-sandboxes.md#sprites) for the limits and prices).
 - Write access to `acme/app`. The Steward works only on a pull request from a branch in `acme/app` that a person with write access opened.
-- A workflow in `acme/app` that runs the tests on each pull request, such as a GitHub Actions workflow. Its check fails when a test fails.
+- A workflow in `acme/app` that runs the tests on each pull request, such as a GitHub Actions workflow. Its check fails when a test fails. The Steward reads check runs, such as the checks of GitHub Actions. It does not read commit statuses, so a CI that reports only a commit status starts no round.
 - For steps 8 to 10: an npm token that can only read your private packages.
 
 ## Steps
@@ -34,7 +34,13 @@ This tutorial continues on the Instance of tutorial 01, on Fly. The Operator tur
 
    `sandbox.sprites.token_env` names the variable of the token, and its default is `SPRITES_TOKEN`. Only the Instance's own Sprites calls use the token, and it never enters a Sandbox. Each Steward round runs in its own Sprite, and the Instance removes the Sprite when the round ends.
 
-   **Done when:** `fly logs --no-tail` shows `Open Ship listening on`, and `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`. When `SPRITES_TOKEN` is not set, the Instance does not start, and `fly logs --no-tail` shows `sandbox.sprites.token_env: the environment variable SPRITES_TOKEN is not set`.
+   **Done when:** `fly logs --no-tail` shows `Open Ship listening on`, and `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`. To check that the Sprites token works, run `check-config` on the Machine. It reads the Fly secrets, and it makes a call in a Sprite:
+
+   ```sh
+   fly ssh console -C "node /app/src/cli.ts check-config"
+   ```
+
+   The last line is `Sandbox backend sprites, environment default: working`, with the git version of the Sprite. When `SPRITES_TOKEN` is not set, the Instance does not start, and `fly logs --no-tail` shows `sandbox.sprites.token_env: the environment variable SPRITES_TOKEN is not set`.
 
 2. Turn on the Steward in `acme/app`, and write the Steward instructions. In one pull request, add the `steward` lines to `.open-ship/config.yml` and add the file `.open-ship/steward.md`. Then merge it. These are the lines for `.open-ship/config.yml`:
 
@@ -59,7 +65,7 @@ This tutorial continues on the Instance of tutorial 01, on Fly. The Operator tur
 
    **Done when:** the `Open Ship Review` Check of the pull request shows a result, and the pull request has no comment that starts with `` **Open Ship**: `.open-ship/config.yml` in this pull request has ``. When it has such a comment, fix each error that the comment lists, and push. The comment then says `` **Open Ship**: `.open-ship/config.yml` in this pull request is valid (at <sha>). `` The default branch of `acme/app` has the `steward` lines and `.open-ship/steward.md`.
 
-3. Open a pull request that breaks a test. For example, change the return value of a function that a test checks. Push a branch, and open a pull request that is not a draft. When the test check fails, add the `open-ship-steward` label to the pull request.
+3. Open a pull request that breaks a test. For example, change the return value of a function that a test checks. Push a branch, and open a pull request that is not a draft. When the test check fails, add the `open-ship-steward` label to the pull request. A new Repo does not have this label. Create it on the **Labels** page of `acme/app` before you add it.
 
    **Done when:** the test check of the head commit failed, and the pull request has the `open-ship-steward` label. While the Steward works, the pull request also has the `open-ship-steward-working` label. Do not push to the branch while this label is on.
 
