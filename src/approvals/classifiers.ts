@@ -20,9 +20,7 @@ import {
 	type HostToolCall,
 	type DurableRuntime,
 	type Json,
-	ModelPaymentRefused,
-	PersonalSignInRejected,
-	SpendLimitReached,
+	RunStopError,
 	type StartRunResult,
 	stopVerb,
 } from "../durable/durable.ts";
@@ -926,7 +924,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					else if (!answer.value) result = { status: "incomplete", reason: "the run ended with no answer" };
 					else result = checkAnswer(definition, answer.value, payerLine(run.paidBy));
 				} catch (error) {
-					if (error instanceof PersonalSignInRejected || error instanceof SpendLimitReached || error instanceof ModelPaymentRefused) throw error;
+					if (error instanceof RunStopError) throw error;
 					result = { status: "error", reason: `the run failed: ${(error as Error).message}` };
 				}
 				if (result.status === "answered") result = { ...result, at: run.now(), ...(post.includes("findings") && { findingsTool: true }) };
