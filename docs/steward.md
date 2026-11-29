@@ -56,7 +56,7 @@ Two labels show the session on the pull request:
 
 GitHub makes each label in the Repo the first time Open Ship adds it. Open Ship's own label changes do not start or end a session. When GitHub refuses a label change, Open Ship writes a log line and the session goes on.
 
-When the Instance Spend limit or the Repo `spend_limits.steward` limit for the month stops a round, or stops a round before it starts, the session is Paused. It does not end:
+When the Instance Spend limit or the Repo `spend_limits.steward` limit for the month stops a round, or stops a round before it starts, the session is Paused. A model call that the model provider refuses with HTTP 402 (the model payment limit) also pauses the session. It does not end:
 
 - It posts one comment that names the limit and says what wakes it, removes the `open-ship-steward-working` label and keeps the `open-ship-steward` label.
 - A push, a comment, a Command or a failing check wakes it. When the limit allows Spend again, for example in the next month or after a person raises the limit, it works on the failing checks, conflicts, Findings, review comments and instructions that it holds. When the limit still holds, it sleeps again and posts no new comment.

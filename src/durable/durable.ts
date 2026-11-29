@@ -29,7 +29,7 @@ import {
 import { num, obj } from "@earendil-works/pi-schema";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
-import { INSTANCE_PAYS, type InstanceModels, modelErrorText, type PaidBy, type RoleModel } from "../models/models.ts";
+import { INSTANCE_PAYS, type InstanceModels, isPaymentRequired, modelErrorText, type PaidBy, type RoleModel } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
 import { isTransientError } from "../shared/errors.ts";
 import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
@@ -721,8 +721,9 @@ function workflowTask(
 				try {
 					result = await step(input.input, checkpoint.state, run);
 				} catch (error) {
-					if (error instanceof SpendLimitReached && workflow.spend) {
-						const stop = spendStop(error.stop);
+					// The model payment limit stops the Run as a monthly Spend limit does: the step does not run again.
+					if ((error instanceof SpendLimitReached || error instanceof ModelPaymentRefused) && workflow.spend) {
+						const stop = error instanceof SpendLimitReached ? spendStop(error.stop) : PAYMENT_STOP;
 						const paused = pause(stop);
 						if (!paused) return stopRun(stop);
 						result = await paused(input.input, checkpoint.state, run, stop);
@@ -785,16 +786,32 @@ function workflowTask(
 
 /**
  * Why a Run ends before its next step. `spend`: a Spend limit; `not-paid`: nothing pays for the Run (`PaidBy` `none`),
- * so it does not start; `sign-in-rejected`: the provider rejected the Personal sign-in that pays for it. `message` says
- * why (it names the Spend limit, or the Payer and the "My sign-in" page); `title` is a short form for a Check title.
+ * so it does not start; `sign-in-rejected`: the provider rejected the Personal sign-in that pays for it; `payment`: a
+ * model provider refused a model call with HTTP 402. `message` says why (it names the Spend limit, or the Payer and the
+ * "My sign-in" page); `title` is a short form for a Check title.
  */
 export interface RunStop {
-	readonly reason: "spend" | "not-paid" | "sign-in-rejected";
+	readonly reason: "spend" | "not-paid" | "sign-in-rejected" | "payment";
 	readonly title: string;
 	readonly message: string;
-	/** A monthly Spend limit: Spend starts again in the next calendar month (UTC). */
+	/**
+	 * A limit that can lift later: a monthly Spend limit (Spend starts again in the next calendar month, UTC) or the
+	 * model payment limit. A Run that can wait (a Steward session) pauses at it and does not end.
+	 */
 	readonly monthly?: boolean;
 }
+
+/**
+ * A model provider refused a model call with HTTP 402: the model payment limit of the account that pays for the call
+ * is reached. The message names no provider. The Run is not tried again until the next event.
+ */
+const PAYMENT_STOP: RunStop = {
+	reason: "payment",
+	title: "Stopped: model payment limit reached",
+	message:
+		"the model payment limit is reached. The model provider refused a model call because of payment (HTTP 402). The account that pays for the model calls must raise its limit or add credit. Open Ship calls the model again at the next event.",
+	monthly: true,
+};
 
 type PersonalPaidBy = Extract<PaidBy, { type: "personal" }>;
 
@@ -820,6 +837,16 @@ export class SpendLimitReached extends Error {
 	constructor(stop: SpendStop) {
 		super(`Spend limit reached: ${stop.message}`);
 		this.stop = stop;
+	}
+}
+
+/**
+ * A model provider refused a model call of a subagent with HTTP 402. `agent` and `agentWithin` throw it; a step that
+ * catches errors must throw it on, so that the runtime stops the Run (or pauses it) as at a monthly Spend limit.
+ */
+export class ModelPaymentRefused extends Error {
+	constructor() {
+		super("The model payment limit is reached");
 	}
 }
 
@@ -992,6 +1019,11 @@ function runContext(
 		if (value === undefined && paidBy.type === "personal") {
 			const signIn = await models.personalSignIns?.read(paidBy.login).catch(() => undefined);
 			if (signIn?.state === "needs-reconnect") throw new PersonalSignInRejected(paidBy);
+		}
+		// A model call that the provider refused with 402 is not retried: the Run stops or pauses.
+		if (value === undefined) {
+			const failure = (await rt.snapshot(LiveDoc, childId, c)) as { runFailure?: { reason: string; detail?: string } } | undefined;
+			if (failure?.runFailure?.reason === "model_error" && isPaymentRequired(failure.runFailure.detail ?? "")) throw new ModelPaymentRefused();
 		}
 		return value;
 	}
