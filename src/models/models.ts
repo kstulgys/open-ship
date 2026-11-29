@@ -270,6 +270,12 @@ export async function createInstanceModels(
 			);
 		}
 	}
+	for (const custom of config.providers.values()) {
+		if (custom.pricesFrom === undefined) continue;
+		if (config.providers.has(custom.pricesFrom) || !collection.getProvider(custom.pricesFrom)) {
+			issues.push(`providers.${custom.name}.prices_from: unknown built-in provider ${custom.pricesFrom}`);
+		}
+	}
 	if (issues.length > 0) throw new InstanceConfigError(source, issues);
 
 	// Store each API key under its provider. A stored credential wins over pi-ai's own environment lookups, so only
@@ -381,7 +387,9 @@ function buildCollection(config: InstanceConfig, store: CredentialStore, options
 		const credential = credentialName ? config.credentials.get(credentialName) : undefined;
 		const key = credential?.type === "api_key" ? credential.key : undefined;
 		const modelIds = [...new Set(roles.filter((r) => r.provider === custom.name).map((r) => r.model))];
-		collection.setProvider(customProvider(custom, modelIds, key));
+		// The prices of the built-in model with the same ID, read before any custom provider is set.
+		const pricesOf = (id: string) => (custom.pricesFrom === undefined ? undefined : collection.getModel(custom.pricesFrom, id)?.cost);
+		collection.setProvider(customProvider(custom, modelIds, key, pricesOf));
 	}
 	return collection;
 }
@@ -653,7 +661,12 @@ function errorText(error: unknown): string {
 	return parts.join(": ") || String(error);
 }
 
-function customProvider(custom: CustomProvider, modelIds: readonly string[], key: string | undefined): Provider {
+function customProvider(
+	custom: CustomProvider,
+	modelIds: readonly string[],
+	key: string | undefined,
+	pricesOf: (id: string) => Model<Api>["cost"] | undefined,
+): Provider {
 	const models: Model<Api>[] = modelIds.map((id) => ({
 		id,
 		name: id,
@@ -662,7 +675,7 @@ function customProvider(custom: CustomProvider, modelIds: readonly string[], key
 		baseUrl: custom.baseUrl,
 		reasoning: false,
 		input: ["text"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		cost: pricesOf(id) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: custom.contextWindow,
 		maxTokens: custom.maxTokens,
 		compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },

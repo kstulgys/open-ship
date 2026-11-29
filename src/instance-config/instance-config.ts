@@ -73,6 +73,11 @@ export interface CustomProvider {
 	readonly api: ProviderApi;
 	readonly contextWindow: number;
 	readonly maxTokens: number;
+	/**
+	 * The built-in pi-ai provider whose prices each model of this provider takes, by the same model ID. A Run's Spend then
+	 * shows the model cost when the server reports none. `undefined`: the models cost 0 unless the server reports a cost.
+	 */
+	readonly pricesFrom: string | undefined;
 }
 
 export interface ModelRole {
@@ -1126,14 +1131,15 @@ function readProviders(v: Validator, raw: unknown): Map<string, CustomProvider> 
 	const all = v.object("providers", raw, Object.keys(raw ?? {}));
 	for (const [name, value] of Object.entries(all ?? {})) {
 		const path = join("providers", name);
-		const entry = v.object(path, value, ["base_url", "api", "context_window", "max_tokens"]);
+		const entry = v.object(path, value, ["base_url", "api", "context_window", "max_tokens", "prices_from"]);
 		if (!entry) continue;
 		const baseUrl = v.string(join(path, "base_url"), entry.base_url);
 		if (baseUrl !== undefined && !URL.canParse(baseUrl)) v.fail(join(path, "base_url"), "must be a URL");
 		const api = v.oneOf(join(path, "api"), entry.api ?? "openai-completions", PROVIDER_APIS);
 		const contextWindow = v.integer(join(path, "context_window"), entry.context_window ?? 128_000, 1);
 		const maxTokens = v.integer(join(path, "max_tokens"), entry.max_tokens ?? 8_192, 1);
-		if (baseUrl && api && contextWindow && maxTokens) result.set(name, { name, baseUrl, api, contextWindow, maxTokens });
+		const pricesFrom = entry.prices_from === undefined ? undefined : v.string(join(path, "prices_from"), entry.prices_from);
+		if (baseUrl && api && contextWindow && maxTokens) result.set(name, { name, baseUrl, api, contextWindow, maxTokens, pricesFrom });
 	}
 	return result;
 }

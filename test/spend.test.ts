@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { fauxAssistantMessage, fauxToolCall, type Usage } from "@earendil-works/pi-ai";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
@@ -232,5 +233,42 @@ describe("Spend limits", () => {
 		const [comment] = instance.forge.comments("acme/app", 9);
 		expect(comment!.body).toContain("did not start the Steward: the Steward Spend limit of this pull request is reached");
 		expect(comment!.body).toContain("`spend_limits.steward_per_pull_request`");
+	});
+});
+
+describe("Spend of a Run on a custom provider", () => {
+	let instance: TestInstance | undefined;
+	let modelServer: OpenAICompatibleServer | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+		await modelServer?.close();
+		modelServer = undefined;
+	});
+
+	it("takes the prices of the built-in provider that prices_from names when the response has no cost", async () => {
+		modelServer = new OpenAICompatibleServer();
+		const baseUrl = await modelServer.start();
+		instance = await TestInstance.start({
+			config: (c) => {
+				c.credentials.router = { type: "api_key", env: "ROUTER_KEY" };
+				// An OpenAI-compatible router that passes OpenRouter's models through and reports no cost.
+				c.providers = { router: { base_url: baseUrl, api: "openai-completions", prices_from: "openrouter" } };
+				c.model_roles.lens = { provider: "router", model: "anthropic/claude-sonnet-5.5", credential: "router" };
+				c.review = { level: "quick" };
+			},
+			env: { ROUTER_KEY: "router-secret" },
+		});
+		modelServer.replyWithToolCall("submit_findings", { findings: [] });
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 31 });
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.reviewCompleted(pr);
+
+		// The server reports 100 input and 20 output tokens. OpenRouter prices anthropic/claude-sonnet-5.5 at $2 and $10
+		// for each million: 100 x 2 / 1e6 + 20 x 10 / 1e6 = $0.0004.
+		expect(modelServer.requests).toHaveLength(1);
+		expect(instance.spend.run(instance.reviewRunName(pr))).toMatchObject({ totalTokens: 120, cost: expect.closeTo(0.0004, 10) });
 	});
 });
