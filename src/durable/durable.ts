@@ -29,7 +29,16 @@ import {
 import { num, obj } from "@earendil-works/pi-schema";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
-import { INSTANCE_PAYS, type InstanceModels, isPaymentRequired, modelErrorText, type PaidBy, type RoleModel } from "../models/models.ts";
+import {
+	INSTANCE_PAYS,
+	type InstanceModels,
+	isPaymentRefusal,
+	isPaymentRequired,
+	modelErrorText,
+	type PaidBy,
+	paymentRefusalText,
+	type RoleModel,
+} from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
 import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
 import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
@@ -207,7 +216,7 @@ export interface WorkflowSpend<I, S> {
 	/** Clean up and tell the pull request why the Run stopped. */
 	stop(input: I, state: S, run: RunContext, stop: RunStop): Promise<void>;
 	/**
-	 * A monthly Spend limit (`RunStop.monthly`) stopped the step: with `pause`, the Run does not end. `pause` gets the
+	 * A limit that can lift later (`RunStop.pausable`) stopped the step: with `pause`, the Run does not end. `pause` gets the
 	 * state from before the step and gives the next step, as a step does, usually a sleep. Without it, `stop` runs.
 	 * `pause` may run again after a restart, so its writes must be idempotent.
 	 */
@@ -488,7 +497,12 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 			hooks: [
 				hook(GenerationTask, {
 					// Each model response of a subagent goes to the `agent` call that waits for the subagent, if one does.
-					afterResponse: (message, api) => followers.get(Number(api.conversationId))?.response(message),
+					// pi-durable reads the error text after this hook to decide on a retry, so a 402 gets a text that
+					// it never tries again.
+					afterResponse: (message, api) => {
+						if (message.stopReason === "error" && isPaymentRefusal(message)) message.errorMessage = paymentRefusalText(message.errorMessage);
+						return followers.get(Number(api.conversationId))?.response(message);
+					},
 					// A response reached a Spend limit: the round ends before the next model call.
 					afterTools: (_assistant, _results, api) => {
 						const follower = followers.get(Number(api.conversationId));
@@ -695,14 +709,8 @@ function workflowTask(
 			};
 			// A Run that nothing pays for does only its first step (the Review creates its Check there), then ends.
 			if (workflow.spend && name !== workflow.start && paidBy.type === "none") return stopRun(notPaidStop(paidBy, mySignInUrl));
-			// A monthly limit pauses a workflow that can pause; each other stop ends the Run.
-			const spendStop = (limit: SpendStop): RunStop => ({
-				reason: "spend",
-				title: "Stopped: Spend limit reached",
-				message: limit.message,
-				...(limit.monthly && { monthly: true }),
-			});
-			const pause = (stop: RunStop) => (stop.monthly && workflow.spend?.pause ? workflow.spend.pause : undefined);
+			// A pausable stop pauses a workflow that can pause; each other stop ends the Run.
+			const pause = (stop: RunStop) => (stop.pausable && workflow.spend?.pause ? workflow.spend.pause : undefined);
 			let result: StepResult<Json> | undefined;
 			const limit = spend && account && limited ? await spend.check(account) : undefined;
 			if (limit) {
@@ -721,17 +729,14 @@ function workflowTask(
 				try {
 					result = await step(input.input, checkpoint.state, run);
 				} catch (error) {
-					// The model payment limit stops the Run as a monthly Spend limit does: the step does not run again.
-					if ((error instanceof SpendLimitReached || error instanceof ModelPaymentRefused) && workflow.spend) {
-						const stop = error instanceof SpendLimitReached ? spendStop(error.stop) : PAYMENT_STOP;
+					// A Spend limit, a 402 or a rejected Personal sign-in stops the Run: the step does not run again.
+					if (error instanceof RunStopError) {
+						if (!workflow.spend) throw error;
+						const stop = error.runStop(mySignInUrl);
 						const paused = pause(stop);
 						if (!paused) return stopRun(stop);
 						result = await paused(input.input, checkpoint.state, run, stop);
 						break;
-					}
-					if (error instanceof PersonalSignInRejected) {
-						if (!workflow.spend) throw error;
-						return stopRun(rejectedStop(error.paidBy, mySignInUrl));
 					}
 					// A step cut off by an Instance stop runs again after the restart; it did not fail.
 					if (!workflow.fail || c.abortSignal?.aborted) throw error;
@@ -803,7 +808,7 @@ export interface RunStop {
 	 * A limit that can lift later: a monthly Spend limit (Spend starts again in the next calendar month, UTC) or the
 	 * model payment limit. A Run that can wait (a Steward session) pauses at it and does not end.
 	 */
-	readonly monthly?: boolean;
+	readonly pausable?: boolean;
 }
 
 /**
@@ -815,43 +820,59 @@ const PAYMENT_STOP: RunStop = {
 	title: "Stopped: model payment limit reached",
 	message:
 		"the model payment limit is reached. The model provider refused a model call because of payment (HTTP 402). The account that pays for the model calls must raise its limit or add credit. Open Ship calls the model again at the next event.",
-	monthly: true,
+	pausable: true,
 };
+
+/** The stop of a Spend limit. A monthly limit lifts in the next calendar month, so a Run can pause at it. */
+function spendStop(limit: SpendStop): RunStop {
+	return { reason: "spend", title: "Stopped: Spend limit reached", message: limit.message, ...(limit.monthly && { pausable: true }) };
+}
 
 type PersonalPaidBy = Extract<PaidBy, { type: "personal" }>;
 
 /**
- * The provider rejected the Personal sign-in that pays for the Run, so the Member must connect again. `agent` and
- * `agentWithin` throw it; a step that catches errors must throw it on, so that the runtime ends the Run.
+ * An error that stops a Run with a `RunStop` and does not fail it. `agent` and `agentWithin` throw one; a step that
+ * catches errors must throw it on, so that the runtime stops the Run (or pauses it, for a pausable stop).
  */
-export class PersonalSignInRejected extends Error {
+export abstract class RunStopError extends Error {
+	/** The stop that the runtime gives the workflow. `mySignInUrl` is the "My sign-in" page of the dashboard. */
+	abstract runStop(mySignInUrl: string): RunStop;
+}
+
+/** The provider rejected the Personal sign-in that pays for the Run, so the Member must connect again. */
+export class PersonalSignInRejected extends RunStopError {
 	readonly paidBy: PersonalPaidBy;
 	constructor(paidBy: PersonalPaidBy) {
 		super(`The provider rejected the Personal sign-in of ${paidBy.login}`);
 		this.paidBy = paidBy;
 	}
+	runStop(mySignInUrl: string): RunStop {
+		return rejectedStop(this.paidBy, mySignInUrl);
+	}
 }
 
 /**
  * A model response of a subagent reached a Spend limit of its Run, so the subagent was stopped before its next model
- * call. `agent` and `agentWithin` throw it; a step that catches errors must throw it on, so that the runtime ends the
- * Run with the Spend limit comment.
+ * call. The Run ends with the Spend limit comment.
  */
-export class SpendLimitReached extends Error {
+export class SpendLimitReached extends RunStopError {
 	readonly stop: SpendStop;
 	constructor(stop: SpendStop) {
 		super(`Spend limit reached: ${stop.message}`);
 		this.stop = stop;
 	}
+	runStop(): RunStop {
+		return spendStop(this.stop);
+	}
 }
 
-/**
- * A model provider refused a model call of a subagent with HTTP 402. `agent` and `agentWithin` throw it; a step that
- * catches errors must throw it on, so that the runtime stops the Run (or pauses it) as at a monthly Spend limit.
- */
-export class ModelPaymentRefused extends Error {
+/** A model provider refused a model call of a subagent with HTTP 402. The Run stops or pauses, as at a monthly Spend limit. */
+export class ModelPaymentRefused extends RunStopError {
 	constructor() {
 		super("The model payment limit is reached");
+	}
+	runStop(): RunStop {
+		return PAYMENT_STOP;
 	}
 }
 

@@ -72,9 +72,37 @@ export function modelErrorText(message: string): string {
 	return `${modelErrorClass(message)}: ${text}`;
 }
 
-/** True for a model error that a provider sent with HTTP 402 (payment required): the model payment limit is reached. */
+/**
+ * True for a model error text that says HTTP 402 (payment required): the model payment limit is reached. It finds 402 at
+ * the start, after a bracket or a colon, or after a word such as "status", "code", "HTTP" or "Error".
+ */
 export function isPaymentRequired(message: string): boolean {
-	return /(?:^|\()\s*402\b|payment[ _-]?required/i.test(message.trim());
+	return /(?:^|[(\[:]|\b(?:status(?:[ _]code)?|code|http|error)\b["']?[\s:=]*)\s*402(?![a-z0-9])|payment[ _-]?required/i.test(message.trim());
+}
+
+/** A failed model response as pi-ai gives it. Some providers put the HTTP status in a diagnostic, as `details.status`. */
+export interface FailedModelResponse {
+	readonly errorMessage?: string;
+	readonly diagnostics?: readonly { readonly details?: { readonly [key: string]: unknown } }[];
+}
+
+/**
+ * True for a model response that a provider refused with HTTP 402. The HTTP status decides when the response carries
+ * it; the error text decides when it does not.
+ */
+export function isPaymentRefusal(response: FailedModelResponse): boolean {
+	const statuses = (response.diagnostics ?? []).map((d) => d.details?.status).filter((s) => typeof s === "number");
+	if (statuses.includes(402)) return true;
+	return isPaymentRequired(response.errorMessage ?? "");
+}
+
+/**
+ * The error text that marks a model response as a 402 refusal. pi-durable tries a model call again when its error text
+ * looks transient, such as "Provider returned error". It never tries again when the text says "billing", so the mark
+ * stops the retry. The mark also starts with 402, so `isPaymentRequired` finds it in the failure of the Run.
+ */
+export function paymentRefusalText(errorMessage: string | undefined): string {
+	return `402 Payment Required (billing): ${errorMessage ?? "no message"}`;
 }
 
 function modelErrorClass(message: string): string {

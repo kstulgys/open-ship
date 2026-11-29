@@ -229,9 +229,8 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		tools: [...steward.tools, ...classifiers.tools],
 		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
 		onError: (report) => {
-			// A report of the runtime carries the error of an extension in `error`.
-			const access = report instanceof ForgeAccessError ? report : (report as { error?: unknown } | undefined)?.error;
-			if (access instanceof ForgeAccessError) log(`${access.message}. The Run stopped; the next event starts it again.`);
+			const access = forgeAccessErrorOf(report);
+			if (access) log(`${access.message}. The Run stopped; the next event starts it again.`);
 			else log("Durable runtime report", report);
 		},
 		spend: { record: (entry) => ledger.record(entry), check: (account) => spendGuard.check(account) },
@@ -399,4 +398,14 @@ async function readBody(req: IncomingMessage): Promise<string> {
 /** The deeper of two Review levels. */
 function deeper(a: ReviewLevel, b: ReviewLevel): ReviewLevel {
 	return REVIEW_LEVELS.indexOf(a) >= REVIEW_LEVELS.indexOf(b) ? a : b;
+}
+
+/**
+ * The ForgeAccessError in a report of the Durable runtime, if there is one. The report is the error itself, or a
+ * report of pi-durable that carries the error of an extension in `error`.
+ */
+function forgeAccessErrorOf(report: unknown): ForgeAccessError | undefined {
+	if (report instanceof ForgeAccessError) return report;
+	const inner = typeof report === "object" && report !== null && "error" in report ? report.error : undefined;
+	return inner instanceof ForgeAccessError ? inner : undefined;
 }

@@ -9,6 +9,8 @@ import { findingsMessage } from "./harness/scripted-models.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
 const REPO = "acme/app";
+const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
+const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 const BROKER_TOKEN_ENV = "OPEN_SHIP_BROKER_TOKEN";
 
 /** Every file in a folder and its subfolders. */
@@ -140,6 +142,32 @@ describe("Brokered GitHub tokens", () => {
 		await t.reviewCompleted(pr);
 		expect(t.forge.reviews(REPO, 4)).toHaveLength(1);
 	});
+
+	it("runs a Steward round that fetches and pushes over git with tokens from the broker", async () => {
+		const t = (instance = await start());
+		t.forge.setRepoConfig(REPO, { steward: { mode: "manual" } });
+		t.forge.setPermission(REPO, "maintainer", "write");
+		const pr = await t.forge.addGitPullRequest({ repo: REPO, number: 8 }, { base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } });
+		t.forge.addCheckFailure(REPO, pr.headSha, { name: "test", log: "expected 1 to be 0" });
+		t.steward.replyWithToolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
+		t.steward.replyWithToolCall("push", { message: "Start the sum at 0" });
+		t.steward.replyWithToolCall("finish_steward", { summary: "The total started at 1. It starts at 0 now." });
+
+		await t.sendComment(pr, "@open-ship steward");
+		await t.forge.waitFor((f) => f.pushes.length === 1 && t.steward.pending === 0, 60_000).catch((error) => {
+			throw new Error(`No push. Unknown routes: ${t.githubApi!.unknown.join(", ")}. Logs:\n${t.logs.join("\n")}`, { cause: error });
+		});
+
+		const commits = await t.forge.commitsSince(REPO, pr.headRef, pr.headSha);
+		expect(commits).toHaveLength(1);
+		expect(commits[0]).toMatchObject({ subject: "Start the sum at 0", parents: [pr.headSha] });
+		expect(await t.forge.fileAt(REPO, commits[0]!.sha, "src/sum.ts")).toContain("let total = 0;");
+		// The fetch of the code and the push of the fix went over git with a brokered token.
+		expect(t.githubApi!.gitCalls).toContainEqual(expect.stringMatching(/^POST \/git\/acme\/app\.git\/git-upload-pack$/));
+		expect(t.githubApi!.gitCalls).toContainEqual(expect.stringMatching(/^POST \/git\/acme\/app\.git\/git-receive-pack$/));
+		expect(t.githubApi!.refused).toEqual([]);
+		expect(t.githubApi!.unknown).toEqual([]);
+	}, 120_000);
 
 	it("check-config checks that the broker answers", async () => {
 		const t = (instance = await start());

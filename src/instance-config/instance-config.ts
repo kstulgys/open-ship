@@ -106,17 +106,21 @@ export interface PersonalSignInSettings {
 	readonly folder: string;
 }
 
-/**
- * A token broker of a Control plane (ADR 0008): it holds the GitHub App and gives this Instance installation tokens, so
- * the Instance holds no App private key and makes no App JWT. The protocol is in `docs/hosting/token-broker.md`.
- */
-export interface TokenBrokerSettings {
-	/** The base URL of the broker, with no slash at the end. */
+/** A service that the Instance calls with a bearer token, such as the token broker or the Sandbox service. */
+export interface ServiceSettings {
+	/** The base URL of the service, with no slash at the end. */
 	readonly url: string;
-	/** The environment variable that holds the Instance token, which the Instance sends to the broker. */
+	/** The environment variable that holds the bearer token. */
 	readonly tokenEnv: string;
 	readonly token: string;
 }
+
+/**
+ * A token broker of a Control plane (ADR 0008): it holds the GitHub App and gives this Instance installation tokens, so
+ * the Instance holds no App private key and makes no App JWT. Its bearer token is the Instance token. The protocol is
+ * in `docs/hosting/token-broker.md`.
+ */
+export type TokenBrokerSettings = ServiceSettings;
 
 /** The GitHub App keys, or a token broker in place of them. */
 export type GitHubSettings = {
@@ -214,13 +218,7 @@ export interface SpritesSettings {
  * The Sandbox service of the `remote` backend, which talks the protocol of docs/steward/remote-sandbox-protocol.md. Only
  * the Instance's own calls to the service use the token: it never enters a Sandbox.
  */
-export interface RemoteSandboxSettings {
-	/** The base URL of the service. */
-	readonly url: string;
-	/** The environment variable that holds the bearer token of the service. */
-	readonly tokenEnv: string;
-	readonly token: string;
-}
+export type RemoteSandboxSettings = ServiceSettings;
 
 /** The variable that holds the bearer token of the Sandbox service when `sandbox.remote.token_env` names none. */
 export const DEFAULT_REMOTE_SANDBOX_TOKEN_ENV = "REMOTE_SANDBOX_TOKEN";
@@ -674,8 +672,7 @@ function readDashboard(v: Validator, raw: unknown, baseDir: string): DashboardSe
 	]);
 	if (!dashboard) return undefined;
 	const kind = v.oneOf("dashboard.sign_in", dashboard.sign_in ?? "github", DASHBOARD_SIGN_INS);
-	const publicUrl = v.optionalString("dashboard.public_url", dashboard.public_url)?.replace(/\/+$/, "");
-	if (publicUrl !== undefined && !/^https?:\/\//.test(publicUrl)) v.fail("dashboard.public_url", "must be an http or https URL");
+	const publicUrl = readUrl(v, "dashboard.public_url", dashboard.public_url);
 	if (kind === "proxy") {
 		for (const key of ["organization", "client_id", "client_secret_env", "client_secret_file"]) {
 			if (dashboard[key] !== undefined) v.fail(`dashboard.${key}`, "is not used with sign_in: proxy, because the proxy checks who may sign in");
@@ -759,10 +756,19 @@ function readRemote(v: Validator, sandbox: Raw, backend: SandboxBackendName): Re
 	const remote = readAccount(v, sandbox, backend, "remote", ["url", "token_env"]);
 	if (!remote) return undefined;
 	const token = v.secret("sandbox.remote.token_env", remote.token_env ?? DEFAULT_REMOTE_SANDBOX_TOKEN_ENV);
-	if (remote.url === undefined) v.fail("sandbox.remote.url", "is required on the remote backend: the base URL of the Sandbox service");
-	const url = v.optionalString("sandbox.remote.url", remote.url)?.replace(/\/+$/, "");
-	if (url !== undefined && !/^https?:\/\//.test(url)) v.fail("sandbox.remote.url", "must be an http or https URL");
+	const url = readUrl(v, "sandbox.remote.url", remote.url, "is required on the remote backend: the base URL of the Sandbox service");
 	return token && url !== undefined ? { url, tokenEnv: token.env, token: token.value } : undefined;
+}
+
+/**
+ * An http or https URL with no slash at the end. With `required`, the message for a missing URL, the URL must be set;
+ * without it, a missing URL gives `undefined`.
+ */
+function readUrl(v: Validator, path: string, raw: unknown, required?: string): string | undefined {
+	if (raw === undefined) return required === undefined ? undefined : v.fail(path, required);
+	const url = v.string(path, raw)?.replace(/\/+$/, "");
+	if (url === undefined) return undefined;
+	return /^https?:\/\/[^/]/.test(url) ? url : v.fail(path, "must be an http or https URL");
 }
 
 /** `sandbox.sprites`: the Sprites token and an optional API URL. The token must be set when the backend is `sprites`. */
@@ -1072,8 +1078,7 @@ function readBrokeredGitHub(v: Validator, gh: Raw, baseDir: string): GitHubSetti
 	const baseUrl = v.optionalString("github.base_url", gh.base_url);
 	const broker = v.object("github.token_broker", gh.token_broker, ["url", "token_env"]);
 	if (!broker) return undefined;
-	const url = v.string("github.token_broker.url", broker.url)?.replace(/\/+$/, "");
-	if (url !== undefined && !/^https?:\/\/[^/]/.test(url)) v.fail("github.token_broker.url", "must be an http or https URL");
+	const url = readUrl(v, "github.token_broker.url", broker.url, "is required: the base URL of the token broker");
 	const token = v.secret("github.token_broker.token_env", broker.token_env);
 	if (!url || !token || !webhookSecret) return undefined;
 	return { tokenBroker: { url, tokenEnv: token.env, token: token.value }, webhookSecret, baseUrl };

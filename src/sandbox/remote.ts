@@ -14,23 +14,23 @@
 // For `network: off`, the service must enforce it. The backend reads the network setting back from the service, and when
 // the service reports another one, `create`, `open` and `check` throw, so the round stops before the model runs.
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import type { Socket } from "node:net";
 import { join } from "node:path";
-import { packagedDaemon } from "@earendil-works/pi-env";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
 	checkId,
-	checkout,
-	daemonArch,
+	discoverHome,
 	environmentOf,
+	type HomeLayout,
+	type HomeSandboxAccess,
+	homeSandbox,
 	INPUT_CHUNK,
 	mustEnvironment,
+	provisionHome,
 	type RunResult,
 	type Sandbox,
 	type SandboxBackend,
-	sandboxOf,
 } from "./sandbox-parts.ts";
 
 /** The stream ids of the first byte of each binary exec frame. */
@@ -43,33 +43,6 @@ interface SandboxJson {
 	readonly id: string;
 	readonly environment: string;
 	readonly network: string;
-}
-
-/** Where things are in one Sandbox. Every command runs as the Sandbox's own user, so they are all in its home folder. */
-interface Layout {
-	readonly home: string;
-	/** The fixed variables of each command: the Sandbox's own PATH and home. They win over the variables of the Sandbox environment. */
-	readonly env: Readonly<Record<string, string>>;
-	readonly workspace: string;
-	readonly daemon: string;
-	readonly tmp: string;
-	/** A file that `create` writes last, with the name of the Sandbox environment, so a half-made Sandbox is never taken for a ready one. */
-	readonly ready: string;
-}
-
-/** The folder in the Sandbox's home folder where Open Ship keeps its own files. */
-const OWN_FOLDER = ".open-ship";
-
-function layoutOf(home: string, path: string): Layout {
-	const own = `${home}/${OWN_FOLDER}`;
-	return {
-		home,
-		env: { PATH: path, HOME: home, LANG: "C.UTF-8", GIT_TERMINAL_PROMPT: "0" },
-		workspace: `${home}/workspace`,
-		daemon: `${own}/pi-env`,
-		tmp: `${own}/tmp`,
-		ready: `${own}/ready`,
-	};
 }
 
 /** An error answer of the service, with its HTTP status, as `check-config` prints it. */
@@ -191,18 +164,16 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string): Sandb
 		return ws;
 	}
 
-	/**
-	 * Where things are in Sandbox `id`, from one command that gets the Sandbox's own home folder and PATH, and the Sandbox
-	 * environment that its ready file names. `readyFor` is `undefined` when the Sandbox has no ready file: it is half-made.
-	 */
-	async function discover(id: string): Promise<{ layout: Layout; readyFor: string | undefined }> {
-		const r = await command(id, ["sh", "-c", 'printf "%s\\n%s\\n" "$HOME" "$PATH"']);
-		if (r.exitCode !== 0) throw new Error(`The Sandbox ${id} did not answer: ${r.stderr.toString("utf8").trim()}`);
-		const [home = "", path = ""] = r.stdout.toString("utf8").split("\n");
-		if (!home.startsWith("/")) throw new Error(`The Sandbox ${id} has no home folder`);
-		const layout = layoutOf(home, path);
-		const ready = await readBytes(id, layout.ready, true);
-		return { layout, readyFor: ready && Buffer.from(ready).toString("utf8").trim() };
+	/** Where things are in Sandbox `id`. The ready file comes with a file read. */
+	function discover(id: string): Promise<{ layout: HomeLayout; readyFor: string | undefined }> {
+		return discoverHome(
+			`Sandbox ${id}`,
+			(argv) => run(id, argv),
+			async (path) => {
+				const ready = await readBytes(id, path, true);
+				return ready && Buffer.from(ready).toString("utf8");
+			},
+		);
 	}
 
 	async function readBytes(id: string, path: string, allow404 = false): Promise<Uint8Array | undefined> {
@@ -214,8 +185,8 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string): Sandb
 		await call("PUT", `${sandboxUrl(id)}/files?path=${encodeURIComponent(path)}`, { bytes });
 	}
 
-	async function run(id: string, argv: readonly string[], cwd: string): Promise<RunResult> {
-		const r = await command(id, argv, { cwd });
+	async function run(id: string, argv: readonly string[], cwd?: string): Promise<RunResult> {
+		const r = await command(id, argv, { ...(cwd !== undefined && { cwd }) });
 		return { exitCode: r.exitCode, stdout: r.stdout.toString("utf8"), stderr: r.stderr.toString("utf8") };
 	}
 
@@ -226,7 +197,7 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string): Sandb
 	}
 
 	/** One pi-env client on `socket`: start the daemon in the Sandbox over an exec WebSocket, then pass bytes both ways. */
-	async function serveDaemon(socket: Socket, id: string, layout: Layout): Promise<void> {
+	async function serveDaemon(socket: Socket, id: string, layout: HomeLayout): Promise<void> {
 		socket.on("error", () => socket.destroy());
 		const first = await daemonRequest(socket);
 		const ws = openExec(id);
@@ -247,22 +218,24 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string): Sandb
 		};
 	}
 
-	async function sandboxFor(id: string, layout: Layout, environment: SandboxEnvironment): Promise<Sandbox> {
-		const bridge = await bridges.ensure(id, (socket) => serveDaemon(socket, id, layout));
-		return sandboxOf({
-			id,
-			target: {
-				kind: "daemon",
-				id: `sandbox:remote:${id}`,
-				cwd: layout.workspace,
-				env: { ...environment.env, ...layout.env },
-				command: bridgeCommand(bridge),
-			},
-			environment,
-			run: (argv) => run(id, argv, layout.workspace),
+	/** Commands, file reads and file writes in Sandbox `id`. The service gives each command the Sandbox environment. */
+	function access(id: string): HomeSandboxAccess {
+		return {
+			run: (argv, cwd) => run(id, argv, cwd),
 			readBytes: async (path) => (await readBytes(id, path))!,
 			writeBytes: (path, bytes) => writeBytes(id, path, bytes),
-			tmp: layout.tmp,
+		};
+	}
+
+	async function sandboxFor(id: string, layout: HomeLayout, environment: SandboxEnvironment): Promise<Sandbox> {
+		const bridge = await bridges.ensure(id, (socket) => serveDaemon(socket, id, layout));
+		return homeSandbox({
+			backend: "remote",
+			id,
+			layout,
+			environment,
+			access: access(id),
+			command: bridgeCommand(bridge),
 			async dispose() {
 				bridges.close(id);
 				await destroy(id);
@@ -312,15 +285,7 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string): Sandb
 			await createRemote(spec.id, environment);
 			try {
 				const { layout } = await discover(spec.id);
-				await runOrThrow(spec.id, ["mkdir", "-p", layout.workspace, layout.tmp], layout.home);
-				const arch = daemonArch(await runOrThrow(spec.id, ["uname", "-m"], layout.home));
-				await writeBytes(spec.id, layout.daemon, await readFile(packagedDaemon({ platform: "linux", arch })));
-				await runOrThrow(spec.id, ["chmod", "755", layout.daemon], layout.home);
-				const bundle = `${layout.tmp}/open-ship-import.bundle`;
-				await writeBytes(spec.id, bundle, spec.bundle);
-				await checkout((argv) => run(spec.id, argv, layout.workspace), bundle, spec);
-				await runOrThrow(spec.id, ["rm", "-f", bundle], layout.home);
-				await writeBytes(spec.id, layout.ready, Buffer.from(`${environment.name}\n`));
+				await provisionHome(access(spec.id), layout, spec, environment, "Sandbox");
 				return await sandboxFor(spec.id, layout, environment);
 			} catch (error) {
 				await destroy(spec.id).catch(() => undefined);

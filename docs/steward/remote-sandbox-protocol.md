@@ -4,9 +4,9 @@ The `remote` Sandbox backend (see [Remote Sandbox service](remote-sandboxes.md#r
 
 ## Terms
 
-- **Service**: the HTTP server that runs the Sandboxes. Its base URL is `sandbox.remote.url`.
-- **Sandbox**: one isolated Linux machine or container on the service. It has `sh`, `git`, `uname`, `mkdir`, `chmod` and `rm`, and a home folder that the Sandbox's own user can write to. The pi-env daemon that the Instance puts in it is a static Linux binary for `x86_64` or `aarch64`.
-- **Sandbox id**: the name of a Sandbox. It has 1 to 63 characters: lower-case letters, digits and `-`, and it starts with a letter or a digit. The Instance chooses it. The same id finds the same Sandbox after an Instance restart.
+- Service: the HTTP server that runs the Sandboxes. Its base URL is `sandbox.remote.url`.
+- Sandbox: one isolated Linux machine or container on the service. It has `sh`, `git`, `uname`, `mkdir`, `chmod` and `rm`, and a home folder that the Sandbox's own user can write to. The pi-env daemon that the Instance puts in it is a static Linux binary for `x86_64` or `aarch64`.
+- Sandbox id: the name of a Sandbox. It has 1 to 63 characters: lower-case letters, digits and `-`, and it starts with a letter or a digit. The Instance chooses it. The same id finds the same Sandbox after an Instance restart.
 
 ## Authentication
 
@@ -54,7 +54,7 @@ The body names the Sandbox and its Sandbox environment:
 
 - `environment.name`: the name of the Sandbox environment. The service keeps it and gives it back in the Sandbox JSON.
 - `environment.setup`: the setup script, or `null`. The service must not run it. The Instance runs it as a command in the workspace, before the model's first command, and shows its output when it fails. A service can use it to prepare or reuse a base for the Sandbox.
-- `environment.network`: `on` or `off`. With `off`, **the service must enforce it**: no process in the Sandbox can open a network connection to a host outside the Sandbox, from the first command on, also while the setup script runs. The Instance cannot check this from outside.
+- `environment.network`: `on` or `off`. With `off`, the service must enforce it. No process in the Sandbox can open a network connection to a host outside the Sandbox, from the first command on, also while the setup script runs. The Instance cannot check this from outside.
 - `environment.env`: the variables of the Sandbox environment, with their values. The service gives them to every command in the Sandbox.
 
 The Sandbox JSON:
@@ -93,7 +93,7 @@ For each round of a Steward session, the Instance:
 3. Runs `sh -c 'printf "%s\n%s\n" "$HOME" "$PATH"'` to find the home folder and `PATH`.
 4. Makes `~/workspace` and `~/.open-ship/tmp`, runs `uname -m`, and puts the pi-env daemon in `~/.open-ship/pi-env`.
 5. Puts the code bundle in `~/.open-ship/tmp`, makes the checkout in `~/workspace` with git, and writes the ready file `~/.open-ship/ready`.
-6. Runs the setup script, then the model's commands.
+6. Runs the setup script of the Sandbox environment as a command in `~/workspace`, then the model's commands. The Instance runs the setup script. The service does not run it.
 7. Gets the bundle of the new commits, and pushes them with the app token. The Sandbox never gets the Forge token (ADR 0003).
 8. Destroys the Sandbox when the round ends.
 
@@ -103,5 +103,6 @@ For each round of a Steward session, the Instance:
 
 - Keep each Sandbox apart from the other Sandboxes, from the service's own secrets and from the Instance.
 - Enforce `network: off`.
+- Not run the setup script. The Instance runs it as a command.
 - Answer only for the Sandboxes of the token's owner: a token cannot read, run in or destroy a Sandbox of another owner.
 - Keep a Sandbox and its files until the Instance destroys it, also while no command runs.

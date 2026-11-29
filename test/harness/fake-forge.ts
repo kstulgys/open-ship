@@ -1139,14 +1139,26 @@ export class FakeForge implements Forge, ForgeSignIn {
 		await rm(file, { force: true });
 		if (!(await isAncestor(push.oldSha, push.newSha, { cwd }))) throw new PushRejected("not a fast-forward");
 		await git(["update-ref", `refs/heads/${push.branch}`, push.newSha, push.oldSha], { cwd });
-		this.pushes.push({ repo: repoFullName(repo), branch: push.branch, oldSha: push.oldSha, newSha: push.newSha });
-		// GitHub moves each pull request of the branch to the new head commit.
+		this.notePush(repoFullName(repo), push.branch, push.oldSha, push.newSha);
+	}
+
+	/**
+	 * Record a push that moved `branch` from `oldSha` to `newSha` in the bare repository, as `pushCommits` or a git push
+	 * through the fake GitHub API did. GitHub moves each pull request of the branch to the new head commit.
+	 */
+	notePush(repo: string, branch: string, oldSha: string, newSha: string): void {
+		this.pushes.push({ repo, branch, oldSha, newSha });
 		for (const [key, pull] of this.#pulls) {
-			if (pull.repo === repoFullName(repo) && pull.headRepo === pull.repo && pull.headRef === push.branch) {
-				this.#pulls.set(key, { ...pull, headSha: push.newSha });
+			if (pull.repo === repo && pull.headRepo === pull.repo && pull.headRef === branch) {
+				this.#pulls.set(key, { ...pull, headSha: newSha });
 			}
 		}
 		this.#changed();
+	}
+
+	/** The folder of the bare repository of `repo` (`owner/name`) and the root folder of every bare repository. */
+	async bareRepository(repo: string): Promise<{ path: string; root: string }> {
+		return { path: await this.#bare(repo), root: await this.#root() };
 	}
 }
 

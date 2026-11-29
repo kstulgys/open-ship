@@ -109,7 +109,7 @@ Plan limits and prices, checked on 2026-11-29 at [docs.fly.io/about/free-plan](h
 
 ## Remote Sandbox service
 
-The `remote` backend runs each round of a Steward session in a Sandbox on a Sandbox service of your choice. The Instance talks to the service with a small HTTP protocol: see [Remote Sandbox protocol](remote-sandbox-protocol.md). Put the bearer token of the service in the Instance environment:
+The `remote` backend runs each round of a Steward session in a Sandbox on a Sandbox service. The Operator chooses the service. The Instance talks to it with a small HTTP protocol: see [Remote Sandbox protocol](remote-sandbox-protocol.md). Put the bearer token of the service in the Instance environment:
 
 ```yaml
 sandbox:

@@ -76,18 +76,18 @@ export function createTokenBroker(settings: TokenBrokerSettings, options: { read
 	};
 
 	async function newToken(owner: string, repo: string | undefined, key: string): Promise<string> {
-			const what = `token for ${repo === undefined ? owner : `${owner}/${repo}`}`;
-			const body = (await call("/installation-token", what, {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(repo === undefined ? { owner } : { owner, repo }),
-			})) as { installation_id?: unknown; token?: unknown; expires_at?: unknown };
-			const expiresAt = typeof body.expires_at === "string" ? Date.parse(body.expires_at) : Number.NaN;
-			if (typeof body.installation_id !== "number" || typeof body.token !== "string" || body.token === "" || Number.isNaN(expiresAt)) {
-				throw new ForgeAccessError(`GitHub token broker: no ${what}`, "the answer lacks installation_id, token or expires_at");
-			}
-			installations.set(key, body.installation_id);
-			tokens.set(body.installation_id, { value: body.token, expiresAt });
-			return body.token;
+		const what = `token for ${repo === undefined ? owner : `${owner}/${repo}`}`;
+		const body = (await call("/installation-token", what, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(repo === undefined ? { owner } : { owner, repo }),
+		})) as { installation_id?: unknown; token?: unknown; expires_at?: unknown };
+		const expiresAt = typeof body.expires_at === "string" ? Date.parse(body.expires_at) : Number.NaN;
+		if (typeof body.installation_id !== "number" || typeof body.token !== "string" || body.token === "" || Number.isNaN(expiresAt)) {
+			throw new ForgeAccessError(`GitHub token broker: no ${what}`, "the answer lacks installation_id, token or expires_at");
+		}
+		installations.set(key, body.installation_id);
+		tokens.set(body.installation_id, { value: body.token, expiresAt });
+		return body.token;
 	}
 }
