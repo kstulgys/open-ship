@@ -24,6 +24,7 @@ import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine, type ReviewRequest, reviewRunName } from "./review/review.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import { loadRepoConfig } from "./repo-config/repo-config.ts";
+import { ForgeAccessError } from "./shared/errors.ts";
 import { createSpendGuard, SpendLedger } from "./spend/spend.ts";
 import { createStewardEngine } from "./steward/steward.ts";
 
@@ -227,7 +228,12 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		outputs: [...review.outputs, ...steward.outputs, ...classifiers.outputs],
 		tools: [...steward.tools, ...classifiers.tools],
 		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
-		onError: (report) => log("Durable runtime report", report),
+		onError: (report) => {
+			// A report of the runtime carries the error of an extension in `error`.
+			const access = report instanceof ForgeAccessError ? report : (report as { error?: unknown } | undefined)?.error;
+			if (access instanceof ForgeAccessError) log(`${access.message}. The Run stopped; the next event starts it again.`);
+			else log("Durable runtime report", report);
+		},
 		spend: { record: (entry) => ledger.record(entry), check: (account) => spendGuard.check(account) },
 		clock: options.clock,
 		mySignInUrl: `${config.dashboard?.publicUrl ?? ""}/me/sign-in`,
@@ -318,7 +324,15 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			res.writeHead(result.status).end(result.reason);
 			return;
 		}
-		await dispatcher.dispatch(result.event);
+		try {
+			await dispatcher.dispatch(result.event);
+		} catch (error) {
+			if (!(error instanceof ForgeAccessError)) throw error;
+			// 503 asks the sender to deliver it again; a later delivery or event starts the work again.
+			log(`${error.message}. Open Ship did not act on this delivery.`);
+			res.writeHead(503).end("no access to GitHub");
+			return;
+		}
 		res.writeHead(202).end("accepted");
 	}
 

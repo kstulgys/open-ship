@@ -106,15 +106,29 @@ export interface PersonalSignInSettings {
 	readonly folder: string;
 }
 
-export interface GitHubSettings {
-	readonly appId: string;
-	readonly privateKey: string;
+/**
+ * A token broker of a Control plane (ADR 0008): it holds the GitHub App and gives this Instance installation tokens, so
+ * the Instance holds no App private key and makes no App JWT. The protocol is in `docs/hosting/token-broker.md`.
+ */
+export interface TokenBrokerSettings {
+	/** The base URL of the broker, with no slash at the end. */
+	readonly url: string;
+	/** The environment variable that holds the Instance token, which the Instance sends to the broker. */
+	readonly tokenEnv: string;
+	readonly token: string;
+}
+
+/** The GitHub App keys, or a token broker in place of them. */
+export type GitHubSettings = {
 	readonly webhookSecret: string;
 	/** REST API base URL; set for GitHub Enterprise Server. */
 	readonly baseUrl: string | undefined;
 	/** The folder in the data folder that the app comes from, when the Instance config sets no `github.app_id`. */
 	readonly savedIn?: string;
-}
+} & (
+	| { readonly appId: string; readonly privateKey: string; readonly tokenBroker?: undefined }
+	| { readonly tokenBroker: TokenBrokerSettings; readonly appId?: undefined; readonly privateKey?: undefined }
+);
 
 export const SANDBOX_BACKENDS = ["docker", "local", "e2b", "sprites", "remote"] as const;
 export type SandboxBackendName = (typeof SANDBOX_BACKENDS)[number];
@@ -390,7 +404,7 @@ export interface SavedGitHubApp {
 export async function savedGitHubApp(raw: unknown, baseDir: string): Promise<SavedGitHubApp | undefined> {
 	const top = raw ?? {};
 	if (!isRaw(top)) return undefined;
-	if (isRaw(top.github) && top.github.app_id !== undefined) return undefined;
+	if (isRaw(top.github) && (top.github.app_id !== undefined || top.github.token_broker !== undefined)) return undefined;
 	const folder = githubAppFolder(resolve(baseDir, typeof top.data_dir === "string" ? top.data_dir : DEFAULT_DATA_DIR));
 	let info: unknown;
 	try {
@@ -986,6 +1000,7 @@ function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credenti
 	const github = (isRaw(top.github) ? top.github : {}) as Raw;
 	add(github.private_key_env, "the GitHub App private key");
 	add(github.webhook_secret_env, "the webhook secret");
+	if (isRaw(github.token_broker)) add(github.token_broker.token_env, "the Instance token of the GitHub token broker");
 	// The names that the docs and the example environment file use, also when the Instance config reads key files.
 	add("GITHUB_APP_PRIVATE_KEY", "the GitHub App private key");
 	add("GITHUB_WEBHOOK_SECRET", "the webhook secret");
@@ -1034,8 +1049,10 @@ function readGitHub(v: Validator, raw: unknown, baseDir: string): GitHubSettings
 		"webhook_secret_env",
 		"webhook_secret_file",
 		"base_url",
+		"token_broker",
 	]);
 	if (!gh) return undefined;
+	if (gh.token_broker !== undefined) return readBrokeredGitHub(v, gh, baseDir);
 	const appId =
 		typeof gh.app_id === "number" && Number.isInteger(gh.app_id) ? String(gh.app_id) : v.string("github.app_id", gh.app_id);
 	const privateKey = v.secretOf("github", gh, "private_key", baseDir);
@@ -1043,6 +1060,22 @@ function readGitHub(v: Validator, raw: unknown, baseDir: string): GitHubSettings
 	const baseUrl = v.optionalString("github.base_url", gh.base_url);
 	if (!appId || !privateKey || !webhookSecret) return undefined;
 	return { appId, privateKey, webhookSecret, baseUrl };
+}
+
+/** The `github` section with a token broker: it gives installation tokens, so the section sets no App key. */
+function readBrokeredGitHub(v: Validator, gh: Raw, baseDir: string): GitHubSettings | undefined {
+	for (const key of ["app_id", "private_key_env", "private_key_file"]) {
+		if (gh[key] !== undefined) v.fail(join("github", key), "must not be set with github.token_broker: the broker holds the GitHub App");
+	}
+	const webhookSecret = v.secretOf("github", gh, "webhook_secret", baseDir)?.trim();
+	const baseUrl = v.optionalString("github.base_url", gh.base_url);
+	const broker = v.object("github.token_broker", gh.token_broker, ["url", "token_env"]);
+	if (!broker) return undefined;
+	const url = v.string("github.token_broker.url", broker.url)?.replace(/\/+$/, "");
+	if (url !== undefined && !/^https?:\/\/[^/]/.test(url)) v.fail("github.token_broker.url", "must be an http or https URL");
+	const token = v.secret("github.token_broker.token_env", broker.token_env);
+	if (!url || !token || !webhookSecret) return undefined;
+	return { tokenBroker: { url, tokenEnv: token.env, token: token.value }, webhookSecret, baseUrl };
 }
 
 function readCredentials(v: Validator, raw: unknown): Map<string, Credential> {

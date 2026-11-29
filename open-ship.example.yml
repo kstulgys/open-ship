@@ -17,6 +17,11 @@ github:
   webhook_secret_env: GITHUB_WEBHOOK_SECRET
   # REST API base URL for GitHub Enterprise Server:
   # base_url: https://github.example.com/api/v3
+  # A token broker of a Control plane, in place of app_id and private_key_env
+  # (see docs/hosting/token-broker.md):
+  # token_broker:
+  #   url: https://control-plane.example.com/github
+  #   token_env: OPEN_SHIP_BROKER_TOKEN
 
 # Credentials pay for model calls. An api_key credential names the
 # environment variable that holds the key. One credential per provider.

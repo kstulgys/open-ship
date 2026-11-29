@@ -3,11 +3,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stringify } from "yaml";
 import { instanceConfigSource, loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
+import { createGitHubForge } from "../../src/forge/github.ts";
 import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
 import { type CommandOutput, checkConfigCommand, listPersonalSignInsCommand, removePersonalSignInCommand } from "../../src/operator-commands.ts";
 import type { SubmittedReviewState } from "../../src/forge/forge.ts";
 import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakePush, type FakeReviewComment } from "./fake-forge.ts";
+import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
 import { TestClock } from "./test-clock.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
 import { checkRunPayload, checkRunRerequestedPayload, checkSuiteRerequestedPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
@@ -37,6 +39,11 @@ export interface TestInstanceOptions {
 	 * variable with no file. With `env`, `data_dir` becomes an absolute path in the temporary folder.
 	 */
 	readonly configIn?: "file" | "env";
+	/**
+	 * Reach the fake Forge through a fake GitHub API over HTTP and the GitHub Forge module, as a real Instance does. The
+	 * fake API answers only calls whose `Authorization` header `accepts` takes. It sets `github.base_url`.
+	 */
+	readonly githubApi?: { accepts(authorization: string | undefined): boolean };
 }
 
 export interface SendOptions {
@@ -61,6 +68,8 @@ let sentinels = 0;
  */
 export class TestInstance {
 	readonly forge: FakeForge;
+	/** The fake GitHub API in front of the fake Forge, when the `githubApi` option is set. */
+	readonly githubApi: FakeGitHubRestApi | undefined;
 	/** Scripted models, one per Model role. The default config maps each role to its own. */
 	readonly lens = new ScriptedRole("scripted-lens");
 	readonly verifier = new ScriptedRole("scripted-verifier");
@@ -92,8 +101,10 @@ export class TestInstance {
 		env: Record<string, string | undefined>,
 		forge: FakeForge,
 		dataDir: string,
+		githubApi: FakeGitHubRestApi | undefined,
 	) {
 		this.forge = forge;
+		this.githubApi = githubApi;
 		// Reviews get their time from the Instance clock, so `max_age` follows `clock.advance`.
 		forge.now = () => this.clock.now();
 		this.folder = folder;
@@ -136,6 +147,14 @@ export class TestInstance {
 		const folder = await mkdtemp(join(tmpdir(), "open-ship-test-"));
 		const config = TestInstance.defaultConfig();
 		options.config?.(config);
+		const forge = options.forge ?? new FakeForge();
+		let githubApi: FakeGitHubRestApi | undefined;
+		if (options.githubApi) {
+			const auth = options.githubApi;
+			githubApi = new FakeGitHubRestApi(forge, (authorization) => auth.accepts(authorization));
+			await githubApi.start();
+			config.github = { ...config.github, base_url: githubApi.url };
+		}
 		const configPath = join(folder, "open-ship.yml");
 		const inEnv = options.configIn === "env";
 		if (inEnv) config.data_dir = resolve(folder, String(config.data_dir));
@@ -148,12 +167,13 @@ export class TestInstance {
 			...options.env,
 		};
 		const dataDir = resolve(folder, String(config.data_dir));
-		const harness = new TestInstance(folder, configPath, env, options.forge ?? new FakeForge(), dataDir);
+		const harness = new TestInstance(folder, configPath, env, forge, dataDir, githubApi);
 		try {
 			if (options.restoreData) await cp(options.restoreData, harness.dataDir, { recursive: true });
 			options.prepare?.(harness);
 			if (options.boot !== false) await harness.boot();
 		} catch (error) {
+			await githubApi?.stop();
 			await rm(folder, { recursive: true, force: true });
 			throw error;
 		}
@@ -178,7 +198,14 @@ export class TestInstance {
 		this.#instance = await bootInstance({
 			configPath: this.configPath,
 			env: this.env,
-			forge: this.forge,
+			forge: this.githubApi
+				? (config) =>
+						createGitHubForge(config.github, {
+							gitDir: join(config.dataDir, "forge-git"),
+							tempDir: join(config.dataDir, "tmp"),
+							log: (message) => this.logs.push(message),
+						})
+				: this.forge,
 			extraProviders: this.#extraProviders(),
 			now: () => this.now ?? new Date(),
 			log: (message, error) => {
@@ -255,6 +282,7 @@ export class TestInstance {
 
 	async close(): Promise<void> {
 		await this.stop();
+		await this.githubApi?.stop();
 		await this.forge.dispose();
 		await rm(this.folder, { recursive: true, force: true });
 		await rm(this.dataDir, { recursive: true, force: true });

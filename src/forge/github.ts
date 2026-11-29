@@ -1,4 +1,5 @@
-// The GitHub side of the Forge module: outbound calls through the GitHub App's installation tokens.
+// The GitHub side of the Forge module: outbound calls through the GitHub App's installation tokens. The Instance makes
+// them with the App private key, or gets them from a token broker (ADR 0008).
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -33,6 +34,7 @@ import type {
 	UpdateCheck,
 } from "./forge.ts";
 import { PushRejected, repoFullName } from "./forge.ts";
+import { createTokenBroker } from "./token-broker.ts";
 
 /** The commits of a comparison that one request lists, the most that GitHub allows. */
 const COMPARE_PAGE = 100;
@@ -177,21 +179,44 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 	/** Run one request whose 404 answer the caller handles. */
 	const notFoundExpected = <T>(request: () => Promise<T>): Promise<T> => expectedNotFound.run(true, request);
 
+	const ClientOctokit = Octokit.defaults({ log: requestLog, ...(settings.baseUrl && { baseUrl: settings.baseUrl }) });
+	const broker = settings.tokenBroker && createTokenBroker(settings.tokenBroker);
+
 	function getApp(): App {
-		app ??= new App({
-			appId: settings.appId,
-			privateKey: settings.privateKey,
-			Octokit: Octokit.defaults({ log: requestLog, ...(settings.baseUrl && { baseUrl: settings.baseUrl }) }),
-		});
+		if (settings.tokenBroker) throw new Error("A GitHub App JWT is never made with a token broker");
+		app ??= new App({ appId: settings.appId, privateKey: settings.privateKey, Octokit: ClientOctokit });
 		return app;
 	}
 
-	/** The installation client for a Repo. Installation tokens refresh inside Octokit. */
+	/**
+	 * A client whose each request carries a token from the broker, for the installation of a Repo, or of an account
+	 * when `repo` is absent. `auth({ type: "installation" })` gives the token, as on an App installation client.
+	 */
+	function brokeredClient(owner: string, repo?: string): Octokit {
+		const token = () => broker!.token(owner, repo);
+		const authStrategy = () => {
+			const auth = async () => ({ type: "token", tokenType: "installation", token: await token() });
+			auth.hook = async (
+				request: { endpoint: { merge(route: unknown, parameters?: unknown): { headers: Record<string, string> } } } & ((o: unknown) => Promise<unknown>),
+				route: unknown,
+				parameters?: unknown,
+			) => {
+				const endpoint = request.endpoint.merge(route, parameters);
+				endpoint.headers.authorization = `token ${await token()}`;
+				return request(endpoint);
+			};
+			return auth;
+		};
+		return new ClientOctokit({ authStrategy } as never);
+	}
+
+	/** The installation client for a Repo. Installation tokens refresh inside Octokit, or in the token broker client. */
 	function client(repo: RepoRef): Promise<Octokit> {
 		const key = repoFullName(repo).toLowerCase();
 		let found = clients.get(key);
 		if (!found) {
 			found = (async () => {
+				if (broker) return brokeredClient(repo.owner, repo.name);
 				const a = getApp();
 				const { data } = await a.octokit.request("GET /repos/{owner}/{repo}/installation", {
 					owner: repo.owner,
@@ -211,6 +236,7 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		let found = clients.get(key);
 		if (!found) {
 			found = (async () => {
+				if (broker) return brokeredClient(org);
 				const a = getApp();
 				const { data } = await a.octokit.request("GET /orgs/{org}/installation", { org });
 				return (await a.getInstallationOctokit(data.id)) as unknown as Octokit;
@@ -232,9 +258,12 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 	/** The login that the GitHub App writes reviews and comments as: `<slug>[bot]`. */
 	function ownLogin(): Promise<string> {
 		if (!appLogin) {
-			appLogin = getApp()
-				.octokit.request("GET /app")
-				.then(({ data }) => `${(data as { slug: string }).slug}[bot]`);
+			const slug = broker
+				? broker.appSlug()
+				: getApp()
+						.octokit.request("GET /app")
+						.then(({ data }) => (data as { slug: string }).slug);
+			appLogin = slug.then((s) => `${s}[bot]`);
 			appLogin.catch(() => {
 				appLogin = undefined;
 			});
