@@ -94,7 +94,7 @@ You need:
 
    `repo_defaults` gives each connected Repo with no `.open-ship/config.yml` a Review when a pull request opens. The Instance cannot write this file, so the setup page writes the GitHub App to `/data/github-app/` on the volume. The Instance reads it from there at the next start.
 
-   **Done when:** `docker compose config --quiet` in the folder prints nothing.
+   **Done when:** `ls -l open-ship.yml` prints one line that starts with `-`, so `open-ship.yml` is a file. `docker compose config --quiet` in the folder prints nothing. When `open-ship.yml` is missing at start, Docker makes an empty folder with that name. `docker compose config` does not find this fault.
 
 4. Start the Instance:
 

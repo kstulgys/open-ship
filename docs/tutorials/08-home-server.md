@@ -51,7 +51,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    The container reads this file but cannot change it. The setup page writes the GitHub App to the data volume.
 
-   **Done when:** `docker compose config --quiet` prints nothing.
+   **Done when:** `ls -l open-ship.yml` prints one line that starts with `-`, so `open-ship.yml` is a file. `docker compose config --quiet` prints nothing.
 
 4. Start the Instance:
 

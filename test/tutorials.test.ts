@@ -696,6 +696,20 @@ describe("Tutorial 09", () => {
 
 // Tutorial 03 continues on the Fly Instance of tutorial 01. The Steward runs its Sandboxes on Sprites, with a token of the
 // same Fly account, so the tutorial needs no E2B key and no Railway step.
+// Docker makes an empty folder when the bind-mount source is missing, and
+// `docker compose config` does not find this fault. So each page that mounts
+// open-ship.yml checks that it is a file before the start.
+describe.each([
+	["docs/hosting/home-server.md"],
+	["docs/hosting/compose.md"],
+	["docs/tutorials/08-home-server.md"],
+	["docs/tutorials/09-vps.md"],
+])("The Instance config step of %s", (page) => {
+	it("checks that open-ship.yml is a file", () => {
+		expect(readFileSync(join(ROOT, page), "utf8")).toContain("`ls -l open-ship.yml` prints one line that starts with `-`");
+	});
+});
+
 describe("Tutorial 03", () => {
 	const tutorial = readFileSync(join(TUTORIALS, "03-steward.md"), "utf8");
 	const sandboxes = instanceConfigs(tutorial)
