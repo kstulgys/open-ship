@@ -28,7 +28,7 @@ import {
 	renderSpend,
 	simplePage,
 } from "./pages.ts";
-import { PROXY_SIGN_IN_HEADER, readProxySignIn } from "./proxy-sign-in.ts";
+import { checkProxyCsrf, PROXY_SIGN_IN_HEADER, proxyCsrfToken, readProxySignIn } from "./proxy-sign-in.ts";
 import { cookie, readCookies, SESSION_COOKIE, SESSION_SECONDS, SessionKeys, type SessionUser, STATE_COOKIE } from "./session.ts";
 import { acceptWebSocket, refuseUpgrade, type WebSocketConnection } from "./websocket.ts";
 
@@ -146,11 +146,16 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	}
 
 	/**
-	 * What the CSRF token of a write is bound to: the session cookie value, or the login with proxy sign-in, which has no
-	 * session cookie. A cross-site page cannot read the token, so it cannot send a write in the person's name.
+	 * The CSRF token of a write. It is bound to the session cookie value, or with proxy sign-in (which has no session
+	 * cookie) to the login and a time window. A cross-site page cannot read the token, so it cannot send a write in the
+	 * person's name.
 	 */
-	function csrfSubject(req: IncomingMessage, user: SessionUser): string | undefined {
-		return proxy ? `proxy:${user.login.toLowerCase()}` : sessionOf(req);
+	function csrfToken(req: IncomingMessage, user: SessionUser): string {
+		return proxy ? proxyCsrfToken(keys, user.login, clock.now()) : keys.csrf(sessionOf(req) ?? "");
+	}
+
+	function checkCsrf(req: IncomingMessage, user: SessionUser, token: string | null | undefined): boolean {
+		return proxy ? checkProxyCsrf(keys, user.login, token, clock.now()) : keys.checkCsrf(sessionOf(req), token);
 	}
 
 	function callbackUrl(req: IncomingMessage): string {
@@ -328,7 +333,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		if (path === "/me/sign-in" && personal && flows) {
 			const signIn = await personal.signIns.read(user.login);
 			const data: MySignInData = {
-				csrf: keys.csrf(csrfSubject(req, user) ?? ""),
+				csrf: csrfToken(req, user),
 				fallback: personal.fallback,
 				providers: personal.signIns.providers,
 				signIn: signIn ? { provider: signIn.provider, connectedAt: new Date(signIn.connectedAt).toISOString(), state: signIn.state } : null,
@@ -394,7 +399,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		const body = await readForm(req);
 		if (body === undefined) return text(413, "The form is too large.");
 		const user = userOf(req);
-		if (!user || !keys.checkCsrf(csrfSubject(req, user), body.get("csrf"))) {
+		if (!user || !checkCsrf(req, user, body.get("csrf"))) {
 			return text(403, "The request has no valid session or CSRF token. Open My sign-in again and send the form from there.");
 		}
 		if (path === "/me/sign-in/connect") {

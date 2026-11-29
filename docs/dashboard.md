@@ -63,7 +63,7 @@ The Instance accepts a header only when the signature is correct and `<time>` is
 
 The proxy must remove each `X-Open-Ship-Sign-In` header that comes from the browser, and the Instance port must be reachable only through the proxy. A person who can send a request to the Instance directly with a valid header can sign in as any login. Keep the proxy secret out of every Sandbox environment: the Instance does not start when a Sandbox environment names its variable.
 
-Each person still sees only the Runs of connected Repos where they have read access. With Personal sign-ins on, "My sign-in" works as with GitHub sign-in. Each write needs the CSRF token from the page. With proxy sign-in, the token belongs to the login, because there is no session cookie.
+Each person still sees only the Runs of connected Repos where they have read access. With Personal sign-ins on, "My sign-in" works as with GitHub sign-in. Each write needs the CSRF token from the page. With proxy sign-in there is no session cookie. The token then belongs to the login, and it stops working one hour after the page made it.
 
 ## Writes and the live view
 

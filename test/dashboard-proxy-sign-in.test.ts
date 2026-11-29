@@ -11,6 +11,7 @@ import {
 	withDashboard,
 	withProxySignIn,
 } from "./harness/dashboard.ts";
+import { PROXY_CSRF_SECONDS } from "../src/dashboard/proxy-sign-in.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 let instance: TestInstance | undefined;
@@ -125,6 +126,20 @@ describe("Personal sign-ins with trusted proxy sign-in", () => {
 		expect((await new Browser(open).post("/me/sign-in/connect", { csrf: aliceToken, provider: "scripted-sub" })).status).toBe(403);
 		expect((await alice.json<MySignIn>("/me/sign-in")).flow).toBeNull();
 		expect((await alice.post("/me/sign-in/connect", { csrf: aliceToken, provider: "scripted-sub" })).status).toBe(303);
+	});
+
+	it("refuses a write with a CSRF token older than its time window", async () => {
+		const open = await startPersonal();
+		const alice = proxyBrowser(open, "alice");
+		const token = (await alice.json<MySignIn>("/me/sign-in")).csrf;
+
+		open.clock.advance((PROXY_CSRF_SECONDS - 60) * 1000);
+		expect((await alice.post("/me/sign-in/connect", { csrf: token, provider: "scripted-sub" })).status).toBe(303);
+		open.clock.advance(120_000);
+		expect((await alice.post("/me/sign-in/cancel", { csrf: token })).status).toBe(403);
+		expect((await alice.json<MySignIn>("/me/sign-in")).flow).not.toBeNull();
+		const fresh = (await alice.json<MySignIn>("/me/sign-in")).csrf;
+		expect((await alice.post("/me/sign-in/cancel", { csrf: fresh })).status).toBe(303);
 	});
 });
 
