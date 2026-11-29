@@ -5,5 +5,5 @@ Railway, Fly and most Kubernetes clusters give a container no Docker daemon, so 
 ## Considered Options
 
 - Remote Docker host only: no vendor, but an Operator on Railway still needs a VM.
-- Daytona, Modal or Agent37 as the first provider. Each one is a fit, and each one can come later as another backend.
+- Daytona or Modal as the first provider. Each one is a fit, and each one can come later as another backend.
 - Isolation in the Instance container (bubblewrap, nsjail): these platforms do not give the container the privileges that this needs.
