@@ -46,32 +46,54 @@ export async function daemonRequest(socket: Socket): Promise<DaemonRequest> {
  * closes the client's socket.
  */
 export function bridgeSockets(folder: string) {
-	const servers = new Map<string, Server>();
+	/**
+	 * The listening server of each Sandbox id, as a promise. The map gets the promise before the first await, so two
+	 * calls of `ensure` at the same time (after a restart, the round and its workspace both open the Sandbox) share one
+	 * server. Otherwise the second call removes the socket file of the first and its listen fails with EADDRINUSE.
+	 */
+	const servers = new Map<string, Promise<Server>>();
 	/** A short socket path for each Sandbox id: a Unix socket path has a small length limit. */
 	const socketPath = (id: string) => join(folder, `${createHash("sha256").update(id).digest("hex").slice(0, 16)}.sock`);
+
+	async function listen(path: string, serve: (socket: Socket) => Promise<void>): Promise<Server> {
+		await mkdir(folder, { recursive: true, mode: 0o700 });
+		await rm(path, { force: true });
+		const server = createServer((socket) => {
+			serve(socket).catch(() => socket.destroy());
+		});
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(path, () => resolve());
+		});
+		// An open socket must not keep the Instance process alive.
+		server.unref();
+		return server;
+	}
 
 	return {
 		/** Start the socket of Sandbox `id` once, and return its path. */
 		async ensure(id: string, serve: (socket: Socket) => Promise<void>): Promise<string> {
 			const path = socketPath(id);
-			if (servers.has(id)) return path;
-			await mkdir(folder, { recursive: true, mode: 0o700 });
-			await rm(path, { force: true });
-			const server = createServer((socket) => {
-				serve(socket).catch(() => socket.destroy());
-			});
-			servers.set(id, server);
-			await new Promise<void>((resolve, reject) => {
-				server.once("error", reject);
-				server.listen(path, () => resolve());
-			});
-			// An open socket must not keep the Instance process alive.
-			server.unref();
+			let server = servers.get(id);
+			if (!server) {
+				const started = listen(path, serve);
+				server = started;
+				servers.set(id, started);
+				// A failed start is forgotten, so the next call tries again.
+				started.catch(() => {
+					if (servers.get(id) === started) servers.delete(id);
+				});
+			}
+			await server;
 			return path;
 		},
 		close(id: string): void {
-			servers.get(id)?.close();
+			const server = servers.get(id);
 			servers.delete(id);
+			server?.then(
+				(s) => s.close(),
+				() => undefined,
+			);
 		},
 	};
 }
