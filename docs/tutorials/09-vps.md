@@ -22,7 +22,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
 2. Turn on the firewall, as step 2 of [VPS with Docker Compose](../hosting/compose.md) tells. Allow SSH before you turn on `ufw`, so that you keep your SSH session.
 
-   **Done when:** `sudo ufw status` shows `Status: active`, and shows `OpenSSH` with `ALLOW`.
+   **Done when:** `sudo ufw status` shows `Status: active`, and shows `OpenSSH`, `80/tcp` and `443/tcp` with `ALLOW`.
 
 3. Point `open-ship.example.com` at the IP address of the VPS, as step 3 of [VPS with Docker Compose](../hosting/compose.md) tells. Do this before Caddy starts in step 6.
 

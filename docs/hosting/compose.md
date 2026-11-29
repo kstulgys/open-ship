@@ -12,18 +12,20 @@ You need:
 
    **Done when:** `docker compose version` prints `Docker Compose version` and a version number.
 
-2. Turn on the firewall. Allow SSH first, so that you keep your SSH session:
+2. Turn on the firewall. Allow SSH first, so that you keep your SSH session. Then allow HTTP and HTTPS for Caddy:
 
    ```sh
    sudo ufw allow OpenSSH
+   sudo ufw allow 80/tcp
+   sudo ufw allow 443/tcp
    sudo ufw enable
    ```
 
-   Docker itself opens ports 80 and 443 for Caddy. Its firewall rules skip `ufw`, so do not use `ufw` to close a port that Docker publishes. To close a port, remove it from the `ports` list of the compose file. For this reason, step 4 publishes port 3000 only on `127.0.0.1`.
+   Docker also opens ports 80 and 443 for Caddy itself. Its firewall rules skip `ufw`, so do not use `ufw` to close a port that Docker publishes. To close a port, remove it from the `ports` list of the compose file. For this reason, step 4 publishes port 3000 only on `127.0.0.1`.
 
    For other hardening, see the docs of your provider or the [Ubuntu Server docs](https://documentation.ubuntu.com/server/). Examples are SSH keys, a user that is not `root`, and automatic updates.
 
-   **Done when:** `sudo ufw status` shows `Status: active`, and shows `OpenSSH` with `ALLOW`.
+   **Done when:** `sudo ufw status` shows `Status: active`, and shows `OpenSSH`, `80/tcp` and `443/tcp` with `ALLOW`.
 
 3. At the DNS provider of your domain, set an A record for `open-ship.example.com` to the IPv4 address of the VPS. When the VPS has an IPv6 address, also set an AAAA record to it. Do this before Caddy starts in step 6. At start, Caddy asks Let's Encrypt for the certificate. The request fails when the name does not point at the VPS.
 
