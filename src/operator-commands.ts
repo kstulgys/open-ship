@@ -100,8 +100,8 @@ function sandboxEnvironmentLines(config: InstanceConfig): string[] {
 }
 
 function backendName(config: InstanceConfig): string {
-	const { backend, dockerHost, e2b } = config.sandbox;
-	const on = dockerHost?.url ?? e2b?.domain;
+	const { backend, dockerHost, e2b, remote } = config.sandbox;
+	const on = dockerHost?.url ?? e2b?.domain ?? remote?.url;
 	return on ? `Sandbox backend ${backend} on ${on}` : `Sandbox backend ${backend}`;
 }
 
