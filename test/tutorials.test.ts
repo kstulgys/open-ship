@@ -745,7 +745,7 @@ describe("Tutorial 10", () => {
 		expect(tutorial).not.toContain("sudo docker");
 	});
 
-	it("links to the list of tutorial 08 for tutorials 02 to 07, and copies it not", () => {
+	it("links to the list of tutorial 08 for tutorials 02 to 07, and does not copy it", () => {
 		expect(tutorial).toContain("](08-home-server.md#tutorials-02-to-07-on-a-home-server)");
 		expect(tutorial).not.toContain("fly secrets set OPEN_SHIP_CONFIG_YAML");
 	});
