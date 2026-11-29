@@ -571,7 +571,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: Saved
 	const personalSignIns = readPersonalSignIns(v, top.personal_sign_ins, dataDir);
 	const signIns = readSignIns(v, top.sign_in_key_env, dataDir, credentials, personalSignIns !== undefined);
 	const providers = readProviders(v, top.providers ?? {});
-	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers);
+	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers, personalSignIns?.fallback === "none");
 	const repos = readRepos(v, top.repos);
 	const switches = v.object("agents", top.agents ?? {}, AGENT_NAMES) ?? {};
 	const agents = Object.fromEntries(AGENT_NAMES.map((name) => [name, readOnOff(v, `agents.${name}`, switches[name])])) as Record<AgentName, boolean>;
@@ -1034,6 +1034,7 @@ function readModelRoles(
 	raw: unknown,
 	credentials: ReadonlyMap<string, Credential>,
 	providers: ReadonlyMap<string, CustomProvider>,
+	instanceNeverPays: boolean,
 ): Map<ModelRoleName, ModelRole> {
 	const result = new Map<ModelRoleName, ModelRole>();
 	if (raw === undefined) {
@@ -1060,7 +1061,8 @@ function readModelRoles(
 		if (provider && subscription?.type === "subscription" && subscription.provider !== provider) {
 			v.fail(join(path, "credential"), `is a Subscription sign-in for provider ${subscription.provider}, not ${provider}`);
 		}
-		if (provider && credential === undefined && !providers.has(provider)) {
+		// With `fallback: none`, the Instance Credential pays for nothing, so a built-in provider needs none.
+		if (provider && credential === undefined && !providers.has(provider) && !instanceNeverPays) {
 			v.fail(join(path, "credential"), "is required for a built-in provider");
 		}
 		if (provider && credential) {
