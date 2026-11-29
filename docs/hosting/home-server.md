@@ -110,7 +110,7 @@ You need:
    tailscale funnel --bg 3000
    ```
 
-   On Linux, run the command with `sudo`. When Funnel is off for your tailnet, the command prints a link to turn it on. Open the link, then run the command again. On macOS, the Tailscale app gives the `tailscale` command (see [the Tailscale CLI](https://tailscale.com/kb/1080/cli)). Cloudflare Tunnel and port forwarding on your router to a reverse proxy with HTTPS also give a public URL. For the reverse proxy, see step 6 of [VPS with Docker Compose](compose.md).
+   On Linux, run the command with `sudo`. When Funnel is off for your tailnet, the command prints a link to turn it on. Open the link, then run the command again. On macOS, the Tailscale app gives the `tailscale` command (see [the Tailscale CLI](https://tailscale.com/kb/1080/cli)). Cloudflare Tunnel and port forwarding on your router to a reverse proxy with HTTPS also give a public URL. For the reverse proxy, see the `caddy` service and the `Caddyfile` in step 4 of [VPS with Docker Compose](compose.md).
 
    **Done when:** `tailscale funnel status` names `https://<machine>.<tailnet>.ts.net`, and `curl https://<machine>.<tailnet>.ts.net/healthz` answers `{"status":"setup"}`. A new name can take some minutes before the public DNS finds it.
 
