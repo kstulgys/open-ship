@@ -18,6 +18,8 @@ To run the Instance on a computer that you already have, such as a Mac mini, fol
 
 To run the Instance on a Linux VPS, follow [tutorial 09](docs/tutorials/09-vps.md). It runs the prebuilt image with Docker Compose, and Caddy gets an HTTPS certificate for your domain. It needs an Ubuntu VPS, a domain, an Anthropic API key and a GitHub organization.
 
+To try the Instance on a Linux laptop, follow [tutorial 10](docs/tutorials/10-laptop.md). It runs the same compose file as tutorial 08, and the Instance works while the laptop is awake. It needs Docker Engine, a Tailscale account, an Anthropic API key and a GitHub organization.
+
 The Railway template is another way:
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/open-ship)

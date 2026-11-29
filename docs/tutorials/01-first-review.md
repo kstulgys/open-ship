@@ -12,7 +12,7 @@ This tutorial takes you from an empty Fly account to a Review on a pull request 
 
 This tutorial sets up no Sandbox. The Steward is off in the Default Repo config, so no Steward round runs before [tutorial 03](03-steward.md) turns it on.
 
-[Fly](../hosting/fly.md) gives the `fly.toml` and the image version that these steps deploy. To host the Instance on [Railway](../hosting/railway.md), [Docker Compose](../hosting/compose.md) or [Kubernetes](../hosting/kubernetes.md), follow that page in place of steps 1 to 5. Then continue at step 6 with the public URL of that host. To run the Instance on a computer of your own, such as a Mac mini, follow [tutorial 08](08-home-server.md) in place of this tutorial. To run it on a Linux VPS, follow [tutorial 09](09-vps.md).
+[Fly](../hosting/fly.md) gives the `fly.toml` and the image version that these steps deploy. To host the Instance on [Railway](../hosting/railway.md), [Docker Compose](../hosting/compose.md) or [Kubernetes](../hosting/kubernetes.md), follow that page in place of steps 1 to 5. Then continue at step 6 with the public URL of that host. To run the Instance on a computer of your own, such as a Mac mini, follow [tutorial 08](08-home-server.md) in place of this tutorial. To run it on a Linux VPS, follow [tutorial 09](09-vps.md). To try it on a Linux laptop, follow [tutorial 10](10-laptop.md).
 
 ## Steps
 

@@ -717,6 +717,46 @@ describe("Tutorial 09", () => {
 	});
 });
 
+// Tutorial 10 runs on a Linux laptop that keeps its sleep settings. The home-server page is the one place for the compose
+// file and the image tag, and its section "On a laptop" says what sleep, a taken port and a move change. So the tutorial
+// links to both and copies neither, and it masks no sleep target.
+describe("Tutorial 10", () => {
+	const path = join(TUTORIALS, "10-laptop.md");
+	const tutorial = existsSync(path) ? readFileSync(path, "utf8") : "";
+
+	it("links to the home-server page and its section On a laptop, and copies no compose file, no image tag and no sleep mask", () => {
+		expect(tutorial).toContain("](../hosting/home-server.md)");
+		expect(tutorial).toContain("](../hosting/home-server.md#on-a-laptop)");
+		expect(composeFiles(tutorial)).toEqual([]);
+		expect(tutorial).not.toContain("ghcr.io/kstulgys/open-ship:");
+		expect(tutorial).not.toContain("systemctl mask");
+	});
+
+	it("gives an Instance config with no Sandbox", () => {
+		const configs = instanceConfigs(tutorial);
+		expect(configs.length).toBeGreaterThan(0);
+		for (const config of configs) expect(Object.keys(config)).not.toContain("sandbox");
+	});
+
+	it("runs docker with no sudo after the docker group step", () => {
+		expect(tutorial).toContain("`docker run --rm hello-world`");
+		expect(tutorial).not.toContain("sudo docker");
+	});
+
+	it("links to the list of tutorial 08 for tutorials 02 to 07, and copies it not", () => {
+		expect(tutorial).toContain("](08-home-server.md#tutorials-02-to-07-on-a-home-server)");
+		expect(tutorial).not.toContain("fly secrets set OPEN_SHIP_CONFIG_YAML");
+	});
+
+	it("is linked from the hub page, the Deploy section of the README, tutorial 01 and tutorial 08", () => {
+		expect(readFileSync(HUB, "utf8")).toContain("](tutorials/10-laptop.md)");
+		const deploy = /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
+		expect(deploy).toContain("](docs/tutorials/10-laptop.md)");
+		expect(readFileSync(join(TUTORIALS, "01-first-review.md"), "utf8")).toContain("](10-laptop.md)");
+		expect(readFileSync(join(TUTORIALS, "08-home-server.md"), "utf8")).toContain("](10-laptop.md)");
+	});
+});
+
 // Tutorial 03 continues on the Fly Instance of tutorial 01. The Steward runs its Sandboxes on Sprites, with a token of the
 // same Fly account, so the tutorial needs no E2B key and no Railway step.
 // Docker makes an empty folder when the bind-mount source is missing, and
@@ -727,6 +767,7 @@ describe.each([
 	["docs/hosting/compose.md"],
 	["docs/tutorials/08-home-server.md"],
 	["docs/tutorials/09-vps.md"],
+	["docs/tutorials/10-laptop.md"],
 ])("The Instance config step of %s", (page) => {
 	it("checks that open-ship.yml is a file", () => {
 		expect(readFileSync(join(ROOT, page), "utf8")).toContain("`ls -l open-ship.yml` prints one line that starts with `-`");
