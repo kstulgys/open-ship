@@ -72,6 +72,11 @@ export function modelErrorText(message: string): string {
 	return `${modelErrorClass(message)}: ${text}`;
 }
 
+/** True for a model error that a provider sent with HTTP 402 (payment required): the model payment limit is reached. */
+export function isPaymentRequired(message: string): boolean {
+	return /(?:^|\()\s*402\b|payment[ _-]?required/i.test(message.trim());
+}
+
 function modelErrorClass(message: string): string {
 	if (/\b(401|403)\b|authenticat|unauthori[sz]ed|permission|invalid[ _-]?(x-)?api[ _-]?key/i.test(message)) return "Authentication error";
 	if (/\b429\b|rate[ _-]?limit|usage limit|quota/i.test(message)) return "Rate limit error";
