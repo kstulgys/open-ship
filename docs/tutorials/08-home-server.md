@@ -67,7 +67,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
    tailscale funnel --bg 3000
    ```
 
-   When Funnel is off for your tailnet, the command prints a link to turn it on. Open the link, then run the command again. Cloudflare Tunnel and port forwarding to a reverse proxy with HTTPS also give a public URL (see [Home server](../hosting/home-server.md)). GitHub sends webhooks to the public URL. Before you continue, read [What the public URL exposes](../hosting/home-server.md#what-the-public-url-exposes).
+   When Funnel is off for your tailnet, the command prints a link to turn it on, and waits. Open the link, and select **Enable Funnel**. The command then continues. Cloudflare Tunnel and port forwarding to a reverse proxy with HTTPS also give a public URL (see [Home server](../hosting/home-server.md)). GitHub sends webhooks to the public URL. Before you continue, read [What the public URL exposes](../hosting/home-server.md#what-the-public-url-exposes).
 
    **Done when:** `curl https://<machine>.<tailnet>.ts.net/healthz` answers `{"status":"setup"}`. A new name can take some minutes before the public DNS finds it.
 

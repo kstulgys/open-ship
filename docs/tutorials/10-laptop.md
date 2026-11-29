@@ -39,15 +39,16 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    **Done when:** `docker run --rm hello-world` with no `sudo` prints `Hello from Docker!`.
 
-3. Install Tailscale from [the Tailscale download page for Linux](https://tailscale.com/download/linux). Then sign in to your Tailscale account:
+3. Install Tailscale from [the Tailscale download page for Linux](https://tailscale.com/download/linux). Some packages, such as the Arch Linux package, do not turn on the Tailscale service. Turn it on, then sign in to your Tailscale account:
 
    ```sh
+   sudo systemctl enable --now tailscaled
    sudo tailscale up
    ```
 
    The command prints a link. Open it, and sign in.
 
-   **Done when:** `tailscale status` lists the laptop.
+   **Done when:** `systemctl is-enabled tailscaled` prints `enabled`, and `tailscale status` lists the laptop.
 
 4. Make a folder for the Instance, such as `~/open-ship`. Add the `compose.yaml` from step 2 of [Home server](../hosting/home-server.md) to it, and keep its `image` line. Put the Anthropic API key in `.env` in the same folder:
 
@@ -85,7 +86,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
    sudo tailscale funnel --bg 3000
    ```
 
-   When Funnel is off for your tailnet, the command prints a link to turn it on. Open the link, then run the command again. GitHub sends webhooks to the public URL. Before you continue, read [What the public URL exposes](../hosting/home-server.md#what-the-public-url-exposes).
+   When Funnel is off for your tailnet, the command prints a link to turn it on, and waits. Open the link, and select **Enable Funnel**. The command then continues. GitHub sends webhooks to the public URL. Before you continue, read [What the public URL exposes](../hosting/home-server.md#what-the-public-url-exposes).
 
    **Done when:** `tailscale funnel status` names `https://<machine>.<tailnet>.ts.net`, and `curl https://<machine>.<tailnet>.ts.net/healthz` answers `{"status":"setup"}`. A new name can take some minutes before the public DNS finds it. When only the `curl` of step 6 answers, look for the fault in the Funnel.
 

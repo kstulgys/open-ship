@@ -110,7 +110,7 @@ You need:
    tailscale funnel --bg 3000
    ```
 
-   On Linux, run the command with `sudo`. When Funnel is off for your tailnet, the command prints a link to turn it on. Open the link, then run the command again. On macOS, the Tailscale app gives the `tailscale` command (see [the Tailscale CLI](https://tailscale.com/kb/1080/cli)). Cloudflare Tunnel and port forwarding on your router to a reverse proxy with HTTPS also give a public URL. For the reverse proxy, see the `caddy` service and the `Caddyfile` in step 4 of [VPS with Docker Compose](compose.md).
+   On Linux, run the command with `sudo`. When Funnel is off for your tailnet, the command prints a link to turn it on, and waits. Open the link, and select **Enable Funnel**. The command then continues. On macOS, the Tailscale app gives the `tailscale` command (see [the Tailscale CLI](https://tailscale.com/kb/1080/cli)). Cloudflare Tunnel and port forwarding on your router to a reverse proxy with HTTPS also give a public URL. For the reverse proxy, see the `caddy` service and the `Caddyfile` in step 4 of [VPS with Docker Compose](compose.md).
 
    **Done when:** `tailscale funnel status` names `https://<machine>.<tailnet>.ts.net`, and `curl https://<machine>.<tailnet>.ts.net/healthz` answers `{"status":"setup"}`. A new name can take some minutes before the public DNS finds it.
 
@@ -240,17 +240,15 @@ A Linux laptop with Docker Engine runs the Instance with the steps above, but it
 
 The Funnel URL does not answer, and GitHub does not send a failed webhook again by itself. So a pull request that opens in that time gets no Review, and a Command in a comment starts nothing. When the laptop is awake again, get a missed Review back in one of these ways:
 
-- Redeliver the webhook. In the settings of the GitHub App, open **Advanced**. Under **Recent Deliveries**, select the failed delivery, then select **Redeliver**. The Instance keeps the ID of each delivery that it handled, so a redelivery starts nothing twice. GitHub lets you redeliver only the deliveries of the past 3 days. For an older delivery, use `@open-ship review` or the re-run button.
+- Redeliver the webhook. In the settings of the GitHub App, open **Advanced**. Under **Recent Deliveries**, open the failed `pull_request.opened` delivery of the pull request. Select **Redeliver**, then **Yes, redeliver this payload**. The other failed deliveries, such as `push`, start no Review. When the redelivery shows `timed out`, redeliver it again. The Instance keeps the ID of each delivery that it handled, so a redelivery starts nothing twice. GitHub lets you redeliver only the deliveries of the past 3 days. For an older delivery, use `@open-ship review` or the re-run button.
 - Comment `@open-ship review` on the pull request. It starts a Review of the whole pull request, and you are the Payer.
 - The head commit can have the `Open Ship Review` Check, such as one with the title `Review did not finish: <error>`. Then select the re-run button of the Check. It works as `@open-ship review`.
 
-A Run in progress stops while the laptop sleeps, and continues when the laptop wakes. After a reboot or a restart of the Instance, the Run continues from where it stopped. You do not need to start the Review again. While a Review of the head commit runs, a second `@open-ship review` starts nothing.
-
-<!-- Not proven yet: the live run on a Linux laptop confirms that a Run continues after a suspend and a wake, and that a redelivery from Recent Deliveries starts the Review. -->
+A Run in progress stops while the laptop sleeps, and continues when the laptop wakes. After the wake, the log can show `Durable runtime report` with `other side closed`. The Run continues after it. After a reboot or a restart of the Instance, the Run continues from where it stopped. You do not need to start the Review again. While a Review of the head commit runs, a second `@open-ship review` starts nothing.
 
 ### When port 3000 is taken
 
-A dev server on the laptop can use port 3000. Docker then cannot publish the port, and the container of the Instance does not start. Change the host port in one place: the first port number of the `ports` line in `compose.yaml`. For port 3001, change `"127.0.0.1:3000:3000"` to `"127.0.0.1:3001:3000"`. The second number is the port in the container, which `port` under `server` in `open-ship.yml` sets. Do not change it. Then make a new container:
+A dev server on the laptop can use port 3000. Docker then cannot publish the port, and the container of the Instance does not start. `docker compose up -d` prints `Bind for 127.0.0.1:3000 failed: port is already allocated`. Change the host port in one place: the first port number of the `ports` line in `compose.yaml`. For port 3001, change `"127.0.0.1:3000:3000"` to `"127.0.0.1:3001:3000"`. The second number is the port in the container, which `port` under `server` in `open-ship.yml` sets. Do not change it. Then make a new container:
 
 ```sh
 docker compose up -d
@@ -275,7 +273,7 @@ sudo tailscale funnel reset
 
 `tailscale funnel reset` removes the Funnel settings of the laptop. GitHub cannot deliver webhooks while the Instance is stopped. Get the missed Reviews back as [While the laptop sleeps or is offline](#while-the-laptop-sleeps-or-is-offline) tells.
 
-**Done when:** `docker compose ps` lists no `open-ship` container.
+**Done when:** `docker compose ps` lists no `open-ship` container, and `tailscale funnel status` prints `No serve config`.
 
 To start both again:
 
@@ -288,7 +286,7 @@ sudo tailscale funnel --bg 3000
 
 `restart: unless-stopped` starts the Instance again after a reboot when the Docker service is on. An Instance that you stopped with `docker compose stop` stays stopped after a reboot, until `docker compose start`. `--bg` keeps the Funnel after a reboot, until `tailscale funnel reset` removes it.
 
-<!-- Not proven yet: the live run on a Linux laptop confirms that `tailscale funnel reset` turns the Funnel off and that `tailscale funnel --bg 3000` turns it on again with the same URL. -->
+<!-- Not proven yet: a reboot of a laptop. The live run of 2026-11-29 proved the suspend, the redelivery, and the stop and start commands, but not a reboot. -->
 
 ### Move to a computer that stays on
 
