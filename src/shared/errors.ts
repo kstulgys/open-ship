@@ -40,6 +40,7 @@ export function withoutSecrets(text: string): string {
 			.replace(/\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}/g, "[redacted]")
 	);
 }
+
 /**
  * The Instance cannot get access to the Forge: the GitHub token broker refused a token or did not answer. Each Forge
  * call fails the same way until the broker answers again, so a Run stops at once, with no retry and no Check update,
