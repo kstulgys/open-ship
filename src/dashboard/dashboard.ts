@@ -1,8 +1,11 @@
-// The dashboard: an HTTP and WebSocket server in the Instance process. People sign in with GitHub OAuth through the
-// GitHub App, or a trusted proxy in front of the Instance names their GitHub login in a signed header; a member of the organization that the Instance config names sees the Runs of the Repos they can read, a
-// live view of each Run, Findings, Steward pushes, Spend and Review numbers. No route changes Instance state (ADR 0002), with one
-// exception (ADR 0004): with Personal sign-ins on, a Member connects and disconnects their own Personal sign-in on "My sign-in". Those
-// writes need the session cookie and a CSRF token of that session.
+// The dashboard: an HTTP and WebSocket server in the Instance process. A person signs in with GitHub OAuth through the
+// GitHub App, or through a trusted proxy in front of the Instance. The proxy names the person's GitHub login in a
+// signed header. With GitHub sign-in, only members of the organization that the Instance config names can sign in.
+// A Member sees the Runs of the Repos they can read, a live view of each Run, Findings, Steward pushes, Spend and
+// Review numbers. No route changes Instance state (ADR 0002), with one exception (ADR 0004). With Personal sign-ins on,
+// a Member connects and disconnects their own Personal sign-in on "My sign-in". Each of those writes needs a CSRF
+// token. With GitHub sign-in, the token belongs to the session cookie. With proxy sign-in, it belongs to the login and
+// stops working after one hour.
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";

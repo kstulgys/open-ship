@@ -147,8 +147,8 @@ sandbox:
   # docs/steward/remote-sandboxes.md.
   # sprites:
   #   token_env: SPRITES_TOKEN   # the default
-  # backend: remote runs each round on a Sandbox service of your choice, which
-  # answers the HTTP protocol of docs/steward/remote-sandbox-protocol.md. A
+  # backend: remote runs each round on a Sandbox service that you choose. The
+  # service answers the HTTP protocol of docs/steward/remote-sandbox-protocol.md. A
   # Sandbox environment then has no image or template: its setup script
   # prepares the Sandbox. sandbox.image, memory and cpus do not apply. The
   # token of the service never enters a Sandbox. See "Remote Sandbox service"
