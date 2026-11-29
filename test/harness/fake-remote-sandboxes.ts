@@ -132,9 +132,10 @@ export class FakeRemoteSandboxes {
 		const sandbox = this.#sandboxes.get(id);
 		if (!sandbox) return;
 		this.#sandboxes.delete(id);
+		// Recorded with the delete, so a test that sees the Sandbox gone from live() also sees it here.
+		this.destroyed.push(id);
 		for (const child of sandbox.processes) child.kill("SIGKILL");
 		await rm(join(this.#root, id), { recursive: true, force: true });
-		this.destroyed.push(id);
 	}
 
 	#json(sandbox: FakeSandbox) {
