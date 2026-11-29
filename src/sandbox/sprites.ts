@@ -16,25 +16,25 @@
 // reads it back. When the Sprite reports another policy, `create`, `open` and `check` throw, so the round stops
 // before the model runs.
 import { createHash, randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
-import { packagedDaemon } from "@earendil-works/pi-env";
 import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
 	checkId,
-	checkout,
-	daemonArch,
+	discoverHome,
 	environmentOf,
+	type HomeLayout,
+	type HomeSandboxAccess,
+	homeSandbox,
 	INPUT_CHUNK,
 	mustEnvironment,
+	provisionHome,
 	type RunResult,
 	type Sandbox,
 	type SandboxBackend,
-	sandboxOf,
 	shellQuote,
 } from "./sandbox-parts.ts";
 
@@ -85,35 +85,6 @@ const DAEMON_RUN_AFTER_DISCONNECT = "30s";
  * opened when stdin is a socket.
  */
 const WITH_VARIABLES = 'set -a; eval "$(cat)"; set +a; exec "$@"';
-
-/** Where things are in one Sprite. The Sprite's own user runs every command, so they are all in its home folder. */
-interface SpriteLayout {
-	readonly name: string;
-	readonly home: string;
-	/** The fixed variables of each command: the Sprite's own PATH and home. The variables of the Sandbox environment come first, so these win. */
-	readonly env: Readonly<Record<string, string>>;
-	readonly workspace: string;
-	readonly daemon: string;
-	readonly tmp: string;
-	/** A file that `create` writes last, with the name of the Sandbox environment, so a half-made Sprite is never taken for a ready one. */
-	readonly ready: string;
-}
-
-/** The folder in the Sprite's home folder where Open Ship keeps its own files. */
-const OWN_FOLDER = ".open-ship";
-
-function layoutOf(name: string, home: string, path: string): SpriteLayout {
-	const own = `${home}/${OWN_FOLDER}`;
-	return {
-		name,
-		home,
-		env: { PATH: path, HOME: home, LANG: "C.UTF-8", GIT_TERMINAL_PROMPT: "0" },
-		workspace: `${home}/workspace`,
-		daemon: `${own}/pi-env`,
-		tmp: `${own}/tmp`,
-		ready: `${own}/ready`,
-	};
-}
 
 interface Output {
 	readonly exitCode: number;
@@ -184,17 +155,12 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		));
 	const bridges = bridgeSockets(join(dataDir, "sprites"));
 
-	/**
-	 * Where things are in a Sprite, from one command that gets the Sprite's own home folder and PATH, and the Sandbox
-	 * environment that its ready file names. `readyFor` is `undefined` when the Sprite has no ready file: it is half-made.
-	 */
-	async function discover(sprite: Sprite): Promise<{ layout: SpriteLayout; readyFor: string | undefined }> {
-		const script = `printf '%s\\n%s\\n' "$HOME" "$PATH"; f="$HOME/${OWN_FOLDER}/ready"; if [ -f "$f" ]; then echo ready; cat "$f"; fi`;
-		const r = await command(sprite, ["sh", "-c", script], {});
-		if (r.exitCode !== 0) throw new Error(`The Sprite ${sprite.name} did not answer: ${r.stderr.toString("utf8").trim()}`);
-		const [home = "", path = "", ready, ...environment] = r.stdout.toString("utf8").split("\n");
-		if (!home.startsWith("/")) throw new Error(`The Sprite ${sprite.name} has no home folder`);
-		return { layout: layoutOf(sprite.name, home, path), readyFor: ready === "ready" ? environment.join("\n").trim() : undefined };
+	/** Where things are in a Sprite. One command also prints the ready file. */
+	function discover(sprite: Sprite): Promise<{ layout: HomeLayout; readyFor: string | undefined }> {
+		return discoverHome(`Sprite ${sprite.name}`, async (argv) => {
+			const r = await command(sprite, argv, {});
+			return { exitCode: r.exitCode, stdout: r.stdout.toString("utf8"), stderr: r.stderr.toString("utf8") };
+		});
 	}
 
 	/** Create the Sprite `name`. A Sprites API error gets its HTTP status. */
@@ -206,7 +172,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 	}
 
 	/** Run a program (no shell) in the Sprite, with the variables of `environment`. */
-	async function run(sprite: Sprite, layout: SpriteLayout, argv: readonly string[], environment: SandboxEnvironment, cwd = layout.workspace): Promise<RunResult> {
+	async function run(sprite: Sprite, layout: HomeLayout, argv: readonly string[], environment: SandboxEnvironment, cwd = layout.workspace): Promise<RunResult> {
 		const r = await command(sprite, ["sh", "-c", WITH_VARIABLES, "sh", ...argv], {
 			cwd,
 			env: layout.env,
@@ -215,14 +181,14 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		return { exitCode: r.exitCode, stdout: r.stdout.toString("utf8"), stderr: r.stderr.toString("utf8") };
 	}
 
-	async function runOrThrow(sprite: Sprite, layout: SpriteLayout, argv: readonly string[], environment: SandboxEnvironment, cwd?: string): Promise<string> {
+	async function runOrThrow(sprite: Sprite, layout: HomeLayout, argv: readonly string[], environment: SandboxEnvironment, cwd?: string): Promise<string> {
 		const r = await run(sprite, layout, argv, environment, cwd);
 		if (r.exitCode !== 0) throw new Error(`${argv.join(" ")} failed in the Sprite: ${(r.stderr || r.stdout).trim()}`);
 		return r.stdout.trim();
 	}
 
 	/** Write `bytes` to `path` in the Sprite as a stream on stdin, so the 16 MiB limit of a Sprites file write does not apply. */
-	async function writeBytes(sprite: Sprite, layout: SpriteLayout, path: string, bytes: Uint8Array): Promise<void> {
+	async function writeBytes(sprite: Sprite, layout: HomeLayout, path: string, bytes: Uint8Array): Promise<void> {
 		const r = await command(sprite, ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", path], {
 			cwd: layout.home,
 			env: layout.env,
@@ -261,7 +227,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 	 * One pi-env client on `socket`: start the daemon in the Sprite as a command with no terminal, then pass bytes both
 	 * ways. The command's stdin takes bytes only after its WebSocket opens.
 	 */
-	async function serveDaemon(socket: Socket, sprite: Sprite, layout: SpriteLayout): Promise<void> {
+	async function serveDaemon(socket: Socket, sprite: Sprite, layout: HomeLayout): Promise<void> {
 		socket.on("error", () => socket.destroy());
 		const first = await daemonRequest(socket);
 		const cmd = sprite.spawn(layout.daemon, first.line.split(" "), {
@@ -285,25 +251,27 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		});
 	}
 
-	async function sandboxFor(id: string, sprite: Sprite, layout: SpriteLayout, environment: SandboxEnvironment): Promise<Sandbox> {
-		const bridge = await bridges.ensure(id, (socket) => serveDaemon(socket, sprite, layout));
-		return sandboxOf({
-			id,
-			target: {
-				kind: "daemon",
-				id: `sandbox:sprites:${id}`,
-				cwd: layout.workspace,
-				env: { ...environment.env, ...layout.env },
-				command: bridgeCommand(bridge),
-			},
-			environment,
-			run: (argv) => run(sprite, layout, argv, environment),
+	/** Commands with the variables of `environment`, file reads and file writes in the Sprite. */
+	function access(sprite: Sprite, layout: HomeLayout, environment: SandboxEnvironment): HomeSandboxAccess {
+		return {
+			run: (argv, cwd) => run(sprite, layout, argv, environment, cwd),
 			readBytes: async (path) => new Uint8Array(await sprite.filesystem().readFile(path, null)),
 			writeBytes: (path, bytes) => writeBytes(sprite, layout, path, bytes),
-			tmp: layout.tmp,
+		};
+	}
+
+	async function sandboxFor(id: string, sprite: Sprite, layout: HomeLayout, environment: SandboxEnvironment): Promise<Sandbox> {
+		const bridge = await bridges.ensure(id, (socket) => serveDaemon(socket, sprite, layout));
+		return homeSandbox({
+			backend: "sprites",
+			id,
+			layout,
+			environment,
+			access: access(sprite, layout, environment),
+			command: bridgeCommand(bridge),
 			async dispose() {
 				bridges.close(id);
-				await remove(layout.name);
+				await remove(sprite.name);
 			},
 		});
 	}
@@ -357,15 +325,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 			try {
 				await denyIfOff(sprite, environment);
 				const { layout } = await discover(sprite);
-				await runOrThrow(sprite, layout, ["mkdir", "-p", layout.workspace, layout.tmp], environment, layout.home);
-				const arch = daemonArch(await runOrThrow(sprite, layout, ["uname", "-m"], environment, layout.home));
-				await writeBytes(sprite, layout, layout.daemon, await readFile(packagedDaemon({ platform: "linux", arch })));
-				await runOrThrow(sprite, layout, ["chmod", "755", layout.daemon], environment, layout.home);
-				const bundle = `${layout.tmp}/open-ship-import.bundle`;
-				await writeBytes(sprite, layout, bundle, spec.bundle);
-				await checkout((argv) => run(sprite, layout, argv, environment), bundle, spec);
-				await runOrThrow(sprite, layout, ["rm", "-f", bundle], environment, layout.home);
-				await writeBytes(sprite, layout, layout.ready, Buffer.from(`${environment.name}\n`));
+				await provisionHome(access(sprite, layout, environment), layout, spec, environment, "Sprite");
 				return await sandboxFor(spec.id, sprite, layout, environment);
 			} catch (error) {
 				await remove(name).catch(() => undefined);
