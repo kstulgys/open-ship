@@ -1,11 +1,11 @@
 # 10: A first Review from your Linux laptop
 
-This tutorial takes you from a Linux laptop with Docker to a Review on a pull request in `acme/app`. [Tutorial 08](08-home-server.md) does the same on a computer that stays on, and [tutorial 09](09-vps.md) does it on a VPS. A laptop sleeps, closes its lid and moves between networks. This tutorial keeps the sleep settings of the laptop, so the Instance works only while the laptop is awake. That fits one person or a small team that tries Open Ship. You run the prebuilt image under Docker Compose, with the data folder in the Docker volume `open-ship-data`. Tailscale Funnel gives the Instance a public HTTPS URL that stays the same on each network and after a reboot. You create the GitHub App in the organization `acme` from the setup page of the Instance. Then you install the app on `acme/app`, and open a pull request.
+This tutorial takes you from a Linux laptop with Docker to a Review on a pull request in `acme/app`. [Tutorial 08](08-home-server.md) does the same on a computer that stays on, and [tutorial 09](09-vps.md) does it on a VPS. A laptop sleeps, for example when you close its lid, and it moves between networks. The Instance works only while the laptop is awake (see [On a laptop](../hosting/home-server.md#on-a-laptop)). You run the prebuilt image under Docker Compose, with the data folder in the Docker volume `open-ship-data`. Tailscale Funnel gives the Instance a public HTTPS URL that stays the same on each network and after a reboot. You create the GitHub App in the organization `acme` from the setup page of the Instance. Then you install the app on `acme/app`, and open a pull request.
 
 ## Before you start
 
 - A laptop with a Linux distribution that uses systemd, on amd64 or arm64. The prebuilt image has a build for each of the two architectures, so you build nothing on the laptop.
-- Docker Engine and the Compose plugin. Install them from [the Docker Engine install docs](https://docs.docker.com/engine/install/) or from the package of your distribution. Docker Desktop for Linux runs Docker in a VM, and its socket and its published ports are different. This tutorial does not use it.
+- Docker Engine and the Compose plugin. Install them from [the Docker Engine install docs](https://docs.docker.com/engine/install/) or from the package of your distribution. Docker Desktop for Linux runs Docker in a VM. Its socket and its published ports are different from those of Docker Engine, so this tutorial does not use Docker Desktop.
 - A [Tailscale](https://tailscale.com) account.
 - An Anthropic API key. It pays for the model calls of the Instance (see [Credentials and Spend](../credentials.md) for other providers and for Subscription sign-ins).
 - Owner access to the organization `acme` on GitHub, so that you can create a GitHub App in it. The dashboard and Personal sign-ins in [tutorial 06](06-spend-and-payers.md) need the app in the organization.
@@ -23,11 +23,11 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
    sudo systemctl enable --now docker
    ```
 
-   Keep the sleep settings of the laptop. Do not change the firmware.
+   Keep the sleep settings and the firmware of the laptop as they are (see [On a laptop](../hosting/home-server.md#on-a-laptop)).
 
    **Done when:** `systemctl is-enabled docker` prints `enabled`, and `docker compose version` prints `Docker Compose version` and a version number.
 
-2. Add your user to the `docker` group, so that you can run `docker` with no `sudo`. The commands of this tutorial need this. The [Linux post-installation steps](https://docs.docker.com/engine/install/linux-postinstall/) of Docker do the same:
+2. Add your user to the `docker` group. The `docker` commands of this tutorial then run with no `sudo`. The [Linux post-installation steps](https://docs.docker.com/engine/install/linux-postinstall/) of Docker give the same command:
 
    ```sh
    sudo usermod -aG docker $USER

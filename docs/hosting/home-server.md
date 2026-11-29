@@ -234,19 +234,17 @@ The computer has a Docker daemon, so the Steward can run its Sandboxes there wit
 
 ## On a laptop
 
-A Linux laptop with Docker Engine runs the Instance with the steps above, but it does not stay on. The laptop keeps its sleep settings, and the Instance works only while the laptop is awake. This fits one person or a small team that tries Open Ship. In step 1, run only `sudo systemctl enable --now docker`. Do not mask the sleep targets, and do not change the firmware. The Funnel URL of step 5 stays the same on each network and after a reboot, so the webhook URL of the GitHub App keeps working.
-
-**Done when:** in step 1, `systemctl is-enabled docker` prints `enabled`.
+A Linux laptop with Docker Engine runs the Instance with the steps above, but it does not stay on. The laptop keeps its sleep settings, and the Instance works only while the laptop is awake. This fits one person or a small team that tries Open Ship. In step 1, run only `sudo systemctl enable --now docker`. Do not mask the sleep targets, and do not change the firmware. The Funnel URL of step 5 stays the same on each network and after a reboot. So the webhook URL of the GitHub App does not change.
 
 ### While the laptop sleeps or is offline
 
-While the laptop sleeps or is offline, the Funnel URL does not answer. GitHub does not send a failed webhook again by itself. So a pull request that opens then gets no Review, and a Command in a comment starts nothing. When the laptop is awake again, get a missed Review back in one of these ways:
+The Funnel URL does not answer, and GitHub does not send a failed webhook again by itself. So a pull request that opens in that time gets no Review, and a Command in a comment starts nothing. When the laptop is awake again, get a missed Review back in one of these ways:
 
-- Redeliver the webhook. In the settings of the GitHub App, open **Advanced**. Under **Recent Deliveries**, select the failed delivery, then select **Redeliver**. The Instance keeps the ID of each delivery that it handled, so a redelivery starts nothing twice.
+- Redeliver the webhook. In the settings of the GitHub App, open **Advanced**. Under **Recent Deliveries**, select the failed delivery, then select **Redeliver**. The Instance keeps the ID of each delivery that it handled, so a redelivery starts nothing twice. GitHub lets you redeliver only the deliveries of the past 3 days. For an older delivery, use `@open-ship review` or the re-run button.
 - Comment `@open-ship review` on the pull request. It starts a Review of the whole pull request, and you are the Payer.
-- When the head commit has the `Open Ship Review` Check, such as one with the title `Review did not finish: <error>`, select the re-run button of the Check. It works as `@open-ship review`.
+- The head commit can have the `Open Ship Review` Check, such as one with the title `Review did not finish: <error>`. Then select the re-run button of the Check. It works as `@open-ship review`.
 
-A Run in progress stops while the laptop sleeps, and continues when the laptop wakes. After a reboot or a restart of the Instance, the Run continues from where it stopped. Do not start it again: `@open-ship review` while a Review of the head commit runs starts nothing.
+A Run in progress stops while the laptop sleeps, and continues when the laptop wakes. After a reboot or a restart of the Instance, the Run continues from where it stopped. You do not need to start the Review again. While a Review of the head commit runs, a second `@open-ship review` starts nothing.
 
 <!-- Not proven yet: the live run on a Linux laptop confirms that a Run continues after a suspend and a wake, and that a redelivery from Recent Deliveries starts the Review. -->
 
@@ -258,10 +256,11 @@ A dev server on the laptop can use port 3000. Docker then cannot publish the por
 docker compose up -d
 ```
 
-After the change, these commands use the new port in place of 3000:
+After the change, use the new port in place of 3000 in each of these places on this page:
 
-- `curl http://localhost:3001/healthz`
-- `sudo tailscale funnel --bg 3001`. When the Funnel forwards to port 3000 already, turn it off first with `sudo tailscale funnel reset`.
+- `curl http://localhost:3000/healthz` in step 4, in [Change the Instance config](#change-the-instance-config) and in [Deploy a newer version](#deploy-a-newer-version). For port 3001, run `curl http://localhost:3001/healthz`.
+- `tailscale funnel --bg 3000` in step 5 and in [Stop and start the Instance](#stop-and-start-the-instance). For port 3001, run `sudo tailscale funnel --bg 3001`. When the Funnel forwards to port 3000 already, turn it off first with `sudo tailscale funnel reset`.
+- Port 3000 in the notes of step 2 and in [What the public URL exposes](#what-the-public-url-exposes). The Funnel URL then reaches only the new port.
 
 The Funnel URL and the webhook URL of the GitHub App do not change. The setup URL in the log keeps `http://0.0.0.0:3000`, the address in the container. Put the Funnel URL in its place, as step 6 tells.
 
@@ -293,7 +292,7 @@ sudo tailscale funnel --bg 3000
 
 ### Move to a computer that stays on
 
-When the Instance must run all the time, move it to a computer that stays on, such as a home server (see [tutorial 08](../tutorials/08-home-server.md)) or a VPS (see [VPS with Docker Compose](compose.md)). Follow [Back up and move the Instance](#back-up-and-move-the-instance). The new computer has a new public URL. In the settings of the GitHub App, under **General**, set **Webhook URL** to `https://<new host>/webhooks/github`. With the `dashboard` block, also set **Callback URL** to `https://<new host>/auth/callback`.
+When the Instance must run all the time, move it to a computer that stays on. For a home server, see [tutorial 08](../tutorials/08-home-server.md). For a VPS, see [VPS with Docker Compose](compose.md). Follow [Back up and move the Instance](#back-up-and-move-the-instance). The new computer has a new public URL. In the settings of the GitHub App, under **General**, set **Webhook URL** to `https://<new host>/webhooks/github`. With the `dashboard` block, also set **Callback URL** to `https://<new host>/auth/callback`. Then set `public_url` under `dashboard` in `open-ship.yml` to `https://<new host>`, because the sign-in links of the Instance start with it. Make a new container, as [Change the Instance config](#change-the-instance-config) tells.
 
 ## Back up and move the Instance
 

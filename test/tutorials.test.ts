@@ -432,6 +432,12 @@ function composeFiles(markdown: string): Record<string, unknown>[] {
 		.map((s) => parse(s.text) as Record<string, unknown>);
 }
 
+/** A page that links to the home-server or VPS page copies neither its whole compose file nor its image tag. */
+function expectNoComposeFileOrImageTag(markdown: string): void {
+	expect(composeFiles(markdown)).toEqual([]);
+	expect(markdown).not.toContain("ghcr.io/kstulgys/open-ship:");
+}
+
 /** The `open-ship` service of a parsed compose file, or an empty mapping. */
 function openShipService(file: Record<string, unknown> | undefined): Record<string, unknown> {
 	const services = isMapping(file?.services) ? file.services : {};
@@ -639,8 +645,7 @@ describe("The section On a laptop of the home-server page", () => {
 	});
 
 	it("copies no compose file, no image tag and no sleep mask", () => {
-		expect(composeFiles(section)).toEqual([]);
-		expect(section).not.toContain("ghcr.io/kstulgys/open-ship:");
+		expectNoComposeFileOrImageTag(section);
 		expect(section).not.toContain("systemctl mask");
 	});
 });
@@ -653,8 +658,7 @@ describe("Tutorial 08", () => {
 
 	it("links to the home-server page, and copies no compose file and no image tag", () => {
 		expect(tutorial).toContain("](../hosting/home-server.md");
-		expect(composeFiles(tutorial)).toEqual([]);
-		expect(tutorial).not.toContain("ghcr.io/kstulgys/open-ship:");
+		expectNoComposeFileOrImageTag(tutorial);
 	});
 
 	it("gives an Instance config with no Sandbox", () => {
@@ -685,8 +689,7 @@ describe("Tutorial 09", () => {
 
 	it("links to the VPS page, and copies no compose file and no image tag", () => {
 		expect(tutorial).toContain("](../hosting/compose.md");
-		expect(composeFiles(tutorial)).toEqual([]);
-		expect(tutorial).not.toContain("ghcr.io/kstulgys/open-ship:");
+		expectNoComposeFileOrImageTag(tutorial);
 	});
 
 	it("gives an Instance config with no Sandbox", () => {
@@ -704,7 +707,7 @@ describe("Tutorial 09", () => {
 		expect(tutorial).toContain("step 5 of [tutorial 08](08-home-server.md)");
 	});
 
-	it("links to the list of tutorial 08 for tutorials 02 to 07, and copies it not", () => {
+	it("links to the list of tutorial 08 for tutorials 02 to 07, and does not copy it", () => {
 		expect(tutorial).toContain("](08-home-server.md#tutorials-02-to-07-on-a-home-server)");
 		expect(tutorial).not.toContain("fly secrets set OPEN_SHIP_CONFIG_YAML");
 	});
@@ -727,15 +730,14 @@ describe("Tutorial 10", () => {
 	it("links to the home-server page and its section On a laptop, and copies no compose file, no image tag and no sleep mask", () => {
 		expect(tutorial).toContain("](../hosting/home-server.md)");
 		expect(tutorial).toContain("](../hosting/home-server.md#on-a-laptop)");
-		expect(composeFiles(tutorial)).toEqual([]);
-		expect(tutorial).not.toContain("ghcr.io/kstulgys/open-ship:");
+		expectNoComposeFileOrImageTag(tutorial);
 		expect(tutorial).not.toContain("systemctl mask");
 	});
 
-	it("gives an Instance config with no Sandbox", () => {
-		const configs = instanceConfigs(tutorial);
-		expect(configs.length).toBeGreaterThan(0);
-		for (const config of configs) expect(Object.keys(config)).not.toContain("sandbox");
+	it("gives an Instance config, and no YAML block of the tutorial has a `sandbox` key", () => {
+		expect(instanceConfigs(tutorial).length).toBeGreaterThan(0);
+		const withSandbox = snippets(tutorial).filter((s) => s.lang === "yaml" && /^\s*sandbox:/m.test(s.text));
+		expect(withSandbox.map((s) => s.line)).toEqual([]);
 	});
 
 	it("runs docker with no sudo after the docker group step", () => {

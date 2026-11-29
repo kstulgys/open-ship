@@ -1,6 +1,6 @@
 # 08: A first Review from a home server
 
-This tutorial takes you from an empty Mac mini to a Review on a pull request in `acme/app`. [Tutorial 01](01-first-review.md) does the same on Fly. You run the prebuilt image under Docker Compose, with the data folder in a named Docker volume. Tailscale Funnel gives the Instance a public HTTPS URL, so you need no domain and no change on your router. You create the GitHub App in the organization `acme` from the setup page of the Instance. Then you install the app on `acme/app`, and open a pull request. A Linux computer with Docker Engine follows the same steps. Each step gives the Linux form where it differs. On a Linux laptop, follow [tutorial 10](10-laptop.md): it keeps the sleep settings of the laptop.
+This tutorial takes you from an empty Mac mini to a Review on a pull request in `acme/app`. [Tutorial 01](01-first-review.md) does the same on Fly. You run the prebuilt image under Docker Compose, with the data folder in a named Docker volume. Tailscale Funnel gives the Instance a public HTTPS URL, so you need no domain and no change on your router. You create the GitHub App in the organization `acme` from the setup page of the Instance. Then you install the app on `acme/app`, and open a pull request. A Linux computer with Docker Engine follows the same steps. Each step gives the Linux form where it differs. On a Linux laptop, follow [tutorial 10](10-laptop.md). Tutorial 10 keeps the sleep settings of the laptop.
 
 ## Before you start
 
