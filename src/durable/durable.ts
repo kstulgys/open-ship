@@ -31,7 +31,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import { INSTANCE_PAYS, type InstanceModels, modelErrorText, type PaidBy, type RoleModel } from "../models/models.ts";
 import type { ExecTarget } from "../sandbox/sandbox.ts";
-import { isTransientError } from "../shared/errors.ts";
+import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
 import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
 import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
 import { createRunReader, type RunSummary, type RunView, type RunWatch, SubagentKeyDoc } from "./runs.ts";
@@ -734,6 +734,11 @@ function workflowTask(
 					}
 					// A step cut off by an Instance stop runs again after the restart; it did not fail.
 					if (!workflow.fail || c.abortSignal?.aborted) throw error;
+					// With no access to the Forge, a retry and the fail hook (which writes to the Forge) fail the same way.
+					if (error instanceof ForgeAccessError) {
+						onError(error);
+						return rt.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message: error.message } } }), c);
+					}
 					if (attempt < STEP_ATTEMPTS && isTransientError(error)) {
 						onError(error);
 						await new Promise<void>((resolve) => {

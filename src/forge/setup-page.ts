@@ -70,7 +70,8 @@ export async function readSetupState(
 	}
 	if (!isMapping(raw)) return undefined;
 	const github = isMapping(raw.github) ? raw.github : {};
-	if (github.app_id !== undefined) return undefined;
+	// A token broker gives the Instance its GitHub tokens, so the Instance needs no GitHub App of its own.
+	if (github.app_id !== undefined || github.token_broker !== undefined) return undefined;
 	const baseDir = fromEnv ? process.cwd() : dirname(path);
 	if (await savedGitHubApp(raw, baseDir)) return undefined;
 

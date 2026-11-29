@@ -8,7 +8,9 @@ import {
 	mappedRole,
 	type ModelRoleName,
 } from "./instance-config/instance-config.ts";
+import { createTokenBroker } from "./forge/token-broker.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
+import { ForgeAccessError } from "./shared/errors.ts";
 import {
 	checkCredentials,
 	type CreateModelsOptions,
@@ -54,6 +56,8 @@ export async function checkConfigCommand(
 			: `Instance config ${configSource} is valid.`,
 		...(config.github.savedIn !== undefined ? [`GitHub App ${config.github.appId} from ${config.github.savedIn}, where setup wrote it`] : []),
 	];
+	const broker = await checkTokenBroker(config);
+	if (broker) lines.push(broker.line);
 	for (const check of report) {
 		const name = `Credential ${check.credential} (${check.type})`;
 		if (check.status === "unused") lines.push(`${name}: unused, no Model role names it`);
@@ -66,8 +70,22 @@ export async function checkConfigCommand(
 	lines.push(...personalSignInLines(config));
 	const backend = skipSandbox ? { line: `${backendName(config)}: not checked (--skip-sandbox)`, ok: true } : await checkBackend(config);
 	lines.push(backend.line);
-	const failed = report.some((c) => c.status === "failing") || !backend.ok;
+	const failed = report.some((c) => c.status === "failing") || !backend.ok || broker?.ok === false;
 	return { code: failed ? 1 : 0, stdout: text(lines), stderr: "" };
+}
+
+/** Ask the GitHub token broker for the App slug, which needs a valid Instance token; `undefined` with no broker. */
+async function checkTokenBroker(config: InstanceConfig): Promise<{ line: string; ok: boolean } | undefined> {
+	const settings = config.github.tokenBroker;
+	if (!settings) return undefined;
+	const name = `GitHub token broker ${settings.url}`;
+	try {
+		const slug = await createTokenBroker(settings).appSlug();
+		return { line: `${name}: working, app ${slug}`, ok: true };
+	} catch (error) {
+		const detail = error instanceof ForgeAccessError ? error.detail : (error as Error).message;
+		return { line: `${name}: failing: ${detail}`, ok: false };
+	}
 }
 
 /** The Model role that each Agent uses for each of its jobs, and the role a job falls back to when its own is not mapped. */
