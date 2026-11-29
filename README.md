@@ -16,13 +16,15 @@ Start with [tutorial 01](docs/tutorials/01-first-review.md). It deploys the preb
 
 To run the Instance on a computer that you already have, such as a Mac mini, follow [tutorial 08](docs/tutorials/08-home-server.md). It runs the prebuilt image with Docker Compose, and Tailscale Funnel gives the Instance a public URL. It needs Docker, a Tailscale account, an Anthropic API key and a GitHub organization.
 
+To run the Instance on a Linux VPS, follow [tutorial 09](docs/tutorials/09-vps.md). It runs the prebuilt image with Docker Compose, and Caddy gets an HTTPS certificate for your domain. It needs an Ubuntu VPS, a domain, an Anthropic API key and a GitHub organization.
+
 The Railway template is another way:
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/open-ship)
 
 Before you deploy, set your Repos in `repos` of `OPEN_SHIP_CONFIG_YAML`. After the deploy, open the setup URL from the deploy log to create the GitHub App, and then redeploy the service. [Railway](docs/hosting/railway.md) gives each step.
 
-For Docker Compose on a VPS or Kubernetes, see [Host an Instance](docs/hosting.md).
+For Kubernetes and the other hosts, see [Host an Instance](docs/hosting.md).
 
 ## Docs
 

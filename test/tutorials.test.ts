@@ -640,6 +640,37 @@ describe("Tutorial 08", () => {
 	});
 });
 
+// Tutorial 09 runs on a Linux VPS. The VPS page is the one place for the compose file and the image tag, so the
+// tutorial links to it and copies neither.
+describe("Tutorial 09", () => {
+	const path = join(TUTORIALS, "09-vps.md");
+	const tutorial = existsSync(path) ? readFileSync(path, "utf8") : "";
+
+	it("links to the VPS page, and copies no compose file and no image tag", () => {
+		expect(tutorial).toContain("](../hosting/compose.md");
+		expect(composeFiles(tutorial)).toEqual([]);
+		expect(tutorial).not.toContain("ghcr.io/kstulgys/open-ship:");
+	});
+
+	it("gives an Instance config with no Sandbox", () => {
+		const configs = instanceConfigs(tutorial);
+		expect(configs.length).toBeGreaterThan(0);
+		for (const config of configs) expect(Object.keys(config)).not.toContain("sandbox");
+	});
+
+	it("links to the list of tutorial 08 for tutorials 02 to 07, and copies it not", () => {
+		expect(tutorial).toContain("](08-home-server.md#tutorials-02-to-07-on-a-home-server)");
+		expect(tutorial).not.toContain("fly secrets set OPEN_SHIP_CONFIG_YAML");
+	});
+
+	it("is linked from the hub page, the Deploy section of the README and tutorial 01", () => {
+		expect(readFileSync(HUB, "utf8")).toContain("](tutorials/09-vps.md)");
+		const deploy = /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
+		expect(deploy).toContain("](docs/tutorials/09-vps.md)");
+		expect(readFileSync(join(TUTORIALS, "01-first-review.md"), "utf8")).toContain("](09-vps.md)");
+	});
+});
+
 // Tutorial 03 continues on the Fly Instance of tutorial 01. The Steward runs its Sandboxes on Sprites, with a token of the
 // same Fly account, so the tutorial needs no E2B key and no Railway step.
 describe("Tutorial 03", () => {
