@@ -480,6 +480,42 @@ describe("The home-server page", () => {
 	});
 });
 
+// The Steward section of the home-server page runs the docker Sandbox backend through the Docker socket of the same
+// computer. Its compose part goes into the compose file of the page, and its Done-when line is the check-config line of
+// the backend, in the form that the backend contract tests read from the code.
+describe("The Steward section of the home-server page", () => {
+	const page = existsSync(HOME_SERVER) ? readFileSync(HOME_SERVER, "utf8") : "";
+	const section = /^## The Steward on a home server\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(page)?.[1] ?? "";
+	const parts = snippets(section)
+		.filter((s) => s.lang === "yaml" && /^# compose\.yaml \(part\)/.test(s.text.split("\n", 1)[0]!.trim()))
+		.map((s) => parse(s.text) as Record<string, unknown>);
+
+	it("adds the Docker socket and the group that owns it to the compose file of the page", () => {
+		expect(parts).toHaveLength(1);
+		const whole = overlay(composeFiles(page)[0] ?? {}, parts[0]!);
+		const services = isMapping(whole.services) ? whole.services : {};
+		const service = isMapping(services["open-ship"]) ? services["open-ship"] : {};
+		expect(service.volumes).toEqual(["open-ship-data:/data", "./open-ship.yml:/config/open-ship.yml:ro", "/var/run/docker.sock:/var/run/docker.sock"]);
+		expect(service.group_add).toEqual(["${DOCKER_GID}"]);
+		expect(service.image, "the part keeps the other lines").toBe(FLY_IMAGE);
+	});
+
+	it("sets the docker backend in an Instance config that parses", async () => {
+		const state: ReaderState = {};
+		const problems: string[] = [];
+		for (const s of snippets(page).filter((s) => s.lang === "yaml" && kindOf(FILE_COMMENT.exec(s.text.split("\n", 1)[0]!.trim())?.[1] ?? "") === "instance")) {
+			problems.push(...(await checkYaml(s, state)));
+		}
+		expect(problems).toEqual([]);
+		expect(isMapping(state.instance?.sandbox) && state.instance.sandbox.backend).toBe("docker");
+	});
+
+	it("ends on the check-config line of the docker backend, and links to the Docker socket warning", () => {
+		expect(section).toContain("`Sandbox backend docker, environment default: working, git version <version>`");
+		expect(section).toContain("](../steward/sandbox.md#docker-socket)");
+	});
+});
+
 // Tutorial 08 runs on a home server. The home-server page is the one place for the compose file and the image tag, so
 // the tutorial links to it and copies neither.
 describe("Tutorial 08", () => {

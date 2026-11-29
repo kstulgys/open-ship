@@ -175,6 +175,8 @@ The computer has a Docker daemon, so the Steward can run its Sandboxes there wit
 
    On Linux, the ID is that of the `docker` group of the computer, such as `999`. On OrbStack and Docker Desktop, the socket in a container is often owned by `root`, and the ID is `0`. Add the ID to `.env`:
 
+   <!-- Not proven yet: the live run on a Mac mini confirms the group ID of the socket in a container on OrbStack and on Docker Desktop, and that a process with this group can write to the socket. A Linux computer cannot show the macOS values. -->
+
    ```sh
    DOCKER_GID=<group ID>
    ```
@@ -213,7 +215,7 @@ The computer has a Docker daemon, so the Steward can run its Sandboxes there wit
    docker compose exec open-ship node /app/src/cli.ts check-config
    ```
 
-   The last line is `Sandbox backend docker, environment default: working`, with the git version of the Sandbox image. When the line says `failing` and `permission denied`, the group in `DOCKER_GID` cannot write to the socket. Do step 1 again.
+   The last line is `Sandbox backend docker, environment default: working, git version <version>`. The first run pulls `node:22-bookworm`, the image of the default Sandbox environment, so it can take some minutes. When the line says `failing` and `permission denied`, the group in `DOCKER_GID` cannot write to the socket. Do step 1 again, then make a new container.
 
 [Tutorial 03](../tutorials/03-steward.md) then turns on the Steward in a Repo. A Sandbox environment on the `docker` backend names an `image` (see [Sandbox environments](../steward/sandbox.md#sandbox-environments)).
 
