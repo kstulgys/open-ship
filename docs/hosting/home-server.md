@@ -17,7 +17,7 @@ You need:
 
    The same settings are in **System Settings** > **Energy**. They are **Prevent automatic sleeping when the display is off** and **Start up automatically after a power failure**. In the settings of OrbStack or Docker Desktop, turn on the start at login. The Docker runtime starts only after a person signs in on the Mac. To start the Instance again with no person at the Mac, set **Automatically log in as**. It is in **System Settings** > **Users & Groups**, and macOS gives it only when FileVault is off.
 
-   On Linux, Docker Engine starts at boot when its service is on, and no person must sign in. Turn on the service and turn off sleep:
+   On Linux, Docker Engine starts at boot when its service is on, and no person must sign in. On a laptop, keep the sleep settings and follow [On a laptop](#on-a-laptop). On a computer that stays on, turn on the service and turn off sleep:
 
    ```sh
    sudo systemctl enable --now docker
@@ -231,6 +231,69 @@ The computer has a Docker daemon, so the Steward can run its Sandboxes there wit
    The last line is `Sandbox backend docker, environment default: working, git version <version>`. The first run pulls `node:22-bookworm`, the image of the default Sandbox environment, so it can take some minutes. When the line says `failing` and `permission denied`, the group in `DOCKER_GID` cannot write to the socket. Do step 1 again, then make a new container.
 
 [Tutorial 03](../tutorials/03-steward.md) then turns on the Steward in a Repo. A Sandbox environment on the `docker` backend names an `image` (see [Sandbox environments](../steward/sandbox.md#sandbox-environments)).
+
+## On a laptop
+
+A Linux laptop with Docker Engine runs the Instance with the steps above, but it does not stay on. The laptop keeps its sleep settings, and the Instance works only while the laptop is awake. This fits one person or a small team that tries Open Ship. In step 1, run only `sudo systemctl enable --now docker`. Do not mask the sleep targets, and do not change the firmware. The Funnel URL of step 5 stays the same on each network and after a reboot, so the webhook URL of the GitHub App keeps working.
+
+**Done when:** in step 1, `systemctl is-enabled docker` prints `enabled`.
+
+### While the laptop sleeps or is offline
+
+While the laptop sleeps or is offline, the Funnel URL does not answer. GitHub does not send a failed webhook again by itself. So a pull request that opens then gets no Review, and a Command in a comment starts nothing. When the laptop is awake again, get a missed Review back in one of these ways:
+
+- Redeliver the webhook. In the settings of the GitHub App, open **Advanced**. Under **Recent Deliveries**, select the failed delivery, then select **Redeliver**. The Instance keeps the ID of each delivery that it handled, so a redelivery starts nothing twice.
+- Comment `@open-ship review` on the pull request. It starts a Review of the whole pull request, and you are the Payer.
+- When the head commit has the `Open Ship Review` Check, such as one with the title `Review did not finish: <error>`, select the re-run button of the Check. It works as `@open-ship review`.
+
+A Run in progress stops while the laptop sleeps, and continues when the laptop wakes. After a reboot or a restart of the Instance, the Run continues from where it stopped. Do not start it again: `@open-ship review` while a Review of the head commit runs starts nothing.
+
+<!-- Not proven yet: the live run on a Linux laptop confirms that a Run continues after a suspend and a wake, and that a redelivery from Recent Deliveries starts the Review. -->
+
+### When port 3000 is taken
+
+A dev server on the laptop can use port 3000. Docker then cannot publish the port, and the container of the Instance does not start. Change the host port in one place: the first port number of the `ports` line in `compose.yaml`. For port 3001, change `"127.0.0.1:3000:3000"` to `"127.0.0.1:3001:3000"`. The second number is the port in the container, which `port` under `server` in `open-ship.yml` sets. Do not change it. Then make a new container:
+
+```sh
+docker compose up -d
+```
+
+After the change, these commands use the new port in place of 3000:
+
+- `curl http://localhost:3001/healthz`
+- `sudo tailscale funnel --bg 3001`. When the Funnel forwards to port 3000 already, turn it off first with `sudo tailscale funnel reset`.
+
+The Funnel URL and the webhook URL of the GitHub App do not change. The setup URL in the log keeps `http://0.0.0.0:3000`, the address in the container. Put the Funnel URL in its place, as step 6 tells.
+
+### Stop and start the Instance
+
+To keep the laptop quiet, stop the Instance and turn off the Funnel. Run these commands in the folder of the Instance:
+
+```sh
+docker compose stop
+sudo tailscale funnel reset
+```
+
+`tailscale funnel reset` removes the Funnel settings of the laptop. GitHub cannot deliver webhooks while the Instance is stopped. Get the missed Reviews back as [While the laptop sleeps or is offline](#while-the-laptop-sleeps-or-is-offline) tells.
+
+**Done when:** `docker compose ps` lists no `open-ship` container.
+
+To start both again:
+
+```sh
+docker compose start
+sudo tailscale funnel --bg 3000
+```
+
+**Done when:** `tailscale funnel status` names `https://<machine>.<tailnet>.ts.net`, and `curl https://<machine>.<tailnet>.ts.net/healthz` answers `{"status":"ok"}`.
+
+`restart: unless-stopped` starts the Instance again after a reboot when the Docker service is on. An Instance that you stopped with `docker compose stop` stays stopped after a reboot, until `docker compose start`. `--bg` keeps the Funnel after a reboot, until `tailscale funnel reset` removes it.
+
+<!-- Not proven yet: the live run on a Linux laptop confirms that `tailscale funnel reset` turns the Funnel off and that `tailscale funnel --bg 3000` turns it on again with the same URL. -->
+
+### Move to a computer that stays on
+
+When the Instance must run all the time, move it to a computer that stays on, such as a home server (see [tutorial 08](../tutorials/08-home-server.md)) or a VPS (see [VPS with Docker Compose](compose.md)). Follow [Back up and move the Instance](#back-up-and-move-the-instance). The new computer has a new public URL. In the settings of the GitHub App, under **General**, set **Webhook URL** to `https://<new host>/webhooks/github`. With the `dashboard` block, also set **Callback URL** to `https://<new host>/auth/callback`.
 
 ## Back up and move the Instance
 

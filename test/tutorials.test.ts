@@ -622,6 +622,29 @@ describe("The VPS page", () => {
 	});
 });
 
+// A laptop runs the Instance only while it is awake. The section "On a laptop" of the home-server page says what that
+// changes, and sends the reader to the backup and move steps of the same page. It copies no compose file and no image tag,
+// and it keeps the sleep settings of the laptop.
+describe("The section On a laptop of the home-server page", () => {
+	const page = existsSync(HOME_SERVER) ? readFileSync(HOME_SERVER, "utf8") : "";
+	const section = /^## On a laptop\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(page)?.[1] ?? "";
+
+	it("is on the page", () => {
+		expect(anchors(page)).toContain("on-a-laptop");
+		expect(section.trim()).not.toBe("");
+	});
+
+	it("links to the backup and move section of the same page", () => {
+		expect(section).toContain("](#back-up-and-move-the-instance)");
+	});
+
+	it("copies no compose file, no image tag and no sleep mask", () => {
+		expect(composeFiles(section)).toEqual([]);
+		expect(section).not.toContain("ghcr.io/kstulgys/open-ship:");
+		expect(section).not.toContain("systemctl mask");
+	});
+});
+
 // Tutorial 08 runs on a home server. The home-server page is the one place for the compose file and the image tag, so
 // the tutorial links to it and copies neither.
 describe("Tutorial 08", () => {
