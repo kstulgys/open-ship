@@ -14,9 +14,17 @@ export interface RecordedRequest {
 export class OpenAICompatibleServer {
 	readonly requests: RecordedRequest[] = [];
 	readonly #toolCalls: { name: string; arguments: unknown }[] = [];
+	#held: (() => void) | undefined;
 	readonly #server = createServer((req, res) => {
 		readJson(req).then((body) => {
 			this.requests.push({ path: req.url ?? "", authorization: req.headers.authorization, body });
+			if (this.#held) {
+				// The request stays open with no answer, as a model call that a restart cuts off.
+				const reached = this.#held;
+				this.#held = undefined;
+				reached();
+				return;
+			}
 			const call = this.#toolCalls.shift();
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			const chunk = (value: unknown) => res.write(`data: ${JSON.stringify(value)}\n\n`);
@@ -51,6 +59,11 @@ export class OpenAICompatibleServer {
 			res.end("data: [DONE]\n\n");
 		});
 	});
+
+	/** The next request gets no answer. `reached` resolves when it arrives. */
+	hold(): { reached: Promise<void> } {
+		return { reached: new Promise<void>((resolve) => (this.#held = resolve)) };
+	}
 
 	/** The next request answers with a call of this tool. */
 	replyWithToolCall(name: string, args: unknown): void {

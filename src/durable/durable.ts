@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import {
+	AgentDoc,
 	configure,
 	createRegistry,
 	defineDoc,
@@ -950,13 +951,46 @@ function runContext(
 		return costUsd;
 	}
 
-	/** Create the subagent conversation of `key` the first time; return its id. */
+	/** The subagents that `subagent` moved to another model in this run of the Run, with that model. */
+	const moved = new Map<number, string>();
+
+	/**
+	 * Submit the prompt of a subagent once, and wait for its run. The conversation resumes on its own after a restart,
+	 * before the Run moves it to the model of the current Instance config, so its run can fail on the old model, which
+	 * may be gone. A moved subagent whose run failed goes on once more, on the new model.
+	 */
+	async function runSubagent(child: any, key: string, request: AgentRequest<unknown>, childId: ConversationId): Promise<void> {
+		const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
+		await submission.wait(c);
+		const model = moved.get(Number(childId));
+		if (model === undefined) return;
+		moved.delete(Number(childId));
+		const live = (await rt.snapshot(LiveDoc, childId, c)) as { runFailure?: unknown } | undefined;
+		if (live?.runFailure === undefined) return;
+		const again = await child.submit({ type: "input", content: "Continue the task above.", requestId: `agent:${key}:on ${model}` }, c);
+		await again.wait(c);
+	}
+
+	/**
+	 * Create the subagent conversation of `key` the first time; return its id. A Run that resumes after a restart
+	 * finds the conversation, and moves it to the model of its role in the current Instance config: a save of the
+	 * Payment path restarts the Instance with other providers, and the old provider may be gone.
+	 */
 	async function subagent<T>(key: string, request: AgentRequest<T>): Promise<ConversationId> {
 		const model = models.role(request.role, paidBy);
 		let childId: ConversationId | undefined;
 		await rt.commit(async (tx: any) => {
 			const index = await tx.doc(SubagentIndex, `${rt.taskId}/${key}`, null);
-			if (index.conversationId === null) {
+			if (index.conversationId !== null) {
+				const stored = (await tx.doc(AgentDoc, index.conversationId)).model as { provider: string; modelId: string } | undefined;
+				if (stored?.provider !== model.provider || stored?.modelId !== model.modelId) {
+					await configure(tx, index.conversationId, {
+						model: { provider: model.provider, modelId: model.modelId },
+						thinkingLevel: model.thinking ?? null,
+					});
+					moved.set(Number(index.conversationId), `${model.provider}/${model.modelId}`);
+				}
+			} else {
 				const child = await tx.createConversation({ ownership: { kind: "task", taskId: rt.taskId } });
 				await configure(tx, child.id, {
 					model: { provider: model.provider, modelId: model.modelId },
@@ -1094,8 +1128,7 @@ function runContext(
 			const child = await rt.conversation(childId, c);
 			const follow = await followSpend(key, request, childId);
 			try {
-				const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
-				await submission.wait(c);
+				await runSubagent(child, key, request, childId);
 			} finally {
 				await follow.stop();
 			}
@@ -1157,8 +1190,7 @@ function runContext(
 			}, COST_POLL_MS);
 			try {
 				if (stopped === undefined) {
-					const submission = await child.submit({ type: "input", content: request.prompt, requestId: `agent:${key}` }, c);
-					const ended = submission.wait(c).then(
+					const ended = runSubagent(child, key, request, childId).then(
 						() => "ended" as const,
 						() => "ended" as const,
 					);
