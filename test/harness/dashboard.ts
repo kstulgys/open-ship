@@ -1,5 +1,6 @@
 // Dashboard helpers for the Instance test harness: sign in through the fake GitHub OAuth flow, then read pages,
 // JSON and the live Run view over a WebSocket, as a browser does.
+import { createHmac } from "node:crypto";
 import type { ConfigObject, TestInstance } from "./test-instance.ts";
 
 export const DASHBOARD_ORG = "acme";
@@ -24,10 +25,13 @@ export interface SignInResult {
 /** A browser that keeps cookies for one Instance. */
 export class Browser {
 	readonly #instance: TestInstance;
+	/** Headers that a proxy in front of the Instance adds to each request. */
+	readonly #proxyHeaders: () => Record<string, string>;
 	readonly cookies = new Map<string, string>();
 
-	constructor(instance: TestInstance) {
+	constructor(instance: TestInstance, proxyHeaders: () => Record<string, string> = () => ({})) {
 		this.#instance = instance;
+		this.#proxyHeaders = proxyHeaders;
 	}
 
 	get cookieHeader(): string {
@@ -37,6 +41,7 @@ export class Browser {
 	/** A request that does not follow redirects. */
 	async request(path: string, init: RequestInit = {}): Promise<Response> {
 		const headers = new Headers(init.headers);
+		for (const [name, value] of Object.entries(this.#proxyHeaders())) headers.set(name, value);
 		if (this.cookies.size > 0) headers.set("cookie", this.cookieHeader);
 		const response = await fetch(new URL(path, this.#instance.url), { ...init, headers, redirect: "manual" });
 		for (const line of response.headers.getSetCookie()) {
@@ -75,8 +80,37 @@ export class Browser {
 
 	/** Open the live view of a Run. */
 	live(runName: string): Promise<LiveClient> {
-		return LiveClient.open(new URL(`/live?name=${encodeURIComponent(runName)}`, this.#instance.url.replace(/^http/, "ws")), this.cookieHeader);
+		return LiveClient.open(new URL(`/live?name=${encodeURIComponent(runName)}`, this.#instance.url.replace(/^http/, "ws")), {
+			...this.#proxyHeaders(),
+			cookie: this.cookieHeader,
+		});
 	}
+}
+
+/** The secret that the trusted proxy of `withProxySignIn` signs the sign-in header with. */
+export const PROXY_SECRET = "proxy-sign-in-secret-for-tests";
+
+/** Environment for `withProxySignIn`. */
+export const PROXY_ENV = { OPEN_SHIP_PROXY_SECRET: PROXY_SECRET };
+
+/** Turn the dashboard on with trusted proxy sign-in: a proxy in front of the Instance names the login in a signed header. */
+export function withProxySignIn(config: ConfigObject): void {
+	config.dashboard = { sign_in: "proxy", proxy_secret_env: "OPEN_SHIP_PROXY_SECRET" };
+}
+
+/**
+ * The sign-in header as a trusted proxy sends it: the login, the Unix time in seconds and the HMAC-SHA256 (hex) of
+ * `<login>:<time>` with the proxy secret. `at`: the time in milliseconds.
+ */
+export function proxySignInHeader(login: string, at: number, secret = PROXY_SECRET): Record<string, string> {
+	const time = Math.floor(at / 1000);
+	const signature = createHmac("sha256", secret).update(`${login}:${time}`).digest("hex");
+	return { "x-open-ship-sign-in": `${login}:${time}:${signature}` };
+}
+
+/** A browser behind the trusted proxy: each request carries a new sign-in header for `login`, at the Instance clock. */
+export function proxyBrowser(instance: TestInstance, login: string, secret = PROXY_SECRET): Browser {
+	return new Browser(instance, () => proxySignInHeader(login, instance.clock.now(), secret));
 }
 
 /** The "My sign-in" page as JSON. */
@@ -171,9 +205,9 @@ export class LiveClient {
 		};
 	}
 
-	static open(url: URL, cookie: string): Promise<LiveClient> {
+	static open(url: URL, headers: Record<string, string>): Promise<LiveClient> {
 		// Node's WebSocket takes headers, which browsers set from their cookie store.
-		const socket = new WebSocket(url, { headers: { cookie } } as never);
+		const socket = new WebSocket(url, { headers } as never);
 		return new Promise((resolve, reject) => {
 			socket.onopen = () => resolve(new LiveClient(socket));
 			socket.onerror = () => reject(new Error(`The live view refused the connection: ${url}`));

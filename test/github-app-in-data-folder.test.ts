@@ -59,7 +59,23 @@ describe("GitHub App in the data folder", () => {
 
 		const config = await loadInstanceConfig(instance.configPath, instance.env);
 
-		expect(config.dashboard).toMatchObject({ organization: "acme", clientId: CONVERSION.client_id, clientSecret: CONVERSION.client_secret });
+		expect(config.dashboard?.signIn).toEqual({
+			kind: "github",
+			organization: "acme",
+			clientId: CONVERSION.client_id,
+			clientSecret: CONVERSION.client_secret,
+		});
+	});
+
+	it("gives no dashboard client keys to a dashboard with proxy sign-in", async () => {
+		instance = await startWithAppInDataFolder({
+			boot: false,
+			config: (c) => (c.dashboard = { sign_in: "proxy", proxy_secret_env: "OPEN_SHIP_PROXY_SECRET" }),
+		});
+
+		const config = await loadInstanceConfig(instance.configPath, { ...instance.env, OPEN_SHIP_PROXY_SECRET: "proxy-secret" });
+
+		expect(config.dashboard?.signIn).toEqual({ kind: "proxy", secret: "proxy-secret" });
 	});
 
 	it("starts the Instance from OPEN_SHIP_CONFIG_YAML with no github keys, and check-config names the folder", async () => {
