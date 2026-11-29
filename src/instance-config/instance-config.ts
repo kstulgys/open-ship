@@ -116,7 +116,7 @@ export interface GitHubSettings {
 	readonly savedIn?: string;
 }
 
-export const SANDBOX_BACKENDS = ["docker", "local", "e2b", "sprites"] as const;
+export const SANDBOX_BACKENDS = ["docker", "local", "e2b", "sprites", "remote"] as const;
 export type SandboxBackendName = (typeof SANDBOX_BACKENDS)[number];
 
 export const SANDBOX_NETWORKS = ["on", "off"] as const;
@@ -138,7 +138,7 @@ export interface SandboxEnvironment {
 	readonly env: Readonly<Record<string, string>>;
 	/**
 	 * `off`: the Sandbox has no network (on `e2b`: no internet access; on `sprites`: a network policy that denies every
-	 * domain). The `local` backend cannot turn it off.
+	 * domain; on `remote`: the Sandbox service must enforce it). The `local` backend cannot turn it off.
 	 */
 	readonly network: SandboxNetwork;
 }
@@ -168,6 +168,8 @@ export interface SandboxSettings {
 	readonly e2b: E2bSettings | undefined;
 	/** The Fly account of the `sprites` backend; `undefined` on the other backends. */
 	readonly sprites: SpritesSettings | undefined;
+	/** The Sandbox service of the `remote` backend; `undefined` on the other backends. */
+	readonly remote: RemoteSandboxSettings | undefined;
 }
 
 /**
@@ -193,6 +195,21 @@ export interface SpritesSettings {
 	/** The Sprites API, such as a proxy or a test server; `undefined` for Fly's own service. */
 	readonly apiUrl: string | undefined;
 }
+
+/**
+ * The Sandbox service of the `remote` backend, which talks the protocol of docs/steward/remote-sandbox-protocol.md. Only
+ * the Instance's own calls to the service use the token: it never enters a Sandbox.
+ */
+export interface RemoteSandboxSettings {
+	/** The base URL of the service. */
+	readonly url: string;
+	/** The environment variable that holds the bearer token of the service. */
+	readonly tokenEnv: string;
+	readonly token: string;
+}
+
+/** The variable that holds the bearer token of the Sandbox service when `sandbox.remote.token_env` names none. */
+export const DEFAULT_REMOTE_SANDBOX_TOKEN_ENV = "REMOTE_SANDBOX_TOKEN";
 
 /** The variable that holds the Sprites token when `sandbox.sprites.token_env` names none. */
 export const DEFAULT_SPRITES_TOKEN_ENV = "SPRITES_TOKEN";
@@ -656,6 +673,7 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 			"docker_ssh_key_file",
 			"e2b",
 			"sprites",
+			"remote",
 		]) ?? {};
 	const cpus = sandbox.cpus;
 	if (cpus !== undefined && (typeof cpus !== "number" || !(cpus > 0))) v.fail("sandbox.cpus", "must be a number above 0");
@@ -690,7 +708,19 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 		dockerHost: readDockerHost(v, sandbox, backend, baseDir),
 		e2b: readE2b(v, sandbox, backend),
 		sprites: readSprites(v, sandbox, backend),
+		remote: readRemote(v, sandbox, backend),
 	};
+}
+
+/** `sandbox.remote`: the URL of the Sandbox service and its bearer token. Both must be set when the backend is `remote`. */
+function readRemote(v: Validator, sandbox: Raw, backend: SandboxBackendName): RemoteSandboxSettings | undefined {
+	const remote = readAccount(v, sandbox, backend, "remote", ["url", "token_env"]);
+	if (!remote) return undefined;
+	const token = v.secret("sandbox.remote.token_env", remote.token_env ?? DEFAULT_REMOTE_SANDBOX_TOKEN_ENV);
+	if (remote.url === undefined) v.fail("sandbox.remote.url", "is required on the remote backend: the base URL of the Sandbox service");
+	const url = v.optionalString("sandbox.remote.url", remote.url)?.replace(/\/+$/, "");
+	if (url !== undefined && !/^https?:\/\//.test(url)) v.fail("sandbox.remote.url", "must be an http or https URL");
+	return token && url !== undefined ? { url, tokenEnv: token.env, token: token.value } : undefined;
 }
 
 /** `sandbox.sprites`: the Sprites token and an optional API URL. The token must be set when the backend is `sprites`. */
@@ -704,10 +734,10 @@ function readSprites(v: Validator, sandbox: Raw, backend: SandboxBackendName): S
 }
 
 /**
- * The account keys of a hosted backend (`sandbox.e2b`, `sandbox.sprites`). On another backend they would have no
+ * The account keys of a hosted backend (`sandbox.e2b`, `sandbox.sprites`, `sandbox.remote`). On another backend they would have no
  * effect, so they are refused there, and the result is `undefined`.
  */
-function readAccount(v: Validator, sandbox: Raw, backend: SandboxBackendName, owner: "e2b" | "sprites", keys: readonly string[]): Raw | undefined {
+function readAccount(v: Validator, sandbox: Raw, backend: SandboxBackendName, owner: "e2b" | "sprites" | "remote", keys: readonly string[]): Raw | undefined {
 	if (backend !== owner) {
 		if (sandbox[owner] !== undefined) v.fail(`sandbox.${owner}`, `applies only to the ${owner} backend`);
 		return undefined;
@@ -865,6 +895,12 @@ const BACKEND_KEYS: Readonly<Record<SandboxBackendName, BackendKeys>> = {
 		shows: () => "base Sprite",
 		sizedBy: "Fly sets the size of the Sprite",
 	},
+	remote: {
+		reads: [],
+		startsFrom: "on the remote backend a Sandbox environment has no image, and its setup script prepares the Sandbox",
+		shows: () => "base Sandbox of the service",
+		sizedBy: "the Sandbox service sets the size of the Sandbox",
+	},
 };
 
 /** Refuse `key` at `path` when `backend` does not read it, because it would have no effect. */
@@ -911,8 +947,8 @@ function readNetwork(v: Validator, path: string, raw: unknown): SandboxNetwork {
 
 /**
  * The environment variables that hold the Instance's own secrets, with what each one holds: the GitHub App keys, the
- * dashboard client secret, the sign-in key, the API key of each Credential, the Docker daemon settings, the E2B API key
- * and the Sprites token. No Sandbox environment may name them.
+ * dashboard client secret, the sign-in key, the API key of each Credential, the Docker daemon settings, the E2B API key,
+ * the Sprites token and the remote Sandbox token. No Sandbox environment may name them.
  */
 function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credential>, signIns: SignInSettings): Map<string, string> {
 	const names = new Map<string, string>();
@@ -939,6 +975,9 @@ function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credenti
 	// The Sprites token can start more Sprites on the Fly account, so it also stays out of each Sandbox (ADR 0007).
 	const sprites = isRaw(sandbox.sprites) ? sandbox.sprites : {};
 	add(sprites.token_env ?? DEFAULT_SPRITES_TOKEN_ENV, "the Sprites token");
+	// The token of the Sandbox service can start and read every Sandbox of the Instance, so it stays out of each one.
+	const remote = isRaw(sandbox.remote) ? sandbox.remote : {};
+	add(remote.token_env ?? DEFAULT_REMOTE_SANDBOX_TOKEN_ENV, "the remote Sandbox token");
 	return names;
 }
 

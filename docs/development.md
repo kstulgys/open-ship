@@ -62,3 +62,16 @@ SPRITES_TOKEN="<your value>" \
 Without `SPRITES_TOKEN`, only the wrong-token check runs. At the end, the file removes each Sprite whose name starts with `open-ship-` and that was not there before it started.
 
 `npm test` runs the `sprites` backend against a fake Sprites API (`test/harness/fake-sprites.ts`). The fake runs each command of a Sprite as a process on the test host, so a whole Steward round runs. It cannot show how real Sprites behave.
+
+## Contract tests against a real Sandbox service
+
+`test/remote-contract.test.ts` runs the `remote` backend against a real service that answers the [Remote Sandbox protocol](steward/remote-sandbox-protocol.md). It runs the same checks as the Sprites contract test: a Steward round with a code bundle larger than 16 MiB that commits and pushes, a round with `network: off` that shows that a network call fails, that the setup script and the variables work and that the token is not in the Sandbox, and the backend check with the token and with a wrong token. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:
+
+```sh
+REMOTE_SANDBOX_TOKEN="<your value>" OPEN_SHIP_REMOTE_URL="<base URL of the service>" \
+  OPEN_SHIP_REMOTE_CONTRACT=1 npx vitest run test/remote-contract.test.ts
+```
+
+Without `REMOTE_SANDBOX_TOKEN`, only the wrong-token check runs. At the end, the file destroys each Sandbox that was not on the service before it started.
+
+`npm test` runs the `remote` backend against a fake service (`test/harness/fake-remote-sandboxes.ts`). The fake runs each command as a process on the test host, so a whole Steward round runs. It cannot turn the network off, so the `network: off` contract check fails against it.

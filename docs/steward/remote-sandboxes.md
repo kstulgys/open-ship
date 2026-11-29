@@ -106,3 +106,35 @@ Plan limits and prices, checked on 2026-11-29 at [docs.fly.io/about/free-plan](h
 - A Sprite costs $0.0385 for each CPU-hour that it uses and $0.021875 for each GB-hour of memory that it uses. Its disk costs $0.000683 a GB-hour while it runs and $0.000027 a GB-hour while it is cold. A paused Sprite costs nothing for CPU or memory.
 
 **Warning:** model-written code in the Sprite can read every variable of its Sandbox environment and send it out, as on the `docker` backend (ADR 0005). Fly runs the Sprite, so Fly can see the code and those variables. The Sprites token can start more Sprites on your Fly account and so cost money: give it only to the Instance.
+
+## Remote Sandbox service
+
+The `remote` backend runs each round of a Steward session in a Sandbox on a Sandbox service of your choice. The Instance talks to the service with a small HTTP protocol: see [Remote Sandbox protocol](remote-sandbox-protocol.md). Put the bearer token of the service in the Instance environment:
+
+```yaml
+sandbox:
+  backend: remote
+  remote:
+    # The base URL of the Sandbox service. Required.
+    url: https://sandboxes.example.com
+    # The variable that holds the bearer token of the service. Default: REMOTE_SANDBOX_TOKEN.
+    token_env: REMOTE_SANDBOX_TOKEN
+  environments:
+    node-private:
+      # The service starts each Sandbox from its own base: the setup script prepares it.
+      setup: |
+        npm ci
+      env: [NPM_TOKEN]
+      network: off
+```
+
+- A Sandbox starts from the base of the service. It cannot start from your own image or template. The setup script of the Sandbox environment installs what a Repo needs, at the start of each round.
+- `serve` and `check-config` refuse `image`, `template`, `sandbox.image`, `sandbox.memory` and `sandbox.cpus` on the `remote` backend, `sandbox.remote` on the other backends, a missing URL, and an unset token variable.
+- The Instance sends the Sandbox environment to the service when it creates a Sandbox: its name, its setup script, its network setting and the values of its variables. The service gives the variables to each command.
+- With `network: off`, the service must enforce it. The Instance reads the network setting back from the service. When the service does not report `off`, the round stops before the model runs, and the Steward posts an error comment.
+- The Sandbox gets the code as a git bundle and gives the new commits back as a git bundle. The Instance pushes them with the app token, as on the `docker` backend (ADR 0003).
+- The Sandbox id on the service is the id of the round, so a round finds its Sandbox again after an Instance restart. When a round ends, the Instance destroys its Sandbox.
+- Only the Instance's own calls to the service use the token, in the `Authorization` header. `serve` and `check-config` refuse a Sandbox environment that names the token variable, on each backend.
+- `check-config` creates one Sandbox of the default Sandbox environment, runs `git --version` in it and destroys it. A wrong token prints `failing` with the error of the service, such as `Remote Sandbox API error 401: authentication failed`.
+
+**Warning:** model-written code in the Sandbox can read every variable of its Sandbox environment and send it out, as on the `docker` backend (ADR 0005). The service runs the Sandbox, so the service can see the code and those variables. The token can create Sandboxes on the service: give it only to the Instance.

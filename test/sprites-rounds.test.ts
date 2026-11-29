@@ -197,6 +197,7 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 			dockerHost: undefined,
 			e2b: undefined,
 			sprites: { tokenEnv: "SPRITES_TOKEN", token: TOKEN, apiUrl: sprites.url },
+			remote: undefined,
 		};
 	}
 

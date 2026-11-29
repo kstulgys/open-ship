@@ -16,6 +16,7 @@ import {
 } from "../instance-config/instance-config.ts";
 import { exists } from "../shared/files.ts";
 import { e2bBackend } from "./e2b.ts";
+import { remoteBackend } from "./remote.ts";
 import { spritesBackend } from "./sprites.ts";
 
 import {
@@ -44,6 +45,8 @@ export function createSandboxBackend(settings: SandboxSettings, dataDir: string)
 			return e2bBackend(settings, dataDir);
 		case "sprites":
 			return spritesBackend(settings, dataDir);
+		case "remote":
+			return remoteBackend(settings, dataDir);
 		case "local":
 			return localBackend(settings, join(dataDir, "sandboxes"));
 	}
