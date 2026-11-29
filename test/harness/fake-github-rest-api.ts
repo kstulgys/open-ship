@@ -31,6 +31,8 @@ export class FakeGitHubRestApi {
 	readonly refused: string[] = [];
 	/** Each call to a route that this fake does not serve, as `METHOD path`. */
 	readonly unknown: string[] = [];
+	/** Each accepted git call over HTTP, as `METHOD path`, such as `POST /git/acme/app.git/git-receive-pack`. */
+	readonly gitCalls: string[] = [];
 
 	/** `accepts`: whether a call with this `Authorization` header may go on; the others get 401. */
 	constructor(forge: FakeForge, accepts: (authorization: string | undefined) => boolean) {
@@ -40,6 +42,10 @@ export class FakeGitHubRestApi {
 
 	async start(): Promise<void> {
 		this.#server = createServer((req, res) => {
+			if ((req.url ?? "").startsWith("/git/")) {
+				this.#git(req, res).catch((error: unknown) => write(res, { status: 500, json: { message: String(error) } }));
+				return;
+			}
 			this.#handle(req)
 				.then((answer) => write(res, answer))
 				.catch((error: unknown) => {
@@ -153,7 +159,31 @@ export class FakeGitHubRestApi {
 		const checksOfRef = /^\/commits\/([^/]+)\/check-runs$/.exec(rest);
 		if (checksOfRef && method === "GET") {
 			const runs = forge.checks(`${repo.owner}/${repo.name}`).filter((c) => c.headSha === checksOfRef[1]);
-			return { status: 200, json: { total_count: runs.length, check_runs: runs.map(checkJson) } };
+			// The failed checks of other apps, such as CI, as `addCheckFailure` made them.
+			const failed = (await forge.listCheckFailures(repo, checksOfRef[1]!)).map((f, i) => ({
+				id: 900_000 + i,
+				name: f.name,
+				status: "completed",
+				conclusion: "failure",
+				head_sha: checksOfRef[1],
+				app: { slug: "ci" },
+				output: { title: f.summary, summary: f.summary, text: f.log },
+			}));
+			const all = [...runs.map(checkJson), ...failed];
+			return { status: 200, json: { total_count: all.length, check_runs: all } };
+		}
+		const labels = /^\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(rest);
+		if (labels && method === "POST" && labels[2] === undefined) {
+			const pr = { repo, number: Number(labels[1]) };
+			for (const name of body.labels as string[]) await forge.addLabel(pr, name);
+			return { status: 200, json: forge.labels(`${repo.owner}/${repo.name}`, pr.number).map((name) => ({ name })) };
+		}
+		if (labels && method === "DELETE" && labels[2] !== undefined) {
+			const pr = { repo, number: Number(labels[1]) };
+			const name = decodeURIComponent(labels[2]);
+			if (!forge.labels(`${repo.owner}/${repo.name}`, pr.number).includes(name)) return { status: 404, json: { message: "Label does not exist" } };
+			await forge.removeLabel(pr, name);
+			return { status: 200, json: forge.labels(`${repo.owner}/${repo.name}`, pr.number).map((n) => ({ name: n })) };
 		}
 		if (rest === "/check-runs" && method === "POST") {
 			const created = await forge.createCheck(repo, {
@@ -207,7 +237,10 @@ export class FakeGitHubRestApi {
 		}
 		const branch = /^\/branches\/(.+)$/.exec(rest);
 		if (branch && method === "GET") return { status: 200, json: { commit: { sha: await forge.getBranchSha(repo, decodeURIComponent(branch[1]!)) } } };
-		if (rest === "" && method === "GET") return { status: 200, json: { default_branch: await forge.getDefaultBranch(repo) } };
+		if (rest === "" && method === "GET") {
+			const clone = `${this.url}/git/${repo.owner}/${repo.name}.git`;
+			return { status: 200, json: { default_branch: await forge.getDefaultBranch(repo), clone_url: clone } };
+		}
 		return this.#unknown(route);
 	}
 
@@ -246,6 +279,59 @@ export class FakeGitHubRestApi {
 		}
 	}
 
+	/**
+	 * Git over HTTP (`git http-backend`) for the bare repositories of the fake Forge, at the `clone_url` of each Repo. Git
+	 * sends the installation token as Basic auth with the user `x-access-token`; the token must pass `accepts`. A push
+	 * that moves a branch is recorded on the fake Forge, as `pushCommits` records it.
+	 */
+	async #git(req: IncomingMessage, res: ServerResponse): Promise<void> {
+		const url = new URL(req.url ?? "/", "http://localhost");
+		const route = `${req.method ?? "GET"} ${url.pathname}`;
+		const chunks: Buffer[] = [];
+		for await (const chunk of req) chunks.push(chunk as Buffer);
+		const body = Buffer.concat(chunks);
+		const basic = /^Basic (\S+)$/i.exec(req.headers.authorization ?? "");
+		const [user, token] = basic ? Buffer.from(basic[1]!, "base64").toString("utf8").split(":") : [];
+		if (user !== "x-access-token" || !this.#accepts(`token ${token}`)) {
+			this.refused.push(route);
+			res.writeHead(401, { "www-authenticate": 'Basic realm="fake GitHub"' }).end();
+			return;
+		}
+		this.calls++;
+		this.gitCalls.push(route);
+		const match = /^\/git\/([^/]+)\/([^/]+)\.git(\/.*)$/.exec(url.pathname);
+		if (!match) {
+			write(res, this.#unknown(route));
+			return;
+		}
+		const repo = `${match[1]}/${match[2]}`;
+		const bare = await this.#forge.bareRepository(repo);
+		const before = url.pathname.endsWith("/git-receive-pack") ? await branches(bare.path) : undefined;
+		const env: Record<string, string> = {
+			GIT_PROJECT_ROOT: bare.root,
+			GIT_HTTP_EXPORT_ALL: "1",
+			PATH_INFO: `/${repo}.git${match[3]}`,
+			REQUEST_METHOD: req.method ?? "GET",
+			QUERY_STRING: url.searchParams.toString(),
+			CONTENT_TYPE: req.headers["content-type"] ?? "",
+			CONTENT_LENGTH: String(body.length),
+			REMOTE_USER: "x-access-token",
+			REMOTE_ADDR: "127.0.0.1",
+		};
+		const encoding = req.headers["content-encoding"];
+		if (typeof encoding === "string") env.HTTP_CONTENT_ENCODING = encoding;
+		const protocol = req.headers["git-protocol"];
+		if (typeof protocol === "string") env.GIT_PROTOCOL = protocol;
+		const output = await cgi("git", ["http-backend"], env, body);
+		if (before) {
+			for (const [branch, sha] of await branches(bare.path)) {
+				const old = before.get(branch);
+				if (old !== undefined && old !== sha) this.#forge.notePush(repo, branch, old, sha);
+			}
+		}
+		res.writeHead(output.status, output.headers).end(output.body);
+	}
+
 	#unknown(route: string): Answer {
 		this.unknown.push(route);
 		return { status: 501, json: { message: `The fake GitHub API does not serve ${route}` } };
@@ -270,4 +356,40 @@ function write(res: ServerResponse, answer: Answer): void {
 		return;
 	}
 	res.writeHead(answer.status, { "content-type": "application/json" }).end(JSON.stringify(answer.json ?? {}));
+}
+
+/** The branches of a bare repository and their commits. */
+async function branches(bare: string): Promise<Map<string, string>> {
+	const { stdout } = await promisify(execFile)("git", ["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"], { cwd: bare });
+	const lines = stdout.split("\n").filter((line) => line !== "");
+	return new Map(lines.map((line) => line.split(" ") as [string, string]));
+}
+
+/** Run a CGI program with `body` on stdin, and split its answer into the status, the headers and the body. */
+function cgi(
+	file: string,
+	args: readonly string[],
+	env: Readonly<Record<string, string>>,
+	body: Buffer,
+): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
+	return new Promise((resolve, reject) => {
+		const options = { env: { ...env, PATH: process.env.PATH ?? "" }, encoding: "buffer" as const, maxBuffer: 256 * 1024 * 1024 };
+		const child = execFile(file, args, options, (error, out) => {
+			if (error) return reject(error);
+			const crlf = out.indexOf("\r\n\r\n");
+			const end = crlf >= 0 ? crlf : out.indexOf("\n\n");
+			const headers: Record<string, string> = {};
+			let status = 200;
+			for (const line of out.subarray(0, end).toString("utf8").split(/\r?\n/)) {
+				const colon = line.indexOf(":");
+				if (colon < 0) continue;
+				const name = line.slice(0, colon).trim();
+				const value = line.slice(colon + 1).trim();
+				if (name.toLowerCase() === "status") status = Number.parseInt(value, 10);
+				else headers[name] = value;
+			}
+			resolve({ status, headers, body: out.subarray(end + (crlf >= 0 ? 4 : 2)) });
+		});
+		child.stdin?.end(body);
+	});
 }
