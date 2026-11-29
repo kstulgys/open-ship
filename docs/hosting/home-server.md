@@ -1,6 +1,6 @@
 # Home server
 
-This page runs the prebuilt image (see [Prebuilt image](../hosting.md#prebuilt-image)) under Docker Compose on a computer that stays on, such as a Mac mini at home or in the office. The main example is a Mac mini with Apple Silicon. A Linux computer with Docker Engine follows the same steps, and each step gives the Linux form where it differs. The image has a `linux/arm64` build, so you build nothing on the Mac, and you need no copy of this repository. The data folder `/data` is a named Docker volume. The Instance config is a file next to the compose file, which the container reads but cannot change. Tailscale Funnel gives the Instance a public HTTPS URL with no domain and no change on your router. The setup page of the Instance creates the GitHub App. [Tutorial 08](../tutorials/08-home-server.md) follows these steps to a first Review.
+This page runs the prebuilt image (see [Prebuilt image](../hosting.md#prebuilt-image)) under Docker Compose on a computer that stays on. The main example is a Mac mini with Apple Silicon, at home or in the office. A Linux computer with Docker Engine follows the same steps, and each step gives the Linux form where it differs. The image has a `linux/arm64` build, so you build nothing on the Mac. You need no copy of this repository. The data folder `/data` is a named Docker volume. The Instance config is a file next to the compose file, which the container reads but cannot change. Tailscale Funnel gives the Instance a public HTTPS URL with no domain and no change on your router. The setup page of the Instance creates the GitHub App. [Tutorial 08](../tutorials/08-home-server.md) follows these steps to a first Review.
 
 You need:
 
@@ -15,16 +15,18 @@ You need:
    sudo pmset -a autorestart 1
    ```
 
-   The same settings are in **System Settings** > **Energy**: **Prevent automatic sleeping when the display is off** and **Start up automatically after a power failure**. In the settings of OrbStack or Docker Desktop, turn on the start at login. The Docker runtime starts only after a person signs in on the Mac. To let the Instance start again with no person at the Mac, set **Automatically log in as** in **System Settings** > **Users & Groups**. macOS gives this setting only when FileVault is off.
+   The same settings are in **System Settings** > **Energy**. They are **Prevent automatic sleeping when the display is off** and **Start up automatically after a power failure**. In the settings of OrbStack or Docker Desktop, turn on the start at login. The Docker runtime starts only after a person signs in on the Mac. To start the Instance again with no person at the Mac, set **Automatically log in as**. It is in **System Settings** > **Users & Groups**, and macOS gives it only when FileVault is off.
 
-   On Linux, Docker Engine starts at boot when its service is on, and no person must sign in. Turn off sleep, and set the firmware of the computer to power on after a power failure (its name differs, such as **Restore on AC power loss**):
+   On Linux, Docker Engine starts at boot when its service is on, and no person must sign in. Turn on the service and turn off sleep:
 
    ```sh
    sudo systemctl enable --now docker
    sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
    ```
 
-   **Done when:** `pmset -g` shows `sleep` with `0` and `autorestart` with `1`. On Linux, `systemctl is-enabled docker` prints `enabled`.
+   Also set the firmware of the computer to power on after a power failure. Each firmware gives this setting its own name, such as **Restore on AC power loss**.
+
+   **Done when:** `pmset -g` shows `sleep` with `0` and `autorestart` with `1`. On Linux, `systemctl is-enabled docker` prints `enabled`, and `systemctl is-enabled sleep.target` prints `masked`.
 
 2. Make a folder for the Instance, such as `~/open-ship`, and add this `compose.yaml` to it:
 
@@ -54,7 +56,7 @@ You need:
    - `image` is a version tag, so a restart does not change the version. To deploy a newer version, see [Deploy a newer version](#deploy-a-newer-version).
    - `restart: unless-stopped` starts the container again after a crash and when the Docker runtime starts.
    - `replicas: 1` keeps one container (see [Run one replica only](../hosting.md#run-one-replica-only)).
-   - The named volume `open-ship-data` keeps the SQLite storage, the Setup token and the GitHub App keys at `/data`. Docker makes it owned by the `node` user of the image, so you need no `chown`. The `name` line keeps the name `open-ship-data`, which [Back up and restore the data volume](backup.md) uses.
+   - The named volume `open-ship-data` keeps the SQLite storage, the Setup token and the GitHub App keys at `/data`. Docker makes it owned by the `node` user of the image, so you need no `chown`. The `name` line keeps the name `open-ship-data`, which [Back up and move the Instance](#back-up-and-move-the-instance) uses.
    - `:ro` mounts the Instance config read-only, and `OPEN_SHIP_CONFIG` gives its path in the container.
    - Port 3000 opens only on `127.0.0.1`. Other computers on your network cannot reach it. Tailscale Funnel forwards the public URL to it.
 
@@ -63,6 +65,8 @@ You need:
    ```sh
    ANTHROPIC_API_KEY=<key>
    ```
+
+   **Done when:** the folder has `compose.yaml`, and `.env` has the line `ANTHROPIC_API_KEY=<key>`.
 
 3. Write `open-ship.yml` in the same folder, with no `github` block. The Instance then starts in Setup state. Set your Repos in `repos`.
 
@@ -98,7 +102,7 @@ You need:
    docker compose up -d
    ```
 
-   **Done when:** `docker compose logs open-ship` shows `No GitHub App is set, so Open Ship waits for setup.`, and `curl http://localhost:3000/healthz` answers `{"status":"setup"}`.
+   **Done when:** `curl http://localhost:3000/healthz` answers `{"status":"setup"}`. The output of `docker compose logs open-ship` shows `No GitHub App is set, so Open Ship waits for setup.`
 
 5. Give the Instance a public URL with Tailscale Funnel. Funnel forwards `https://<machine>.<tailnet>.ts.net` to port 3000 of the computer. `<machine>` is the name of the computer in Tailscale, and `<tailnet>` is the name of your tailnet. `--bg` keeps the setting after a reboot:
 
@@ -106,7 +110,7 @@ You need:
    tailscale funnel --bg 3000
    ```
 
-   On Linux, run the command with `sudo`. When Funnel is off for your tailnet, the command prints a link to turn it on. Open the link, then run the command again. On macOS, the Tailscale app gives the `tailscale` command (see [the Tailscale CLI](https://tailscale.com/kb/1080/cli)). Cloudflare Tunnel, or port forwarding on your router to a reverse proxy with HTTPS (see step 6 of [VPS with Docker Compose](compose.md)), also gives a public URL.
+   On Linux, run the command with `sudo`. When Funnel is off for your tailnet, the command prints a link to turn it on. Open the link, then run the command again. On macOS, the Tailscale app gives the `tailscale` command (see [the Tailscale CLI](https://tailscale.com/kb/1080/cli)). Cloudflare Tunnel and port forwarding on your router to a reverse proxy with HTTPS also give a public URL. For the reverse proxy, see step 6 of [VPS with Docker Compose](compose.md).
 
    **Done when:** `tailscale funnel status` names `https://<machine>.<tailnet>.ts.net`, and `curl https://<machine>.<tailnet>.ts.net/healthz` answers `{"status":"setup"}`. A new name can take some minutes before the public DNS finds it.
 
@@ -123,7 +127,12 @@ You need:
    **Done when:** `docker compose logs --tail 5 open-ship` shows `Open Ship listening on`, and `curl https://<machine>.<tailnet>.ts.net/healthz` answers `{"status":"ok"}`.
 
 8. Install the app on your Repos from the link on the setup page. Open Ship serves only the Repos that `repos` lists.
+
+   **Done when:** the settings of each Repo on GitHub list the app under **GitHub Apps**.
+
 9. Open a pull request in one of the Repos. The Review posts the `Open Ship Review` Check and its comments.
+
+   **Done when:** the pull request has the `Open Ship Review` Check. Its title goes from `Review queued` to `Review in progress`, and then to the result, such as `No findings`.
 
 ## Change the Instance config
 
@@ -135,11 +144,11 @@ docker compose up -d --force-recreate
 
 Make a new container after each change of `open-ship.yml` or `.env`. `docker compose restart` keeps the environment of the old container. When an editor saves the file as a new file, the old container also keeps the old file. Put a new secret that the Instance config names, such as `NPM_TOKEN`, in `.env`.
 
-**Done when:** `docker compose logs open-ship` shows `Open Ship listening on`, and `curl http://localhost:3000/healthz` answers `{"status":"ok"}`. When the Instance config is not valid, the Instance does not start, and the log shows `Invalid Instance config /config/open-ship.yml:` with each error.
+**Done when:** `docker compose logs open-ship` shows `Open Ship listening on`, and `curl http://localhost:3000/healthz` answers `{"status":"ok"}`. When the Instance config is not valid, the Instance does not start. The log then shows `Invalid Instance config /config/open-ship.yml:` with each error.
 
 ## Deploy a newer version
 
-Change the tag in `image` of `compose.yaml` to the tag on this page, then pull the image and make a new container:
+Change the tag in `image` of `compose.yaml` to the tag on this page. Then pull the image and make a new container:
 
 ```sh
 docker compose pull
@@ -163,23 +172,25 @@ The Funnel URL reaches only port 3000 of the computer. It does not reach the oth
 
 ## The Steward on a home server
 
-The computer has a Docker daemon, so the Steward can run its Sandboxes there with the `docker` Sandbox backend. You need no account with a hosted Sandbox service. The Instance starts one container for each Steward round through the Docker socket, so the container of the Instance needs the socket and the group that owns it.
+The computer has a Docker daemon, so the Steward can run its Sandboxes there with the `docker` Sandbox backend. You need no account with a hosted Sandbox service. The Instance starts one Sandbox for each Steward round through the Docker socket. For this, the container of the Instance needs the socket and the group that owns it.
 
-**Warning:** each process that can write to the Docker socket can control the Docker daemon. On Linux, that gives root on the computer. On macOS, it gives root in the Linux VM of OrbStack or Docker Desktop, and through the VM, the folders of the Mac that the runtime shares with it, such as your home folder. Only the Instance process uses the socket. Model commands run in the Sandbox containers and do not see it (see [Docker socket](../steward/sandbox.md#docker-socket)).
+**Warning:** each process that can write to the Docker socket can control the Docker daemon. On Linux, that gives root on the computer. On macOS, it gives root in the Linux VM of OrbStack or Docker Desktop. Through the VM, it reaches the Mac folders that the runtime shares, such as your home folder. Only the Instance process uses the socket. Model commands run in the Sandbox containers and do not see it (see [Docker socket](../steward/sandbox.md#docker-socket)).
 
-1. Find the ID of the group that owns the socket in a container:
+1. Find the ID of the group that owns the socket in a container. This command prints it:
 
    ```sh
    docker run --rm -v /var/run/docker.sock:/var/run/docker.sock alpine stat -c %g /var/run/docker.sock
    ```
 
-   On Linux, the ID is that of the `docker` group of the computer, such as `999`. On OrbStack and Docker Desktop, the socket in a container is often owned by `root`, and the ID is `0`. Add the ID to `.env`:
+   Use the ID that the command prints. On Linux, expect the ID of the `docker` group of the computer, such as `999`. On OrbStack and Docker Desktop, `root` can own the socket in a container, so the ID can be `0`. Add the ID to `.env`:
 
    <!-- Not proven yet: the live run on a Mac mini confirms the group ID of the socket in a container on OrbStack and on Docker Desktop, and that a process with this group can write to the socket. A Linux computer cannot show the macOS values. -->
 
    ```sh
    DOCKER_GID=<group ID>
    ```
+
+   **Done when:** `.env` has the line `DOCKER_GID=<group ID>`, with the ID that the command printed.
 
 2. Add the socket and the group to the `open-ship` service in `compose.yaml`:
 
@@ -192,8 +203,10 @@ The computer has a Docker daemon, so the Steward can run its Sandboxes there wit
          - ./open-ship.yml:/config/open-ship.yml:ro
          - /var/run/docker.sock:/var/run/docker.sock
        group_add:
-         - "${DOCKER_GID}"
+         - "${DOCKER_GID:?set DOCKER_GID in .env}"
    ```
+
+   **Done when:** `docker compose config --quiet` prints nothing. When `.env` has no `DOCKER_GID`, the error ends with `required variable DOCKER_GID is missing a value: set DOCKER_GID in .env`.
 
 3. Add the `sandbox` lines to `open-ship.yml`:
 
@@ -221,4 +234,18 @@ The computer has a Docker daemon, so the Steward can run its Sandboxes there wit
 
 ## Back up and move the Instance
 
-The volume `open-ship-data` holds all state of the Instance. To copy it, or to move the Instance to a new computer, see [Back up and restore the data volume](backup.md). Use `docker compose stop` in place of `docker stop open-ship`, and copy `compose.yaml`, `.env` and `open-ship.yml` with the volume.
+The volume `open-ship-data` holds all state of the Instance. Stop the Instance before you copy the volume, as [Back up and restore the data volume](backup.md) tells. Under Compose, run these commands in the folder of the Instance:
+
+```sh
+# Back up
+docker compose stop
+docker run --rm -v open-ship-data:/data:ro -v "$PWD":/backup alpine tar czf /backup/open-ship-data.tgz -C /data .
+docker compose start
+
+# Restore on the new computer, in a folder with compose.yaml, .env and open-ship.yml
+docker compose create
+docker run --rm -v open-ship-data:/data -v "$PWD":/backup:ro alpine tar xzpf /backup/open-ship-data.tgz -C /data
+docker compose up -d
+```
+
+`docker compose create` makes the volume and the container, and starts nothing. Copy `compose.yaml`, `.env` and `open-ship.yml` to the new computer with `open-ship-data.tgz`. With the `docker` Sandbox backend, do step 1 of [The Steward on a home server](#the-steward-on-a-home-server) again on the new computer. Start the new Instance only after the old one has stopped for good.

@@ -390,10 +390,15 @@ describe("The Fly page", () => {
 	});
 });
 
+/** True for a YAML snippet whose first line names the Instance config: the whole file or a part of it. */
+function isInstanceSnippet(s: Snippet): boolean {
+	return s.lang === "yaml" && kindOf(FILE_COMMENT.exec(s.text.split("\n", 1)[0]!.trim())?.[1] ?? "") === "instance";
+}
+
 /** The Instance config snippets of a page, parsed: the whole file or a part of it. */
 function instanceConfigs(markdown: string): Record<string, unknown>[] {
 	return snippets(markdown)
-		.filter((s) => s.lang === "yaml" && kindOf(FILE_COMMENT.exec(s.text.split("\n", 1)[0]!.trim())?.[1] ?? "") === "instance")
+		.filter(isInstanceSnippet)
 		.map((s) => parse(s.text) as Record<string, unknown>);
 }
 
@@ -427,6 +432,12 @@ function composeFiles(markdown: string): Record<string, unknown>[] {
 		.map((s) => parse(s.text) as Record<string, unknown>);
 }
 
+/** The `open-ship` service of a parsed compose file, or an empty mapping. */
+function openShipService(file: Record<string, unknown> | undefined): Record<string, unknown> {
+	const services = isMapping(file?.services) ? file.services : {};
+	return isMapping(services["open-ship"]) ? services["open-ship"] : {};
+}
+
 const HOME_SERVER = join(ROOT, "docs", "hosting", "home-server.md");
 const FLY_IMAGE = /^\s*image = "([^"]+)"/m.exec(readFileSync(join(ROOT, "docs", "hosting", "fly.md"), "utf8"))?.[1];
 
@@ -435,8 +446,7 @@ const FLY_IMAGE = /^\s*image = "([^"]+)"/m.exec(readFileSync(join(ROOT, "docs", 
 describe("The home-server page", () => {
 	const page = existsSync(HOME_SERVER) ? readFileSync(HOME_SERVER, "utf8") : "";
 	const files = composeFiles(page);
-	const services = isMapping(files[0]?.services) ? files[0].services : {};
-	const service = isMapping(services["open-ship"]) ? services["open-ship"] : {};
+	const service = openShipService(files[0]);
 	const volumes = Array.isArray(service.volumes) ? (service.volumes as string[]) : [];
 	const environment = isMapping(service.environment) ? service.environment : {};
 
@@ -460,13 +470,7 @@ describe("The home-server page", () => {
 		expect(volumes.some((v) => v.endsWith(`:${config}:ro`))).toBe(true);
 	});
 
-	it("gives Instance config snippets that parse, and links that lead to files that exist", async () => {
-		const state: ReaderState = {};
-		const yaml = snippets(page).filter((s) => s.lang === "yaml" && kindOf(FILE_COMMENT.exec(s.text.split("\n", 1)[0]!.trim())?.[1] ?? "") === "instance");
-		expect(yaml.length).toBeGreaterThan(0);
-		const problems: string[] = [];
-		for (const s of yaml) problems.push(...(await checkYaml(s, state)));
-		expect(problems).toEqual([]);
+	it("gives links that lead to files that exist", () => {
 		expect(checkLinks(page, HOME_SERVER)).toEqual([]);
 	});
 
@@ -492,20 +496,18 @@ describe("The Steward section of the home-server page", () => {
 
 	it("adds the Docker socket and the group that owns it to the compose file of the page", () => {
 		expect(parts).toHaveLength(1);
-		const whole = overlay(composeFiles(page)[0] ?? {}, parts[0]!);
-		const services = isMapping(whole.services) ? whole.services : {};
-		const service = isMapping(services["open-ship"]) ? services["open-ship"] : {};
+		const service = openShipService(overlay(composeFiles(page)[0] ?? {}, parts[0]!));
 		expect(service.volumes).toEqual(["open-ship-data:/data", "./open-ship.yml:/config/open-ship.yml:ro", "/var/run/docker.sock:/var/run/docker.sock"]);
-		expect(service.group_add).toEqual(["${DOCKER_GID}"]);
+		expect(service.group_add).toEqual(["${DOCKER_GID:?set DOCKER_GID in .env}"]);
 		expect(service.image, "the part keeps the other lines").toBe(FLY_IMAGE);
 	});
 
-	it("sets the docker backend in an Instance config that parses", async () => {
+	it("sets the docker backend in Instance config snippets that parse", async () => {
 		const state: ReaderState = {};
+		const yaml = snippets(page).filter(isInstanceSnippet);
+		expect(yaml.length).toBeGreaterThan(0);
 		const problems: string[] = [];
-		for (const s of snippets(page).filter((s) => s.lang === "yaml" && kindOf(FILE_COMMENT.exec(s.text.split("\n", 1)[0]!.trim())?.[1] ?? "") === "instance")) {
-			problems.push(...(await checkYaml(s, state)));
-		}
+		for (const s of yaml) problems.push(...(await checkYaml(s, state)));
 		expect(problems).toEqual([]);
 		expect(isMapping(state.instance?.sandbox) && state.instance.sandbox.backend).toBe("docker");
 	});
