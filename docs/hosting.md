@@ -36,7 +36,7 @@ scripts/release.sh --no-push <owner> <version>    # CI and build only, no push
 - With `--no-push`, it runs CI and builds for both platforms, and pushes nothing.
 - With no owner or no version, it prints the usage line and does nothing.
 
-After each release of `ghcr.io/kstulgys/open-ship`, change the version tag in two places. On Railway, change the image of the template and the line of the [Railway page](hosting/railway.md) that names it. On Fly, change `image` in the `fly.toml` of the [Fly page](hosting/fly.md). The tutorials test checks that the two tags are the same.
+After each release of `ghcr.io/kstulgys/open-ship`, change the version tag in three places. On Railway, change the image of the template and the line of the [Railway page](hosting/railway.md) that names it. On Fly, change `image` in the `fly.toml` of the [Fly page](hosting/fly.md). On a home server, change `image` in the `compose.yaml` of the [Home server page](hosting/home-server.md). The tutorials test checks that the three tags are the same.
 
 The build for a second platform needs QEMU on the computer, such as `docker run --privileged --rm tonistiigi/binfmt --install arm64` on an amd64 computer. It also needs a buildx builder for more than one platform: the Docker Desktop builder, the containerd image store, or `docker buildx create --use`. GitHub makes a new package private. To let Railway or another host pull the image with no credentials, set the package visibility to public in the package settings on GitHub.
 
@@ -44,6 +44,7 @@ The build for a second platform needs QEMU on the computer, such as `docker run 
 
 - [VPS with Docker Compose](hosting/compose.md): build the image on the VPS, or use the prebuilt image.
 - [Fly](hosting/fly.md): the prebuilt image on one Machine with a volume, with no Docker on your computer.
+- [Home server](hosting/home-server.md): the prebuilt image under Docker Compose on a Mac mini or a Linux computer that stays on, with a public URL from Tailscale Funnel.
 - [Railway](hosting/railway.md): the one-click template, or a service that you set up yourself.
 - [Kubernetes](hosting/kubernetes.md): a StatefulSet with one replica.
 

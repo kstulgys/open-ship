@@ -14,6 +14,8 @@ An Instance is one Docker image (`ghcr.io/kstulgys/open-ship`) with one data vol
 
 Start with [tutorial 01](docs/tutorials/01-first-review.md). It deploys the prebuilt image to one Fly Machine with `flyctl`, and ends on a Review of a pull request. It needs a Fly account, an Anthropic API key and a GitHub organization.
 
+To run the Instance on a computer that you already have, such as a Mac mini, follow [tutorial 08](docs/tutorials/08-home-server.md). It runs the prebuilt image with Docker Compose, and Tailscale Funnel gives the Instance a public URL. It needs Docker, a Tailscale account, an Anthropic API key and a GitHub organization.
+
 The Railway template is another way:
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/open-ship)

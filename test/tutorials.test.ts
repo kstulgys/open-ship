@@ -420,6 +420,98 @@ describe("Tutorial 01", () => {
 	});
 });
 
+/** The whole compose file of a page: the YAML snippet whose first line is `# compose.yaml`. */
+function composeFiles(markdown: string): Record<string, unknown>[] {
+	return snippets(markdown)
+		.filter((s) => s.lang === "yaml" && s.text.split("\n", 1)[0]!.trim() === "# compose.yaml")
+		.map((s) => parse(s.text) as Record<string, unknown>);
+}
+
+const HOME_SERVER = join(ROOT, "docs", "hosting", "home-server.md");
+const FLY_IMAGE = /^\s*image = "([^"]+)"/m.exec(readFileSync(join(ROOT, "docs", "hosting", "fly.md"), "utf8"))?.[1];
+
+// The home-server page is the one place that names the image tag for a home server, as the Fly page is for Fly. Its
+// compose file keeps one replica, keeps /data in a named volume, and mounts the Instance config read-only.
+describe("The home-server page", () => {
+	const page = existsSync(HOME_SERVER) ? readFileSync(HOME_SERVER, "utf8") : "";
+	const files = composeFiles(page);
+	const services = isMapping(files[0]?.services) ? files[0].services : {};
+	const service = isMapping(services["open-ship"]) ? services["open-ship"] : {};
+	const volumes = Array.isArray(service.volumes) ? (service.volumes as string[]) : [];
+	const environment = isMapping(service.environment) ? service.environment : {};
+
+	it("gives one compose file that runs a version tag of the prebuilt image, the tag of the Fly page", () => {
+		expect(files).toHaveLength(1);
+		expect(service.image).toMatch(/^ghcr\.io\/kstulgys\/open-ship:\d+\.\d+\.\d+$/);
+		expect(FLY_IMAGE, "the image on the Fly page").toBeDefined();
+		expect(service.image).toBe(FLY_IMAGE);
+	});
+
+	it("runs one replica that restarts by itself, with /data in the named volume open-ship-data", () => {
+		expect(isMapping(service.deploy) && service.deploy.replicas).toBe(1);
+		expect(service.restart).toBe("unless-stopped");
+		expect(volumes).toContain("open-ship-data:/data");
+		expect(Object.keys(isMapping(files[0]?.volumes) ? files[0].volumes : {})).toEqual(["open-ship-data"]);
+	});
+
+	it("mounts the Instance config read-only at the path that OPEN_SHIP_CONFIG names", () => {
+		const config = environment.OPEN_SHIP_CONFIG;
+		expect(typeof config).toBe("string");
+		expect(volumes.some((v) => v.endsWith(`:${config}:ro`))).toBe(true);
+	});
+
+	it("gives Instance config snippets that parse, and links that lead to files that exist", async () => {
+		const state: ReaderState = {};
+		const yaml = snippets(page).filter((s) => s.lang === "yaml" && kindOf(FILE_COMMENT.exec(s.text.split("\n", 1)[0]!.trim())?.[1] ?? "") === "instance");
+		expect(yaml.length).toBeGreaterThan(0);
+		const problems: string[] = [];
+		for (const s of yaml) problems.push(...(await checkYaml(s, state)));
+		expect(problems).toEqual([]);
+		expect(checkLinks(page, HOME_SERVER)).toEqual([]);
+	});
+
+	it("is listed under Platforms of the hosting overview, and the release steps name it", () => {
+		const overview = readFileSync(join(ROOT, "docs", "hosting.md"), "utf8");
+		const platforms = /^## Platforms\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(overview)?.[1] ?? "";
+		expect(platforms).toContain("](hosting/home-server.md)");
+		const release = /^After each release[^\n]*$/m.exec(overview)?.[0] ?? "";
+		expect(release).toContain("three places");
+		expect(release).toContain("](hosting/home-server.md)");
+	});
+});
+
+// Tutorial 08 runs on a home server. The home-server page is the one place for the compose file and the image tag, so
+// the tutorial links to it and copies neither.
+describe("Tutorial 08", () => {
+	const path = join(TUTORIALS, "08-home-server.md");
+	const tutorial = existsSync(path) ? readFileSync(path, "utf8") : "";
+
+	it("links to the home-server page, and copies no compose file and no image tag", () => {
+		expect(tutorial).toContain("](../hosting/home-server.md");
+		expect(composeFiles(tutorial)).toEqual([]);
+		expect(tutorial).not.toContain("ghcr.io/kstulgys/open-ship:");
+	});
+
+	it("gives an Instance config with no Sandbox", () => {
+		const configs = instanceConfigs(tutorial);
+		expect(configs.length).toBeGreaterThan(0);
+		for (const config of configs) expect(Object.keys(config)).not.toContain("sandbox");
+	});
+
+	it("is linked from the hub page, the Deploy section of the README and tutorial 01", () => {
+		expect(readFileSync(HUB, "utf8")).toContain("](tutorials/08-home-server.md)");
+		const deploy = /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
+		expect(deploy).toContain("](docs/tutorials/08-home-server.md)");
+		const first = readFileSync(join(TUTORIALS, "01-first-review.md"), "utf8");
+		expect(first).toContain("](08-home-server.md)");
+		expect(first).toContain("](../hosting/home-server.md)");
+	});
+
+	it("is pointed at by tutorial 03 for the docker Sandbox backend on a home server", () => {
+		expect(readFileSync(join(TUTORIALS, "03-steward.md"), "utf8")).toContain("](../hosting/home-server.md#the-steward-on-a-home-server)");
+	});
+});
+
 // Tutorial 03 continues on the Fly Instance of tutorial 01. The Steward runs its Sandboxes on Sprites, with a token of the
 // same Fly account, so the tutorial needs no E2B key and no Railway step.
 describe("Tutorial 03", () => {
