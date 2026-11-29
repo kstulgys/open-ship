@@ -1,6 +1,6 @@
 // The ADRs in docs/adr/ record each decision once. A later ADR that changes an earlier one is linked from the earlier
-// one, so a reader of the earlier ADR finds the change. This test checks those links and the glossary term that ADR 0008
-// adds. It does not check prose.
+// one, so a reader of the earlier ADR finds the change. This test checks those links and the glossary terms that ADR
+// 0008 adds. It does not check prose.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -48,9 +48,11 @@ describe("ADR 0008: an Instance can take GitHub tokens, Sandboxes and dashboard 
 });
 
 describe("the glossary", () => {
-	it("defines Control plane, with an Avoid line", () => {
+	it.each(["Control plane", "Token broker", "Proxy sign-in", "Sandbox service"])("defines %s, with an Avoid line", (term) => {
 		const glossary = readFileSync(join(ROOT, "GLOSSARY.md"), "utf8");
-		expect(glossary).toMatch(/\n\*\*Control plane\*\*:\nThe service that runs Instances for many teams\. [^\n]+\n_Avoid_: hub, orchestrator, backend\n/);
+		// A term entry: the bold term, one line of definition, then the Avoid line.
+		const entry = new RegExp(`\\n\\*\\*${term}\\*\\*:\\n[^\\n_][^\\n]*\\n_Avoid_: [^\\n]+\\n`);
+		expect(glossary).toMatch(entry);
 	});
 });
 

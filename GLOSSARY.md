@@ -16,6 +16,14 @@ _Avoid_: admin, owner
 The service that runs Instances for many teams. It holds the GitHub App and every secret that those Instances share, and it gives each Instance only what that Instance's team may use.
 _Avoid_: hub, orchestrator, backend
 
+**Token broker**:
+The part of a Control plane that gives an Instance GitHub installation tokens for its own installation. The Token broker holds the GitHub App private key, so the Instance does not.
+_Avoid_: token service, GitHub proxy, key server
+
+**Proxy sign-in**:
+A dashboard sign-in that a trusted proxy in front of the Instance does. The proxy names the Member's GitHub login in a signed header, and the Instance does no GitHub OAuth.
+_Avoid_: SSO, header auth, forward auth
+
 **Setup state**:
 The state of an Instance that has no GitHub App. In it, the Instance answers only the setup page and the health check, and does no work for a Repo.
 _Avoid_: setup mode, first-run mode
@@ -25,7 +33,7 @@ A one-time secret that an Instance with no GitHub App writes to its log. Only a 
 _Avoid_: password, admin key
 
 **Member**:
-A person who signs in to the dashboard of an Instance. Only members of the organization that the Instance config names can sign in.
+A person who signs in to the dashboard of an Instance. With GitHub sign-in, only members of the organization that the Instance config names can sign in. With Proxy sign-in, the proxy decides who can sign in.
 _Avoid_: user, account, developer
 
 **Instance config**:
@@ -133,7 +141,7 @@ A Run in which the Steward watches one pull request and pushes fixes, from its s
 _Avoid_: job, watch, loop
 
 **Paused**:
-The state of a Steward session that a monthly Spend limit stopped. It keeps watching the pull request and works again at the next event when the Spend limit allows.
+The state of a Steward session that a monthly Spend limit or a model payment refusal (HTTP 402) stopped. It keeps watching the pull request. It works again at the next event when the limit allows.
 _Avoid_: suspended, stopped
 
 **Steward push**:
@@ -149,8 +157,12 @@ A named set of things that a Sandbox starts with: a setup script, environment va
 _Avoid_: env, runtime, bundle
 
 **Sandbox backend**:
-Where the Sandboxes of an Instance run: a Docker daemon on the Instance host or on a remote Docker host, a hosted sandbox service, or a folder on the Instance host for development.
+Where the Sandboxes of an Instance run: a Docker daemon on the Instance host or on a remote Docker host, a hosted sandbox service, a Sandbox service, or a folder on the Instance host for development.
 _Avoid_: runner, executor, provider
+
+**Sandbox service**:
+An HTTP service that creates, runs and destroys Sandboxes for the `remote` Sandbox backend. It answers the Remote Sandbox protocol. The Operator chooses the service.
+_Avoid_: sandbox provider, sandbox API, runner
 
 **Steward instructions**:
 The text that tells the Steward how to work in one Repo. It comes from the Steward instructions file `.open-ship/steward.md` and the project's agent instruction files `AGENTS.md` and `CLAUDE.md` on the base branch.
