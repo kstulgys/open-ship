@@ -63,7 +63,7 @@ The Member whose Personal sign-in pays for a Run. A Command can start a Run, or 
 _Avoid_: owner, billed user, sponsor
 
 **Model role**:
-A named job that a model does: lens, verifier, deep_verifier, steward or classifier. The Instance config maps each Model role to one model, and to one Credential when the provider is a built-in one. Only lens is required. When the Instance config does not map verifier, deep_verifier or steward, that job uses the model of another Model role. For each Model role, the Instance config can also name one model for each provider of Personal sign-ins.
+A named job that a model does: lens, verifier, deep_verifier, steward or classifier. The Instance config maps each Model role to one model, and to one Credential when the provider is a built-in one, except with the Personal sign-in fallback `none`, where no Credential pays. Only lens is required. When the Instance config does not map verifier, deep_verifier or steward, that job uses the model of another Model role. For each Model role, the Instance config can also name one model for each provider of Personal sign-ins.
 _Avoid_: agent model, profile
 
 ## Work

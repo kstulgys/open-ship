@@ -57,6 +57,8 @@ personal_sign_ins:
   fallback: none
 ```
 
+With `fallback: none`, the Instance needs no Instance Credential. A Model role on a built-in provider can leave out `credential`, and the Instance config can leave out the `credentials` block. Then only the Personal sign-ins of Members pay for model calls, and `check-config` makes no model call. With `fallback: instance`, each Model role on a built-in provider must name a Credential.
+
 The link in the comment is `<public_url>/me/sign-in`. Set `dashboard.public_url`, or the comment has only the path `/me/sign-in`.
 
 ## When the provider rejects a sign-in

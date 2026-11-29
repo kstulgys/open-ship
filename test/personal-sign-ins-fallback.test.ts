@@ -119,6 +119,62 @@ describe("fallback: none", () => {
 	});
 });
 
+/** `personalSignIns(fallback)` with no Credential: each Model role names a built-in provider and no `credential`. */
+function noInstanceCredential(fallback: "instance" | "none"): (c: ConfigObject) => void {
+	return (c) => {
+		personalSignIns(fallback)(c);
+		delete c.credentials;
+		for (const role of Object.values(c.model_roles)) delete (role as ConfigObject).credential;
+	};
+}
+
+describe("fallback: none with no Instance Credential", () => {
+	const env = { ...ENV, SCRIPTED_API_KEY: undefined };
+
+	it("passes check-config, which makes no model call", async () => {
+		instance = await TestInstance.start({ boot: false, config: noInstanceCredential("none"), env });
+
+		const output = await instance.checkConfigOutput({ skipSandbox: true });
+
+		expect(output).toMatchObject({ code: 0, stderr: "" });
+		expect(output.stdout).toContain("is valid.");
+		expect(output.stdout).toContain("Personal sign-ins: on, fallback: none");
+		expect(output.stdout).not.toContain("Credential ");
+		expect(instance.lens.calls + instance.verifier.calls + instance.subscription.calls).toBe(0);
+	});
+
+	it("serves: a Personal sign-in pays for a Review, and a Run with no Payer makes no model call", async () => {
+		instance = await TestInstance.start({ config: noInstanceCredential("none"), env });
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+
+		const paid = await commandReview(open, 4, "alice");
+
+		expect(open.subscription.accessTokens).toEqual(["access-alice"]);
+		expect(reviewCheck(open, paid).output.summary).toContain("Paid by @alice (scripted-sub subscription)");
+		const subscriptionCalls = open.subscription.calls;
+
+		const unpaid = await botPullRequest(open, 5);
+
+		expect(open.lens.calls + open.verifier.calls).toBe(0);
+		expect(open.subscription.calls).toBe(subscriptionCalls);
+		const check = reviewCheck(open, unpaid);
+		expect(check).toMatchObject({ status: "completed", conclusion: "neutral" });
+		expect(check.output.summary).toContain("No Member pays for this Run");
+	});
+
+	it("still needs a Credential for each Model role on a built-in provider with fallback: instance", async () => {
+		await expect(TestInstance.start({ config: noInstanceCredential("instance"), env })).rejects.toThrow(
+			"model_roles.lens.credential: is required for a built-in provider",
+		);
+		await expect(TestInstance.start({ boot: false, config: noInstanceCredential("instance"), env }).then((i) => (instance = i).checkConfig())).rejects.toThrow(
+			"model_roles.lens.credential: is required for a built-in provider",
+		);
+	});
+});
+
 describe("fallback: none and a role with no model for the Payer's provider", () => {
 	it("does not start a Run of a Member whose sign-in has no model for one of its roles, and names the role", async () => {
 		instance = await TestInstance.start({
