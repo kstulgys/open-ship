@@ -139,7 +139,7 @@ You need:
 Edit `open-ship.yml` in the folder of the Instance, then make a new container from it:
 
 ```sh
-docker compose up -d --force-recreate
+docker compose up -d --force-recreate open-ship
 ```
 
 Make a new container after each change of `open-ship.yml` or `.env`. `docker compose restart` keeps the environment of the old container. When an editor saves the file as a new file, the old container also keeps the old file. Put a new secret that the Instance config names, such as `NPM_TOKEN`, in `.env`.
@@ -219,7 +219,7 @@ The computer has a Docker daemon, so the Steward can run its Sandboxes there wit
    Then make a new container, as in [Change the Instance config](#change-the-instance-config):
 
    ```sh
-   docker compose up -d --force-recreate
+   docker compose up -d --force-recreate open-ship
    ```
 
    **Done when:** `check-config` starts one Sandbox and runs git in it:

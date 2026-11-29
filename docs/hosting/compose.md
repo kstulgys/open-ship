@@ -1,11 +1,11 @@
 # VPS with Docker Compose
 
-This page runs the prebuilt image (see [Prebuilt image](../hosting.md#prebuilt-image)) under Docker Compose on a Linux VPS. The example host is Ubuntu 24.04 LTS at any provider, on amd64 or arm64. The image has a build for each. You need no copy of this repository, and you build nothing on the VPS. The data folder `/data` is a named Docker volume. The Instance config is a file next to the compose file, which the container reads but cannot change. Caddy runs in the same compose file and gets an HTTPS certificate for a domain that points at the VPS. The setup page of the Instance creates the GitHub App.
+This page runs the prebuilt image (see [Prebuilt image](../hosting.md#prebuilt-image)) under Docker Compose on a Linux VPS. The example host is Ubuntu 24.04 LTS at any provider, on amd64 or arm64. The image has a build for each. You need no copy of this repository, and you build nothing on the VPS. The volume `open-ship-data` keeps the data at `/data`. The Instance config is a file next to the compose file. The container reads this file but cannot change it. Caddy runs in the same compose file. It gets an HTTPS certificate for a domain that points at the VPS. The setup page of the Instance creates the GitHub App.
 
 You need:
 
-- A VPS with Ubuntu 24.04 LTS, a public IP address, and SSH access as a user that can run `sudo`.
-- A domain or a subdomain that you can point at the VPS. The example is `open-ship.example.com`. With no domain, give the Instance a public URL with Tailscale Funnel, as step 5 of [tutorial 08](../tutorials/08-home-server.md) does, and leave out the `caddy` service and the DNS step.
+- A VPS with Ubuntu 24.04 LTS and a public IP address. You need SSH access as a user that can run `sudo`.
+- A domain or a subdomain that you can point at the VPS. The example is `open-ship.example.com`. With no domain, leave out step 3, the `caddy` service and the `Caddyfile`. Then give the Instance a public URL with Tailscale Funnel, as step 5 of [tutorial 08](../tutorials/08-home-server.md) does.
 - A model API key.
 
 1. Install Docker Engine and the Compose plugin, as [Install Docker Engine on Ubuntu](https://docs.docker.com/engine/install/ubuntu/) tells. Docker Engine starts at boot.
@@ -16,18 +16,18 @@ You need:
 
    ```sh
    sudo ufw allow OpenSSH
-   sudo ufw allow 80/tcp
-   sudo ufw allow 443/tcp
    sudo ufw enable
    ```
 
-   Docker writes its own firewall rules, so each port that Docker publishes skips `ufw`. `ufw` does not block a port in the `ports` list of the compose file. For this reason, the compose file of step 4 publishes port 3000 only on `127.0.0.1`. For other hardening, such as SSH keys, a user that is not `root`, and automatic updates, see the docs of your provider or the [Ubuntu Server docs](https://documentation.ubuntu.com/server/).
+   Docker itself opens ports 80 and 443 for Caddy. Its firewall rules skip `ufw`, so do not use `ufw` to close a port that Docker publishes. To close a port, remove it from the `ports` list of the compose file. For this reason, step 4 publishes port 3000 only on `127.0.0.1`.
 
-   **Done when:** `sudo ufw status` shows `Status: active`, and shows `OpenSSH`, `80/tcp` and `443/tcp` with `ALLOW`.
+   For other hardening, see the docs of your provider or the [Ubuntu Server docs](https://documentation.ubuntu.com/server/). Examples are SSH keys, a user that is not `root`, and automatic updates.
 
-3. At the DNS provider of your domain, set an A record for `open-ship.example.com` to the IPv4 address of the VPS. When the VPS has an IPv6 address, also set an AAAA record to it. Do this before Caddy starts in step 6. Caddy asks Let's Encrypt for the certificate at start, and the request fails when the name does not point at the VPS.
+   **Done when:** `sudo ufw status` shows `Status: active`, and shows `OpenSSH` with `ALLOW`.
 
-   **Done when:** `getent hosts open-ship.example.com` on the VPS prints the IP address of the VPS. A new record can take some minutes before the public DNS finds it.
+3. At the DNS provider of your domain, set an A record for `open-ship.example.com` to the IPv4 address of the VPS. When the VPS has an IPv6 address, also set an AAAA record to it. Do this before Caddy starts in step 6. At start, Caddy asks Let's Encrypt for the certificate. The request fails when the name does not point at the VPS.
+
+   **Done when:** `nslookup open-ship.example.com 1.1.1.1` on your own computer shows the IP address of the VPS. A new record can take some minutes before the public DNS finds it.
 
 4. Make a folder for the Instance, such as `~/open-ship`, and add this `compose.yaml` to it:
 
@@ -68,10 +68,10 @@ You need:
    - The `open-ship` service is the same as on the [Home server page](home-server.md). `image` is a version tag, so a restart does not change the version. To deploy a newer version, see [Deploy a newer version](#deploy-a-newer-version).
    - `restart: unless-stopped` starts the container again after a crash and when the VPS boots.
    - `replicas: 1` keeps one container (see [Run one replica only](../hosting.md#run-one-replica-only)).
-   - The named volume `open-ship-data` keeps the SQLite storage, the Setup token and the GitHub App keys at `/data`. Docker makes it owned by the `node` user of the image, so you need no `chown`. The `name` line keeps the name `open-ship-data`, which the backup commands of the Home server page use.
+   - The volume `open-ship-data` keeps the SQLite storage, the Setup token and the GitHub App keys at `/data`. Docker makes it owned by the `node` user of the image, so you need no `chown`. The `name` line keeps the name `open-ship-data`. The backup commands of the Home server page use this name.
    - `:ro` mounts the Instance config read-only, and `OPEN_SHIP_CONFIG` gives its path in the container.
    - Port 3000 opens only on `127.0.0.1`. Only Caddy and the commands on the VPS reach it.
-   - The `caddy` service publishes ports 80 and 443. It gets the certificate and renews it before it expires. The named volume `caddy-data` keeps the certificates, so a new Caddy container does not ask Let's Encrypt for a new one. Let's Encrypt limits how many certificates it gives for one name in a week.
+   - The `caddy` service publishes ports 80 and 443. It gets the certificate and renews it before it expires. The volume `caddy-data` keeps the certificates. Thus a new Caddy container does not ask Let's Encrypt for a new certificate. Let's Encrypt limits how many certificates it gives for one name in a week.
 
    Add this `Caddyfile` to the same folder, with your domain in place of `open-ship.example.com`:
 
@@ -116,9 +116,9 @@ You need:
        trigger: once
    ```
 
-   `repo_defaults` gives each connected Repo with no `.open-ship/config.yml` a Review when a pull request opens. The Instance cannot write this file, so the setup page writes the GitHub App to `/data/github-app/` on the volume. The Instance reads it from there at the next start.
+   `repo_defaults` gives each connected Repo with no `.open-ship/config.yml` a Review when a pull request opens. The Instance cannot write this file. So the setup page writes the GitHub App to `/data/github-app/` in the volume `open-ship-data`. The Instance reads it from there at the next start.
 
-   **Done when:** `docker compose config --quiet` in the folder prints nothing.
+   **Done when:** `ls -l open-ship.yml` prints one line that starts with `-`, so `open-ship.yml` is a file. `docker compose config --quiet` in the folder prints nothing. When `open-ship.yml` is missing at start, Docker makes an empty folder with that name. `docker compose config` does not find this fault.
 
 6. Start the Instance and Caddy:
 
@@ -126,13 +126,13 @@ You need:
    docker compose up -d
    ```
 
-   **Done when:** `curl http://localhost:3000/healthz` answers `{"status":"setup"}`, and then `curl https://open-ship.example.com/healthz` answers `{"status":"setup"}`. The output of `docker compose logs open-ship` shows `No GitHub App is set, so Open Ship waits for setup.` When only the first `curl` answers, the fault is in Caddy, the DNS record or the firewall: `docker compose logs caddy` shows the error of the certificate request.
+   **Done when:** `curl http://localhost:3000/healthz` answers `{"status":"setup"}`, and then `curl https://open-ship.example.com/healthz` answers `{"status":"setup"}`. The output of `docker compose logs open-ship` shows `No GitHub App is set, so Open Ship waits for setup.` When only the first `curl` answers, the fault is in Caddy, the DNS record or a firewall of your provider. `docker compose logs caddy` then shows the error of the certificate request.
 
 7. Find the setup URL in `docker compose logs open-ship`, such as `http://0.0.0.0:3000/setup?token=<token>`. Open it with your domain in place of `http://0.0.0.0:3000`: `https://open-ship.example.com/setup?token=<token>`. Create the GitHub App as in [On the Instance: the setup page](../configure.md#on-the-instance-the-setup-page). Under **Change the settings**, check that **Public URL of the Instance** is `https://open-ship.example.com`.
 
    **Done when:** the page **GitHub App created** says `Restart (redeploy) the Instance: it then reads the app from that folder`.
 
-8. Restart the Instance. Do not change `open-ship.yml`: the Instance reads the GitHub App from `/data/github-app/` on the volume.
+8. Restart the Instance. Do not change `open-ship.yml`: the Instance reads the GitHub App from `/data/github-app/` in the volume `open-ship-data`.
 
    ```sh
    docker compose restart
@@ -150,13 +150,13 @@ You need:
 
 ## Change the Instance config
 
-Edit `open-ship.yml` in the folder of the Instance, then make new containers from it:
+Edit `open-ship.yml` in the folder of the Instance. Then make a new `open-ship` container from it:
 
 ```sh
-docker compose up -d --force-recreate
+docker compose up -d --force-recreate open-ship
 ```
 
-Make a new container after each change of `open-ship.yml` or `.env`. `docker compose restart` keeps the environment of the old container. When an editor saves the file as a new file, the old container also keeps the old file. Put a new secret that the Instance config names, such as `NPM_TOKEN`, in `.env`. The volume `caddy-data` keeps the certificate when Caddy gets a new container.
+Make a new container after each change of `open-ship.yml` or `.env`. `docker compose restart` keeps the environment of the old container. When an editor saves the file as a new file, the old container also keeps the old file. Put a new secret that the Instance config names, such as `NPM_TOKEN`, in `.env`. The command names the service `open-ship`, so Compose does not make a new Caddy container.
 
 **Done when:** `docker compose logs open-ship` shows `Open Ship listening on`, and `curl http://localhost:3000/healthz` answers `{"status":"ok"}`. When the Instance config is not valid, the Instance does not start. The log then shows `Invalid Instance config /config/open-ship.yml:` with each error.
 
@@ -169,13 +169,13 @@ docker compose pull
 docker compose up -d
 ```
 
-Compose stops the old container before it starts the new one. The volume keeps the data.
+`docker compose pull` also moves `caddy:2` to the newest Caddy 2 release. Compose stops each old container before it starts the new one. The volume `open-ship-data` keeps the data.
 
 **Done when:** `docker compose logs open-ship` shows `Open Ship listening on`, and `curl http://localhost:3000/healthz` answers `{"status":"ok"}`.
 
 ## What the public URL exposes
 
-Caddy makes the whole Instance public at `https://open-ship.example.com`, and the name is in the public logs of HTTPS certificates. Each path has its own guard:
+Caddy makes the whole Instance public at `https://open-ship.example.com`. The name is in the public logs of HTTPS certificates. Each path has its own guard:
 
 - `/webhooks/github`: the Instance accepts a webhook only with a valid signature from the webhook secret of the GitHub App.
 - `/setup`: it answers only in Setup state, and only with the Setup token from the Instance log. After setup, it answers `not found`.
@@ -186,15 +186,15 @@ From the internet, only ports 80 and 443 of Caddy and port 22 of SSH answer. Por
 
 ## The Steward on a VPS
 
-The VPS has a Docker daemon, so the Steward can run its Sandboxes there with the `docker` Sandbox backend. You need no account with a hosted Sandbox service. Follow [The Steward on a home server](home-server.md#the-steward-on-a-home-server) with its Linux values: the group ID of the socket is the ID of the `docker` group of the VPS, such as `999`. The compose part of that section goes into the `open-ship` service of step 4 in the same way.
+The VPS has a Docker daemon, so the Steward can run its Sandboxes there with the `docker` Sandbox backend. You need no account with a hosted Sandbox service. Follow [The Steward on a home server](home-server.md#the-steward-on-a-home-server) with its Linux values. The group ID of the socket is then the ID of the `docker` group of the VPS, such as `999`. The compose part of that section goes into the `open-ship` service of step 4 in the same way.
 
 ## Back up and move the Instance
 
-The volume has the same name, `open-ship-data`, as on a home server. Back it up and move it with the commands of [Back up and move the Instance](home-server.md#back-up-and-move-the-instance), in the folder of the Instance. Also copy `Caddyfile` to the new VPS, and point the DNS records at it before Caddy starts there.
+The volume `open-ship-data` has the same name as on a home server. Back it up and move it with the commands of [Back up and move the Instance](home-server.md#back-up-and-move-the-instance). Run them in the folder of the Instance. Also copy `Caddyfile` to the new VPS. Point the DNS records at the new VPS before Caddy starts there.
 
 ## Build the image from source
 
-The `compose.yaml` at the root of this repository builds the image from the `Dockerfile`. It keeps the data folder in `./data` on the host, with the Instance config at `data/open-ship.yml`. It also mounts the Docker socket for the `docker` Sandbox backend.
+The `compose.yaml` at the root of this repository builds the image from the `Dockerfile`. It keeps `/data` in the folder `./data` on the host, not in the volume `open-ship-data`. The Instance config is then at `data/open-ship.yml`. It also mounts the Docker socket for the `docker` Sandbox backend.
 
 ```sh
 git clone https://github.com/kstulgys/open-ship.git && cd open-ship
@@ -203,4 +203,4 @@ cp open-ship.example.env .env              # then edit .env
 docker compose build
 ```
 
-Write `data/open-ship.yml` as in step 5. The folder belongs to uid 1000, so write the file with `sudo`. This `compose.yaml` publishes port 3000 on all addresses of the VPS, and `ufw` does not block it (see step 2). It has no `caddy` service, so put a reverse proxy with HTTPS in front of port 3000, such as the `caddy` service and the `Caddyfile` of step 4. Then start the Instance with `docker compose up -d`, and continue at step 7. To deploy a new version, run `git pull && docker compose up -d --build`.
+Write `data/open-ship.yml` as in step 5. The folder belongs to uid 1000, so write the file with `sudo`. This `compose.yaml` publishes port 3000 on all addresses of the VPS. `ufw` does not block it (see step 2). It has no `caddy` service. Put a reverse proxy with HTTPS in front of port 3000, such as the `caddy` service of step 4. Then start the Instance with `docker compose up -d`, and continue at step 7. To deploy a new version, run `git pull && docker compose up -d --build`.

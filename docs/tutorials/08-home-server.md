@@ -103,7 +103,7 @@ An Instance runs on your computer at `https://<machine>.<tailnet>.ts.net`, with 
 
 Tutorials 02 to 07 continue on the Fly Instance of tutorial 01. On a home server, follow them with these changes:
 
-- In place of `fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml`, do [Change the Instance config](../hosting/home-server.md#change-the-instance-config). Edit `open-ship.yml`, then run `docker compose up -d --force-recreate`.
+- In place of `fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml`, do [Change the Instance config](../hosting/home-server.md#change-the-instance-config). Edit `open-ship.yml`, then run `docker compose up -d --force-recreate open-ship`.
 - In place of `fly secrets set <NAME>=<value>`, add the line `<NAME>=<value>` to `.env`. Then make a new container in the same way.
 - In place of `fly logs --no-tail`, run `docker compose logs open-ship`. In place of `https://<app>.fly.dev`, use the Funnel URL.
 - In tutorial 03, do [The Steward on a home server](../hosting/home-server.md#the-steward-on-a-home-server) in place of step 1. The Steward then runs its Sandboxes on the `docker` Sandbox backend of the same computer. You need no Sprites token.

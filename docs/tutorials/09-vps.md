@@ -1,41 +1,32 @@
 # 09: A first Review on a VPS
 
-This tutorial takes you from an empty Ubuntu VPS to a Review on a pull request in `acme/app`. [Tutorial 01](01-first-review.md) does the same on Fly, and [tutorial 08](08-home-server.md) does it on a computer of your own. You run the prebuilt image under Docker Compose, with the data folder in a named Docker volume. Caddy runs in the same compose file and gets an HTTPS certificate for a domain that points at the VPS. You create the GitHub App in the organization `acme` from the setup page of the Instance. Then you install the app on `acme/app`, and open a pull request.
+This tutorial takes you from an empty Ubuntu VPS to a Review on a pull request in `acme/app`. [Tutorial 01](01-first-review.md) does the same on Fly, and [tutorial 08](08-home-server.md) does it on a computer of your own. You run the prebuilt image under Docker Compose, with `/data` in the volume `open-ship-data`. Caddy runs in the same compose file. It gets an HTTPS certificate for a domain that points at the VPS. You create the GitHub App in the organization `acme` from the setup page of the Instance. Then you install the app on `acme/app`, and open a pull request.
 
 ## Before you start
 
 - A VPS with Ubuntu 24.04 LTS on amd64 or arm64, at any provider. It needs a public IP address and SSH access as a user that can run `sudo`. The prebuilt image has a build for each of the two architectures, so you build nothing on the VPS.
-- A domain or a subdomain that you can point at the VPS. This tutorial uses `open-ship.example.com`: put your domain in its place in each step. With no domain, follow [tutorial 08](08-home-server.md) on the VPS. Its Tailscale Funnel step gives a public URL on a VPS too.
+- A domain or a subdomain that you can point at the VPS. This tutorial uses `open-ship.example.com`: put your domain in its place in each step. With no domain, leave out step 3 and the `caddy` service. Then give the Instance a public URL with Tailscale Funnel, as step 5 of [tutorial 08](08-home-server.md) does. Use the Funnel URL in place of `https://open-ship.example.com`.
 - An Anthropic API key. It pays for the model calls of the Instance (see [Credentials and Spend](../credentials.md) for other providers and for Subscription sign-ins).
 - Owner access to the organization `acme` on GitHub, so that you can create a GitHub App in it. The dashboard and Personal sign-ins in [tutorial 06](06-spend-and-payers.md) need the app in the organization.
 - The Repo `acme/app`, with write access.
 
 This tutorial sets up no Sandbox. The Steward is off in the Default Repo config, so no Steward round runs before you turn it on.
 
-[VPS with Docker Compose](../hosting/compose.md) gives the `compose.yaml` and the image version that these steps run. Run each command of this tutorial on the VPS, and each `docker compose` command in the folder of the Instance.
+[VPS with Docker Compose](../hosting/compose.md) gives the `compose.yaml` and the image version that these steps run. Run the commands of this tutorial on the VPS, except the `nslookup` of step 3. Run each `docker compose` command in the folder of the Instance.
 
 ## Steps
 
-1. Install Docker Engine and the Compose plugin, as [Install Docker Engine on Ubuntu](https://docs.docker.com/engine/install/ubuntu/) tells. Docker Engine then starts each time the VPS boots.
+1. Install Docker Engine and the Compose plugin, as step 1 of [VPS with Docker Compose](../hosting/compose.md) tells.
 
    **Done when:** `docker compose version` prints `Docker Compose version` and a version number.
 
-2. Turn on the firewall. Allow SSH first, so that you keep your SSH session:
+2. Turn on the firewall, as step 2 of [VPS with Docker Compose](../hosting/compose.md) tells. Allow SSH before you turn on `ufw`, so that you keep your SSH session.
 
-   ```sh
-   sudo ufw allow OpenSSH
-   sudo ufw allow 80/tcp
-   sudo ufw allow 443/tcp
-   sudo ufw enable
-   ```
+   **Done when:** `sudo ufw status` shows `Status: active`, and shows `OpenSSH` with `ALLOW`.
 
-   Each port that Docker publishes skips `ufw`. For this reason, the compose file publishes port 3000 only on `127.0.0.1`. Step 2 of [VPS with Docker Compose](../hosting/compose.md) tells more, and links to docs for other hardening.
+3. Point `open-ship.example.com` at the IP address of the VPS, as step 3 of [VPS with Docker Compose](../hosting/compose.md) tells. Do this before Caddy starts in step 6.
 
-   **Done when:** `sudo ufw status` shows `Status: active`, and shows `OpenSSH`, `80/tcp` and `443/tcp` with `ALLOW`.
-
-3. At the DNS provider of your domain, set an A record for `open-ship.example.com` to the IPv4 address of the VPS. When the VPS has an IPv6 address, also set an AAAA record to it. Caddy asks Let's Encrypt for the certificate when it starts in step 6, and the request fails when the name does not point at the VPS.
-
-   **Done when:** `getent hosts open-ship.example.com` on the VPS prints the IP address of the VPS. A new record can take some minutes before the public DNS finds it.
+   **Done when:** `nslookup open-ship.example.com 1.1.1.1` on your own computer shows the IP address of the VPS. A new record can take some minutes before the public DNS finds it.
 
 4. Make a folder for the Instance, such as `~/open-ship`. Add the `compose.yaml` and the `Caddyfile` from step 4 of [VPS with Docker Compose](../hosting/compose.md) to it. Keep the `image` line of `compose.yaml`, and put your domain in the `Caddyfile`. Put the Anthropic API key in `.env` in the same folder:
 
@@ -53,11 +44,11 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
      - acme/app
    ```
 
-   The container reads this file but cannot change it. The setup page writes the GitHub App to the data volume.
+   The container reads this file but cannot change it. The setup page writes the GitHub App to the volume `open-ship-data`.
 
-   **Done when:** `docker compose config --quiet` prints nothing.
+   **Done when:** `ls -l open-ship.yml` prints one line that starts with `-`, so `open-ship.yml` is a file. `docker compose config --quiet` prints nothing.
 
-6. Start the Instance and Caddy:
+6. Start the Instance and Caddy, as step 6 of [VPS with Docker Compose](../hosting/compose.md) tells:
 
    ```sh
    docker compose up -d
@@ -65,7 +56,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    GitHub sends webhooks to the public URL. Before you continue, read [What the public URL exposes](../hosting/compose.md#what-the-public-url-exposes).
 
-   **Done when:** `curl http://localhost:3000/healthz` answers `{"status":"setup"}`, and then `curl https://open-ship.example.com/healthz` answers `{"status":"setup"}`. The output of `docker compose logs open-ship` shows `No GitHub App is set, so Open Ship waits for setup.` When only the first `curl` answers, the fault is in Caddy, the DNS record or the firewall. `docker compose logs caddy` then shows the error of the certificate request.
+   **Done when:** `curl http://localhost:3000/healthz` answers `{"status":"setup"}`, and then `curl https://open-ship.example.com/healthz` answers `{"status":"setup"}`. The output of `docker compose logs open-ship` shows `No GitHub App is set, so Open Ship waits for setup.` When only the first `curl` answers, step 6 of [VPS with Docker Compose](../hosting/compose.md) tells where to find the fault.
 
 7. Find the setup URL in `docker compose logs open-ship`, such as `http://0.0.0.0:3000/setup?token=<token>`. Open it with your domain in place of `http://0.0.0.0:3000`: `https://open-ship.example.com/setup?token=<token>`. The token in the URL is the Setup token. Under **Change the settings**, check that **Public URL of the Instance** is `https://open-ship.example.com`. Type `acme` in **Organization**, and select **Use these settings**.
 
@@ -75,7 +66,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    **Done when:** the page **GitHub App created** says `Restart (redeploy) the Instance: it then reads the app from that folder`. The output of `docker compose logs open-ship` has a line that starts with `Created the GitHub App <name> (app ID <id>) in /data/github-app.` In this line, `<name>` is the name of the GitHub App, such as `open-ship-acme`.
 
-9. Restart the Instance. Do not change `open-ship.yml`. The Instance wrote the app ID and the app keys to `/data/github-app/` on the volume. At start, it reads the GitHub App from there.
+9. Restart the Instance. Do not change `open-ship.yml`. The Instance wrote the app ID and the app keys to `/data/github-app/` in the volume `open-ship-data`. At start, it reads the GitHub App from there.
 
    ```sh
    docker compose restart
@@ -93,11 +84,11 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
 ## What you have now
 
-An Instance runs on your VPS at `https://open-ship.example.com`, with the GitHub App `open-ship-acme` in the organization `acme`. Caddy renews the certificate, and both containers start again when the VPS boots. Each new pull request in `acme/app` gets one Review. The Review posts the `Open Ship Review` Check and its Findings. The Instance config is `open-ship.yml` in the folder of the Instance, and the data is in the Docker volume `open-ship-data`.
+An Instance runs on your VPS at `https://open-ship.example.com`, with the GitHub App `open-ship-acme` in the organization `acme`. Caddy renews the certificate, and both containers start again when the VPS boots. Each new pull request in `acme/app` gets one Review. The Review posts the `Open Ship Review` Check and its Findings. The Instance config is `open-ship.yml` in the folder of the Instance, and the data is in the volume `open-ship-data`.
 
 ## Tutorials 02 to 07 on a VPS
 
-Tutorials 02 to 07 continue on the Fly Instance of tutorial 01. On a VPS, follow them with the changes that [Tutorials 02 to 07 on a home server](08-home-server.md#tutorials-02-to-07-on-a-home-server) lists. Use your domain in place of the Funnel URL. The links to the home-server page in that list apply to a VPS too, because the folder of the Instance and the volume `open-ship-data` are the same. [Change the Instance config](../hosting/compose.md#change-the-instance-config) and [The Steward on a VPS](../hosting/compose.md#the-steward-on-a-vps) give the same steps for a VPS.
+Tutorials 02 to 07 continue on the Fly Instance of tutorial 01. On a VPS, follow them with the changes in [Tutorials 02 to 07 on a home server](08-home-server.md#tutorials-02-to-07-on-a-home-server). Use your domain in place of the Funnel URL. The links of that list to the home-server page apply to a VPS too. The folder of the Instance and the volume `open-ship-data` are the same. For a VPS, [Change the Instance config](../hosting/compose.md#change-the-instance-config) and [The Steward on a VPS](../hosting/compose.md#the-steward-on-a-vps) give the same steps.
 
 ## Next
 

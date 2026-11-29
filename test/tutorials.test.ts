@@ -438,8 +438,27 @@ function openShipService(file: Record<string, unknown> | undefined): Record<stri
 	return isMapping(services["open-ship"]) ? services["open-ship"] : {};
 }
 
+/** The names of the top-level volumes of a parsed compose file. */
+function topLevelVolumes(file: Record<string, unknown> | undefined): string[] {
+	return Object.keys(isMapping(file?.volumes) ? file.volumes : {});
+}
+
+/** A list of strings in a parsed compose file, such as the `volumes` or the `ports` of a service, or an empty list. */
+function stringList(value: unknown): string[] {
+	return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+/** The Platforms section of the hosting overview, and its line that starts with "After each release". */
+function hostingOverview(): { platforms: string; release: string } {
+	const overview = readFileSync(join(ROOT, "docs", "hosting.md"), "utf8");
+	return {
+		platforms: /^## Platforms\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(overview)?.[1] ?? "",
+		release: /^After each release[^\n]*$/m.exec(overview)?.[0] ?? "",
+	};
+}
+
 const HOME_SERVER = join(ROOT, "docs", "hosting", "home-server.md");
-const VPS = join(ROOT, "docs", "hosting", "compose.md");
+const VPS_PAGE = join(ROOT, "docs", "hosting", "compose.md");
 const FLY_IMAGE = /^\s*image = "([^"]+)"/m.exec(readFileSync(join(ROOT, "docs", "hosting", "fly.md"), "utf8"))?.[1];
 
 // The home-server page is the one place that names the image tag for a home server, as the Fly page is for Fly. Its
@@ -448,7 +467,7 @@ describe("The home-server page", () => {
 	const page = existsSync(HOME_SERVER) ? readFileSync(HOME_SERVER, "utf8") : "";
 	const files = composeFiles(page);
 	const service = openShipService(files[0]);
-	const volumes = Array.isArray(service.volumes) ? (service.volumes as string[]) : [];
+	const volumes = stringList(service.volumes);
 	const environment = isMapping(service.environment) ? service.environment : {};
 
 	it("gives one compose file that runs a version tag of the prebuilt image, the tag of the Fly page", () => {
@@ -462,7 +481,7 @@ describe("The home-server page", () => {
 		expect(isMapping(service.deploy) && service.deploy.replicas).toBe(1);
 		expect(service.restart).toBe("unless-stopped");
 		expect(volumes).toContain("open-ship-data:/data");
-		expect(Object.keys(isMapping(files[0]?.volumes) ? files[0].volumes : {})).toEqual(["open-ship-data"]);
+		expect(topLevelVolumes(files[0])).toEqual(["open-ship-data"]);
 	});
 
 	it("mounts the Instance config read-only at the path that OPEN_SHIP_CONFIG names", () => {
@@ -476,10 +495,8 @@ describe("The home-server page", () => {
 	});
 
 	it("is listed under Platforms of the hosting overview, and the release steps name it", () => {
-		const overview = readFileSync(join(ROOT, "docs", "hosting.md"), "utf8");
-		const platforms = /^## Platforms\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(overview)?.[1] ?? "";
+		const { platforms, release } = hostingOverview();
 		expect(platforms).toContain("](hosting/home-server.md)");
-		const release = /^After each release[^\n]*$/m.exec(overview)?.[0] ?? "";
 		expect(release).toContain("four places");
 		expect(release).toContain("](hosting/home-server.md)");
 	});
@@ -523,10 +540,10 @@ describe("The Steward section of the home-server page", () => {
 // compose file runs the open-ship service of the home-server page, with port 3000 open only on 127.0.0.1, because the
 // ports that Docker publishes skip the ufw firewall of the VPS.
 describe("The VPS page", () => {
-	const page = existsSync(VPS) ? readFileSync(VPS, "utf8") : "";
+	const page = existsSync(VPS_PAGE) ? readFileSync(VPS_PAGE, "utf8") : "";
 	const files = composeFiles(page);
 	const service = openShipService(files[0]);
-	const volumes = Array.isArray(service.volumes) ? (service.volumes as string[]) : [];
+	const volumes = stringList(service.volumes);
 	const environment = isMapping(service.environment) ? service.environment : {};
 
 	it("gives one compose file that runs a version tag of the prebuilt image, the tag of the Fly page", () => {
@@ -539,7 +556,7 @@ describe("The VPS page", () => {
 		expect(isMapping(service.deploy) && service.deploy.replicas).toBe(1);
 		expect(service.restart).toBe("unless-stopped");
 		expect(volumes).toContain("open-ship-data:/data");
-		expect(Object.keys(isMapping(files[0]?.volumes) ? files[0].volumes : {})).toContain("open-ship-data");
+		expect(topLevelVolumes(files[0])).toContain("open-ship-data");
 	});
 
 	it("mounts the Instance config read-only at the path that OPEN_SHIP_CONFIG names", () => {
@@ -558,10 +575,10 @@ describe("The VPS page", () => {
 		expect(caddy.image).toBe("caddy:2");
 		expect(caddy.restart).toBe("unless-stopped");
 		expect(caddy.ports).toEqual(["80:80", "443:443"]);
-		const caddyVolumes = Array.isArray(caddy.volumes) ? (caddy.volumes as string[]) : [];
+		const caddyVolumes = stringList(caddy.volumes);
 		expect(caddyVolumes).toContain("./Caddyfile:/etc/caddy/Caddyfile:ro");
 		const data = caddyVolumes.find((v) => v.endsWith(":/data"))?.split(":")[0];
-		expect(Object.keys(isMapping(files[0]?.volumes) ? files[0].volumes : {})).toContain(data);
+		expect(topLevelVolumes(files[0])).toContain(data);
 	});
 
 	it("gives a Caddyfile that sends the domain of the Instance to open-ship:3000", () => {
@@ -581,7 +598,7 @@ describe("The VPS page", () => {
 	});
 
 	it("gives links that lead to files and headings that exist", () => {
-		expect(checkLinks(page, VPS)).toEqual([]);
+		expect(checkLinks(page, VPS_PAGE)).toEqual([]);
 	});
 
 	it("links to the home-server page for the Steward and for backups", () => {
@@ -590,12 +607,9 @@ describe("The VPS page", () => {
 	});
 
 	it("is listed under Platforms of the hosting overview with Caddy, and the release steps name it", () => {
-		const overview = readFileSync(join(ROOT, "docs", "hosting.md"), "utf8");
-		const platforms = /^## Platforms\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(overview)?.[1] ?? "";
+		const { platforms, release } = hostingOverview();
 		const line = platforms.split("\n").find((l) => l.includes("](hosting/compose.md)"));
 		expect(line).toContain("Caddy");
-		const release = /^After each release[^\n]*$/m.exec(overview)?.[0] ?? "";
-		expect(release).toContain("four places");
 		expect(release).toContain("](hosting/compose.md)");
 	});
 
@@ -656,6 +670,15 @@ describe("Tutorial 09", () => {
 		const configs = instanceConfigs(tutorial);
 		expect(configs.length).toBeGreaterThan(0);
 		for (const config of configs) expect(Object.keys(config)).not.toContain("sandbox");
+	});
+
+	it("links to steps 1, 2, 3 and 6 of the VPS page, and copies no ufw command", () => {
+		for (const step of [1, 2, 3, 6]) expect(tutorial).toContain(`step ${step} of [VPS with Docker Compose](../hosting/compose.md)`);
+		expect(tutorial).not.toContain("sudo ufw allow");
+	});
+
+	it("links to the Tailscale Funnel step of tutorial 08 for a VPS with no domain", () => {
+		expect(tutorial).toContain("step 5 of [tutorial 08](08-home-server.md)");
 	});
 
 	it("links to the list of tutorial 08 for tutorials 02 to 07, and copies it not", () => {
