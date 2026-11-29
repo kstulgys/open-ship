@@ -989,8 +989,9 @@ function readNetwork(v: Validator, path: string, raw: unknown): SandboxNetwork {
 
 /**
  * The environment variables that hold the Instance's own secrets, with what each one holds: the GitHub App keys, the
- * dashboard client secret, the dashboard proxy secret, the sign-in key, the API key of each Credential, the Docker daemon
- * settings, the E2B API key, the Sprites token and the remote Sandbox token. No Sandbox environment may name them.
+ * Instance token of the GitHub token broker, the dashboard client secret, the dashboard proxy secret, the sign-in key,
+ * the API key of each Credential, the Docker daemon settings, the E2B API key, the Sprites token and the remote Sandbox
+ * token. No Sandbox environment may name them.
  */
 function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credential>, signIns: SignInSettings): Map<string, string> {
 	const names = new Map<string, string>();

@@ -4,6 +4,8 @@ An Instance can let each Member connect their own model subscription on the dash
 
 Amended 2026-11-25: commit f305b89 added the option `personal_sign_ins.fallback: none`. With it, a Run that no Personal sign-in pays for makes no model call. The default stays `instance`.
 
+Amended 2026-11-29 by [ADR 0008](0008-control-plane-gives-tokens-sandboxes-and-sign-in.md): the dashboard sign-in can come from a trusted proxy in place of GitHub OAuth. Personal sign-ins and the CSRF check still work with it.
+
 ## Considered Options
 
 - Keep the CLI `login` for the Operator and add a dashboard page for the same shared sign-in. Smaller, but one plan still pays for everyone.

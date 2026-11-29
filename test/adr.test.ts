@@ -1,0 +1,57 @@
+// The ADRs in docs/adr/ record each decision once. A later ADR that changes an earlier one is linked from the earlier
+// one, so a reader of the earlier ADR finds the change. This test checks those links and the glossary term that ADR 0008
+// adds. It does not check prose.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ROOT = resolve(import.meta.dirname, "..");
+const ADR_DIR = join(ROOT, "docs", "adr");
+
+/** The file name of the ADR with this number, such as `0008-...md`. */
+function adrFile(number: string): string | undefined {
+	return readdirSync(ADR_DIR).find((name) => name.startsWith(`${number}-`) && name.endsWith(".md"));
+}
+
+function adrText(number: string): string {
+	const name = adrFile(number);
+	if (name === undefined) throw new Error(`docs/adr has no ADR ${number}`);
+	return readFileSync(join(ADR_DIR, name), "utf8");
+}
+
+/** The relative Markdown links of a text, without their #heading part. */
+function relativeLinks(text: string): string[] {
+	return [...text.matchAll(/\]\(([^)\s]+)\)/g)]
+		.map((match) => match[1].split("#")[0])
+		.filter((target) => target !== "" && !/^[a-z]+:/.test(target));
+}
+
+describe("ADR 0008: an Instance can take GitHub tokens, Sandboxes and dashboard sign-in from a Control plane", () => {
+	it("exists, and each relative link in it leads to a file", () => {
+		const text = adrText("0008");
+		expect(text).toMatch(/^# An Instance can take GitHub tokens, Sandboxes and dashboard sign-in from a Control plane\n/);
+		for (const target of relativeLinks(text)) expect(existsSync(resolve(ADR_DIR, target)), target).toBe(true);
+	});
+
+	it("links to the protocol of each seam", () => {
+		const links = relativeLinks(adrText("0008"));
+		expect(links).toContain("../hosting/token-broker.md");
+		expect(links).toContain("../dashboard.md");
+		expect(links).toContain("../steward/remote-sandbox-protocol.md");
+	});
+
+	it.each(["0003", "0004"])("is linked from ADR %s, which it amends", (number) => {
+		const target = adrFile("0008");
+		expect(target, "ADR 0008").toBeDefined();
+		expect(relativeLinks(adrText(number))).toContain(target);
+	});
+});
+
+describe("the glossary", () => {
+	it("defines Control plane, with an Avoid line", () => {
+		const glossary = readFileSync(join(ROOT, "GLOSSARY.md"), "utf8");
+		expect(glossary).toMatch(/\n\*\*Control plane\*\*:\nThe service that runs Instances for many teams\. [^\n]+\n_Avoid_: hub, orchestrator, backend\n/);
+	});
+});
+
+
