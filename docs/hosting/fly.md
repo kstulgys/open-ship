@@ -9,7 +9,7 @@ This page deploys the prebuilt image (see [Prebuilt image](../hosting.md#prebuil
    primary_region = "ams"
 
    [build]
-     image = "ghcr.io/kstulgys/open-ship:0.3.0"
+     image = "ghcr.io/kstulgys/open-ship:0.3.1"
 
    [[mounts]]
      source = "open_ship_data"
