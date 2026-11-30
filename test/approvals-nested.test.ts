@@ -102,6 +102,78 @@ describe("Nested Policies", () => {
 		expect(check.output?.summary).not.toContain("Billing is routine");
 	});
 
+	it("lets the root Policy decide a file when the condition of the Nested Rule is false", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
+		setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [{ ...rule("Large billing changes are routine", ["**"], "approves"), if: "pr/files_changed > 5" }] });
+
+		const pr = await open(t, 1, "services/billing/src/charge.ts");
+		const check = await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+		expect(check.output?.summary).toContain("Two people");
+		expect(check.output?.summary).not.toContain("Large billing changes are routine");
+	});
+
+	it("does not let an advisory-only Rule of a Nested Policy replace a root Rule", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
+		t.forge.setClassifier(REPO, "change_risk", {
+			version: 1,
+			description: "How risky is this change to ship?",
+			model: "classifier",
+			prompt: "Rate how risky this change is to ship.",
+			outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
+		});
+		setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [{ purpose: "Try the risk rating", paths: ["**"], advisory: ["repo/change_risk"] }] });
+		t.classifier.replyWithClassification({ risk: "high" });
+
+		const pr = await open(t, 1, "services/billing/src/charge.ts");
+		await t.forge.waitFor((f) => f.comments(REPO, 1).some((c) => c.body.includes("`repo/change_risk`: risk = high")));
+		const check = await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+		expect(check.output?.summary).toContain("Two people");
+		expect(check.output?.summary).toContain("`repo/change_risk`: risk = high");
+	});
+
+	it("counts each Rule of a Nested Policy that matches a file: the Rules of one Policy do not replace each other", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
+		setNestedPolicy(t, "services/billing", {
+			version: 1,
+			mode: "enforce",
+			rules: [rule("Billing code is routine", ["src/**"], "approves"), rule("Billing needs a person", ["**"], "comments", 1)],
+		});
+
+		const pr = await open(t, 1, "services/billing/src/charge.ts");
+		const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		expect(check.output?.summary).toContain("Billing code is routine");
+		expect(check.output?.summary).toContain("Billing needs a person");
+		expect(check.output?.summary).not.toContain("Two people");
+	});
+
+	it("reads a renamed file at its old and its new path: each Policy decides the path in its folder", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
+		setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [rule("Billing is routine", ["**"], "approves")] });
+		const diff = [
+			"diff --git a/services/billing/src/charge.ts b/lib/charge.ts",
+			"similarity index 90%",
+			"rename from services/billing/src/charge.ts",
+			"rename to lib/charge.ts",
+			"index 1111111..2222222 100644",
+			"--- a/services/billing/src/charge.ts",
+			"+++ b/lib/charge.ts",
+			"@@ -1 +1 @@",
+			"-old",
+			"+new",
+			"",
+		].join("\n");
+
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff });
+		await t.sendPullRequest("opened", pr);
+		const check = await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+		expect(check.output?.summary).toContain("Billing is routine");
+		expect(check.output?.summary).toContain("Two people");
+	});
+
 	it("gives a Nested Policy the locals of the Policies above it, and its own local of the same name wins", async () => {
 		const t = (instance = await TestInstance.start());
 		const owners = (login: string) => ({ verdict: { open_ship: "comments", seats: [{ count: 1, from: [login] }] } });

@@ -28,7 +28,6 @@ import {
 	type CheckResult,
 	evaluatePolicy,
 	MAX_CHANGED_FILES,
-	policiesMode,
 	type PullRequestFacts,
 	tooLargeResult,
 	unfinishedResult,
@@ -38,6 +37,7 @@ import { gatherFacts } from "./facts.ts";
 import { createMergeQueueStamp, type MergeGroupRequest } from "./merge-queue.ts";
 import { createPolicyChange, type PolicyChangeRequest } from "./policy-change.ts";
 import { createApprovalsOutput, type KeptApprovals } from "./outcome.ts";
+import { policiesMode } from "./rule-reach.ts";
 import { type PlacedPolicy, parsePolicies, type PolicyMode } from "./policy.ts";
 import { classifierErrors, createPolicyFiles, rawMode, readPolicy, readPolicyFiles } from "./policy-files.ts";
 import { earlierHead, keptApprovals, readHeld, type TrackedHead, trackHead } from "./reuse.ts";
