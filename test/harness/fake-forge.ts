@@ -1125,6 +1125,13 @@ export class FakeForge implements Forge, ForgeSignIn {
 		return bundle;
 	}
 
+	/** Each branch that the Instance released (see `Forge.releaseBranch`), as `owner/name:branch`, in order. */
+	readonly released: string[] = [];
+
+	async releaseBranch(repo: RepoRef, branch: string): Promise<void> {
+		this.released.push(`${repoFullName(repo)}:${branch}`);
+	}
+
 	/** Every push the Instance made, in order. */
 	readonly pushes: { readonly repo: string; readonly branch: string; readonly oldSha: string; readonly newSha: string }[] = [];
 
