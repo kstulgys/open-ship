@@ -126,6 +126,10 @@ function localBackend(settings: SandboxSettings, root: string): SandboxBackend {
 	return {
 		kind: "local",
 		open,
+		async destroy(id) {
+			checkId(id);
+			await rm(paths(id).base, { recursive: true, force: true });
+		},
 		async check(environment) {
 			await mkdir(root, { recursive: true });
 			const base = await mkdtemp(join(root, "check-"));
@@ -348,10 +352,15 @@ function dockerBackend(settings: SandboxSettings, dataDir: string): SandboxBacke
 				}
 			},
 			tmp: "/tmp",
-			async dispose() {
-				await docker(["rm", "-f", container]);
-			},
+			dispose: () => destroy(id),
 		});
+	}
+
+	/** Remove the container of Sandbox `id`. A container that does not exist is no error. */
+	async function destroy(id: string): Promise<void> {
+		checkId(id);
+		const r = await docker(["rm", "-f", name(id)]);
+		if (r.exitCode !== 0 && !/no such container/i.test(r.stderr)) throw new Error(`docker rm failed: ${r.stderr.trim()}`);
 	}
 
 	/** The environment of a ready Sandbox, from the label of its container; `undefined` when it is not ready. */
@@ -374,6 +383,7 @@ function dockerBackend(settings: SandboxSettings, dataDir: string): SandboxBacke
 	return {
 		kind: "docker",
 		open,
+		destroy,
 		async check(environment) {
 			const container = name(`check-${randomBytes(6).toString("hex")}`);
 			try {

@@ -234,6 +234,19 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 	return {
 		kind: "e2b",
 		open,
+		async destroy(id) {
+			checkId(id);
+			const { Sandbox } = await sdk();
+			bridges.close(id);
+			const known = made.get(id);
+			made.delete(id);
+			const sandboxIds = new Set((await find(id)).map((info) => info.sandboxId));
+			if (known !== undefined) sandboxIds.add(known);
+			for (const sandboxId of sandboxIds) {
+				extended.delete(sandboxId);
+				await Sandbox.kill(sandboxId, connection);
+			}
+		},
 		async check(environment) {
 			const sandbox = await start(`check-${randomBytes(6).toString("hex")}`, environment);
 			try {

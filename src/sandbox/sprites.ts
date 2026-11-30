@@ -302,6 +302,11 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 	return {
 		kind: "sprites",
 		open,
+		async destroy(id) {
+			checkId(id);
+			bridges.close(id);
+			await remove(spriteName(id));
+		},
 		async check(environment) {
 			const name = spriteName(`check-${randomBytes(6).toString("hex")}`);
 			const sprite = await createSprite(name);

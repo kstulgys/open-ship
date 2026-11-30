@@ -290,4 +290,24 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 		await expect(createSandboxBackend(withRepo(), dataDir).open(spec.id)).rejects.toThrow("did not report the deny policy");
 		expect(sprites.live()).toEqual([]);
 	});
+
+	it("a destroy after a restart removes the Sprite of a Repo environment, and does nothing when the Sprite does not exist", async () => {
+		const pr = await failingPullRequest(forge, 69);
+		const base = settings();
+		const environment = repoEnvironment(base, "acme/app", "main", { setup: "true", secrets: [], network: "off" });
+		const spec = {
+			id: "steward-repo-destroy",
+			bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
+			branch: pr.headRef,
+			sha: pr.headSha,
+			environment: environment.name,
+		};
+		await createSandboxBackend({ ...base, environments: new Map([...base.environments, [environment.name, environment]]) }, dataDir).create(spec);
+
+		// After a restart: this process does not know the Repo environment of the Sprite.
+		await createSandboxBackend(base, dataDir).destroy(spec.id);
+		expect(sprites.live()).toEqual([]);
+		await createSandboxBackend(base, dataDir).destroy(spec.id);
+		expect(sprites.deleted).toEqual(["open-ship-steward-repo-destroy"]);
+	});
 });

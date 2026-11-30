@@ -80,6 +80,12 @@ export interface SandboxBackend {
 	/** The Sandbox with this id, if it exists and is ready. */
 	open(id: string): Promise<Sandbox | undefined>;
 	/**
+	 * Remove the Sandbox with this id and everything in it, also when it is half-made. It does nothing when the Sandbox
+	 * does not exist. It needs no Sandbox environment, so it works after a restart, when the Instance cannot read the
+	 * Repo config that defined the environment.
+	 */
+	destroy(id: string): Promise<void>;
+	/**
 	 * Start one Sandbox of `environment` with no code, run `git --version` in it and remove it. Returns what git printed;
 	 * throws with the error when the backend cannot do this (`check-config`).
 	 */

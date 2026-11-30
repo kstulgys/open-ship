@@ -400,14 +400,12 @@ export function createStewardEngine(options: {
 	}
 
 	/**
-	 * Remove the Sandbox and the host mirror of a round. After a restart, this process has not defined the Repo
-	 * environment of the Sandbox, and the Sandbox does not open. With `input`, the Repo config on the base branch
-	 * defines it again first. The ends that run outside a round give `input`.
+	 * Remove the Sandbox and the host mirror of a round. The Sandbox is destroyed by its id alone, so this reads no Repo
+	 * config: it works after a restart also when the Repo config on the base branch cannot be read.
 	 */
-	async function disposeWorkspace(run: RunContext, sandboxId: string, input?: StewardInput): Promise<void> {
+	async function disposeWorkspace(run: RunContext, sandboxId: string): Promise<void> {
 		run.releaseWorkspace(sandboxId);
-		if (input !== undefined) await defineEnvironmentAgain(input);
-		await (await sandboxes.open(sandboxId))?.dispose();
+		await sandboxes.destroy(sandboxId);
 		await rm(mirrorOf(sandboxId), { recursive: true, force: true });
 	}
 
@@ -612,7 +610,7 @@ export function createStewardEngine(options: {
 				await unregister(run, input);
 				await clearLabels(input);
 				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
-				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`), input);
+				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 				await releaseHead(input, state);
 			},
 			/**
@@ -620,7 +618,7 @@ export function createStewardEngine(options: {
 			 * and the work it holds, says once why it waits, and sleeps until an event wakes it.
 			 */
 			async pause(input, state, run, stop) {
-				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`), input);
+				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 				await setLabel(input, STEWARD_WORKING_LABEL, false);
 				let next = state;
 				if (!state.paused) {
@@ -649,7 +647,7 @@ export function createStewardEngine(options: {
 				"end error",
 				`**Open Ship Steward** stopped: round ${state.round} failed with an error, so the session ended.\n\n\`\`\`\n${errorText(error).replaceAll("\`\`\`", "'''")}\n\`\`\`\n\nComment \`${triggerPhrase} steward\` to start a new session.`,
 			);
-			await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`), input);
+			await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			await releaseHead(input, state);
 		},
 		steps: {
@@ -947,19 +945,6 @@ export function createStewardEngine(options: {
 	 * The session has ended: free the disk space that the exports of the head branch keep on the host. Only disk space
 	 * depends on it, so an error is logged and the session ends all the same.
 	 */
-	/**
-	 * Define the Sandbox environment that the Repo config on the base branch defines, so that the Sandbox of a round
-	 * opens after a restart. When this fails, the Sandbox does not open, so an error is logged and the end goes on.
-	 */
-	async function defineEnvironmentAgain(input: StewardInput): Promise<void> {
-		const pr = prOf(input);
-		try {
-			await environmentOf(pr.repo, (await forge.getPullRequest(pr)).baseRef);
-		} catch (error) {
-			log(`Steward: could not read the Sandbox environment of ${repoFullName(pr.repo)}#${pr.number}`, error);
-		}
-	}
-
 	async function releaseHead(input: StewardInput, state: StewardState): Promise<void> {
 		const pr = prOf(input);
 		try {

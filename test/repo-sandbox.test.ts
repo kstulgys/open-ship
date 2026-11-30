@@ -1,4 +1,6 @@
+import { readFile, writeFile } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse, stringify } from "yaml";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { FakeRemoteSandboxes } from "./harness/fake-remote-sandboxes.ts";
@@ -369,7 +371,7 @@ describe("steward.sandbox on the remote backend (fake Sandbox service)", () => {
 		expect(service.execs.slice(execsBefore).some((e) => e.argv.join(" ").includes("network-on"))).toBe(false);
 	}, 120_000);
 
-	it("after an Instance restart, destroys the Sandbox of a Repo environment when a Spend limit stops the round before it defines the environment again", async () => {
+	it("after an Instance restart, destroys the Sandbox of a Repo environment when a Spend limit stops the round", async () => {
 		service = await FakeRemoteSandboxes.start(TOKEN);
 		const url = service.url;
 		instance = await TestInstance.start({
@@ -389,6 +391,31 @@ describe("steward.sandbox on the remote backend (fake Sandbox service)", () => {
 		await instance.boot();
 		await instance.forge.waitFor(() => service!.destroyed.includes(sandboxId), 60_000);
 
+		expect(service.destroyed).toContain(sandboxId);
+	}, 120_000);
+	it("after an Instance restart, destroys the Sandbox of a Repo environment when a Spend limit stops the round and the Repo config on the base branch is no longer valid", async () => {
+		service = await FakeRemoteSandboxes.start(TOKEN);
+		const url = service.url;
+		instance = await TestInstance.start({
+			config: (c) => (c.sandbox = { backend: "remote", remote: { url }, repo_environments: true }),
+			env: { REMOTE_SANDBOX_TOKEN: TOKEN },
+		});
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { setup: "true", network: "off" } } });
+		const pr = await failingPullRequest(instance, 54);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		const sandboxId = service.created.find((c) => c.id.startsWith("steward-"))!.id;
+		// The Instance Spend limit is reached, and the Repo config that defined the environment is now invalid.
+		const config = parse(await readFile(instance.configPath, "utf8")) as Record<string, unknown>;
+		await writeFile(instance.configPath, stringify({ ...config, spend_limit: 0 }));
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", not_a_key: true } });
+		await instance.boot();
+		await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("**Open Ship Steward** paused")), 60_000);
+
+		expect(service.live()).not.toContain(sandboxId);
 		expect(service.destroyed).toContain(sandboxId);
 	}, 120_000);
 });

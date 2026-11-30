@@ -314,6 +314,11 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 	return {
 		kind: "remote",
 		open,
+		async destroy(id) {
+			checkId(id);
+			bridges.close(id);
+			await destroy(id);
+		},
 		async check(environment) {
 			const id = `check-${randomBytes(6).toString("hex")}`;
 			await createRemote(id, environment);
