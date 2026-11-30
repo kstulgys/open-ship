@@ -6,7 +6,8 @@ import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forg
 import { upsertMarkedComment } from "../forge/marked-comment.ts";
 import { REPO_CLASSIFIER_PREFIX } from "./conditions.ts";
 import { classifierOfPath, classifierReadErrors, type LoadedClassifier, loadClassifier } from "./classifiers.ts";
-import { policiesMode, type PullRequestFacts } from "./evaluate.ts";
+import type { PullRequestFacts } from "./evaluate.ts";
+import { policiesMode } from "./rule-reach.ts";
 import {
 	foldersAbove,
 	inFolder,

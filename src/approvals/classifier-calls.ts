@@ -26,11 +26,20 @@ import {
 } from "./classifiers.ts";
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
 import { classifierRound, isVouched, readResolutions } from "./commands.ts";
-import { type CallInputs, type ClassifierName, type ClassifierValue, callText, CODE_REVIEW, DIFF } from "./conditions.ts";
-import { matchedClassifiers, matchingRules } from "./evaluate.ts";
-import type { PlacedPolicy, PolicyMode } from "./policy.ts";
+import {
+	type CallInputs,
+	type ClassifierName,
+	classifierReads,
+	type ClassifierValue,
+	callText,
+	CODE_REVIEW,
+	DIFF,
+	REPO_CLASSIFIER_PREFIX,
+} from "./conditions.ts";
+import { overrideReuse, type PlacedPolicy, type PolicyMode, reuseCondition, ruleConditions } from "./policy.ts";
 import { pullRequestKey } from "./records.ts";
 import { readDiff, type TrackedHead } from "./reuse.ts";
+import { type CountingRule, surelyApplies, walkRuleReach } from "./rule-reach.ts";
 
 export interface EvaluationClassifiers {
 	/** Whether Classifier answers count: false on a fork pull request whose head commit no maintainer vouched for. */
@@ -71,11 +80,16 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 	let codeReview: Promise<CodeReviewResult> | undefined;
 	/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
 	const reasons = new Map<string, string>();
-	// The calls of the Rules whose paths match a changed file merge before any run starts.
-	const calls = policyCalls(matchingRules(policies, files).map(({ rule }) => rule));
-	// The custom Classifiers of the Rules in Policies with `run: parallel` start at once; the others one at a time.
+	// The Rules that can count, before Open Ship reads a condition: a nearer Rule takes a file away from a Rule only when
+	// it surely applies (a Verdict and no `if`). A Rule that a nearer Rule replaces only on a condition can still count,
+	// so that its runs do not start late when the condition is false.
+	const counting = await walkRuleReach(policies, mode, files, surelyApplies);
+	// The calls of the Rules that can count merge before any run starts.
+	const calls = policyCalls(counting.map(({ rule }) => rule));
+	// The custom Classifiers of the Rules that can count in Policies with `run: parallel` start at once; the others one
+	// at a time.
 	const parallel = {
-		calls: matchedClassifiers(policies, files, head.previous !== null),
+		calls: callsThatStartAtOnce(counting, head.previous !== null),
 		all: policies.every((p) => p.policy.run === "parallel"),
 	};
 	const startsAtOnce = new Set(parallel.calls.map((call) => call.name));
@@ -185,4 +199,36 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 			for (const call of parallel.calls) await classifier(call.name, call.inputs);
 		},
 	};
+}
+
+/**
+ * The custom Classifier calls (`repo/<name>`, with their inputs) that start at once: in each Policy with
+ * `run: parallel`, the calls of each Rule that can count, in its conditions and as advisory. With an earlier head
+ * commit (`earlier`), a Classifier whose answer the Rule's `reuse` can keep is left out: it is asked only when the keep
+ * is decided.
+ */
+function callsThatStartAtOnce(counting: readonly CountingRule[], earlier = false): ClassifierCall[] {
+	const calls = new Map<string, ClassifierCall>();
+	const add = (name: ClassifierName, inputs?: CallInputs) => calls.set(callText(name, inputs), { name, ...(inputs && { inputs }) });
+	for (const { rule, policy } of counting) {
+		if (policy.policy.run !== "parallel") continue;
+		for (const [path, condition] of ruleConditions(rule, "")) {
+			// The condition of an override keeps answers under the override's own `reuse`.
+			const override = /^\.override\[(\d+)\]\.if$/.exec(path);
+			const reuse = override ? overrideReuse(rule.reuse, rule.overrides[Number(override[1])]!.reuse) : rule.reuse;
+			for (const read of classifierReads(condition)) {
+				if (!read.name.startsWith(REPO_CLASSIFIER_PREFIX)) continue;
+				if (earlier && reuseCondition(reuse, read.name)) continue;
+				add(read.name, "inputs" in read ? read.inputs : undefined);
+			}
+		}
+		for (const name of rule.advisory) if (!(earlier && reuseCondition(rule.reuse, name))) add(name);
+	}
+	return [...calls.values()];
+}
+
+/** A Classifier call: the Classifier name and the inputs that the call gives. */
+interface ClassifierCall {
+	readonly name: ClassifierName;
+	readonly inputs?: CallInputs;
 }
