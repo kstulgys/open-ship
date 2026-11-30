@@ -196,7 +196,7 @@ describe("steward.sandbox without sandbox.repo_environments", () => {
 
 		const body = instance.forge.comments("acme/app", 31)[0]!.body;
 		expect(body).toContain("1 error");
-		expect(body).toContain("`steward.sandbox`: unknown key (known keys here: mode, authors, bots, environment, update_branch)");
+		expect(body).toContain("`steward.sandbox`: unknown key (known keys here: mode, authors, bots, environment, update_branch, sandbox_size)");
 	});
 
 	it("never runs the setup script of the base branch: the round runs in the default environment, as before", async () => {
@@ -295,14 +295,14 @@ describe("steward.sandbox on the remote backend (fake Sandbox service)", () => {
 		service = undefined;
 	});
 
-	it("creates the Sandbox with the setup script, the network and only the Sandbox secrets of the Repo config", async () => {
+	it("creates the Sandbox with the setup script, the network, only the Sandbox secrets and the sandbox_size of the Repo config", async () => {
 		service = await FakeRemoteSandboxes.start(TOKEN);
 		const url = service.url;
 		instance = await TestInstance.start({
 			config: (c) => (c.sandbox = { backend: "remote", remote: { url }, repo_environments: true, repo_secrets: ["NPM_TOKEN", "PYPI_TOKEN"] }),
 			env: { REMOTE_SANDBOX_TOKEN: TOKEN, NPM_TOKEN: "canary-npm-token-51", PYPI_TOKEN: "canary-pypi-token-52" },
 		});
-		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { setup: "true", secrets: ["NPM_TOKEN"], network: "off" } } });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox_size: "large", sandbox: { setup: "true", secrets: ["NPM_TOKEN"], network: "off" } } });
 		const pr = await failingPullRequest(instance, 51);
 		instance.steward.replyWithToolCall("finish_steward", { summary: "Looked." });
 
@@ -314,5 +314,6 @@ describe("steward.sandbox on the remote backend (fake Sandbox service)", () => {
 		expect(created[0]!.environment).toMatchObject({ setup: "true", network: "off", env: { NPM_TOKEN: "canary-npm-token-51" } });
 		expect(created[0]!.environment.name).toMatch(/^repo\./);
 		expect(Object.keys(created[0]!.environment.env)).toEqual(["NPM_TOKEN"]);
+		expect(created[0]!.size).toBe("large");
 	});
 });

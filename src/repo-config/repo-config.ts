@@ -24,6 +24,13 @@ export type StewardMode = (typeof STEWARD_MODES)[number];
 export const UPDATE_BRANCH_MODES = ["conflict", "behind", "never"] as const;
 export type UpdateBranchMode = (typeof UPDATE_BRANCH_MODES)[number];
 
+/**
+ * The Sandbox size that a Repo asks for. Only the `remote` backend reads it: it sends it to the Sandbox service as the
+ * `size` field of the create request. The service sets what each size is.
+ */
+export const SANDBOX_SIZES = ["standard", "large"] as const;
+export type SandboxSize = (typeof SANDBOX_SIZES)[number];
+
 export interface RepoConfig {
 	readonly review: {
 		readonly trigger: ReviewTrigger;
@@ -47,6 +54,8 @@ export interface RepoConfig {
 		 */
 		readonly bots: readonly string[];
 		readonly updateBranch: UpdateBranchMode;
+		/** `steward.sandbox_size`; `undefined` when the key is not set, and the create request then has no size. */
+		readonly sandboxSize: SandboxSize | undefined;
 	};
 	/**
 	 * Spend limits in US dollars: per calendar month (UTC), except `stewardPerPullRequest`. `undefined` means no limit
@@ -137,7 +146,15 @@ export function readRepoConfig(raw: unknown, options: RepoConfigOptions = {}): R
 	if (top.version !== undefined && top.version !== 1) errors.push("`version`: must be 1");
 
 	const review = object(errors, "review", top.review ?? {}, ["trigger", "level"]) ?? {};
-	const stewardKeys = ["mode", "authors", "bots", "environment", "update_branch", ...(options.repoEnvironments ? ["sandbox"] : [])];
+	const stewardKeys = [
+		"mode",
+		"authors",
+		"bots",
+		"environment",
+		"update_branch",
+		"sandbox_size",
+		...(options.repoEnvironments ? ["sandbox"] : []),
+	];
 	const steward = object(errors, "steward", top.steward ?? {}, stewardKeys) ?? {};
 	if (steward.sandbox !== undefined && steward.environment !== undefined && options.repoEnvironments) {
 		errors.push("`steward.sandbox`: set steward.sandbox or steward.environment, not both");
@@ -162,6 +179,10 @@ export function readRepoConfig(raw: unknown, options: RepoConfigOptions = {}): R
 			sandbox: options.repoEnvironments ? repoSandbox(errors, steward.sandbox, options.repoEnvironments.secrets) : undefined,
 			bots: botLogins(errors, "steward.bots", steward.bots),
 			updateBranch: oneOf(errors, label("steward.update_branch"), steward.update_branch, UPDATE_BRANCH_MODES, "conflict"),
+			sandboxSize:
+				steward.sandbox_size === undefined
+					? undefined
+					: oneOf(errors, label("steward.sandbox_size"), steward.sandbox_size, SANDBOX_SIZES, "standard"),
 		},
 		spendLimits: {
 			review: amount(errors, "spend_limits.review", limits.review),

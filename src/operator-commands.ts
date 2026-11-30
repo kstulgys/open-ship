@@ -68,6 +68,7 @@ export async function checkConfigCommand(
 	lines.push(...agentRoleLines(config));
 	lines.push(...sandboxEnvironmentLines(config));
 	lines.push(repoEnvironmentsLine(config));
+	lines.push(sandboxSizeLine(config));
 	lines.push(...personalSignInLines(config));
 	const backend = skipSandbox ? { line: `${backendName(config)}: not checked (--skip-sandbox)`, ok: true } : await checkBackend(config);
 	lines.push(backend.line);
@@ -125,6 +126,15 @@ function repoEnvironmentsLine(config: InstanceConfig): string {
 	if (!repoEnvironments) return `${name}: off`;
 	const names = Object.keys(repoSecrets);
 	return `${name}: on, image of the default environment, ${names.length === 0 ? "no Sandbox secrets" : `Sandbox secrets ${names.join(", ")}`}`;
+}
+
+/** Whether the Sandbox backend reads `steward.sandbox_size` of a Repo config. Only the `remote` backend does. */
+function sandboxSizeLine(config: InstanceConfig): string {
+	const key = "Repo config key steward.sandbox_size";
+	const { backend } = config.sandbox;
+	return backend === "remote"
+		? `${key}: the remote backend sends it to the Sandbox service as size`
+		: `${key}: only the remote backend reads it; on the ${backend} backend it has no effect`;
 }
 
 function backendName(config: InstanceConfig): string {

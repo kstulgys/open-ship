@@ -28,7 +28,7 @@ The Instance shows it as `Remote Sandbox API error <status>: <error>`, for examp
 
 | Call | Request | Answer |
 | --- | --- | --- |
-| Create | `POST /v1/sandboxes` with a JSON body | `201` and the Sandbox JSON. `409` when the id exists. |
+| Create | `POST /v1/sandboxes` with a JSON body | `201` and the Sandbox JSON. `409` when the id exists. `429` at the Sandbox limit. |
 | Get | `GET /v1/sandboxes/{id}` | `200` and the Sandbox JSON. `404` when there is no such Sandbox. |
 | List | `GET /v1/sandboxes` | `200` and `{"sandboxes": [<Sandbox JSON>, ...]}` |
 | Destroy | `DELETE /v1/sandboxes/{id}` | `204`. `404` when there is no such Sandbox. |
@@ -56,6 +56,17 @@ The body names the Sandbox and its Sandbox environment:
 - `environment.setup`: the setup script, or `null`. The service must not run it. The Instance runs it as a command in the workspace, before the model's first command, and shows its output when it fails. A service can use it to prepare or reuse a base for the Sandbox.
 - `environment.network`: `on` or `off`. With `off`, the service must enforce it. No process in the Sandbox can open a network connection to a host outside the Sandbox, from the first command on, also while the setup script runs. The Instance cannot check this from outside.
 - `environment.env`: the variables of the Sandbox environment, with their values. The service gives them to every command in the Sandbox.
+- `size`: optional. The Sandbox size: `small`, `standard` or `large`. The service sets the CPU, memory and disk of each size. The Instance sends `standard` or `large` when the Repo config sets `steward.sandbox_size`, and no `size` when it does not. For the merge of `update_branch: behind`, which runs only git and no setup script, the Instance sends `small`, whatever the Repo config says. A Repo config cannot select `small`.
+
+A service with sizes answers `400` to a size that it does not know, and gives a request with no `size` its default size. A service with no sizes ignores the field. A create request with a size:
+
+```json
+{
+  "id": "steward-acme-app-12-1",
+  "environment": { "name": "default", "setup": null, "network": "on", "env": {} },
+  "size": "large"
+}
+```
 
 The Sandbox JSON:
 
@@ -64,6 +75,20 @@ The Sandbox JSON:
 ```
 
 `network` is the network setting that the service enforces. When the Sandbox environment has `network: off` and the service reports another value, the Instance destroys the Sandbox and the round stops before the model runs. The Instance reads the setting again after a restart, before it uses the Sandbox of a round.
+
+### Sandbox limit
+
+A service can limit how many Sandboxes the token's owner runs at the same time. It answers `429` to a create past the limit, with a `Retry-After` header: a number of seconds or an HTTP date.
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 60
+Content-Type: application/json
+
+{ "error": "sandbox limit reached" }
+```
+
+For the create of a round, the Instance sends the same create again after the `Retry-After` time. With no `Retry-After` header that it can read, it waits 30 seconds. It waits at least 1 second between two creates. When the service still answers `429` after 30 minutes, or the next wait goes past 30 minutes, the round fails with the last `429` error. `check-config` does not send the create again: it shows the `429` at once.
 
 ### Files
 
@@ -89,7 +114,7 @@ The first byte of a binary message is the stream, and the other bytes are the da
 For each round of a Steward session, the Instance:
 
 1. Gets the Sandbox of the round. When it exists and has the ready file, the round continues in it.
-2. Otherwise, destroys a half-made Sandbox with the same id, then creates the Sandbox.
+2. Otherwise, destroys a half-made Sandbox with the same id, then creates the Sandbox, with the Sandbox size of the Repo config when it sets one. A create that gets `429` runs again after the `Retry-After` time, for at most 30 minutes (see [Sandbox limit](#sandbox-limit)).
 3. Runs `sh -c 'printf "%s\n%s\n" "$HOME" "$PATH"'` to find the home folder and `PATH`.
 4. Makes `~/workspace` and `~/.open-ship/tmp`, runs `uname -m`, and puts the pi-env daemon in `~/.open-ship/pi-env`.
 5. Puts the code bundle in `~/.open-ship/tmp`, makes the checkout in `~/workspace` with git, and writes the ready file `~/.open-ship/ready`.

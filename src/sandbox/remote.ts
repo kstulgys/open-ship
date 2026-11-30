@@ -16,6 +16,7 @@
 import { randomBytes } from "node:crypto";
 import type { Socket } from "node:net";
 import { join } from "node:path";
+import type { Clock } from "../durable/durable.ts";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
@@ -31,7 +32,13 @@ import {
 	type RunResult,
 	type Sandbox,
 	type SandboxBackend,
+	type SandboxRequestSize,
 } from "./sandbox-parts.ts";
+
+/** How long a round waits in all for a create that the service refuses with 429, before the round fails. */
+export const CREATE_RETRY_LIMIT_MS = 30 * 60_000;
+/** The wait before a retry when a 429 has no `Retry-After` header that the Instance can read. */
+const DEFAULT_RETRY_AFTER_MS = 30_000;
 
 /** The stream ids of the first byte of each binary exec frame. */
 const STDIN = 0;
@@ -48,10 +55,21 @@ interface SandboxJson {
 /** An error answer of the service, with its HTTP status, as `check-config` prints it. */
 class RemoteApiError extends Error {
 	readonly status: number;
-	constructor(status: number, message: string) {
+	/** The wait in milliseconds that the `Retry-After` header of the answer asks for, when it has one. */
+	readonly retryAfterMs: number | undefined;
+	constructor(status: number, message: string, retryAfterMs?: number) {
 		super(`Remote Sandbox API error ${status}: ${message}`);
 		this.status = status;
+		this.retryAfterMs = retryAfterMs;
 	}
+}
+
+/** The wait that a `Retry-After` header asks for: a number of seconds or an HTTP date. `undefined` when there is none. */
+function retryAfterMs(header: string | null, now: number): number | undefined {
+	if (header === null || header.trim() === "") return undefined;
+	if (/^\d+$/.test(header.trim())) return Number(header.trim()) * 1000;
+	const date = Date.parse(header);
+	return Number.isNaN(date) ? undefined : Math.max(date - now, 0);
 }
 
 interface Output {
@@ -60,7 +78,8 @@ interface Output {
 	readonly stderr: Buffer;
 }
 
-export function remoteBackend(settings: SandboxSettings, dataDir: string): SandboxBackend {
+/** `clock` times the waits after a 429; the default is the system clock. Tests give a clock that they move forward. */
+export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?: Clock): SandboxBackend {
 	const service = settings.remote;
 	if (!service) throw new Error("The remote backend needs sandbox.remote settings");
 	const base = service.url;
@@ -88,7 +107,7 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string): Sandb
 			const error = (JSON.parse(text) as { error?: unknown }).error;
 			if (typeof error === "string") message = error;
 		} catch {}
-		throw new RemoteApiError(response.status, message);
+		throw new RemoteApiError(response.status, message, retryAfterMs(response.headers.get("retry-after"), Date.now()));
 	}
 
 	/** The service's record of Sandbox `id`; `undefined` when it has none. */
@@ -109,18 +128,44 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string): Sandb
 		}
 	}
 
-	async function createRemote(id: string, environment: SandboxEnvironment): Promise<void> {
-		const response = await call("POST", `${base}/v1/sandboxes`, {
-			json: {
-				id,
-				environment: { name: environment.name, setup: environment.setup ?? null, network: environment.network, env: environment.env },
-			},
-		});
+	/** The body of a create request. `size` is there only when the round asks for one. */
+	function createBody(id: string, environment: SandboxEnvironment, size: SandboxRequestSize | undefined) {
+		return {
+			id,
+			environment: { name: environment.name, setup: environment.setup ?? null, network: environment.network, env: environment.env },
+			...(size !== undefined && { size }),
+		};
+	}
+
+	async function createRemote(id: string, environment: SandboxEnvironment, size?: SandboxRequestSize): Promise<void> {
+		const response = await call("POST", `${base}/v1/sandboxes`, { json: createBody(id, environment, size) });
 		try {
 			confirmNetwork((await response!.json()) as SandboxJson, environment);
 		} catch (error) {
 			await destroy(id).catch(() => undefined);
 			throw error;
+		}
+	}
+
+	/**
+	 * Create the Sandbox of a round. A service at its Sandbox limit answers 429: the create runs again after the
+	 * `Retry-After` time, for at most `CREATE_RETRY_LIMIT_MS` in all. Then the round fails with the last 429. That error has
+	 * no HTTP status, so the Run does not start the 30 minutes again.
+	 */
+	async function createForRound(id: string, environment: SandboxEnvironment, size?: SandboxRequestSize): Promise<void> {
+		const now = () => clock?.now() ?? Date.now();
+		const deadline = now() + CREATE_RETRY_LIMIT_MS;
+		for (;;) {
+			try {
+				return await createRemote(id, environment, size);
+			} catch (error) {
+				if (!(error instanceof RemoteApiError) || error.status !== 429) throw error;
+				const wait = Math.max(error.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS, 1_000);
+				if (now() + wait > deadline) {
+					throw new Error(`${error.message}. The Sandbox service refused the create for ${CREATE_RETRY_LIMIT_MS / 60_000} minutes`);
+				}
+				await new Promise<void>((resolve) => (clock ? clock.setTimer(resolve, wait, true) : setTimeout(resolve, wait).unref()));
+			}
 		}
 	}
 
@@ -282,7 +327,7 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string): Sandb
 			// A Sandbox that a crash left half-made is destroyed first.
 			bridges.close(spec.id);
 			await destroy(spec.id);
-			await createRemote(spec.id, environment);
+			await createForRound(spec.id, environment, spec.size);
 			try {
 				const { layout } = await discover(spec.id);
 				await provisionHome(access(spec.id), layout, spec, environment, "Sandbox");

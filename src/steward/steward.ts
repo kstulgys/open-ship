@@ -44,7 +44,7 @@ import { newestReviewKey, reviewFindingsKey, reviewRunName } from "../review/rev
 import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
-import type { SandboxBackend } from "../sandbox/sandbox.ts";
+import type { SandboxBackend, SandboxRequestSize } from "../sandbox/sandbox.ts";
 import { repoEnvironment } from "../sandbox/sandbox-parts.ts";
 import {
 	mappedRole,
@@ -53,7 +53,7 @@ import {
 	type SandboxEnvironment,
 	type SandboxSettings,
 } from "../instance-config/instance-config.ts";
-import { loadRepoConfig, type RepoConfig, type UpdateBranchMode } from "../repo-config/repo-config.ts";
+import { loadRepoConfig, type RepoConfig, type SandboxSize, type UpdateBranchMode } from "../repo-config/repo-config.ts";
 
 /**
  * The label that starts a Steward session when a person adds it and ends it when a person removes it. Open Ship adds it
@@ -381,6 +381,7 @@ export function createStewardEngine(options: {
 		head: { ref: string; sha: string },
 		sandboxId: string,
 		environment: string,
+		size?: SandboxRequestSize,
 	): Promise<void> {
 		const mirror = mirrorOf(sandboxId);
 		const sandbox = await sandboxes.open(sandboxId);
@@ -393,7 +394,7 @@ export function createStewardEngine(options: {
 		await withFile(mirror, bundle, (file) =>
 			git(["fetch", "-q", "--no-tags", file, "+refs/open-ship/*:refs/open-ship/*"], { cwd: mirror }),
 		);
-		await sandboxes.create({ id: sandboxId, bundle, branch: head.ref, sha: head.sha, environment });
+		await sandboxes.create({ id: sandboxId, bundle, branch: head.ref, sha: head.sha, environment, ...(size !== undefined && { size }) });
 	}
 
 	async function disposeWorkspace(run: RunContext, sandboxId: string): Promise<void> {
@@ -740,9 +741,11 @@ export function createStewardEngine(options: {
 				if (!pull.open || pull.headSha !== head.sha || stops > state.stopsAtStart) return { next: "look", state: next };
 				const name = `${run.runName} update ${update.baseSha}`;
 				const sandboxId = sandboxIdOf(name);
-				// The merge runs only git, so the setup script does not run. An unknown name falls back to the default; the round reports it.
+				// The merge runs only git, so the setup script does not run, and it asks for a small Sandbox whatever the Repo
+				// config asks for. An unknown name falls back to the default; the round reports it.
 				const environment = await environmentOf(repo, pull.baseRef);
-				await ensureWorkspace(repo, head, sandboxId, environment.unknown === undefined ? environment.name : options.sandbox.defaultEnvironment);
+				const environmentName = environment.unknown === undefined ? environment.name : options.sandbox.defaultEnvironment;
+				await ensureWorkspace(repo, head, sandboxId, environmentName, "small");
 				try {
 					const conflictFiles = await startMerge(repo, head, sandboxId, update);
 					if (conflictFiles.length > 0) {
@@ -817,7 +820,7 @@ export function createStewardEngine(options: {
 				}
 				// People see that a round runs, so they do not push at the same time. The error end removes it too.
 				await setLabel(input, STEWARD_WORKING_LABEL, true);
-				await ensureWorkspace(repo, head, sandboxId, environment.name);
+				await ensureWorkspace(repo, head, sandboxId, environment.name, environment.size);
 				const setup = await runSetup(sandboxId);
 				const setupFailure = setup.failure;
 				if (setupFailure !== undefined) {
@@ -984,18 +987,23 @@ export function createStewardEngine(options: {
 	 * The Sandbox environment that the Repo config on the base branch defines (`steward.sandbox`) or selects, or the
 	 * default one. A Repo config that is missing or invalid selects none. `unknown`: the name that the Repo config
 	 * selects and the Instance config lacks. `fromRepo`: the Repo config defines the environment. The Repo config of
-	 * the head branch never counts, so a pull request cannot change the setup script of its own rounds.
+	 * the head branch never counts, so a pull request cannot change the setup script of its own rounds. `size`: the
+	 * Sandbox size that the Repo config asks for, when it asks for one.
 	 */
-	async function environmentOf(repo: RepoRef, baseRef: string): Promise<{ name: string; unknown?: string; fromRepo?: true }> {
+	async function environmentOf(
+		repo: RepoRef,
+		baseRef: string,
+	): Promise<{ name: string; unknown?: string; fromRepo?: true; size?: SandboxSize }> {
 		const loaded = await repoConfigOf(repo, baseRef);
+		const size = loaded.kind === "ok" ? loaded.config.steward.sandboxSize : undefined;
 		const defined = loaded.kind === "ok" ? loaded.config.steward.sandbox : undefined;
 		if (defined !== undefined) {
 			const environment = repoEnvironment(options.sandbox, repoFullName(repo), baseRef, defined);
 			options.defineEnvironment(environment);
-			return { name: environment.name, fromRepo: true };
+			return { name: environment.name, fromRepo: true, ...(size !== undefined && { size }) };
 		}
 		const name = (loaded.kind === "ok" && loaded.config.steward.environment) || options.sandbox.defaultEnvironment;
-		return options.sandbox.environments.has(name) ? { name } : { name, unknown: name };
+		return { name, ...(!options.sandbox.environments.has(name) && { unknown: name }), ...(size !== undefined && { size }) };
 	}
 
 	function environmentNames(): string {

@@ -14,6 +14,7 @@ import {
 	type SandboxEnvironment,
 	type SandboxSettings,
 } from "../instance-config/instance-config.ts";
+import type { Clock } from "../durable/durable.ts";
 import { exists } from "../shared/files.ts";
 import { e2bBackend } from "./e2b.ts";
 import { remoteBackend } from "./remote.ts";
@@ -35,9 +36,9 @@ import {
 	WORKSPACE,
 } from "./sandbox-parts.ts";
 
-export type { ExecTarget, RunResult, Sandbox, SandboxBackend, SandboxSpec } from "./sandbox-parts.ts";
+export type { ExecTarget, RunResult, Sandbox, SandboxBackend, SandboxRequestSize, SandboxSpec } from "./sandbox-parts.ts";
 
-export function createSandboxBackend(settings: SandboxSettings, dataDir: string): SandboxBackend {
+export function createSandboxBackend(settings: SandboxSettings, dataDir: string, clock?: Clock): SandboxBackend {
 	switch (settings.backend) {
 		case "docker":
 			return dockerBackend(settings, dataDir);
@@ -46,7 +47,7 @@ export function createSandboxBackend(settings: SandboxSettings, dataDir: string)
 		case "sprites":
 			return spritesBackend(settings, dataDir);
 		case "remote":
-			return remoteBackend(settings, dataDir);
+			return remoteBackend(settings, dataDir, clock);
 		case "local":
 			return localBackend(settings, join(dataDir, "sandboxes"));
 	}

@@ -156,6 +156,10 @@ _Avoid_: container, VM, environment
 A named set of things that a Sandbox starts with: a setup script, environment variables, network access and, on a Sandbox backend that uses one, an image or a template. The Instance config defines it, and a Repo config selects one by name. When the Instance config allows it, a Repo config can also define one for its own Steward rounds (`steward.sandbox`).
 _Avoid_: env, runtime, bundle
 
+**Sandbox size**:
+The size of a Sandbox that a Repo config asks for with `steward.sandbox_size`: `standard` (the default) or `large`. Only the `remote` Sandbox backend sends it, and the Sandbox service sets the CPU, memory and disk of each size. The merge of `update_branch: behind` asks for `small`, which a Repo config cannot select.
+_Avoid_: shape, tier, machine type
+
 **Sandbox backend**:
 Where the Sandboxes of an Instance run: a Docker daemon on the Instance host or on a remote Docker host, a hosted sandbox service, a Sandbox service, or a folder on the Instance host for development.
 _Avoid_: runner, executor, provider

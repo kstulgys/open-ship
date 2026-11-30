@@ -133,6 +133,128 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 	);
 
 	it(
+		"sends size large in the create request when the Repo config on the base branch sets steward.sandbox_size: large",
+		async () => {
+			instance = await TestInstance.start(onRemote());
+			const pr = await failingPullRequest(instance.forge, 88);
+			instance.forge.setFile("acme/app", pr.baseRef, ".open-ship/config.yml", "steward:\n  mode: manual\n  sandbox_size: large\n");
+			instance.steward.replyWithToolCall("finish_steward", { summary: "Looked in a large Sandbox." });
+
+			await instance.sendComment(pr, "@open-ship steward");
+			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).length > 0 && instance!.steward.pending === 0, 60_000);
+
+			expect(stewardSandboxes()).toEqual([{ id: expect.stringMatching(/^steward-/), environment: expect.objectContaining({ name: "default" }), size: "large" }]);
+		},
+		120_000,
+	);
+
+	it(
+		"sends no size in the create request when the Repo config has no steward.sandbox_size",
+		async () => {
+			instance = await TestInstance.start(onRemote());
+			const pr = await failingPullRequest(instance.forge, 89);
+			instance.forge.setFile("acme/app", pr.baseRef, ".open-ship/config.yml", "steward:\n  mode: manual\n");
+			instance.steward.replyWithToolCall("finish_steward", { summary: "Looked in a standard Sandbox." });
+
+			await instance.sendComment(pr, "@open-ship steward");
+			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).length > 0 && instance!.steward.pending === 0, 60_000);
+
+			expect(stewardSandboxes()).toHaveLength(1);
+			expect(stewardSandboxes()[0]).not.toHaveProperty("size");
+			const create = service.bodies.map((b) => JSON.parse(b || "null") as Record<string, unknown> | null).find((b) => String(b?.id).startsWith("steward-"));
+			expect(create).not.toHaveProperty("size");
+		},
+		120_000,
+	);
+
+
+	it(
+		"sends size small for the merge of update_branch: behind, which runs only git, also when the Repo config asks for large",
+		async () => {
+			instance = await TestInstance.start(onRemote());
+			instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", update_branch: "behind", sandbox_size: "large" } });
+			const pr = await instance.forge.addGitPullRequest(
+				{ repo: "acme/app", number: 90 },
+				{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BASE_SUM.replace("0);", "0) + 0;") } },
+			);
+			await instance.sendComment(pr, "@open-ship steward");
+			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => /waits for/i.test(c.body)), 60_000);
+
+			await instance.forge.commitToBranch("acme/app", "main", { "README.md": "# app\n\nMore.\n" }, "Extend the README");
+			await instance.sendPush("acme/app", "main");
+			await instance.forge.waitFor((f) => f.pushes.length === 1, 60_000);
+
+			expect(instance.steward.calls).toBe(0);
+			expect(stewardSandboxes()).toEqual([{ id: expect.stringMatching(/^steward-/), environment: expect.objectContaining({ setup: null }), size: "small" }]);
+		},
+		120_000,
+	);
+
+	it(
+		"retries a create that gets 429 after its Retry-After time, makes the Sandbox and runs the round",
+		async () => {
+			instance = await TestInstance.start(onRemote());
+			service.now = () => instance!.clock.now();
+			service.refuseCreates = 1;
+			service.retryAfter = "120";
+			const pr = await failingPullRequest(instance.forge, 85);
+			const seen: ToolResultSeen[] = [];
+			instance.steward.replyWithToolCall("bash", { command: "git log --oneline -1" });
+			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked after a 429." });
+
+			await instance.sendComment(pr, "@open-ship steward");
+			await instance.forge.waitFor(() => service.createRequests.length === 1, 60_000);
+			// The Instance clock moves 30 seconds at each look, so the retry comes when the clock passes the Retry-After time.
+			await instance.forge.waitFor(() => {
+				instance!.clock.advance(30_000);
+				return service.createRequests.length === 2;
+			}, 60_000);
+			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).length > 0 && instance!.steward.pending === 0, 60_000);
+
+			const [refused, made] = service.createRequests;
+			expect(refused).toMatchObject({ id: expect.stringMatching(/^steward-/), status: 429 });
+			expect(made).toMatchObject({ id: refused!.id, status: 201 });
+			expect(made!.at - refused!.at).toBeGreaterThanOrEqual(120_000);
+			expect(made!.at - refused!.at).toBeLessThan(10 * 60_000);
+			expect(seen[0]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("Change for pull request 85") });
+			expect(instance.forge.comments(pr.repo, pr.number).some((c) => c.body.includes("failed with an error"))).toBe(false);
+		},
+		120_000,
+	);
+
+	it(
+		"fails the round with the 429 when the service refuses the create for 30 minutes",
+		async () => {
+			instance = await TestInstance.start(onRemote());
+			service.now = () => instance!.clock.now();
+			service.refuseCreates = Number.POSITIVE_INFINITY;
+			service.retryAfter = "600";
+			const pr = await failingPullRequest(instance.forge, 86);
+			instance.steward.replyWithToolCall("bash", { command: "echo the model ran" });
+
+			await instance.sendComment(pr, "@open-ship steward");
+			const failed = (body: string) => body.includes("failed with an error");
+			await instance.forge.waitFor((f) => {
+				instance!.clock.advance(300_000);
+				return f.comments(pr.repo, pr.number).some((c) => failed(c.body));
+			}, 60_000);
+
+			expect(instance.steward.calls).toBe(0);
+			const comment = instance.forge.comments(pr.repo, pr.number).find((c) => failed(c.body))!;
+			expect(comment.body).toContain("429");
+			expect(service.created).toEqual([]);
+			const requests = service.createRequests;
+			expect(requests.every((r) => r.status === 429)).toBe(true);
+			// One create, then one retry each 10 minutes while the next one still fits in 30 minutes. The Run does not start
+			// the 30 minutes again, which would make 6 or more.
+			expect(requests.length).toBeGreaterThanOrEqual(3);
+			expect(requests.length).toBeLessThanOrEqual(4);
+			expect(requests.at(-1)!.at - requests[0]!.at).toBeLessThanOrEqual(30 * 60_000);
+		},
+		120_000,
+	);
+
+	it(
 		"continues a round in the same Sandbox after an Instance restart",
 		async () => {
 			instance = await TestInstance.start(onRemote());

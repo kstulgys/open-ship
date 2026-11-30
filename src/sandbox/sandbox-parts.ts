@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { packagedDaemon } from "@earendil-works/pi-env";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
-import type { RepoSandbox } from "../repo-config/repo-config.ts";
+import type { RepoSandbox, SandboxSize } from "../repo-config/repo-config.ts";
 
 /** The workspace of a container or E2B Sandbox: the checkout of the pull request branch. */
 export const WORKSPACE = "/workspace";
@@ -39,7 +39,15 @@ export interface SandboxSpec {
 	readonly sha: string;
 	/** The name of the Sandbox environment; the Sandbox keeps it, so `open` after a restart finds the same one. */
 	readonly environment: string;
+	/** The Sandbox size to ask for. Only the `remote` backend reads it; `undefined` sends no size. */
+	readonly size?: SandboxRequestSize;
 }
+
+/**
+ * A Sandbox size in a create request: the one that the Repo config asks for, or `small` for the merge of
+ * `update_branch: behind`, which runs only git. A Repo config cannot select `small`.
+ */
+export type SandboxRequestSize = SandboxSize | "small";
 
 export interface RunResult {
 	readonly exitCode: number;

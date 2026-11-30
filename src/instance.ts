@@ -206,7 +206,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	// The Sandbox environments of the Instance config, and the ones that Repo configs define (`steward.sandbox`), which
 	// the Steward adds before a round creates or opens its Sandbox.
 	const environments = new Map(config.sandbox.environments);
-	const sandboxes = createSandboxBackend({ ...config.sandbox, environments }, config.dataDir);
+	const sandboxes = createSandboxBackend({ ...config.sandbox, environments }, config.dataDir, options.clock);
 	const steward = createStewardEngine({
 		forge,
 		sandboxes,
