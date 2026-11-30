@@ -190,6 +190,10 @@ _Avoid_: CODEOWNERS, approval config
 A Policy in a folder below the Repo root. For a file in that folder, the nearest Policy with a Rule that applies decides, and a Rule of a higher Policy counts only when it inherits.
 _Avoid_: sub-policy, folder policy
 
+**Rule reach**:
+The changed files for which a Rule can count. A Rule can count for a file when its paths match the file and no nearer Policy decides the file. A Rule that inherits can count under a nearer Policy too. Before Open Ship reads a condition, a nearer Rule takes a file away only when it surely applies. A Rule surely applies when it has a Verdict and no condition.
+_Avoid_: reached Rule, matching Rule
+
 **Rule**:
 One entry in a Policy: a purpose, the paths it matches, an optional condition, a Verdict and optional overrides. A Rule that only runs advisory Classifiers has no Verdict.
 _Avoid_: policy entry, clause

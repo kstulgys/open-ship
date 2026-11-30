@@ -238,7 +238,7 @@ describe("Nested Policies", () => {
 			return asked;
 		}
 
-		it("does not merge the calls of a root Rule that a Nested Rule surely replaces", async () => {
+		it("does not merge the calls of a root Rule under a Nested Rule that surely applies", async () => {
 			const t = (instance = await TestInstance.start());
 			t.forge.setClassifier(REPO, "change_risk", changeRisk());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [relaxedBy("Code changes", "repo/change_risk(depth=4)")] });
@@ -252,7 +252,7 @@ describe("Nested Policies", () => {
 			expect(asked).toEqual(["change_risk, depth: 2"]);
 		});
 
-		it("starts no run: parallel run for a root Rule that a Nested Rule surely replaces", async () => {
+		it("starts no run: parallel run for a root Rule under a Nested Rule that surely applies", async () => {
 			const t = (instance = await TestInstance.start());
 			t.forge.setClassifier(REPO, "risk_a", changeRisk("Rate the risk (question A)."));
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", run: "parallel", rules: [relaxedBy("Code changes", "repo/risk_a")] });
@@ -300,6 +300,45 @@ describe("Nested Policies", () => {
 			expect(check.output?.summary).not.toContain("Code changes");
 			await t.settle();
 			expect([...asked].sort()).toEqual(["question A, depth: 1", "question B, depth: 1"]);
+		});
+
+		it("still starts the run: parallel run of a root Rule under a Nested Rule with no Verdict", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setClassifier(REPO, "risk_a", changeRisk("Rate the risk (question A)."));
+			t.forge.setClassifier(REPO, "risk_b", changeRisk("Rate the risk (question B)."));
+			t.forge.setClassifier(REPO, "risk_c", changeRisk("Rate the risk (question C)."));
+			// The condition reads repo/risk_b first, so only `run: parallel` asks repo/risk_a when repo/risk_b answers low.
+			t.forge.setPolicy(REPO, {
+				version: 1,
+				mode: "enforce",
+				run: "parallel",
+				rules: [{ ...rule("Code changes", ["**"], "comments", 2), override: [{ if: "repo/risk_b = high AND repo/risk_a <= medium", verdict: { seats: 1 } }] }],
+			});
+			setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [{ purpose: "Billing risk notes", paths: ["**"], advisory: ["repo/risk_c"] }] });
+			const asked = answerLow(t);
+
+			const pr = await open(t, 1, "services/billing/src/charge.ts");
+			const check = await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
+			expect(check.output?.summary).toContain("Code changes");
+			await t.settle();
+			expect([...asked].sort()).toEqual(["question A, depth: 1", "question B, depth: 1", "question C, depth: 1"]);
+		});
+
+		it("does not take the Review level of a root Rule under a Nested Rule that surely applies", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setRepoConfig(REPO, { review: { trigger: "once", level: "standard" } });
+			/** A Rule that needs two people, and one person when the Review of `call` passes. */
+			const relaxedByReview = (purpose: string, call: string) => ({ ...rule(purpose, ["**"], "comments", 2), override: [{ if: `${call} = pass`, verdict: { seats: 1 } }] });
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [relaxedByReview("Code changes", "open-ship/code_review(level=deep)")] });
+			setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [relaxedByReview("Billing changes", "open-ship/code_review")] });
+			const lenses = t.lens.findingsByLens({});
+
+			const pr = await open(t, 1, "services/billing/src/charge.ts");
+			const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+			expect(check.output?.summary).toContain("`open-ship/code_review`: pass");
+			expect(check.output?.summary).not.toContain("level=deep");
+			expect([...lenses].sort()).toEqual(["correctness", "general", "security"]);
+			expect(t.forge.checks(REPO).filter((c) => c.headSha === pr.headSha && c.name === "Open Ship Review")).toHaveLength(1);
 		});
 
 		it("still starts the run: parallel run of a root Rule with nested: inherit", async () => {

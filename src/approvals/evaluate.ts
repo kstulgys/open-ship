@@ -6,18 +6,16 @@ import type { DiffFile } from "../forge/diff.ts";
 import {
 	type CallInputs,
 	type ClassifierName,
-	classifierReads,
 	type ClassifierValue,
 	callText,
 	type ConditionFacts,
 	type CountFact,
 	DIFF,
 	evaluateCondition,
-	REPO_CLASSIFIER_PREFIX,
 	type ReviewFinding,
 	type Truth,
 } from "./conditions.ts";
-import { policiesMode, type ReachedRule, walkRuleReach } from "./rule-reach.ts";
+import { type DecideRule, policiesMode, walkRuleReach } from "./rule-reach.ts";
 import {
 	ANY_PERSON,
 	OPEN_SHIP_ACTIONS,
@@ -31,7 +29,6 @@ import {
 	type PolicyMode,
 	type Reuse,
 	reuseCondition,
-	ruleConditions,
 	type Rule,
 	type SeatGroup,
 	type Verdict,
@@ -330,9 +327,9 @@ async function decide(
 	const pending = new Set<string>();
 	const advisory = new Map<ClassifierName, ClassifierValue>();
 	let noResult = false;
-	// The Rule reach gives each Rule with the changed files that it reaches. A Rule applies when it has a Verdict and its
-	// condition is not false. The Rule reach then counts its files as decided for the Policies above it.
-	await walkRuleReach(policies, facts.files, async ({ rule, policy: placed, files: matched }) => {
+	// Decide each Rule that can count: read its conditions, and record what it asks for. A Rule applies when it has a
+	// Verdict and its condition is not false. The Rule reach then counts its files as decided for the Policies above it.
+	const decideRule: DecideRule = async ({ rule, policy: placed, files: matched }) => {
 		// Advisory Classifiers run where the Rule's paths match. Their results are shown and read by no condition.
 		for (const name of rule.advisory) if (!advisory.has(name)) advisory.set(name, await facts.classifier(name));
 		const verdictOfRule = rule.verdict;
@@ -404,7 +401,8 @@ async function decide(
 		}
 		applicable.push({ rule, policy: placed, files: matched.map((f) => f.path), verdict, keepsSeats });
 		return true;
-	});
+	};
+	await walkRuleReach(policies, mode, facts.files, decideRule);
 
 	const applied = new Set(applicable.flatMap((r) => r.files));
 	const protectedFiles = facts.files.filter(isProtected).map((f) => f.path);
@@ -485,38 +483,6 @@ async function decide(
 	else outcome = result("completed", "success", TITLES.passedWithoutApproval());
 	const ages = applicable.map((a) => a.verdict.maxAge).filter((age) => age !== undefined);
 	return { outcome, maxAge: ages.length > 0 ? Math.min(...ages) : undefined };
-}
-
-/**
- * The custom Classifier calls (`repo/<name>`, with their inputs) of the reached Rules (the Rule reach) in each Policy
- * with `run: parallel`: in their conditions and as advisory. `run: parallel` starts them all at once. With an
- * earlier head commit (`earlier`), a Classifier whose answer the Rule's `reuse` can keep is left out: it is asked
- * only when the keep is decided.
- */
-export function matchedClassifiers(reached: readonly ReachedRule[], earlier = false): ClassifierCall[] {
-	const calls = new Map<string, ClassifierCall>();
-	const add = (name: ClassifierName, inputs?: CallInputs) => calls.set(callText(name, inputs), { name, ...(inputs && { inputs }) });
-	for (const { rule, policy } of reached) {
-		if (policy.policy.run !== "parallel") continue;
-		for (const [path, condition] of ruleConditions(rule, "")) {
-			// The condition of an override keeps answers under the override's own `reuse`.
-			const override = /^\.override\[(\d+)\]\.if$/.exec(path);
-			const reuse = override ? overrideReuse(rule.reuse, rule.overrides[Number(override[1])]!.reuse) : rule.reuse;
-			for (const read of classifierReads(condition)) {
-				if (!read.name.startsWith(REPO_CLASSIFIER_PREFIX)) continue;
-				if (earlier && reuseCondition(reuse, read.name)) continue;
-				add(read.name, "inputs" in read ? read.inputs : undefined);
-			}
-		}
-		for (const name of rule.advisory) if (!(earlier && reuseCondition(rule.reuse, name))) add(name);
-	}
-	return [...calls.values()];
-}
-
-/** A Classifier call: the Classifier name and the inputs that the call gives. */
-export interface ClassifierCall {
-	readonly name: ClassifierName;
-	readonly inputs?: CallInputs;
 }
 
 /**
