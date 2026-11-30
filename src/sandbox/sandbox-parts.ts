@@ -1,11 +1,10 @@
-// The parts that every Sandbox backend uses: the Sandbox types, the paths in a Sandbox, the Sandbox environment of a
-// Sandbox, the git work on a workspace, and shell quoting. The backends import them from here, so no backend imports
-// the Sandbox module that chooses the backend.
-import { createHash } from "node:crypto";
+// The parts that every Sandbox backend uses: the Sandbox types, the paths in a Sandbox, the git work on a workspace,
+// and shell quoting. The backends import them from here, so no backend imports the Sandbox module that chooses the
+// backend.
 import { readFile } from "node:fs/promises";
 import { packagedDaemon } from "@earendil-works/pi-env";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
-import type { RepoSandbox, SandboxSize } from "../repo-config/repo-config.ts";
+import type { SandboxSize } from "../repo-config/repo-config.ts";
 
 /** The workspace of a container or E2B Sandbox: the checkout of the pull request branch. */
 export const WORKSPACE = "/workspace";
@@ -37,8 +36,8 @@ export interface SandboxSpec {
 	readonly bundle: Uint8Array;
 	readonly branch: string;
 	readonly sha: string;
-	/** The name of the Sandbox environment; the Sandbox keeps it, so `open` after a restart finds the same one. */
-	readonly environment: string;
+	/** The Sandbox environment, with its values. The Sandbox keeps its name, never its values. */
+	readonly environment: SandboxEnvironment;
 	/** The Sandbox size to ask for. Only the `remote` backend reads it; `undefined` sends no size. */
 	readonly size?: SandboxRequestSize;
 }
@@ -77,8 +76,17 @@ export interface SandboxBackend {
 	readonly kind: SandboxSettings["backend"];
 	/** Create a Sandbox with a checkout of `spec.branch` at `spec.sha`, or return the one that `spec.id` already names. */
 	create(spec: SandboxSpec): Promise<Sandbox>;
-	/** The Sandbox with this id, if it exists and is ready. */
-	open(id: string): Promise<Sandbox | undefined>;
+	/**
+	 * The Sandbox with this id, if it exists and is ready, with the commands of `environment`. The caller gives the
+	 * environment: a backend never finds it by the name that the Sandbox keeps.
+	 */
+	open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined>;
+	/**
+	 * Remove the Sandbox with this id and everything in it, also when it is half-made. It does nothing when the Sandbox
+	 * does not exist. It needs no Sandbox environment, so it works after a restart, when the Instance cannot read the
+	 * Repo config that defined the environment.
+	 */
+	destroy(id: string): Promise<void>;
 	/**
 	 * Start one Sandbox of `environment` with no code, run `git --version` in it and remove it. Returns what git printed;
 	 * throws with the error when the backend cannot do this (`check-config`).
@@ -88,52 +96,6 @@ export interface SandboxBackend {
 
 const GIT_NAME = "Open Ship Steward";
 const GIT_EMAIL = "open-ship-steward@users.noreply.github.com";
-
-/**
- * The start of the name of a Sandbox environment that a Repo config defines (`steward.sandbox`). The name of an
- * environment in the Instance config cannot have a dot, so the two never clash.
- */
-export const REPO_ENVIRONMENT_PREFIX = "repo.";
-
-/**
- * The Sandbox environment that `steward.sandbox` of the Repo config on `baseRef` defines. It has the image and the
- * template of the default environment, and the values of its secrets come from `sandbox.repo_secrets`. Each round of
- * the same Repo and base branch gets the same name, so a Sandbox finds its environment again by name.
- */
-export function repoEnvironment(
-	settings: Pick<SandboxSettings, "environments" | "defaultEnvironment" | "repoSecrets">,
-	repo: string,
-	baseRef: string,
-	sandbox: RepoSandbox,
-): SandboxEnvironment {
-	const base = mustEnvironment(settings, settings.defaultEnvironment);
-	const env: Record<string, string> = {};
-	for (const name of sandbox.secrets) {
-		const value = settings.repoSecrets[name];
-		if (value === undefined) throw new Error(`The Instance config allows no Sandbox secret named ${name}`);
-		env[name] = value;
-	}
-	const hash = createHash("sha256").update(`${repo}@${baseRef}`).digest("hex").slice(0, 16);
-	return { name: `${REPO_ENVIRONMENT_PREFIX}${hash}`, image: base.image, template: base.template, setup: sandbox.setup, env, network: sandbox.network };
-}
-
-/**
- * The environment that `name` names. A Sandbox from before environments existed has no name: it gets the default.
- * `undefined` for a Repo environment that this process did not define after a restart, so its Sandbox does not open.
- * The Steward defines it again from the Repo config on the base branch before it opens the Sandbox.
- */
-export function environmentOf(
-	settings: Pick<SandboxSettings, "environments" | "defaultEnvironment">,
-	name: string | undefined,
-): SandboxEnvironment | undefined {
-	return settings.environments.get(name || settings.defaultEnvironment);
-}
-
-export function mustEnvironment(settings: Pick<SandboxSettings, "environments" | "defaultEnvironment">, name: string): SandboxEnvironment {
-	const environment = environmentOf(settings, name);
-	if (!environment) throw new Error(`No Sandbox environment named ${name}`);
-	return environment;
-}
 
 export function checkId(id: string): void {
 	if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(id)) throw new Error(`Bad Sandbox id: ${id}`);

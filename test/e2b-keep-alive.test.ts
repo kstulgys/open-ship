@@ -1,5 +1,5 @@
-// The e2b Sandbox backend keeps an E2B Sandbox alive while a Steward round uses it. A fake E2B SDK stands in for the
-// E2B API, so the test sees each timeout that the backend sets.
+// The e2b Sandbox backend keeps an E2B Sandbox alive while a Steward round uses it, and destroys a Sandbox by its id. A
+// fake E2B SDK stands in for the E2B API, so the test sees each timeout that the backend sets and each kill.
 import { connect } from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import { e2bBackend } from "../src/sandbox/e2b.ts";
 const e2b = vi.hoisted(() => {
 	const timeouts: number[] = [];
 	const terminals: number[] = [];
+	const killed: string[] = [];
 	const sandboxes = new Map<string, FakeSandbox>();
 	class FakeSandbox {
 		readonly sandboxId = `fake-${sandboxes.size + 1}`;
@@ -45,13 +46,18 @@ const e2b = vi.hoisted(() => {
 		static async connect(id: string) {
 			return sandboxes.get(id)!;
 		}
-		static list() {
-			return { nextItems: async () => [] };
+		static list(opts: { query?: { metadata?: Record<string, string> } }) {
+			const wanted = Object.entries(opts.query?.metadata ?? {});
+			const found = [...sandboxes.values()].filter((s) => wanted.every(([k, v]) => s.metadata[k] === v));
+			return { nextItems: async () => found.map((s) => ({ sandboxId: s.sandboxId, metadata: s.metadata })) };
 		}
-		static async kill() {}
+		static async kill(id: string) {
+			killed.push(id);
+			return sandboxes.delete(id);
+		}
 	}
 	class CommandExitError extends Error {}
-	return { timeouts, terminals, Sandbox: FakeSandbox, CommandExitError };
+	return { timeouts, terminals, killed, sandboxes, Sandbox: FakeSandbox, CommandExitError };
 });
 vi.mock("e2b", () => ({ Sandbox: e2b.Sandbox, CommandExitError: e2b.CommandExitError }));
 
@@ -78,6 +84,8 @@ describe("e2b Sandbox lifetime", () => {
 		dataDir = await mkdtemp(join(tmpdir(), "open-ship-e2b-"));
 		e2b.timeouts.length = 0;
 		e2b.terminals.length = 0;
+		e2b.killed.length = 0;
+		e2b.sandboxes.clear();
 	});
 	afterEach(async () => {
 		vi.useRealTimers();
@@ -86,7 +94,7 @@ describe("e2b Sandbox lifetime", () => {
 
 	async function created() {
 		const backend = e2bBackend(SETTINGS, dataDir);
-		const sandbox = await backend.create({ id: "round-1", bundle: new Uint8Array(), branch: "fix", sha: "a".repeat(40), environment: "default" });
+		const sandbox = await backend.create({ id: "round-1", bundle: new Uint8Array(), branch: "fix", sha: "a".repeat(40), environment: SETTINGS.environments.get("default")! });
 		return sandbox;
 	}
 
@@ -122,5 +130,20 @@ describe("e2b Sandbox lifetime", () => {
 			await vi.advanceTimersByTimeAsync(2 * HOUR);
 			expect(e2b.timeouts.length).toBe(after);
 		});
+	});
+
+	it("destroys the E2B Sandbox of a Sandbox id that another process made, and does nothing when there is none", async () => {
+		const sandbox = await created();
+		const id = [...e2b.sandboxes.keys()][0]!;
+		expect(sandbox.id).toBe("round-1");
+
+		// After a restart: a backend that did not make the Sandbox.
+		const backend = e2bBackend(SETTINGS, dataDir);
+		await backend.destroy("round-1");
+		expect(e2b.sandboxes.size).toBe(0);
+		expect(e2b.killed).toEqual([id]);
+
+		await backend.destroy("round-1");
+		expect(e2b.killed).toEqual([id]);
 	});
 });

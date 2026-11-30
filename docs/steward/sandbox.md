@@ -84,6 +84,8 @@ steward:
 ```
 
 - The Instance reads `steward.sandbox` from the Repo config on the base branch, as it reads `steward.environment`. A pull request cannot change the setup script of its own rounds.
+- A round keeps the Sandbox environment that it started with, also after an Instance restart. A change to `steward.sandbox` or `steward.environment` on the base branch reaches the next round. It does not reach the round that runs. The round keeps only the names of its Sandbox secrets. After a restart, the values come from the Instance environment of now. The Instance config can lose the environment of a round, or stop allowing one of its Sandbox secrets. Then the round ends with an error comment, and the Instance removes its Sandbox.
+- A round that runs during the upgrade to this version ends once with an error comment. The Instance removes its Sandbox, and the next event starts a new round.
 - The base branch rule does not keep a Sandbox secret from a pull request. The setup script runs in the checkout of the pull request, so its install scripts, build scripts and tests run with the Sandbox secrets. Code in a pull request can read each Sandbox secret and send it out. List in `sandbox.repo_secrets` only secrets that each pull request author may read, for example a read-only registry token.
 - `steward.sandbox` uses the image or the template of the default Sandbox environment. It does not get the variables or the setup script of that environment.
 - A Repo config cannot set both `steward.sandbox` and `steward.environment`.

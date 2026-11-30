@@ -122,10 +122,11 @@ export interface AgentRequest<T> {
 	 */
 	readonly checkout?: string;
 	/**
-	 * Give the model the coding tools (read, write, edit, bash) in this Sandbox. `scope` is the data that host tools
-	 * of this conversation read and update.
+	 * Give the model the coding tools (read, write, edit, bash) in this Sandbox. `environment` is the descriptor of its
+	 * Sandbox environment, which `workspaces` gets with the Sandbox id. `scope` is the data that host tools of this
+	 * conversation read and update.
 	 */
-	readonly workspace?: { readonly sandboxId: string; readonly scope: Json };
+	readonly workspace?: { readonly sandboxId: string; readonly environment: Json; readonly scope: Json };
 	/** The data that host tools of this conversation read and update, for an agent with no `workspace`. */
 	readonly scope?: Json;
 	/** Host tools the model may call besides `output`. Register each one with `openDurableRuntime`. */
@@ -432,8 +433,11 @@ export interface OpenDurableOptions {
 	readonly outputs: readonly AgentOutput<unknown>[];
 	/** Host tools that agents may get through `AgentRequest.tools`. */
 	readonly tools?: readonly HostTool[];
-	/** Finds the Sandbox of a workspace; without it, no agent can have a workspace. */
-	readonly workspaces?: (sandboxId: string) => Promise<ExecTarget | undefined>;
+	/**
+	 * Finds the Sandbox of a workspace from its id and the descriptor of its Sandbox environment (`null` for a workspace
+	 * from before the descriptor existed). Without it, no agent can have a workspace.
+	 */
+	readonly workspaces?: (sandboxId: string, environment: Json) => Promise<ExecTarget | undefined>;
 	readonly onError?: (error: unknown) => void;
 	/** Without it, no Spend is recorded. */
 	readonly spend?: DurableSpend;
@@ -713,13 +717,7 @@ function workflowTask(
 			// A pausable stop pauses a workflow that can pause; each other stop ends the Run.
 			const pause = (stop: RunStop) => (stop.pausable && workflow.spend?.pause ? workflow.spend.pause : undefined);
 			let result: StepResult<Json> | undefined;
-			const limit = spend && account && limited ? await spend.check(account) : undefined;
-			if (limit) {
-				const stop = spendStop(limit);
-				const paused = pause(stop);
-				if (!paused) return stopRun(stop);
-				result = await paused(input.input, checkpoint.state, run, stop);
-			}
+			let limit: SpendStop | undefined;
 			const failRun = async (state: Json, error: unknown): Promise<void> => {
 				onError(error);
 				await workflow.fail!(input.input, state, run, error);
@@ -728,6 +726,10 @@ function workflowTask(
 			};
 			for (let attempt = 1; result === undefined; attempt++) {
 				try {
+					// The Spend check can read the Repo config. When the Forge fails, the check fails as the step does: the
+					// `fail` hook removes what the Run holds, such as a Sandbox.
+					limit = spend && account && limited ? await spend.check(account) : undefined;
+					if (limit) break;
 					result = await step(input.input, checkpoint.state, run);
 				} catch (error) {
 					// A Spend limit, a 402 or a rejected Personal sign-in stops the Run: the step does not run again.
@@ -757,7 +759,13 @@ function workflowTask(
 					return failRun(checkpoint.state, error);
 				}
 			}
-			const outcome: StepResult<Json> = result;
+			if (result === undefined && limit) {
+				const stop = spendStop(limit);
+				const paused = pause(stop);
+				if (!paused) return stopRun(stop);
+				result = await paused(input.input, checkpoint.state, run, stop);
+			}
+			const outcome: StepResult<Json> = result!;
 			try {
 				await rt.commit(async (tx: any) => {
 					if (inbox.taken > inbox.cursor) {
@@ -1008,6 +1016,7 @@ function runContext(
 				if (request.workspace) {
 					const workspace = await tx.doc(WorkspaceDoc, child.id);
 					workspace.sandboxId = request.workspace.sandboxId;
+					workspace.environment = request.workspace.environment;
 					workspace.scope = request.workspace.scope;
 				} else if (request.scope !== undefined) {
 					(await tx.doc(WorkspaceDoc, child.id)).scope = request.scope;

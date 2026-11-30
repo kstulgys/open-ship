@@ -22,12 +22,10 @@ import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts"
 import {
 	checkId,
 	discoverHome,
-	environmentOf,
 	type HomeLayout,
 	type HomeSandboxAccess,
 	homeSandbox,
 	INPUT_CHUNK,
-	mustEnvironment,
 	provisionHome,
 	type RunResult,
 	type Sandbox,
@@ -292,12 +290,10 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 		});
 	}
 
-	async function open(id: string): Promise<Sandbox | undefined> {
+	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
 		const record = await describe(id);
 		if (!record) return undefined;
-		const environment = environmentOf(settings, record.environment);
-		if (!environment) return undefined;
 		// After a restart, the service must still report the network off. When it does not, the Sandbox is destroyed.
 		try {
 			confirmNetwork(record, environment);
@@ -314,6 +310,11 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 	return {
 		kind: "remote",
 		open,
+		async destroy(id) {
+			checkId(id);
+			bridges.close(id);
+			await destroy(id);
+		},
 		async check(environment) {
 			const id = `check-${randomBytes(6).toString("hex")}`;
 			await createRemote(id, environment);
@@ -325,17 +326,16 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 			}
 		},
 		async create(spec) {
-			const opened = await open(spec.id);
+			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
-			const environment = mustEnvironment(settings, spec.environment);
 			// A Sandbox that a crash left half-made is destroyed first.
 			bridges.close(spec.id);
 			await destroy(spec.id);
-			await createForRound(spec.id, environment, spec.size);
+			await createForRound(spec.id, spec.environment, spec.size);
 			try {
 				const { layout } = await discover(spec.id);
-				await provisionHome(access(spec.id), layout, spec, environment, "Sandbox");
-				return await sandboxFor(spec.id, layout, environment);
+				await provisionHome(access(spec.id), layout, spec, spec.environment, "Sandbox");
+				return await sandboxFor(spec.id, layout, spec.environment);
 			} catch (error) {
 				await destroy(spec.id).catch(() => undefined);
 				throw error;

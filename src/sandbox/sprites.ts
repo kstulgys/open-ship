@@ -25,12 +25,10 @@ import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts"
 import {
 	checkId,
 	discoverHome,
-	environmentOf,
 	type HomeLayout,
 	type HomeSandboxAccess,
 	homeSandbox,
 	INPUT_CHUNK,
-	mustEnvironment,
 	provisionHome,
 	type RunResult,
 	type Sandbox,
@@ -276,7 +274,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		});
 	}
 
-	async function open(id: string): Promise<Sandbox | undefined> {
+	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
 		const sprites = await sdk();
 		const sprite = await sprites.getSprite(spriteName(id)).catch((error: unknown) => {
@@ -286,8 +284,6 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		if (!sprite) return undefined;
 		const { layout, readyFor } = await discover(sprite);
 		if (readyFor === undefined) return undefined;
-		const environment = environmentOf(settings, readyFor);
-		if (!environment) return undefined;
 		if (environment.network === "off") {
 			// After a restart, the Sprite must still deny the network. When it does not, it is removed.
 			await confirmDeny(sprite).catch(async (error: unknown) => {
@@ -302,6 +298,11 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 	return {
 		kind: "sprites",
 		open,
+		async destroy(id) {
+			checkId(id);
+			bridges.close(id);
+			await remove(spriteName(id));
+		},
 		async check(environment) {
 			const name = spriteName(`check-${randomBytes(6).toString("hex")}`);
 			const sprite = await createSprite(name);
@@ -314,19 +315,18 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 			}
 		},
 		async create(spec) {
-			const opened = await open(spec.id);
+			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
-			const environment = mustEnvironment(settings, spec.environment);
 			const name = spriteName(spec.id);
 			// A Sprite that a crash left half-made is removed first.
 			bridges.close(spec.id);
 			await remove(name);
 			const sprite = await createSprite(name);
 			try {
-				await denyIfOff(sprite, environment);
+				await denyIfOff(sprite, spec.environment);
 				const { layout } = await discover(sprite);
-				await provisionHome(access(sprite, layout, environment), layout, spec, environment, "Sprite");
-				return await sandboxFor(spec.id, sprite, layout, environment);
+				await provisionHome(access(sprite, layout, spec.environment), layout, spec, spec.environment, "Sprite");
+				return await sandboxFor(spec.id, sprite, layout, spec.environment);
 			} catch (error) {
 				await remove(name).catch(() => undefined);
 				throw error;

@@ -1,7 +1,12 @@
-// The remote Sandbox backend: the Instance config keys, the refusals of serve and check-config, and the backend check on
-// the fake Sandbox service of test/harness/fake-remote-sandboxes.ts. The opt-in test against a real service is in
+// The remote Sandbox backend: the Instance config keys, the refusals of serve and check-config, the backend check and
+// the destroy by id on the fake Sandbox service of test/harness/fake-remote-sandboxes.ts. The opt-in test against a real service is in
 // test/remote-contract.test.ts.
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { SandboxSettings } from "../src/instance-config/instance-config.ts";
+import { createSandboxBackend } from "../src/sandbox/sandbox.ts";
 import { FakeRemoteSandboxes } from "./harness/fake-remote-sandboxes.ts";
 import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
@@ -149,5 +154,48 @@ describe("remote Sandbox backend check on a fake Sandbox service", () => {
 		expect(output.stdout).toContain("environment default: failing: Remote Sandbox API error 401: authentication failed");
 		expect(output.code).toBe(1);
 		expect(service.created).toEqual([]);
+	});
+});
+
+describe("remote Sandbox backend destroy by id on a fake Sandbox service", () => {
+	let service: FakeRemoteSandboxes;
+	let dataDir: string;
+	beforeEach(async () => {
+		service = await FakeRemoteSandboxes.start(TOKEN);
+		dataDir = await mkdtemp(join(tmpdir(), "open-ship-remote-"));
+	});
+	afterEach(async () => {
+		await service.close();
+		await rm(dataDir, { recursive: true, force: true });
+	});
+
+	function settings(): SandboxSettings {
+		return {
+			backend: "remote",
+			allowUnsafeLocal: false,
+			environments: new Map([["default", { name: "default", image: "", template: "", setup: undefined, env: {}, network: "on" }]]),
+			defaultEnvironment: "default",
+			repoEnvironments: false,
+			repoSecrets: {},
+			memory: undefined,
+			cpus: undefined,
+			dockerHost: undefined,
+			e2b: undefined,
+			sprites: undefined,
+			remote: { url: service.url, tokenEnv: "REMOTE_SANDBOX_TOKEN", token: TOKEN },
+		};
+	}
+
+	it("destroys a Sandbox of an environment that this process does not know, and does nothing when the Sandbox does not exist", async () => {
+		// An earlier Instance process made this Sandbox for a Repo environment.
+		await service.add("steward-repo-environment", { name: "repo.0123456789abcdef", setup: "true", network: "off", env: {} });
+		const backend = createSandboxBackend(settings(), dataDir);
+
+		await backend.destroy("steward-repo-environment");
+		expect(service.live()).toEqual([]);
+		expect(service.destroyed).toEqual(["steward-repo-environment"]);
+
+		await backend.destroy("steward-repo-environment");
+		expect(service.destroyed).toEqual(["steward-repo-environment"]);
 	});
 });

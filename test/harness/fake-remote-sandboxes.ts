@@ -80,6 +80,8 @@ export class FakeRemoteSandboxes {
 	reportedNetwork: "on" | "off" | undefined;
 	/** How many of the next create requests get 429, as a service at its Sandbox limit answers. */
 	refuseCreates = 0;
+	/** How many of the next destroy requests get 500 and remove nothing, as a service with an outage answers. */
+	refuseDestroys = 0;
 	/** The `Retry-After` header of a 429 answer; `undefined` sends none. */
 	retryAfter: string | undefined = "60";
 	/** Each create request with the status of its answer, in order. A 429 is here and not in `created`. */
@@ -203,6 +205,10 @@ export class FakeRemoteSandboxes {
 		const rest = match[2] ?? "";
 		if (request.method === "GET" && rest === "") return send(response, 200, this.#json(sandbox));
 		if (request.method === "DELETE" && rest === "") {
+			if (this.refuseDestroys > 0) {
+				this.refuseDestroys--;
+				return send(response, 500, { error: "destroy refused" });
+			}
 			await this.#remove(sandbox.id);
 			response.writeHead(204).end();
 			return;

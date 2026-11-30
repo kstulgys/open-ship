@@ -20,13 +20,15 @@ import {
 	repoConfigOptions,
 	REVIEW_LEVELS,
 	type ReviewLevel,
+	type SandboxEnvironment,
 } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine, type ReviewRequest, reviewRunName } from "./review/review.ts";
+import { resolveWorkspaceEnvironment } from "./sandbox/environment.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import { repoConfigLoader } from "./repo-config/repo-config.ts";
-import { ForgeAccessError } from "./shared/errors.ts";
+import { errorText, ForgeAccessError } from "./shared/errors.ts";
 import { createSpendGuard, SpendLedger } from "./spend/spend.ts";
 import { createStewardEngine } from "./steward/steward.ts";
 
@@ -205,10 +207,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			log(`WARNING: The local backend cannot turn the network off (Sandbox environment ${offline.join(", ")}). Its commands keep the network of the host.`);
 		}
 	}
-	// The Sandbox environments of the Instance config, and the ones that Repo configs define (`steward.sandbox`), which
-	// the Steward adds before a round creates or opens its Sandbox.
-	const environments = new Map(config.sandbox.environments);
-	const sandboxes = createSandboxBackend({ ...config.sandbox, environments }, config.dataDir, options.clock);
+	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir, options.clock);
 	const steward = createStewardEngine({
 		forge,
 		sandboxes,
@@ -217,7 +216,6 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		roles: new Set(config.modelRoles.keys()),
 		log,
 		sandbox: config.sandbox,
-		addEnvironment: (environment) => environments.set(environment.name, environment),
 		repoConfigOf,
 	});
 	const ledger = SpendLedger.open(config.dataDir, options.now);
@@ -236,7 +234,18 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows, ...approvals.workflows, ...classifiers.workflows],
 		outputs: [...review.outputs, ...steward.outputs, ...classifiers.outputs],
 		tools: [...steward.tools, ...classifiers.tools],
-		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
+		// The Sandbox environment of the round, with the values of now. A workspace from before the descriptor existed, or
+		// one whose environment the Instance config no longer has, gets no Sandbox.
+		workspaces: async (sandboxId, environment) => {
+			let resolved: SandboxEnvironment;
+			try {
+				resolved = resolveWorkspaceEnvironment(config.sandbox, environment);
+			} catch (error) {
+				log(`Sandbox ${sandboxId}: ${errorText(error)}`);
+				return undefined;
+			}
+			return (await sandboxes.open(sandboxId, resolved))?.target;
+		},
 		onError: (report) => {
 			const access = forgeAccessErrorOf(report);
 			if (access) log(`${access.message}. The Run stopped; the next event starts it again.`);

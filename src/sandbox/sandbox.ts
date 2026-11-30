@@ -25,8 +25,6 @@ import {
 	checkout,
 	DAEMON_PATH,
 	daemonArch,
-	environmentOf,
-	mustEnvironment,
 	READY_FILE,
 	type RunResult,
 	type Sandbox,
@@ -114,18 +112,19 @@ function localBackend(settings: SandboxSettings, root: string): SandboxBackend {
 		});
 	}
 
-	async function open(id: string): Promise<Sandbox | undefined> {
+	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
-		const p = paths(id);
-		if (!(await exists(p.ready))) return undefined;
-		const name = (await exists(p.environment)) ? (await readFile(p.environment, "utf8")).trim() : undefined;
-		const environment = environmentOf(settings, name);
-		return environment && make(id, environment);
+		if (!(await exists(paths(id).ready))) return undefined;
+		return make(id, environment);
 	}
 
 	return {
 		kind: "local",
 		open,
+		async destroy(id) {
+			checkId(id);
+			await rm(paths(id).base, { recursive: true, force: true });
+		},
 		async check(environment) {
 			await mkdir(root, { recursive: true });
 			const base = await mkdtemp(join(root, "check-"));
@@ -139,14 +138,13 @@ function localBackend(settings: SandboxSettings, root: string): SandboxBackend {
 			}
 		},
 		async create(spec) {
-			const opened = await open(spec.id);
+			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
 			const p = paths(spec.id);
-			const environment = mustEnvironment(settings, spec.environment);
 			await rm(p.base, { recursive: true, force: true });
 			for (const dir of [p.workspace, p.home, p.tmp]) await mkdir(dir, { recursive: true });
-			await writeFile(p.environment, environment.name);
-			const sandbox = make(spec.id, environment);
+			await writeFile(p.environment, spec.environment.name);
+			const sandbox = make(spec.id, spec.environment);
 			const bundlePath = join(p.tmp, "open-ship-import.bundle");
 			await writeFile(bundlePath, spec.bundle);
 			await checkout(sandbox.run, bundlePath, spec);
@@ -348,32 +346,35 @@ function dockerBackend(settings: SandboxSettings, dataDir: string): SandboxBacke
 				}
 			},
 			tmp: "/tmp",
-			async dispose() {
-				await docker(["rm", "-f", container]);
-			},
+			dispose: () => destroy(id),
 		});
 	}
 
-	/** The environment of a ready Sandbox, from the label of its container; `undefined` when it is not ready. */
-	async function ready(id: string): Promise<SandboxEnvironment | undefined> {
-		const r = await docker(["inspect", "-f", `{{.State.Running}} {{index .Config.Labels "${ENVIRONMENT_LABEL}"}}`, name(id)]);
-		if (r.exitCode !== 0) return undefined;
-		const [running, label] = r.stdout.toString("utf8").trim().split(" ");
-		// A stopped container (after a host restart) starts again with its files.
-		if (running !== "true" && (await docker(["start", name(id)])).exitCode !== 0) return undefined;
-		if ((await docker(["exec", name(id), "test", "-e", READY_FILE])).exitCode !== 0) return undefined;
-		return environmentOf(settings, label === "<no value>" ? undefined : label);
+	/** Remove the container of Sandbox `id`. A container that does not exist is no error. */
+	async function destroy(id: string): Promise<void> {
+		checkId(id);
+		const r = await docker(["rm", "-f", name(id)]);
+		if (r.exitCode !== 0 && !/no such container/i.test(r.stderr)) throw new Error(`docker rm failed: ${r.stderr.trim()}`);
 	}
 
-	async function open(id: string): Promise<Sandbox | undefined> {
+	/** Whether the container of Sandbox `id` exists, runs and has the ready file. */
+	async function ready(id: string): Promise<boolean> {
+		const r = await docker(["inspect", "-f", "{{.State.Running}}", name(id)]);
+		if (r.exitCode !== 0) return false;
+		// A stopped container (after a host restart) starts again with its files.
+		if (r.stdout.toString("utf8").trim() !== "true" && (await docker(["start", name(id)])).exitCode !== 0) return false;
+		return (await docker(["exec", name(id), "test", "-e", READY_FILE])).exitCode === 0;
+	}
+
+	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
-		const environment = await ready(id);
-		return environment && make(id, environment);
+		return (await ready(id)) ? make(id, environment) : undefined;
 	}
 
 	return {
 		kind: "docker",
 		open,
+		destroy,
 		async check(environment) {
 			const container = name(`check-${randomBytes(6).toString("hex")}`);
 			try {
@@ -384,12 +385,11 @@ function dockerBackend(settings: SandboxSettings, dataDir: string): SandboxBacke
 			}
 		},
 		async create(spec) {
-			const opened = await open(spec.id);
+			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
-			const environment = mustEnvironment(settings, spec.environment);
 			const container = name(spec.id);
 			await docker(["rm", "-f", container]);
-			await start(container, environment);
+			await start(container, spec.environment);
 			await dockerMust(["exec", container, "mkdir", "-p", WORKSPACE]);
 			await dockerMust(["cp", packagedDaemon({ platform: "linux", arch: await containerArch(dockerMust, container) }), `${container}:${DAEMON_PATH}`]);
 			const host = await hostFolder("open-ship-bundle-");
@@ -399,7 +399,7 @@ function dockerBackend(settings: SandboxSettings, dataDir: string): SandboxBacke
 			} finally {
 				await rm(host, { recursive: true, force: true });
 			}
-			const sandbox = make(spec.id, environment);
+			const sandbox = make(spec.id, spec.environment);
 			await checkout(sandbox.run, "/tmp/open-ship-import.bundle", spec);
 			await dockerMust(["exec", container, "sh", "-c", `rm -f /tmp/open-ship-import.bundle && touch ${READY_FILE}`]);
 			return sandbox;

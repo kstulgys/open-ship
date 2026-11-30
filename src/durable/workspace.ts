@@ -12,14 +12,17 @@ import { READ_TOOL } from "./checkout-tools.ts";
 import type { Json } from "./durable.ts";
 import { copyJson, Records } from "./records.ts";
 
-/** The Sandbox a conversation's coding tools work in, and the data its host tools read and update. */
-export const WorkspaceDoc = defineDoc<{ sandboxId: string | null; scope: Json }>({
+/**
+ * The Sandbox a conversation's coding tools work in, the descriptor of its Sandbox environment, and the data its host
+ * tools read and update. A document from before the descriptor existed has no `environment`.
+ */
+export const WorkspaceDoc = defineDoc<{ sandboxId: string | null; environment?: Json; scope: Json }>({
 	kind: "openship.workspace",
 	version: 1,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
-	initial: () => ({ sandboxId: null, scope: null }),
+	initial: () => ({ sandboxId: null, environment: null, scope: null }),
 	checkpointWhen: () => true,
 });
 
@@ -36,6 +39,8 @@ export const CODING_TOOLS: readonly ToolRegistration[] = [READ_TOOL, ...SANDBOX_
 export interface HostToolCall {
 	/** The scope the Run gave this conversation's workspace. */
 	readonly scope: Json;
+	/** The descriptor of the Sandbox environment that the Run gave this conversation's workspace; `null` when it gave none. */
+	readonly environment: Json;
 	/** Replace the scope, for example after a push moved the head commit. */
 	update(scope: Json): Promise<void>;
 	/** The value of a record (see `DurableRuntime.readRecord`), or `null` when it was never written. */
@@ -69,12 +74,13 @@ export function defineHostTool<A>(spec: {
 		executionMode: "sequential",
 		async execute(args, api, c) {
 			// A plain copy: the document object is only valid inside its commit.
-			const scope = await api.commit(
-				async (tx) => JSON.parse(JSON.stringify((await tx.doc(WorkspaceDoc, api.conversationId)).scope)) as Json,
-				c,
-			);
+			const { scope, environment } = await api.commit(async (tx) => {
+				const doc = await tx.doc(WorkspaceDoc, api.conversationId);
+				return { scope: copyJson(doc.scope), environment: copyJson(doc.environment ?? null) };
+			}, c);
 			const text = await spec.execute(args as A, {
 				scope,
+				environment,
 				update: (next) =>
 					api.commit(async (tx) => {
 						(await tx.doc(WorkspaceDoc, api.conversationId)).scope = next;
@@ -95,18 +101,21 @@ export function defineHostTool<A>(spec: {
 
 /**
  * The Harness `env` option: each tool call gets the ExecutionEnv of its conversation's Sandbox, with the Sandbox's
- * fixed environment in place of the Instance environment.
+ * fixed environment in place of the Instance environment. `resolve` gets the Sandbox id and the descriptor of the
+ * Sandbox environment from the workspace document (`null` when it has none).
  */
-export function workspaceEnvs(resolve: (sandboxId: string) => Promise<ExecTarget | undefined>) {
+export function workspaceEnvs(resolve: (sandboxId: string, environment: Json) => Promise<ExecTarget | undefined>) {
 	const envs = new Map<string, { env: ExecutionEnv; close(): void }>();
 	return {
 		async env(target: { conversationId: number; read: any }, c: Context): Promise<ExecutionEnv | undefined> {
-			const doc = (await target.read.snapshot(WorkspaceDoc, target.conversationId, c)) as { sandboxId: string | null } | undefined;
+			const doc = (await target.read.snapshot(WorkspaceDoc, target.conversationId, c)) as
+				| { sandboxId: string | null; environment?: Json }
+				| undefined;
 			const id = doc?.sandboxId;
 			if (!id) return undefined;
 			const cached = envs.get(id);
 			if (cached) return cached.env;
-			const exec = await resolve(id);
+			const exec = await resolve(id, copyJson(doc.environment ?? null));
 			if (!exec) return undefined;
 			const made = build(exec);
 			envs.set(id, made);

@@ -19,9 +19,7 @@ import {
 	checkout,
 	DAEMON_PATH,
 	daemonArch,
-	environmentOf,
 	INPUT_CHUNK,
-	mustEnvironment,
 	READY_FILE,
 	type RunResult,
 	type Sandbox,
@@ -220,12 +218,10 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 		return info && Sandbox.connect(info.sandboxId, connection);
 	}
 
-	async function open(id: string): Promise<Sandbox | undefined> {
+	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
 		const sandbox = await connectTo(id);
 		if (!sandbox) return undefined;
-		const environment = environmentOf(settings, (await sandbox.getInfo()).metadata[ENVIRONMENT_KEY]);
-		if (!environment) return undefined;
 		if ((await exec(sandbox, ["test", "-e", READY_FILE], environment, "/")).exitCode !== 0) return undefined;
 		await keepAlive(sandbox, true);
 		return make(id, sandbox, environment, await bridges.ensure(id, (socket) => serveDaemon(socket, sandbox.sandboxId)));
@@ -234,6 +230,19 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 	return {
 		kind: "e2b",
 		open,
+		async destroy(id) {
+			checkId(id);
+			const { Sandbox } = await sdk();
+			bridges.close(id);
+			const known = made.get(id);
+			made.delete(id);
+			const sandboxIds = new Set((await find(id)).map((info) => info.sandboxId));
+			if (known !== undefined) sandboxIds.add(known);
+			for (const sandboxId of sandboxIds) {
+				extended.delete(sandboxId);
+				await Sandbox.kill(sandboxId, connection);
+			}
+		},
 		async check(environment) {
 			const sandbox = await start(`check-${randomBytes(6).toString("hex")}`, environment);
 			try {
@@ -243,29 +252,28 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 			}
 		},
 		async create(spec) {
-			const opened = await open(spec.id);
+			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
-			const environment = mustEnvironment(settings, spec.environment);
 			// A Sandbox that a crash left half-made is removed first.
 			const { Sandbox } = await sdk();
 			for (const old of await find(spec.id)) await Sandbox.kill(old.sandboxId, connection);
 			bridges.close(spec.id);
 			made.delete(spec.id);
-			const sandbox = await start(spec.id, environment);
+			const sandbox = await start(spec.id, spec.environment);
 			try {
-				await must(sandbox, ["mkdir", "-p", WORKSPACE], environment, "/");
-				const arch = daemonArch(await must(sandbox, ["uname", "-m"], environment, "/"));
+				await must(sandbox, ["mkdir", "-p", WORKSPACE], spec.environment, "/");
+				const arch = daemonArch(await must(sandbox, ["uname", "-m"], spec.environment, "/"));
 				await sandbox.files.write(DAEMON_PATH, await readFile(packagedDaemon({ platform: "linux", arch })), { user: USER });
-				await must(sandbox, ["chmod", "755", DAEMON_PATH], environment, "/");
+				await must(sandbox, ["chmod", "755", DAEMON_PATH], spec.environment, "/");
 				await sandbox.files.write("/tmp/open-ship-import.bundle", spec.bundle, { user: USER });
-				await checkout((argv) => exec(sandbox, argv, environment), "/tmp/open-ship-import.bundle", spec);
-				await must(sandbox, ["sh", "-c", `rm -f /tmp/open-ship-import.bundle && touch ${READY_FILE}`], environment, "/");
+				await checkout((argv) => exec(sandbox, argv, spec.environment), "/tmp/open-ship-import.bundle", spec);
+				await must(sandbox, ["sh", "-c", `rm -f /tmp/open-ship-import.bundle && touch ${READY_FILE}`], spec.environment, "/");
 			} catch (error) {
 				await sandbox.kill().catch(() => undefined);
 				throw error;
 			}
 			made.set(spec.id, sandbox.sandboxId);
-			return make(spec.id, sandbox, environment, await bridges.ensure(spec.id, (socket) => serveDaemon(socket, sandbox.sandboxId)));
+			return make(spec.id, sandbox, spec.environment, await bridges.ensure(spec.id, (socket) => serveDaemon(socket, sandbox.sandboxId)));
 		},
 	};
 }

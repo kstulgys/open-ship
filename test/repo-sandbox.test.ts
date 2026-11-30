@@ -1,7 +1,12 @@
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse, stringify } from "yaml";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { FakeRemoteSandboxes } from "./harness/fake-remote-sandboxes.ts";
+import { exists } from "../src/shared/files.ts";
 import { type ScriptedContext, type ToolResultSeen, userText } from "./harness/scripted-models.ts";
 import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
@@ -369,7 +374,34 @@ describe("steward.sandbox on the remote backend (fake Sandbox service)", () => {
 		expect(service.execs.slice(execsBefore).some((e) => e.argv.join(" ").includes("network-on"))).toBe(false);
 	}, 120_000);
 
-	it("after an Instance restart, destroys the Sandbox of a Repo environment when a Spend limit stops the round before it defines the environment again", async () => {
+	it("after an Instance restart, keeps the network off of the round when the base branch turns the network on, and destroys the Sandbox when the service reports the network on", async () => {
+		service = await FakeRemoteSandboxes.start(TOKEN);
+		const url = service.url;
+		instance = await TestInstance.start({
+			config: (c) => (c.sandbox = { backend: "remote", remote: { url }, repo_environments: true }),
+			env: { REMOTE_SANDBOX_TOKEN: TOKEN },
+		});
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { setup: "true", network: "off" } } });
+		const pr = await failingPullRequest(instance, 55);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		const sandboxId = service.created.find((c) => c.id.startsWith("steward-"))!.id;
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { setup: "true", network: "on" } } });
+		service.reportedNetwork = "on";
+		const execsBefore = service.execs.length;
+		instance.steward.replyWithToolCall("bash", { command: "echo network-on" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Looked." });
+		await instance.boot();
+		await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("network: off")), 60_000);
+
+		expect(service.destroyed).toContain(sandboxId);
+		expect(service.execs.slice(execsBefore).some((e) => e.argv.join(" ").includes("network-on"))).toBe(false);
+	}, 120_000);
+
+	it("after an Instance restart, destroys the Sandbox of a Repo environment when a Spend limit stops the round", async () => {
 		service = await FakeRemoteSandboxes.start(TOKEN);
 		const url = service.url;
 		instance = await TestInstance.start({
@@ -390,5 +422,266 @@ describe("steward.sandbox on the remote backend (fake Sandbox service)", () => {
 		await instance.forge.waitFor(() => service!.destroyed.includes(sandboxId), 60_000);
 
 		expect(service.destroyed).toContain(sandboxId);
+	}, 120_000);
+	it("after an Instance restart, destroys the Sandbox of a Repo environment when a Spend limit stops the round and the Repo config on the base branch is no longer valid", async () => {
+		service = await FakeRemoteSandboxes.start(TOKEN);
+		const url = service.url;
+		instance = await TestInstance.start({
+			config: (c) => (c.sandbox = { backend: "remote", remote: { url }, repo_environments: true }),
+			env: { REMOTE_SANDBOX_TOKEN: TOKEN },
+		});
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { setup: "true", network: "off" } } });
+		const pr = await failingPullRequest(instance, 54);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		const sandboxId = service.created.find((c) => c.id.startsWith("steward-"))!.id;
+		// The Instance Spend limit is reached, and the Repo config that defined the environment is now invalid.
+		const config = parse(await readFile(instance.configPath, "utf8")) as Record<string, unknown>;
+		await writeFile(instance.configPath, stringify({ ...config, spend_limit: 0 }));
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", not_a_key: true } });
+		await instance.boot();
+		await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("**Open Ship Steward** paused")), 60_000);
+
+		expect(service.live()).not.toContain(sandboxId);
+		expect(service.destroyed).toContain(sandboxId);
+	}, 120_000);
+
+	it("after an Instance restart, ends a failed round with the error of the round, removes the host mirror and releases the head branch, when the Sandbox service cannot destroy the Sandbox", async () => {
+		service = await FakeRemoteSandboxes.start(TOKEN);
+		const url = service.url;
+		instance = await TestInstance.start({
+			config: (c) => (c.sandbox = { backend: "remote", remote: { url }, repo_environments: true, repo_secrets: ["NPM_TOKEN"] }),
+			env: { REMOTE_SANDBOX_TOKEN: TOKEN, NPM_TOKEN: "canary-npm-token-56" },
+		});
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { secrets: ["NPM_TOKEN"] } } });
+		const pr = await failingPullRequest(instance, 56);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		const sandboxId = service.created.find((c) => c.id.startsWith("steward-"))!.id;
+		const mirror = join(instance.dataDir, "steward", `${sandboxId}.git`);
+		expect(await exists(mirror)).toBe(true);
+		// The Operator took back the Sandbox secret, so the round fails. Then the Sandbox service refuses the destroy.
+		const config = parse(await readFile(instance.configPath, "utf8")) as Record<string, any>;
+		delete config.sandbox.repo_secrets;
+		await writeFile(instance.configPath, stringify(config));
+		service.refuseDestroys = 1;
+		await instance.boot();
+		await instance.forge.waitFor(
+			(f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("failed with an error")) && f.released.includes(`acme/app:${pr.headRef}`),
+			60_000,
+		);
+
+		const comment = instance.forge.comments(pr.repo, pr.number).find((c) => c.body.includes("failed with an error"))!;
+		expect(comment.body).toContain("no longer allows the Sandbox secret `NPM_TOKEN`");
+		expect(comment.body).not.toContain("destroy refused");
+		expect(await exists(mirror)).toBe(false);
+		expect(service.live()).toContain(sandboxId);
+	}, 120_000);
+});
+
+describe("The Sandbox environment of a round, across an Instance restart", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	/** The comments of the pull request that say that a round pushed no change. */
+	const doneComments = (pr: FakePullRequest) => instance!.forge.comments(pr.repo, pr.number).filter((c) => c.body.includes("pushed no change"));
+
+	it("keeps the Sandbox secrets of the round when steward.sandbox on the base branch changes mid-round, and the next round uses the new ones", async () => {
+		instance = await TestInstance.start({
+			config: withSandbox({ repo_environments: true, repo_secrets: ["NPM_TOKEN", "PYPI_TOKEN"] }),
+			env: { NPM_TOKEN: "canary-npm-token-61", PYPI_TOKEN: "canary-pypi-token-62" },
+		});
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { secrets: ["NPM_TOKEN"] } } });
+		const pr = await failingPullRequest(instance, 61);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { secrets: ["PYPI_TOKEN"] } } });
+		const seen: ToolResultSeen[] = [];
+		instance.steward.replyWithToolCall("bash", { command: "env" });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked." });
+		await instance.boot();
+		await instance.forge.waitFor(() => doneComments(pr).length === 1, 60_000);
+
+		expect(seen[0]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("NPM_TOKEN=canary-npm-token-61") });
+		expect(seen[0]!.text).not.toContain("canary-pypi-token-62");
+
+		instance.steward.replyWithToolCall("bash", { command: "env" });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked again." });
+		await instance.sendComment(pr, "@open-ship look at the test again");
+		await instance.forge.waitFor(() => doneComments(pr).length === 2, 60_000);
+
+		expect(seen[1]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("PYPI_TOKEN=canary-pypi-token-62") });
+		expect(seen[1]!.text).not.toContain("canary-npm-token-61");
+	}, 120_000);
+
+	/** The Sandboxes of Steward rounds that exist on the local backend. */
+	const stewardSandboxes = async () => (await readdir(join(instance!.dataDir, "sandboxes")).catch(() => [])).filter((n) => n.startsWith("steward-"));
+
+	/** Wait until no Sandbox of a Steward round exists: the error end removes it after its comment. */
+	async function noStewardSandboxes(): Promise<string[]> {
+		for (let i = 0; i < 100 && (await stewardSandboxes()).length > 0; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+		return stewardSandboxes();
+	}
+
+	/** Change the Instance config file while the Instance is stopped. */
+	async function changeInstanceConfig(change: (config: Record<string, any>) => void): Promise<void> {
+		const config = parse(await readFile(instance!.configPath, "utf8")) as Record<string, any>;
+		change(config);
+		await writeFile(instance!.configPath, stringify(config));
+	}
+
+	it("gives the commands and the push of a resumed subagent the variables of the round's environment", async () => {
+		instance = await TestInstance.start({ config: withSandbox({ environments: { ci: { env: ["CI_TOKEN"] } } }), env: { CI_TOKEN: "canary-ci-token-65" } });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", environment: "ci" } });
+		const pr = await failingPullRequest(instance, 65);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		const seen: ToolResultSeen[] = [];
+		instance.steward.replyWithToolCall("bash", { command: 'printf "%s" "$CI_TOKEN" > token.txt; env' });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "push", { message: "Write the token file" });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Pushed." });
+		await instance.boot();
+		await instance.forge.waitFor(
+			(f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("Write the token file")) && instance!.steward.pending === 0,
+			60_000,
+		);
+
+		expect(seen[0]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("CI_TOKEN=canary-ci-token-65") });
+		expect(seen[1]).toMatchObject({ toolName: "push", isError: false });
+	}, 120_000);
+
+	it("ends the round with an error comment, and removes its Sandbox, when the Operator removed its environment during a restart", async () => {
+		instance = await TestInstance.start({ config: withSandbox({ environments: { ci: { env: ["CI_TOKEN"] } } }), env: { CI_TOKEN: "canary-ci-token-63" } });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", environment: "ci" } });
+		const pr = await failingPullRequest(instance, 63);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		expect(await stewardSandboxes()).toHaveLength(1);
+		await changeInstanceConfig((c) => delete c.sandbox.environments);
+		await instance.boot();
+		await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("failed with an error")), 60_000);
+
+		const comment = instance.forge.comments(pr.repo, pr.number).find((c) => c.body.includes("failed with an error"))!;
+		expect(comment.body).toContain("no longer has the Sandbox environment `ci`");
+		expect(await noStewardSandboxes()).toEqual([]);
+	}, 120_000);
+
+	it("ends the round with an error comment, and removes its Sandbox, when the Operator took back its Sandbox secret during a restart", async () => {
+		instance = await TestInstance.start({
+			config: withSandbox({ repo_environments: true, repo_secrets: ["NPM_TOKEN"] }),
+			env: { NPM_TOKEN: "canary-npm-token-64" },
+		});
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { secrets: ["NPM_TOKEN"] } } });
+		const pr = await failingPullRequest(instance, 64);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		expect(await stewardSandboxes()).toHaveLength(1);
+		await changeInstanceConfig((c) => delete c.sandbox.repo_secrets);
+		await instance.boot();
+		await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("failed with an error")), 60_000);
+
+		const comment = instance.forge.comments(pr.repo, pr.number).find((c) => c.body.includes("failed with an error"))!;
+		expect(comment.body).toContain("no longer allows the Sandbox secret `NPM_TOKEN`");
+		expect(comment.body).not.toContain("canary-npm-token-64");
+		expect(await noStewardSandboxes()).toEqual([]);
+	}, 120_000);
+
+	it("removes the Sandbox of the round at a stop after a restart, also when the Forge cannot read the Repo config on the base branch", async () => {
+		instance = await TestInstance.start({ config: withSandbox({}) });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
+		const pr = await failingPullRequest(instance, 68);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		expect(await stewardSandboxes()).toHaveLength(1);
+		instance.forge.failReads(".open-ship/config.yml", "Forge answered 502 Bad Gateway");
+		await instance.boot();
+		await instance.sendComment(pr, "@open-ship stop");
+		await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("**Open Ship Steward** stopped")), 60_000);
+
+		expect(await noStewardSandboxes()).toEqual([]);
+		await instance.forge.waitFor((f) => f.labels(pr.repo, pr.number).length === 0, 60_000);
+	}, 120_000);
+
+	/** Remove the Sandbox environment from the durable state of the stopped Instance, as in a round from before the descriptor. */
+	function dropDescriptor(where: "round" | "workspace"): number {
+		const db = new DatabaseSync(join(instance!.dataDir, "state.sqlite"));
+		try {
+			const sql =
+				where === "round"
+					? "UPDATE tasks SET record = json_remove(record, '$.state.checkpoint.state.environment') WHERE json_extract(record, '$.kind') = 'openship.steward' AND json_extract(record, '$.state.checkpoint.state.environment') IS NOT NULL"
+					: "UPDATE document_revisions SET content = json_remove(content, '$.environment') WHERE json_extract(content, '$.sandboxId') IS NOT NULL AND json_extract(content, '$.environment') IS NOT NULL";
+			return Number(db.prepare(sql).run().changes);
+		} finally {
+			db.close();
+		}
+	}
+
+	it("ends a round whose durable state has no Sandbox environment with an error comment, removes its Sandbox, and the next event starts a new round", async () => {
+		instance = await TestInstance.start({ config: withSandbox({}) });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
+		const pr = await failingPullRequest(instance, 66);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		expect(await stewardSandboxes()).toHaveLength(1);
+		expect(dropDescriptor("round")).toBe(1);
+		await instance.boot();
+		await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("failed with an error")), 60_000);
+
+		const comment = instance.forge.comments(pr.repo, pr.number).find((c) => c.body.includes("failed with an error"))!;
+		expect(comment.body).toContain("has no Sandbox environment");
+		expect(await noStewardSandboxes()).toEqual([]);
+
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Looked." });
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => doneComments(pr).length === 1, 60_000);
+	}, 120_000);
+
+	it("gives the coding tools and the push of a resumed subagent no Sandbox when its workspace has no Sandbox environment", async () => {
+		instance = await TestInstance.start({ config: withSandbox({ environments: { ci: { env: ["CI_TOKEN"] } } }), env: { CI_TOKEN: "canary-ci-token-67" } });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", environment: "ci" } });
+		const pr = await failingPullRequest(instance, 67);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		expect(dropDescriptor("workspace")).toBeGreaterThan(0);
+		const seen: ToolResultSeen[] = [];
+		instance.steward.replyWithToolCall("bash", { command: "env" });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "push", { message: "Change nothing" });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked." });
+		await instance.boot();
+		await instance.forge.waitFor(() => doneComments(pr).length === 1, 60_000);
+
+		expect(seen[0]).toMatchObject({ toolName: "bash", isError: true, text: expect.stringContaining("No execution environment") });
+		expect(seen[0]!.text).not.toContain("canary-ci-token-67");
+		expect(seen[1]).toMatchObject({ toolName: "push", isError: true, text: expect.stringContaining("no Sandbox environment") });
 	}, 120_000);
 });
