@@ -4,7 +4,7 @@ Railway has no Docker daemon, so the Steward runs its Sandboxes on E2B (see [E2B
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/open-ship)
 
-The Railway template does steps 1 to 5. It asks for `ANTHROPIC_API_KEY` and `E2B_API_KEY`, and gives the other variables the values in step 3. Before you deploy, set your Repos in `repos` of `OPEN_SHIP_CONFIG_YAML`, such as `repos: [acme/app, acme/api]`. Then continue at step 6. The template uses the image `ghcr.io/kstulgys/open-ship:0.3.2`. To deploy a newer version, change the image tag of the service.
+The Railway template does steps 1 to 5. It asks for `ANTHROPIC_API_KEY` and `E2B_API_KEY`, and gives the other variables the values in step 3. Before you deploy, set your Repos in `repos` of `OPEN_SHIP_CONFIG_YAML`, such as `repos: [acme/app, acme/api]`. Then continue at step 6. The template uses the image `ghcr.io/kstulgys/open-ship:0.3.3`. To deploy a newer version, change the image tag of the service.
 
 1. Create an empty project on Railway. In it, add a service from the Docker image `ghcr.io/kstulgys/open-ship:<version>`.
 2. Add a volume to the service, mounted at `/data`.
