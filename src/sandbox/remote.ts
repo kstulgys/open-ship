@@ -64,8 +64,11 @@ class RemoteApiError extends Error {
 	}
 }
 
-/** The wait that a `Retry-After` header asks for: a number of seconds or an HTTP date. `undefined` when there is none. */
-function retryAfterMs(header: string | null, now: number): number | undefined {
+/**
+ * Read a `Retry-After` header: a number of seconds or an HTTP date, which `now` (the time of the Instance clock) turns
+ * into a wait. Returns the wait in milliseconds, or `undefined` when there is no header.
+ */
+function parseRetryAfter(header: string | null, now: number): number | undefined {
 	if (header === null || header.trim() === "") return undefined;
 	if (/^\d+$/.test(header.trim())) return Number(header.trim()) * 1000;
 	const date = Date.parse(header);
@@ -83,6 +86,8 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 	const service = settings.remote;
 	if (!service) throw new Error("The remote backend needs sandbox.remote settings");
 	const base = service.url;
+	// The time of the Instance clock. The waits after a 429 and their 30-minute limit both use it.
+	const now = () => clock?.now() ?? Date.now();
 	const authorization = `Bearer ${service.token}`;
 	const bridges = bridgeSockets(join(dataDir, "remote"));
 	const sandboxUrl = (id: string) => `${base}/v1/sandboxes/${encodeURIComponent(id)}`;
@@ -107,7 +112,7 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 			const error = (JSON.parse(text) as { error?: unknown }).error;
 			if (typeof error === "string") message = error;
 		} catch {}
-		throw new RemoteApiError(response.status, message, retryAfterMs(response.headers.get("retry-after"), Date.now()));
+		throw new RemoteApiError(response.status, message, parseRetryAfter(response.headers.get("retry-after"), now()));
 	}
 
 	/** The service's record of Sandbox `id`; `undefined` when it has none. */
@@ -153,7 +158,6 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 	 * no HTTP status, so the Run does not start the 30 minutes again.
 	 */
 	async function createForRound(id: string, environment: SandboxEnvironment, size?: SandboxRequestSize): Promise<void> {
-		const now = () => clock?.now() ?? Date.now();
 		const deadline = now() + CREATE_RETRY_LIMIT_MS;
 		for (;;) {
 			try {
