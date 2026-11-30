@@ -22,15 +22,14 @@ import { finished } from "node:stream/promises";
 import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
+import { environmentOf } from "./environment.ts";
 import {
 	checkId,
 	discoverHome,
-	environmentOf,
 	type HomeLayout,
 	type HomeSandboxAccess,
 	homeSandbox,
 	INPUT_CHUNK,
-	mustEnvironment,
 	provisionHome,
 	type RunResult,
 	type Sandbox,
@@ -276,7 +275,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		});
 	}
 
-	async function open(id: string): Promise<Sandbox | undefined> {
+	async function open(id: string, given?: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
 		const sprites = await sdk();
 		const sprite = await sprites.getSprite(spriteName(id)).catch((error: unknown) => {
@@ -286,7 +285,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		if (!sprite) return undefined;
 		const { layout, readyFor } = await discover(sprite);
 		if (readyFor === undefined) return undefined;
-		const environment = environmentOf(settings, readyFor);
+		const environment = given ?? environmentOf(settings, readyFor);
 		if (!environment) return undefined;
 		if (environment.network === "off") {
 			// After a restart, the Sprite must still deny the network. When it does not, it is removed.
@@ -319,9 +318,9 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 			}
 		},
 		async create(spec) {
-			const opened = await open(spec.id);
+			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
-			const environment = mustEnvironment(settings, spec.environment);
+			const environment = spec.environment;
 			const name = spriteName(spec.id);
 			// A Sprite that a crash left half-made is removed first.
 			bridges.close(spec.id);

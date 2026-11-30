@@ -42,7 +42,7 @@ describe("local Sandbox backend destroy by id", () => {
 	it("removes the folder of the Sandbox, and does nothing when the Sandbox does not exist", async () => {
 		const pr = await forge.addGitPullRequest({ repo: "acme/app", number: 1 }, { base: { "a.txt": "a\n" }, head: { "a.txt": "b\n" } });
 		const bundle = await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha);
-		await createSandboxBackend(settings("local"), dataDir).create({ id: "steward-local", bundle, branch: pr.headRef, sha: pr.headSha, environment: "default" });
+		await createSandboxBackend(settings("local"), dataDir).create({ id: "steward-local", bundle, branch: pr.headRef, sha: pr.headSha, environment: settings("local").environments.get("default")! });
 		const backend = createSandboxBackend(settings("local"), dataDir);
 
 		await backend.destroy("steward-local");

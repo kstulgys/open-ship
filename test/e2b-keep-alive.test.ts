@@ -94,7 +94,7 @@ describe("e2b Sandbox lifetime", () => {
 
 	async function created() {
 		const backend = e2bBackend(SETTINGS, dataDir);
-		const sandbox = await backend.create({ id: "round-1", bundle: new Uint8Array(), branch: "fix", sha: "a".repeat(40), environment: "default" });
+		const sandbox = await backend.create({ id: "round-1", bundle: new Uint8Array(), branch: "fix", sha: "a".repeat(40), environment: SETTINGS.environments.get("default")! });
 		return sandbox;
 	}
 

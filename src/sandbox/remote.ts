@@ -19,15 +19,14 @@ import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
+import { environmentOf } from "./environment.ts";
 import {
 	checkId,
 	discoverHome,
-	environmentOf,
 	type HomeLayout,
 	type HomeSandboxAccess,
 	homeSandbox,
 	INPUT_CHUNK,
-	mustEnvironment,
 	provisionHome,
 	type RunResult,
 	type Sandbox,
@@ -292,11 +291,11 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 		});
 	}
 
-	async function open(id: string): Promise<Sandbox | undefined> {
+	async function open(id: string, given?: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
 		const record = await describe(id);
 		if (!record) return undefined;
-		const environment = environmentOf(settings, record.environment);
+		const environment = given ?? environmentOf(settings, record.environment);
 		if (!environment) return undefined;
 		// After a restart, the service must still report the network off. When it does not, the Sandbox is destroyed.
 		try {
@@ -330,9 +329,9 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 			}
 		},
 		async create(spec) {
-			const opened = await open(spec.id);
+			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
-			const environment = mustEnvironment(settings, spec.environment);
+			const environment = spec.environment;
 			// A Sandbox that a crash left half-made is destroyed first.
 			bridges.close(spec.id);
 			await destroy(spec.id);

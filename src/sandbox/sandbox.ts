@@ -17,6 +17,7 @@ import {
 import type { Clock } from "../durable/durable.ts";
 import { exists } from "../shared/files.ts";
 import { e2bBackend } from "./e2b.ts";
+import { environmentOf } from "./environment.ts";
 import { remoteBackend } from "./remote.ts";
 import { spritesBackend } from "./sprites.ts";
 
@@ -25,8 +26,6 @@ import {
 	checkout,
 	DAEMON_PATH,
 	daemonArch,
-	environmentOf,
-	mustEnvironment,
 	READY_FILE,
 	type RunResult,
 	type Sandbox,
@@ -114,10 +113,11 @@ function localBackend(settings: SandboxSettings, root: string): SandboxBackend {
 		});
 	}
 
-	async function open(id: string): Promise<Sandbox | undefined> {
+	async function open(id: string, given?: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
 		const p = paths(id);
 		if (!(await exists(p.ready))) return undefined;
+		if (given) return make(id, given);
 		const name = (await exists(p.environment)) ? (await readFile(p.environment, "utf8")).trim() : undefined;
 		const environment = environmentOf(settings, name);
 		return environment && make(id, environment);
@@ -143,10 +143,10 @@ function localBackend(settings: SandboxSettings, root: string): SandboxBackend {
 			}
 		},
 		async create(spec) {
-			const opened = await open(spec.id);
+			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
 			const p = paths(spec.id);
-			const environment = mustEnvironment(settings, spec.environment);
+			const environment = spec.environment;
 			await rm(p.base, { recursive: true, force: true });
 			for (const dir of [p.workspace, p.home, p.tmp]) await mkdir(dir, { recursive: true });
 			await writeFile(p.environment, environment.name);
@@ -363,20 +363,23 @@ function dockerBackend(settings: SandboxSettings, dataDir: string): SandboxBacke
 		if (r.exitCode !== 0 && !/no such container/i.test(r.stderr)) throw new Error(`docker rm failed: ${r.stderr.trim()}`);
 	}
 
-	/** The environment of a ready Sandbox, from the label of its container; `undefined` when it is not ready. */
-	async function ready(id: string): Promise<SandboxEnvironment | undefined> {
+	/**
+	 * The environment of a ready Sandbox: `given`, or the one that the label of its container names. `undefined` when it
+	 * is not ready.
+	 */
+	async function ready(id: string, given?: SandboxEnvironment): Promise<SandboxEnvironment | undefined> {
 		const r = await docker(["inspect", "-f", `{{.State.Running}} {{index .Config.Labels "${ENVIRONMENT_LABEL}"}}`, name(id)]);
 		if (r.exitCode !== 0) return undefined;
 		const [running, label] = r.stdout.toString("utf8").trim().split(" ");
 		// A stopped container (after a host restart) starts again with its files.
 		if (running !== "true" && (await docker(["start", name(id)])).exitCode !== 0) return undefined;
 		if ((await docker(["exec", name(id), "test", "-e", READY_FILE])).exitCode !== 0) return undefined;
-		return environmentOf(settings, label === "<no value>" ? undefined : label);
+		return given ?? environmentOf(settings, label === "<no value>" ? undefined : label);
 	}
 
-	async function open(id: string): Promise<Sandbox | undefined> {
+	async function open(id: string, given?: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
-		const environment = await ready(id);
+		const environment = await ready(id, given);
 		return environment && make(id, environment);
 	}
 
@@ -394,9 +397,9 @@ function dockerBackend(settings: SandboxSettings, dataDir: string): SandboxBacke
 			}
 		},
 		async create(spec) {
-			const opened = await open(spec.id);
+			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
-			const environment = mustEnvironment(settings, spec.environment);
+			const environment = spec.environment;
 			const container = name(spec.id);
 			await docker(["rm", "-f", container]);
 			await start(container, environment);

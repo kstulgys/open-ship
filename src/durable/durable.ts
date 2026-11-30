@@ -122,10 +122,11 @@ export interface AgentRequest<T> {
 	 */
 	readonly checkout?: string;
 	/**
-	 * Give the model the coding tools (read, write, edit, bash) in this Sandbox. `scope` is the data that host tools
-	 * of this conversation read and update.
+	 * Give the model the coding tools (read, write, edit, bash) in this Sandbox. `environment` is the descriptor of its
+	 * Sandbox environment, which `workspaces` gets with the Sandbox id. `scope` is the data that host tools of this
+	 * conversation read and update.
 	 */
-	readonly workspace?: { readonly sandboxId: string; readonly scope: Json };
+	readonly workspace?: { readonly sandboxId: string; readonly environment: Json; readonly scope: Json };
 	/** The data that host tools of this conversation read and update, for an agent with no `workspace`. */
 	readonly scope?: Json;
 	/** Host tools the model may call besides `output`. Register each one with `openDurableRuntime`. */
@@ -432,8 +433,11 @@ export interface OpenDurableOptions {
 	readonly outputs: readonly AgentOutput<unknown>[];
 	/** Host tools that agents may get through `AgentRequest.tools`. */
 	readonly tools?: readonly HostTool[];
-	/** Finds the Sandbox of a workspace; without it, no agent can have a workspace. */
-	readonly workspaces?: (sandboxId: string) => Promise<ExecTarget | undefined>;
+	/**
+	 * Finds the Sandbox of a workspace from its id and the descriptor of its Sandbox environment (`null` for a workspace
+	 * from before the descriptor existed). Without it, no agent can have a workspace.
+	 */
+	readonly workspaces?: (sandboxId: string, environment: Json) => Promise<ExecTarget | undefined>;
 	readonly onError?: (error: unknown) => void;
 	/** Without it, no Spend is recorded. */
 	readonly spend?: DurableSpend;
@@ -1008,6 +1012,7 @@ function runContext(
 				if (request.workspace) {
 					const workspace = await tx.doc(WorkspaceDoc, child.id);
 					workspace.sandboxId = request.workspace.sandboxId;
+					workspace.environment = request.workspace.environment;
 					workspace.scope = request.workspace.scope;
 				} else if (request.scope !== undefined) {
 					(await tx.doc(WorkspaceDoc, child.id)).scope = request.scope;

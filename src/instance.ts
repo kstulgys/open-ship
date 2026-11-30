@@ -20,13 +20,15 @@ import {
 	repoConfigOptions,
 	REVIEW_LEVELS,
 	type ReviewLevel,
+	type SandboxEnvironment,
 } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine, type ReviewRequest, reviewRunName } from "./review/review.ts";
+import { descriptorOf, resolveEnvironment } from "./sandbox/environment.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import { repoConfigLoader } from "./repo-config/repo-config.ts";
-import { ForgeAccessError } from "./shared/errors.ts";
+import { errorText, ForgeAccessError } from "./shared/errors.ts";
 import { createSpendGuard, SpendLedger } from "./spend/spend.ts";
 import { createStewardEngine } from "./steward/steward.ts";
 
@@ -206,7 +208,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		}
 	}
 	// The Sandbox environments of the Instance config, and the ones that Repo configs define (`steward.sandbox`), which
-	// the Steward adds before a round creates or opens its Sandbox.
+	// the Steward adds when it chooses the environment of a round. Only an `open` that gets no environment reads them.
 	const environments = new Map(config.sandbox.environments);
 	const sandboxes = createSandboxBackend({ ...config.sandbox, environments }, config.dataDir, options.clock);
 	const steward = createStewardEngine({
@@ -236,7 +238,20 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		workflows: [...review.workflows, ...steward.workflows, ...configCheck.workflows, ...approvals.workflows, ...classifiers.workflows],
 		outputs: [...review.outputs, ...steward.outputs, ...classifiers.outputs],
 		tools: [...steward.tools, ...classifiers.tools],
-		workspaces: async (sandboxId) => (await sandboxes.open(sandboxId))?.target,
+		// The Sandbox environment of the round, with the values of now. A workspace from before the descriptor existed, or
+		// one whose environment the Instance config no longer has, gets no Sandbox.
+		workspaces: async (sandboxId, environment) => {
+			const descriptor = descriptorOf(environment);
+			if (!descriptor) return undefined;
+			let resolved: SandboxEnvironment;
+			try {
+				resolved = resolveEnvironment(config.sandbox, descriptor);
+			} catch (error) {
+				log(`Sandbox ${sandboxId}: ${errorText(error)}`);
+				return undefined;
+			}
+			return (await sandboxes.open(sandboxId, resolved))?.target;
+		},
 		onError: (report) => {
 			const access = forgeAccessErrorOf(report);
 			if (access) log(`${access.message}. The Run stopped; the next event starts it again.`);

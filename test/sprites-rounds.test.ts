@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SandboxSettings } from "../src/instance-config/instance-config.ts";
 import { createSandboxBackend } from "../src/sandbox/sandbox.ts";
-import { repoEnvironment } from "../src/sandbox/sandbox-parts.ts";
+import { repoEnvironment } from "../src/sandbox/environment.ts";
 import { FakeForge, type FakePullRequest } from "./harness/fake-forge.ts";
 import { FakeSprites } from "./harness/fake-sprites.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
@@ -211,7 +211,7 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 			bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
 			branch: pr.headRef,
 			sha: pr.headSha,
-			environment: "default",
+			environment: settings().environments.get("default")!,
 		};
 		// A crash left this Sprite with no ready file.
 		await sprites.add("open-ship-steward-half-made");
@@ -237,7 +237,7 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 		expect(longest).toHaveLength(63);
 
 		for (const id of [longest, twin]) {
-			await createSandboxBackend(settings(), dataDir).create({ id, bundle, branch: pr.headRef, sha: pr.headSha, environment: "default" });
+			await createSandboxBackend(settings(), dataDir).create({ id, bundle, branch: pr.headRef, sha: pr.headSha, environment: settings().environments.get("default")! });
 		}
 
 		expect(sprites.live()).toHaveLength(2);
@@ -258,7 +258,7 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 			bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
 			branch: pr.headRef,
 			sha: pr.headSha,
-			environment: "default",
+			environment: settings("off").environments.get("default")!,
 		};
 		await createSandboxBackend(settings("off"), dataDir).create(spec);
 		expect(await (await createSandboxBackend(settings("off"), dataDir).open(spec.id))?.head()).toBe(pr.headSha);
@@ -271,7 +271,7 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 
 	it("opens the Sprite of a Repo environment only when the environment is defined again, and then reads the deny policy back", async () => {
 		const pr = await failingPullRequest(forge, 68);
-		const base = settings();
+		const base: SandboxSettings = { ...settings(), repoEnvironments: true };
 		const environment = repoEnvironment(base, "acme/app", "main", { setup: "true", secrets: [], network: "off" });
 		const withRepo = (): SandboxSettings => ({ ...base, environments: new Map([...base.environments, [environment.name, environment]]) });
 		const spec = {
@@ -279,7 +279,7 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 			bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
 			branch: pr.headRef,
 			sha: pr.headSha,
-			environment: environment.name,
+			environment,
 		};
 		await createSandboxBackend(withRepo(), dataDir).create(spec);
 		sprites.reportedPolicy = { rules: [{ domain: "*", action: "allow" }] };
@@ -293,14 +293,14 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 
 	it("a destroy after a restart removes the Sprite of a Repo environment, and does nothing when the Sprite does not exist", async () => {
 		const pr = await failingPullRequest(forge, 69);
-		const base = settings();
+		const base: SandboxSettings = { ...settings(), repoEnvironments: true };
 		const environment = repoEnvironment(base, "acme/app", "main", { setup: "true", secrets: [], network: "off" });
 		const spec = {
 			id: "steward-repo-destroy",
 			bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
 			branch: pr.headRef,
 			sha: pr.headSha,
-			environment: environment.name,
+			environment,
 		};
 		await createSandboxBackend({ ...base, environments: new Map([...base.environments, [environment.name, environment]]) }, dataDir).create(spec);
 
