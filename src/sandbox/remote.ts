@@ -328,15 +328,14 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 		async create(spec) {
 			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
-			const environment = spec.environment;
 			// A Sandbox that a crash left half-made is destroyed first.
 			bridges.close(spec.id);
 			await destroy(spec.id);
-			await createForRound(spec.id, environment, spec.size);
+			await createForRound(spec.id, spec.environment, spec.size);
 			try {
 				const { layout } = await discover(spec.id);
-				await provisionHome(access(spec.id), layout, spec, environment, "Sandbox");
-				return await sandboxFor(spec.id, layout, environment);
+				await provisionHome(access(spec.id), layout, spec, spec.environment, "Sandbox");
+				return await sandboxFor(spec.id, layout, spec.environment);
 			} catch (error) {
 				await destroy(spec.id).catch(() => undefined);
 				throw error;

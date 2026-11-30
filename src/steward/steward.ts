@@ -46,7 +46,7 @@ import { errorText } from "../shared/errors.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend, SandboxRequestSize } from "../sandbox/sandbox.ts";
 import { hideSecrets } from "../sandbox/hide-secrets.ts";
-import { chooseEnvironment, descriptorOf, type EnvironmentChoice, resolveEnvironment } from "../sandbox/environment.ts";
+import { chooseEnvironment, type EnvironmentChoice, resolveEnvironment, resolveWorkspaceEnvironment } from "../sandbox/environment.ts";
 import {
 	mappedRole,
 	type ModelRoleName,
@@ -402,12 +402,44 @@ export function createStewardEngine(options: {
 
 	/**
 	 * Remove the Sandbox and the host mirror of a round. The Sandbox is destroyed by its id alone, so this reads no Repo
-	 * config: it works after a restart also when the Repo config on the base branch cannot be read.
+	 * config: it works after a restart also when the Repo config on the base branch cannot be read. The host mirror is
+	 * removed also when the destroy fails.
 	 */
 	async function disposeWorkspace(run: RunContext, sandboxId: string): Promise<void> {
 		run.releaseWorkspace(sandboxId);
-		await sandboxes.destroy(sandboxId);
-		await rm(mirrorOf(sandboxId), { recursive: true, force: true });
+		try {
+			await sandboxes.destroy(sandboxId);
+		} finally {
+			await rm(mirrorOf(sandboxId), { recursive: true, force: true });
+		}
+	}
+
+	/**
+	 * Remove the Sandbox and the host mirror of a round at an end of the session or after an error. An error of the
+	 * destroy is logged and not thrown, so it does not hide the first error, and the end goes on.
+	 */
+	async function disposeAtEnd(run: RunContext, sandboxId: string): Promise<void> {
+		try {
+			await disposeWorkspace(run, sandboxId);
+		} catch (error) {
+			log(`Steward: could not remove the Sandbox ${sandboxId}`, error);
+		}
+	}
+
+	/**
+	 * Run `body`, then remove the Sandbox and the host mirror of `sandboxId`. When `body` throws, its error is the one
+	 * that the step throws: an error of the destroy is only logged.
+	 */
+	async function withWorkspace<T>(run: RunContext, sandboxId: string, body: () => Promise<T>): Promise<T> {
+		let result: T;
+		try {
+			result = await body();
+		} catch (error) {
+			await disposeAtEnd(run, sandboxId);
+			throw error;
+		}
+		await disposeWorkspace(run, sandboxId);
+		return result;
 	}
 
 	/**
@@ -449,7 +481,7 @@ export function createStewardEngine(options: {
 			await refuseAfterEnd(scope, call, "Nothing was pushed.");
 			let pushed: { newSha: string; commits: number } | undefined;
 			try {
-				const environment = workspaceEnvironment(call.environment);
+				const environment = resolveWorkspaceEnvironment(options.sandbox, call.environment);
 				pushed = await pushSandbox(scope, environment, args.message?.trim() || "Fix failing checks", args.note?.trim() || undefined);
 			} catch (error) {
 				if (error instanceof PushRejected) throw new Error(`The Forge refused the push: ${error.message}`);
@@ -617,7 +649,7 @@ export function createStewardEngine(options: {
 				await unregister(run, input);
 				await clearLabels(input);
 				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
-				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+				await disposeAtEnd(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 				await releaseHead(input, state);
 			},
 			/**
@@ -625,7 +657,7 @@ export function createStewardEngine(options: {
 			 * and the work it holds, says once why it waits, and sleeps until an event wakes it.
 			 */
 			async pause(input, state, run, stop) {
-				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+				await disposeAtEnd(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 				await setLabel(input, STEWARD_WORKING_LABEL, false);
 				let next = state;
 				if (!state.paused) {
@@ -654,7 +686,7 @@ export function createStewardEngine(options: {
 				"end error",
 				`**Open Ship Steward** stopped: round ${state.round} failed with an error, so the session ended.\n\n\`\`\`\n${errorText(error).replaceAll("\`\`\`", "'''")}\n\`\`\`\n\nComment \`${triggerPhrase} steward\` to start a new session.`,
 			);
-			await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+			await disposeAtEnd(run, sandboxIdOf(`${run.runName} round ${state.round}`));
 			await releaseHead(input, state);
 		},
 		steps: {
@@ -697,7 +729,8 @@ export function createStewardEngine(options: {
 					const baseSha = await forge.getBranchSha(repoOf(input), pull.baseRef);
 					if (!state.attempted.includes(updateKey(baseSha)) && !(await forge.containsCommit(repoOf(input), pull.headSha, baseSha))) {
 						const update = { baseRef: pull.baseRef, baseSha, headSha: pull.headSha };
-						const environment = await chooseRound(repoOf(input), pull.baseRef);
+						// The merge runs only git. An unknown name gets the default environment; the round that follows reports it.
+						const { unknown: _, ...environment } = await chooseSandboxEnvironment(repoOf(input), pull.baseRef);
 						return { next: "update", state: { ...state, head, update, environment, recheckAt: null, mergeChecks: 0 } };
 					}
 				}
@@ -722,11 +755,8 @@ export function createStewardEngine(options: {
 				const work = failures.length + findings.length + comments.length + state.instructions.length + classifiers.length;
 				if (work > 0 || conflict !== null) {
 					// A session that starts with work says what it did after the round, not that it waits.
-					const environment = await chooseRound(repoOf(input), pull.baseRef);
-					return {
-						next: "fix",
-						state: { ...state, head, failures, conflict, findings, classifiers, environment, announced: true, recheckAt: null, mergeChecks },
-					};
+					const round = { ...state, head, failures, conflict, findings, classifiers, announced: true, recheckAt: null, mergeChecks };
+					return startRound(input, run, pull, round);
 				}
 				if (!state.announced) {
 					await postOnce(
@@ -757,15 +787,13 @@ export function createStewardEngine(options: {
 				const name = `${run.runName} update ${update.baseSha}`;
 				const sandboxId = sandboxIdOf(name);
 				// The merge runs only git, so the setup script does not run, and it asks for a small Sandbox whatever the Repo
-				// config asks for. An unknown name falls back to the default; the round reports it.
-				try {
-					const choice = chosenEnvironment(state);
-					const descriptor = "descriptor" in choice ? choice.descriptor : { kind: "instance" as const, name: options.sandbox.defaultEnvironment };
-					const environment = resolveEnvironment(options.sandbox, descriptor);
+				// config asks for.
+				return withWorkspace(run, sandboxId, async () => {
+					const environment = resolveEnvironment(options.sandbox, chosenEnvironment(state).descriptor);
 					await ensureWorkspace(repo, head, sandboxId, environment, "small");
 					const conflictFiles = await startMerge(repo, head, sandboxId, environment, update);
 					if (conflictFiles.length > 0) {
-						return { next: "fix", state: { ...next, conflict: update, failures: [], findings: [], classifiers: [], announced: true } };
+						return startRound(input, run, pull, { ...next, conflict: update, failures: [], findings: [], classifiers: [], announced: true });
 					}
 					const scope: StewardScope = {
 						owner: input.owner,
@@ -784,9 +812,7 @@ export function createStewardEngine(options: {
 						if (!(error instanceof PushRejected)) throw error;
 					}
 					return { next: "look", state: next };
-				} finally {
-					await disposeWorkspace(run, sandboxId);
-				}
+				});
 			},
 
 			async wait(_input, state) {
@@ -825,15 +851,6 @@ export function createStewardEngine(options: {
 				const roundName = `${run.runName} round ${state.round}`;
 				const sandboxId = sandboxIdOf(roundName);
 				const choice = chosenEnvironment(state);
-				if ("unknown" in choice) {
-					await postOnce(
-						run,
-						input,
-						`round ${state.round} environment`,
-						`**Open Ship Steward** did not run round ${state.round}: the Repo config on \`${pull.baseRef}\` selects the Sandbox environment \`${choice.unknown}\`, and the Instance config defines no environment with that name (defined: ${environmentNames()}). Fix \`steward.environment\` in \`.open-ship/config.yml\`, or ask the Operator to add the environment.\n\n${payerLine(run.paidBy)}`,
-					);
-					return { next: "look", state: afterRound(state, skippedFailures(state, head), state.conflict ?? null) };
-				}
 				// The values of now. When the Instance config no longer has the environment or one of its Sandbox secrets, the
 				// round ends with an error, and the error end removes its Sandbox.
 				const environment = resolveEnvironment(options.sandbox, choice.descriptor);
@@ -1014,16 +1031,31 @@ export function createStewardEngine(options: {
 		return loaded.kind === "ok" ? loaded.config.steward.updateBranch : "conflict";
 	}
 
-	/** Choose the Sandbox environment of the next round from the Repo config on the base branch (see `chooseEnvironment`). */
-	async function chooseRound(repo: RepoRef, baseRef: string): Promise<EnvironmentChoice> {
+	/** Choose the Sandbox environment from the Repo config on the base branch (see `chooseEnvironment`). */
+	async function chooseSandboxEnvironment(repo: RepoRef, baseRef: string): Promise<EnvironmentChoice & { unknown?: string }> {
 		return chooseEnvironment(options.sandbox, await repoConfigOf(repo, baseRef), repoFullName(repo), baseRef);
 	}
 
-	/** The Sandbox environment of a subagent's workspace, with the values of now. */
-	function workspaceEnvironment(value: Json): SandboxEnvironment {
-		const descriptor = descriptorOf(value);
-		if (!descriptor) throw new Error("The workspace has no Sandbox environment. Nothing was pushed.");
-		return resolveEnvironment(options.sandbox, descriptor);
+	/**
+	 * Go to the round of `state` with the Sandbox environment that the Repo config on the base branch chooses. When the
+	 * Repo config selects a name that the Instance config lacks, the round does not run, and a comment says why.
+	 */
+	async function startRound(
+		input: StewardInput,
+		run: RunContext,
+		pull: PullRequest,
+		state: StewardState,
+	): Promise<{ next: "fix" | "look"; state: StewardState }> {
+		const { unknown, ...environment } = await chooseSandboxEnvironment(repoOf(input), pull.baseRef);
+		if (unknown === undefined) return { next: "fix", state: { ...state, environment } };
+		await postOnce(
+			run,
+			input,
+			`round ${state.round} environment`,
+			`**Open Ship Steward** did not run round ${state.round}: the Repo config on \`${pull.baseRef}\` selects the Sandbox environment \`${unknown}\`, and the Instance config defines no environment with that name (defined: ${environmentNames()}). Fix \`steward.environment\` in \`.open-ship/config.yml\`, or ask the Operator to add the environment.\n\n${payerLine(run.paidBy)}`,
+		);
+		const head = state.head ?? { ref: pull.headRef, sha: pull.headSha };
+		return { next: "look", state: afterRound(state, skippedFailures(state, head), state.conflict ?? null) };
 	}
 
 	function environmentNames(): string {

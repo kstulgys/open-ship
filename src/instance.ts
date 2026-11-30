@@ -25,7 +25,7 @@ import {
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine, type ReviewRequest, reviewRunName } from "./review/review.ts";
-import { descriptorOf, resolveEnvironment } from "./sandbox/environment.ts";
+import { resolveWorkspaceEnvironment } from "./sandbox/environment.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import { repoConfigLoader } from "./repo-config/repo-config.ts";
 import { errorText, ForgeAccessError } from "./shared/errors.ts";
@@ -237,11 +237,9 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		// The Sandbox environment of the round, with the values of now. A workspace from before the descriptor existed, or
 		// one whose environment the Instance config no longer has, gets no Sandbox.
 		workspaces: async (sandboxId, environment) => {
-			const descriptor = descriptorOf(environment);
-			if (!descriptor) return undefined;
 			let resolved: SandboxEnvironment;
 			try {
-				resolved = resolveEnvironment(config.sandbox, descriptor);
+				resolved = resolveWorkspaceEnvironment(config.sandbox, environment);
 			} catch (error) {
 				log(`Sandbox ${sandboxId}: ${errorText(error)}`);
 				return undefined;

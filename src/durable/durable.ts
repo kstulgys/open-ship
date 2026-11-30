@@ -717,13 +717,7 @@ function workflowTask(
 			// A pausable stop pauses a workflow that can pause; each other stop ends the Run.
 			const pause = (stop: RunStop) => (stop.pausable && workflow.spend?.pause ? workflow.spend.pause : undefined);
 			let result: StepResult<Json> | undefined;
-			const limit = spend && account && limited ? await spend.check(account) : undefined;
-			if (limit) {
-				const stop = spendStop(limit);
-				const paused = pause(stop);
-				if (!paused) return stopRun(stop);
-				result = await paused(input.input, checkpoint.state, run, stop);
-			}
+			let limit: SpendStop | undefined;
 			const failRun = async (state: Json, error: unknown): Promise<void> => {
 				onError(error);
 				await workflow.fail!(input.input, state, run, error);
@@ -732,6 +726,10 @@ function workflowTask(
 			};
 			for (let attempt = 1; result === undefined; attempt++) {
 				try {
+					// The Spend check can read the Repo config. When the Forge fails, the check fails as the step does: the
+					// `fail` hook removes what the Run holds, such as a Sandbox.
+					limit = spend && account && limited ? await spend.check(account) : undefined;
+					if (limit) break;
 					result = await step(input.input, checkpoint.state, run);
 				} catch (error) {
 					// A Spend limit, a 402 or a rejected Personal sign-in stops the Run: the step does not run again.
@@ -761,7 +759,13 @@ function workflowTask(
 					return failRun(checkpoint.state, error);
 				}
 			}
-			const outcome: StepResult<Json> = result;
+			if (result === undefined && limit) {
+				const stop = spendStop(limit);
+				const paused = pause(stop);
+				if (!paused) return stopRun(stop);
+				result = await paused(input.input, checkpoint.state, run, stop);
+			}
+			const outcome: StepResult<Json> = result!;
 			try {
 				await rt.commit(async (tx: any) => {
 					if (inbox.taken > inbox.cursor) {

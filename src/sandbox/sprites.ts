@@ -317,17 +317,16 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		async create(spec) {
 			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
-			const environment = spec.environment;
 			const name = spriteName(spec.id);
 			// A Sprite that a crash left half-made is removed first.
 			bridges.close(spec.id);
 			await remove(name);
 			const sprite = await createSprite(name);
 			try {
-				await denyIfOff(sprite, environment);
+				await denyIfOff(sprite, spec.environment);
 				const { layout } = await discover(sprite);
-				await provisionHome(access(sprite, layout, environment), layout, spec, environment, "Sprite");
-				return await sandboxFor(spec.id, sprite, layout, environment);
+				await provisionHome(access(sprite, layout, spec.environment), layout, spec, spec.environment, "Sprite");
+				return await sandboxFor(spec.id, sprite, layout, spec.environment);
 			} catch (error) {
 				await remove(name).catch(() => undefined);
 				throw error;

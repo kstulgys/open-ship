@@ -141,11 +141,10 @@ function localBackend(settings: SandboxSettings, root: string): SandboxBackend {
 			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
 			const p = paths(spec.id);
-			const environment = spec.environment;
 			await rm(p.base, { recursive: true, force: true });
 			for (const dir of [p.workspace, p.home, p.tmp]) await mkdir(dir, { recursive: true });
-			await writeFile(p.environment, environment.name);
-			const sandbox = make(spec.id, environment);
+			await writeFile(p.environment, spec.environment.name);
+			const sandbox = make(spec.id, spec.environment);
 			const bundlePath = join(p.tmp, "open-ship-import.bundle");
 			await writeFile(bundlePath, spec.bundle);
 			await checkout(sandbox.run, bundlePath, spec);
@@ -388,10 +387,9 @@ function dockerBackend(settings: SandboxSettings, dataDir: string): SandboxBacke
 		async create(spec) {
 			const opened = await open(spec.id, spec.environment);
 			if (opened) return opened;
-			const environment = spec.environment;
 			const container = name(spec.id);
 			await docker(["rm", "-f", container]);
-			await start(container, environment);
+			await start(container, spec.environment);
 			await dockerMust(["exec", container, "mkdir", "-p", WORKSPACE]);
 			await dockerMust(["cp", packagedDaemon({ platform: "linux", arch: await containerArch(dockerMust, container) }), `${container}:${DAEMON_PATH}`]);
 			const host = await hostFolder("open-ship-bundle-");
@@ -401,7 +399,7 @@ function dockerBackend(settings: SandboxSettings, dataDir: string): SandboxBacke
 			} finally {
 				await rm(host, { recursive: true, force: true });
 			}
-			const sandbox = make(spec.id, environment);
+			const sandbox = make(spec.id, spec.environment);
 			await checkout(sandbox.run, "/tmp/open-ship-import.bundle", spec);
 			await dockerMust(["exec", container, "sh", "-c", `rm -f /tmp/open-ship-import.bundle && touch ${READY_FILE}`]);
 			return sandbox;

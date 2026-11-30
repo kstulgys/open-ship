@@ -6,6 +6,7 @@ import { parse, stringify } from "yaml";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { FakeRemoteSandboxes } from "./harness/fake-remote-sandboxes.ts";
+import { exists } from "../src/shared/files.ts";
 import { type ScriptedContext, type ToolResultSeen, userText } from "./harness/scripted-models.ts";
 import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
@@ -447,6 +448,41 @@ describe("steward.sandbox on the remote backend (fake Sandbox service)", () => {
 		expect(service.live()).not.toContain(sandboxId);
 		expect(service.destroyed).toContain(sandboxId);
 	}, 120_000);
+
+	it("after an Instance restart, ends a failed round with the error of the round, removes the host mirror and releases the head branch, when the Sandbox service cannot destroy the Sandbox", async () => {
+		service = await FakeRemoteSandboxes.start(TOKEN);
+		const url = service.url;
+		instance = await TestInstance.start({
+			config: (c) => (c.sandbox = { backend: "remote", remote: { url }, repo_environments: true, repo_secrets: ["NPM_TOKEN"] }),
+			env: { REMOTE_SANDBOX_TOKEN: TOKEN, NPM_TOKEN: "canary-npm-token-56" },
+		});
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { secrets: ["NPM_TOKEN"] } } });
+		const pr = await failingPullRequest(instance, 56);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		const sandboxId = service.created.find((c) => c.id.startsWith("steward-"))!.id;
+		const mirror = join(instance.dataDir, "steward", `${sandboxId}.git`);
+		expect(await exists(mirror)).toBe(true);
+		// The Operator took back the Sandbox secret, so the round fails. Then the Sandbox service refuses the destroy.
+		const config = parse(await readFile(instance.configPath, "utf8")) as Record<string, any>;
+		delete config.sandbox.repo_secrets;
+		await writeFile(instance.configPath, stringify(config));
+		service.refuseDestroys = 1;
+		await instance.boot();
+		await instance.forge.waitFor(
+			(f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("failed with an error")) && f.released.includes(`acme/app:${pr.headRef}`),
+			60_000,
+		);
+
+		const comment = instance.forge.comments(pr.repo, pr.number).find((c) => c.body.includes("failed with an error"))!;
+		expect(comment.body).toContain("no longer allows the Sandbox secret `NPM_TOKEN`");
+		expect(comment.body).not.toContain("destroy refused");
+		expect(await exists(mirror)).toBe(false);
+		expect(service.live()).toContain(sandboxId);
+	}, 120_000);
 });
 
 describe("The Sandbox environment of a round, across an Instance restart", () => {
@@ -569,6 +605,25 @@ describe("The Sandbox environment of a round, across an Instance restart", () =>
 		expect(comment.body).toContain("no longer allows the Sandbox secret `NPM_TOKEN`");
 		expect(comment.body).not.toContain("canary-npm-token-64");
 		expect(await noStewardSandboxes()).toEqual([]);
+	}, 120_000);
+
+	it("removes the Sandbox of the round at a stop after a restart, also when the Forge cannot read the Repo config on the base branch", async () => {
+		instance = await TestInstance.start({ config: withSandbox({}) });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
+		const pr = await failingPullRequest(instance, 68);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		expect(await stewardSandboxes()).toHaveLength(1);
+		instance.forge.failReads(".open-ship/config.yml", "Forge answered 502 Bad Gateway");
+		await instance.boot();
+		await instance.sendComment(pr, "@open-ship stop");
+		await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("**Open Ship Steward** stopped")), 60_000);
+
+		expect(await noStewardSandboxes()).toEqual([]);
+		await instance.forge.waitFor((f) => f.labels(pr.repo, pr.number).length === 0, 60_000);
 	}, 120_000);
 
 	/** Remove the Sandbox environment from the durable state of the stopped Instance, as in a round from before the descriptor. */
