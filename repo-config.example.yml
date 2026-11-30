@@ -54,10 +54,11 @@ steward:
   #   no model call.
   # never: never. A merge conflict gets one comment and no push.
   update_branch: conflict
-  # The Sandbox size of the Steward's rounds: standard or large. Only the
-  # remote Sandbox backend reads it. The Sandbox service sets the CPU, memory
-  # and disk of each size. The other backends ignore it.
-  sandbox_size: standard
+  # The Sandbox size of the Steward's rounds: standard or large. Without the
+  # key, the Sandbox service uses its default size. Only the remote Sandbox
+  # backend reads it. The Sandbox service sets the CPU, memory and disk of each
+  # size. The other backends ignore it.
+  # sandbox_size: standard
 
 # Spend limits in US dollars. review, steward and approvals count one calendar
 # month (UTC). steward_per_pull_request counts the whole life of one pull

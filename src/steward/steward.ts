@@ -1274,15 +1274,15 @@ function roundPrompt(
 /** The part of the round prompt when a setup script prepared the workspace. */
 const PREPARED_WORKSPACE = `
 ## Workspace
-A setup script ran in your working folder, so the workspace is prepared. The CI workflow files (\`.github/workflows/*.yml\`) name the commands that the checks run. Run the command of each failing check to reproduce the failure, then fix it, then run the command again before you call push.`;
+A setup script ran in your working folder, so the workspace is prepared. The CI workflow files (\`.github/workflows/*.yml\`) name the commands that the checks run. For each failing check, if any: run its command to reproduce the failure, fix it, and run the command again before you call push.`;
 
 /** The part of the round prompt when no setup script ran: the model prepares the workspace itself. */
 const UNPREPARED_WORKSPACE = `
 ## Prepare the workspace
 No setup script ran in your working folder, so the dependencies of the project are not installed. Before you change code:
-1. Find the toolchain and the package manager from the files of the Repo: lockfiles and manifests (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`, \`bun.lockb\`, \`pyproject.toml\`, \`uv.lock\`, \`requirements*.txt\`, \`go.mod\`, \`Cargo.toml\`, \`Gemfile\`, \`pom.xml\`, \`build.gradle\` and so on), version files (\`.nvmrc\`, \`.tool-versions\`, \`.python-version\`, \`rust-toolchain.toml\`), and the CI workflow files (\`.github/workflows/*.yml\`). The CI workflow files name the install, build and test commands that the checks run.
+1. Find the toolchain and the package manager from the files of the Repo. Look at the lockfiles and manifests (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`, \`bun.lockb\`, \`pyproject.toml\`, \`uv.lock\`, \`requirements*.txt\`, \`go.mod\`, \`Cargo.toml\`, \`Gemfile\`, \`pom.xml\`, \`build.gradle\` and so on), the version files (\`.nvmrc\`, \`.tool-versions\`, \`.python-version\`, \`rust-toolchain.toml\`) and the CI workflow files (\`.github/workflows/*.yml\`). The CI workflow files name the install, build and test commands that the checks run.
 2. Install the dependencies with the project's own commands. When the Sandbox does not have the toolchain version that the project asks for, install it, for example with \`mise\` or, as root, with \`apt-get\`.
-3. Run the command of each failing check to reproduce the failure, then fix it, then run the command again before you call push.
+3. For each failing check, if any: run its command to reproduce the failure, fix it, and run the command again before you call push.
 When the install cannot work, for example because a private registry needs a token or the tests need a service, say so in the \`note\` of push, or in your summary when you push nothing. Name what a setup script (\`steward.sandbox.setup\` in the Repo config) or a Sandbox secret would add.`;
 
 /** A review comment as a Markdown quote, cut at `REVIEW_COMMENT_CHARS`. */

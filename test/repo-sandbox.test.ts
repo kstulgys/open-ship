@@ -66,7 +66,7 @@ describe("The round prompt", () => {
 			expect(prompt).toContain(file);
 		}
 		expect(prompt).toContain("Install the dependencies with the project's own commands");
-		expect(prompt).toContain("Run the command of each failing check to reproduce the failure");
+		expect(prompt).toContain("For each failing check, if any: run its command to reproduce the failure");
 		expect(prompt).toContain("steward.sandbox");
 	});
 
@@ -79,6 +79,8 @@ describe("The round prompt", () => {
 
 		expect(prompt).toContain("the workspace is prepared");
 		expect(prompt).toContain(".github/workflows/*.yml");
+		expect(prompt).toContain("For each failing check, if any: run its command to reproduce the failure");
+		expect(prompt).not.toContain("Run the command of each failing check");
 		expect(prompt).not.toContain("No setup script ran");
 	});
 

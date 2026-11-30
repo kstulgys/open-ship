@@ -56,9 +56,9 @@ The body names the Sandbox and its Sandbox environment:
 - `environment.setup`: the setup script, or `null`. The service must not run it. The Instance runs it as a command in the workspace, before the model's first command, and shows its output when it fails. A service can use it to prepare or reuse a base for the Sandbox.
 - `environment.network`: `on` or `off`. With `off`, the service must enforce it. No process in the Sandbox can open a network connection to a host outside the Sandbox, from the first command on, also while the setup script runs. The Instance cannot check this from outside.
 - `environment.env`: the variables of the Sandbox environment, with their values. The service gives them to every command in the Sandbox.
-- `size`: optional. The Sandbox size: `small`, `standard` or `large`. The service sets the CPU, memory and disk of each size. The Instance sends `standard` or `large` when the Repo config sets `steward.sandbox_size`, and no `size` when it does not. For the merge of `update_branch: behind`, which runs only git and no setup script, the Instance sends `small`, whatever the Repo config says. A Repo config cannot select `small`.
+- `size`: optional. The Sandbox size: `small`, `standard` or `large`. The service sets the CPU, memory and disk of each size. The Instance sends `standard` or `large` when the Repo config sets `steward.sandbox_size`, and no `size` when it does not. For the merge of `update_branch: behind`, which runs only git and no setup script, the Instance sends `small`, whatever the Repo config says. A Repo config cannot select `small`. `small` is a hint: a service with no `small` size gives the Sandbox its default size.
 
-A service with sizes answers `400` to a size that it does not know, and gives a request with no `size` its default size. A service with no sizes ignores the field. A create request with a size:
+A service with sizes gives a request with no `size` its default size. It also gives `small` its default size when it has no `small` size. It answers `400` to any other size that it does not know. A service with no sizes ignores the field. A create request with a size:
 
 ```json
 {
