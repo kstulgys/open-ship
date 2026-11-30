@@ -87,10 +87,21 @@ When a session ends, for each of the reasons above, the Instance deletes the cop
 
 The Steward follows `.open-ship/steward.md`, `AGENTS.md` and `CLAUDE.md` from the base branch, in that order. Write in `.open-ship/steward.md` the rules that only the Steward needs, for example how to write commit messages or which tests to run before a push. The Review does not read this file. Open Ship reads these files only at the root of the Repo, and at most 20,000 characters from each file. A pull request that changes one of these files does not change how the Steward works on it. `.open-ship/steward.md` is a protected file (see [Protected files](approvals.md#protected-files)).
 
+### The workspace of a round
+
+When no setup script runs in the Sandbox of a round, the round prompt tells the model to prepare the workspace before it changes code:
+
+- It finds the toolchain and the package manager from the lockfiles, manifests and version files of the Repo (such as `package-lock.json`, `pyproject.toml`, `go.mod` or `.nvmrc`), and from the CI workflow files (`.github/workflows/*.yml`), which name the install, build and test commands of the checks.
+- It installs the dependencies with the project's own commands. When the Sandbox does not have the toolchain version that the project asks for, it installs that version (see [Tools in the Sandbox](steward/sandbox.md#tools-in-the-sandbox)).
+- It runs the command of each failing check to reproduce the failure, and runs it again after the fix, before it pushes.
+- When the install cannot work, for example because a private registry needs a token or the tests need a service, it says so in the push comment or in the "pushed no change" comment. It names what a setup script or a Sandbox secret would add.
+
+When a setup script runs, the prompt says that the workspace is prepared, and still points to the CI workflow files for the commands of the checks. A setup script comes from a Sandbox environment of the Instance config (`steward.environment`) or, when the Instance config allows it, from `steward.sandbox` in the Repo config (see [Sandbox environment in the Repo config](steward/sandbox.md#sandbox-environment-in-the-repo-config)).
+
 ## Sandboxes
 
 A Steward session runs model-written commands in a Sandbox.
 
-- [Sandbox backend](steward/sandbox.md): the `docker`, `e2b`, `sprites`, `remote` and `local` backends, Sandbox environments and the Docker socket.
+- [Sandbox backend](steward/sandbox.md): the `docker`, `e2b`, `sprites`, `remote` and `local` backends, Sandbox environments, the Sandbox environment in the Repo config, the tools in each Sandbox and the Docker socket.
 - [Sandboxes off the Instance host](steward/remote-sandboxes.md): a remote Docker host, E2B, Fly Sprites or a Sandbox service, for a platform with no Docker daemon.
 - [Remote Sandbox protocol](steward/remote-sandbox-protocol.md): the HTTP protocol that a Sandbox service answers for the `remote` backend.

@@ -30,7 +30,14 @@ import type { SignalRunResult } from "../durable/durable.ts";
 import { type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
 import { createAgentGate } from "./agent-gate.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
-import { botLogin, type LoadedRepoConfig, loadRepoConfig, REPO_CONFIG_PATH, type RepoConfig } from "../repo-config/repo-config.ts";
+import {
+	botLogin,
+	type LoadedRepoConfig,
+	loadRepoConfig,
+	REPO_CONFIG_PATH,
+	type RepoConfig,
+	type RepoConfigOptions,
+} from "../repo-config/repo-config.ts";
 import { REVIEW_CHECK_NAME, type ReviewRequest, SKIPPED_SUFFIX } from "../review/review.ts";
 import { type RepoSpendLimits, type SpendAccount, type SpendGuard, type SpendStop, spendMarker } from "../spend/spend.ts";
 import { STEWARD_LABEL, type StewardEvent, stewardOptedOut, type StewardRequest, type StewardRequestResult } from "../steward/steward.ts";
@@ -133,6 +140,8 @@ export function createDispatcher(options: {
 	readonly repos: readonly string[];
 	/** The Default Repo config of the Instance config, for Repos with no Repo config file. */
 	readonly repoDefaults?: RepoConfig;
+	/** What the Instance config adds to the rules of every Repo config, such as `steward.sandbox`. */
+	readonly repoRules?: RepoConfigOptions;
 	readonly triggerPhrase: string;
 	/** The Agents that are on. Default: all of them. */
 	readonly agents?: AgentSwitches;
@@ -149,7 +158,7 @@ export function createDispatcher(options: {
 }): Dispatcher {
 	const { forge, targets } = options;
 	const log = options.log ?? ((message: string) => console.error(message));
-	const repoConfig = (repo: RepoRef, ref: string) => loadRepoConfig(forge, repo, ref, options.repoDefaults);
+	const repoConfig = (repo: RepoRef, ref: string) => loadRepoConfig(forge, repo, ref, options.repoDefaults, options.repoRules);
 	// Every Agent switch check goes through this gate.
 	const agents = createAgentGate(forge, options.triggerPhrase, options.agents);
 	return {

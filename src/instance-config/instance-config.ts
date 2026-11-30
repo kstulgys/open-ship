@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join as joinPath, resolve } from "node:path";
 import { parse } from "yaml";
-import { readRepoConfig, type RepoConfig, REVIEW_LEVELS, type ReviewLevel } from "../repo-config/repo-config.ts";
+import { type RepoConfigOptions, readRepoConfig, type RepoConfig, REVIEW_LEVELS, type ReviewLevel } from "../repo-config/repo-config.ts";
 
 export { REVIEW_LEVELS, type ReviewLevel };
 
@@ -181,6 +181,13 @@ export interface SandboxSettings {
 	readonly environments: ReadonlyMap<string, SandboxEnvironment>;
 	/** The environment of a Repo whose Repo config selects none. */
 	readonly defaultEnvironment: string;
+	/** A Repo config can define the Sandbox environment of its own Steward rounds (`steward.sandbox`). */
+	readonly repoEnvironments: boolean;
+	/**
+	 * The Sandbox secrets that `steward.sandbox.secrets` of a Repo config can name, by name, with values from the
+	 * Instance environment.
+	 */
+	readonly repoSecrets: Readonly<Record<string, string>>;
 	/** Docker memory limit, as `docker run --memory` takes it (for example `4g`). */
 	readonly memory: string | undefined;
 	/** Docker CPU limit, as `docker run --cpus` takes it. */
@@ -629,7 +636,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: Saved
 	const tips = readOnOff(v, "tips", top.tips);
 	const review = readReview(v, top.review ?? {});
 	const sandbox = readSandbox(v, top.sandbox ?? {}, instanceSecretNames(top, credentials, signIns), baseDir);
-	const repoDefaults = readRepoDefaults(v, top.repo_defaults, [...sandbox.environments.keys()]);
+	const repoDefaults = readRepoDefaults(v, top.repo_defaults, { ...repoConfigOptions(sandbox), environments: [...sandbox.environments.keys()] });
 	const spendLimit = readSpendLimit(v, top.spend_limit);
 	const dashboard = readDashboard(v, top.dashboard, baseDir);
 	if (personalSignIns && top.dashboard === undefined) {
@@ -712,6 +719,8 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 			"cpus",
 			"environments",
 			"default_environment",
+			"repo_environments",
+			"repo_secrets",
 			"docker_host",
 			"docker_cert_dir",
 			"docker_ssh_key_file",
@@ -742,11 +751,19 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 	if (sandbox.default_environment !== undefined && !environments.has(defaultEnvironment)) {
 		v.fail("sandbox.default_environment", `names no Sandbox environment (defined: ${[...environments.keys()].join(", ")})`);
 	}
+	const repoEnvironments = sandbox.repo_environments ?? false;
+	if (typeof repoEnvironments !== "boolean") v.fail("sandbox.repo_environments", "must be true or false");
+	if (sandbox.repo_secrets !== undefined && repoEnvironments !== true) {
+		v.fail("sandbox.repo_secrets", "applies only with sandbox.repo_environments: true");
+	}
+	const repoSecrets = readEnvironmentVariables(v, "sandbox.repo_secrets", sandbox.repo_secrets, secrets);
 	return {
 		backend,
 		allowUnsafeLocal: allowUnsafeLocal === true,
 		environments,
 		defaultEnvironment,
+		repoEnvironments: repoEnvironments === true,
+		repoSecrets,
 		memory: v.optionalString("sandbox.memory", sandbox.memory),
 		cpus: typeof cpus === "number" && cpus > 0 ? cpus : undefined,
 		dockerHost: readDockerHost(v, sandbox, backend, baseDir),
@@ -1232,16 +1249,24 @@ function readOnOff(v: Validator, path: string, raw: unknown): boolean {
 }
 
 /**
- * The Default Repo config, checked with the rules of a Repo config file. `environments`: the names of the Sandbox
- * environments, which `steward.environment` must name.
+ * The Default Repo config, checked with the rules of a Repo config file and `options`, what the Instance config adds
+ * to them.
  */
-function readRepoDefaults(v: Validator, raw: unknown, environments: readonly string[]): RepoConfig | undefined {
+function readRepoDefaults(v: Validator, raw: unknown, options: RepoConfigOptions): RepoConfig | undefined {
 	if (raw === undefined) return undefined;
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return v.fail("repo_defaults", "must be a mapping");
-	const result = readRepoConfig(raw, { environments });
+	const result = readRepoConfig(raw, options);
 	if (result.ok) return result.config;
 	for (const error of result.errors) v.fail("repo_defaults", error);
 	return undefined;
+}
+
+/**
+ * What the Sandbox settings add to the rules of every Repo config: with `sandbox.repo_environments: true`, a Repo config
+ * can set `steward.sandbox` and name the Sandbox secrets of `sandbox.repo_secrets`.
+ */
+export function repoConfigOptions(sandbox: Pick<SandboxSettings, "repoEnvironments" | "repoSecrets">): RepoConfigOptions {
+	return sandbox.repoEnvironments ? { repoEnvironments: { secrets: Object.keys(sandbox.repoSecrets) } } : {};
 }
 
 /**

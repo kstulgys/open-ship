@@ -45,7 +45,14 @@ import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend, SandboxRequestSize } from "../sandbox/sandbox.ts";
-import { mappedRole, type ModelRoleName, type SandboxSettings } from "../instance-config/instance-config.ts";
+import { repoEnvironment } from "../sandbox/sandbox-parts.ts";
+import {
+	mappedRole,
+	type ModelRoleName,
+	repoConfigOptions,
+	type SandboxEnvironment,
+	type SandboxSettings,
+} from "../instance-config/instance-config.ts";
 import { loadRepoConfig, type RepoConfig, type SandboxSize, type UpdateBranchMode } from "../repo-config/repo-config.ts";
 
 /**
@@ -348,8 +355,16 @@ export function createStewardEngine(options: {
 	readonly roles: ReadonlySet<ModelRoleName>;
 	/** Where a label change that the Forge refused is written. */
 	readonly log?: (message: string, error?: unknown) => void;
-	/** The Sandbox environments of the Instance config, and the default one. */
-	readonly sandbox: Pick<SandboxSettings, "environments" | "defaultEnvironment">;
+	/**
+	 * The Sandbox environments of the Instance config, the default one, and whether a Repo config can define its own
+	 * (`steward.sandbox`) with the Sandbox secrets of `repoSecrets`.
+	 */
+	readonly sandbox: Pick<SandboxSettings, "environments" | "defaultEnvironment" | "repoEnvironments" | "repoSecrets">;
+	/**
+	 * Give `sandboxes` a Sandbox environment that a Repo config defines, so that `create` and `open` find it by name.
+	 * A round calls it before it creates or opens its Sandbox.
+	 */
+	readonly defineEnvironment: (environment: SandboxEnvironment) => void;
 	/** The Default Repo config of the Instance config, for Repos with no Repo config file. */
 	readonly repoDefaults?: RepoConfig;
 }): StewardEngine {
@@ -357,6 +372,8 @@ export function createStewardEngine(options: {
 	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
 	const role = mappedRole(options.roles, "steward");
 	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
+	const repoConfigRules = repoConfigOptions(options.sandbox);
+	const repoConfigOf = (repo: RepoRef, ref: string) => loadRepoConfig(forge, repo, ref, options.repoDefaults, repoConfigRules);
 
 	/** The Sandbox and the host mirror for a round, made again when a restart or a crash lost them. */
 	async function ensureWorkspace(
@@ -399,12 +416,18 @@ export function createStewardEngine(options: {
 		return pull;
 	}
 
-	const push = defineHostTool<{ message?: string; branch?: string; force?: boolean; tag?: string }>({
+	const push = defineHostTool<{ message?: string; note?: string; branch?: string; force?: boolean; tag?: string }>({
 		name: "push",
 		description:
 			"Commit every change in your working folder with `message`, then push your new commits to the pull request head branch. The Instance does the push; you have no credentials. It refuses other branches, force-pushes and tags.",
 		parameters: obj({
 			message: opt(str({ description: "Commit message for uncommitted changes" })),
+			note: opt(
+				str({
+					description:
+						"A short note for people, shown in the push comment: for example, what you could not install or run, and what a setup script or a Sandbox secret would add",
+				}),
+			),
 			branch: opt(str({ description: "Leave it out: the only allowed branch is the pull request head branch" })),
 			force: opt(bool({ description: "Leave it out: force-pushes are refused" })),
 			tag: opt(str({ description: "Leave it out: tag pushes are refused" })),
@@ -419,7 +442,7 @@ export function createStewardEngine(options: {
 			await refuseAfterEnd(scope, call, "Nothing was pushed.");
 			let pushed: { newSha: string; commits: number } | undefined;
 			try {
-				pushed = await pushSandbox(scope, args.message?.trim() || "Fix failing checks");
+				pushed = await pushSandbox(scope, args.message?.trim() || "Fix failing checks", args.note?.trim() || undefined);
 			} catch (error) {
 				if (error instanceof PushRejected) throw new Error(`The Forge refused the push: ${error.message}`);
 				throw error;
@@ -434,7 +457,7 @@ export function createStewardEngine(options: {
 	 * Commit the changes in the Sandbox of `scope`, check the new commits on the host, push them to the head branch and
 	 * post the push comment. `undefined` when there is nothing to push. Throws `PushRejected` when the Forge refuses.
 	 */
-	async function pushSandbox(scope: StewardScope, message: string): Promise<{ newSha: string; commits: number } | undefined> {
+	async function pushSandbox(scope: StewardScope, message: string, note?: string): Promise<{ newSha: string; commits: number } | undefined> {
 		const repo = { owner: scope.owner, name: scope.repo };
 		const pr = { repo, number: scope.number };
 		const sandbox = await sandboxes.open(scope.sandboxId);
@@ -480,7 +503,7 @@ export function createStewardEngine(options: {
 		}
 		const marker = `<!-- ${MARKER}: ${scope.runName} push ${newSha} -->`;
 		if (!(await forge.listComments(pr)).some((c) => c.body.includes(marker))) {
-			await forge.postComment(pr, `${pushComment(scope, commits, files, newSha)}\n\n${marker}`);
+			await forge.postComment(pr, `${pushComment(scope, commits, files, newSha, note)}\n\n${marker}`);
 		}
 		return { newSha, commits: commits.length };
 	}
@@ -798,13 +821,14 @@ export function createStewardEngine(options: {
 				// People see that a round runs, so they do not push at the same time. The error end removes it too.
 				await setLabel(input, STEWARD_WORKING_LABEL, true);
 				await ensureWorkspace(repo, head, sandboxId, environment.name, environment.size);
-				const setupFailure = await runSetup(sandboxId);
+				const setup = await runSetup(sandboxId);
+				const setupFailure = setup.failure;
 				if (setupFailure !== undefined) {
 					await postOnce(
 						run,
 						input,
 						`round ${state.round} setup`,
-						`**Open Ship Steward** stopped round ${state.round}: the setup script of the Sandbox environment \`${environment.name}\` failed with exit code ${setupFailure.exitCode}, so the model did not run. End of its output:\n\n\`\`\`\n${setupFailure.output.replaceAll("\`\`\`", "'''")}\n\`\`\`\n\n${payerLine(run.paidBy)}`,
+						`**Open Ship Steward** stopped round ${state.round}: ${environment.fromRepo ? `the setup script in \`steward.sandbox\` of the Repo config on \`${pull.baseRef}\`` : `the setup script of the Sandbox environment \`${environment.name}\``} failed with exit code ${setupFailure.exitCode}, so the model did not run. End of its output:\n\n\`\`\`\n${setupFailure.output.replaceAll("\`\`\`", "'''")}\n\`\`\`\n\n${payerLine(run.paidBy)}`,
 					);
 					await disposeWorkspace(run, sandboxId);
 					await setLabel(input, STEWARD_WORKING_LABEL, false);
@@ -831,6 +855,7 @@ export function createStewardEngine(options: {
 					role,
 					instructions: STEWARD_INSTRUCTIONS + (await projectInstructions(repo, pull.baseRef)),
 					prompt: roundPrompt(pull, head, state.failures, state.instructions, triggerPhrase, {
+						prepared: setup.ran,
 						conflict: conflict && { ...conflict, files: conflictFiles },
 						reviewComments: state.reviewComments ?? [],
 						findings: state.findings ?? [],
@@ -954,19 +979,30 @@ export function createStewardEngine(options: {
 
 	/** `steward.update_branch` of the Repo config on the base branch; `conflict` without a valid Repo config. */
 	async function updateBranchOf(repo: RepoRef, baseRef: string): Promise<UpdateBranchMode> {
-		const loaded = await loadRepoConfig(forge, repo, baseRef, options.repoDefaults);
+		const loaded = await repoConfigOf(repo, baseRef);
 		return loaded.kind === "ok" ? loaded.config.steward.updateBranch : "conflict";
 	}
 
 	/**
-	 * The Sandbox environment that the Repo config on the base branch selects, or the default one. A Repo config that is
-	 * missing or invalid selects none. `unknown`: the name that the Repo config selects and the Instance config lacks.
-	 * `size`: the Sandbox size that the Repo config asks for, when it asks for one.
+	 * The Sandbox environment that the Repo config on the base branch defines (`steward.sandbox`) or selects, or the
+	 * default one. A Repo config that is missing or invalid selects none. `unknown`: the name that the Repo config
+	 * selects and the Instance config lacks. `fromRepo`: the Repo config defines the environment. The Repo config of
+	 * the head branch never counts, so a pull request cannot change the setup script of its own rounds. `size`: the
+	 * Sandbox size that the Repo config asks for, when it asks for one.
 	 */
-	async function environmentOf(repo: RepoRef, baseRef: string): Promise<{ name: string; unknown?: string; size?: SandboxSize }> {
-		const loaded = await loadRepoConfig(forge, repo, baseRef, options.repoDefaults);
-		const name = (loaded.kind === "ok" && loaded.config.steward.environment) || options.sandbox.defaultEnvironment;
+	async function environmentOf(
+		repo: RepoRef,
+		baseRef: string,
+	): Promise<{ name: string; unknown?: string; fromRepo?: true; size?: SandboxSize }> {
+		const loaded = await repoConfigOf(repo, baseRef);
 		const size = loaded.kind === "ok" ? loaded.config.steward.sandboxSize : undefined;
+		const defined = loaded.kind === "ok" ? loaded.config.steward.sandbox : undefined;
+		if (defined !== undefined) {
+			const environment = repoEnvironment(options.sandbox, repoFullName(repo), baseRef, defined);
+			options.defineEnvironment(environment);
+			return { name: environment.name, fromRepo: true, ...(size !== undefined && { size }) };
+		}
+		const name = (loaded.kind === "ok" && loaded.config.steward.environment) || options.sandbox.defaultEnvironment;
 		return { name, ...(!options.sandbox.environments.has(name) && { unknown: name }), ...(size !== undefined && { size }) };
 	}
 
@@ -976,24 +1012,28 @@ export function createStewardEngine(options: {
 
 	/**
 	 * Run the setup script of the Sandbox environment in the workspace, before the model's first command. The files that
-	 * it adds stay out of the Steward's commits. Returns the exit code and the end of the output when it fails.
+	 * it adds stay out of the Steward's commits. `ran`: a setup script ran. `failure`: its exit code and the end of its
+	 * output when it failed.
 	 */
-	async function runSetup(sandboxId: string): Promise<{ exitCode: number; output: string } | undefined> {
+	async function runSetup(sandboxId: string): Promise<{ ran: boolean; failure?: { exitCode: number; output: string } }> {
 		const sandbox = await sandboxes.open(sandboxId);
 		if (!sandbox) throw new Error(`The Sandbox ${sandboxId} is gone`);
 		const script = sandbox.environment.setup;
-		if (script === undefined) return undefined;
+		if (script === undefined) return { ran: false };
 		const result = await sandbox.run(["sh", "-c", `exec 2>&1\n${script}`]);
 		if (result.exitCode !== 0) {
 			const output = `${result.stdout}${result.stderr}`.trimEnd();
-			return { exitCode: result.exitCode, output: output.length > SETUP_OUTPUT_CHARS ? output.slice(-SETUP_OUTPUT_CHARS) : output };
+			return {
+				ran: true,
+				failure: { exitCode: result.exitCode, output: output.length > SETUP_OUTPUT_CHARS ? output.slice(-SETUP_OUTPUT_CHARS) : output },
+			};
 		}
 		const added = await sandbox.run(["git", "ls-files", "--others", "--exclude-standard", "--directory"]);
 		const paths = added.stdout.split("\n").filter(Boolean);
 		if (paths.length > 0) {
 			await sandbox.run(["sh", "-c", 'mkdir -p .git/info && printf "%s\\n" "$@" >> .git/info/exclude', "sh", ...paths.map((p) => `/${p}`)]);
 		}
-		return undefined;
+		return { ran: true };
 	}
 
 	/** The project instruction files of the base branch. A pull request cannot change how the Steward works on it. */
@@ -1137,6 +1177,8 @@ function roundPrompt(
 	instructions: readonly { text: string; author: string }[],
 	triggerPhrase: string,
 	work: {
+		/** A setup script ran in the workspace before the round. */
+		readonly prepared: boolean;
 		readonly conflict: (Conflict & { files: readonly string[] }) | null;
 		readonly reviewComments: readonly ReviewCommentWork[];
 		readonly findings: readonly FindingWork[];
@@ -1145,6 +1187,7 @@ function roundPrompt(
 ): string {
 	const { conflict, reviewComments, findings, classifiers } = work;
 	const parts = [`Pull request #${pull.number}: ${pull.title}`, `Head branch: ${head.ref} at ${head.sha}`];
+	parts.push(work.prepared ? PREPARED_WORKSPACE : UNPREPARED_WORKSPACE);
 	if (failures.length > 0) {
 		parts.push(`\n${failures.length === 1 ? "This check fails" : "These checks fail"}:`);
 		for (const f of failures) {
@@ -1208,6 +1251,20 @@ function roundPrompt(
 	}
 	return parts.join("\n");
 }
+
+/** The part of the round prompt when a setup script prepared the workspace. */
+const PREPARED_WORKSPACE = `
+## Workspace
+A setup script ran in your working folder, so the workspace is prepared. The CI workflow files (\`.github/workflows/*.yml\`) name the commands that the checks run. Run the command of each failing check to reproduce the failure, then fix it, then run the command again before you call push.`;
+
+/** The part of the round prompt when no setup script ran: the model prepares the workspace itself. */
+const UNPREPARED_WORKSPACE = `
+## Prepare the workspace
+No setup script ran in your working folder, so the dependencies of the project are not installed. Before you change code:
+1. Find the toolchain and the package manager from the files of the Repo: lockfiles and manifests (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`, \`bun.lockb\`, \`pyproject.toml\`, \`uv.lock\`, \`requirements*.txt\`, \`go.mod\`, \`Cargo.toml\`, \`Gemfile\`, \`pom.xml\`, \`build.gradle\` and so on), version files (\`.nvmrc\`, \`.tool-versions\`, \`.python-version\`, \`rust-toolchain.toml\`), and the CI workflow files (\`.github/workflows/*.yml\`). The CI workflow files name the install, build and test commands that the checks run.
+2. Install the dependencies with the project's own commands. When the Sandbox does not have the toolchain version that the project asks for, install it, for example with \`mise\` or, as root, with \`apt-get\`.
+3. Run the command of each failing check to reproduce the failure, then fix it, then run the command again before you call push.
+When the install cannot work, for example because a private registry needs a token or the tests need a service, say so in the \`note\` of push, or in your summary when you push nothing. Name what a setup script (\`steward.sandbox.setup\` in the Repo config) or a Sandbox secret would add.`;
 
 /** A review comment as a Markdown quote, cut at `REVIEW_COMMENT_CHARS`. */
 function quote(text: string): string {
@@ -1280,6 +1337,7 @@ function pushComment(
 	commits: readonly { sha: string; subject: string; merge: boolean }[],
 	numstat: readonly string[],
 	newSha: string,
+	note: string | undefined,
 ): string {
 	const count = commits.length === 1 ? "1 commit" : `${commits.length} commits`;
 	const lines = [`**Open Ship Steward** pushed ${count} to \`${scope.headRef}\`:`, ""];
@@ -1298,6 +1356,8 @@ function pushComment(
 			? [`git revert -m 1 ${newSha}`]
 			: commits.map((c) => `git revert --no-edit ${c.merge ? "-m 1 " : ""}${c.sha}`);
 	lines.push("", "To undo this push, run:", "", "```sh", ...revert, "```");
+	// The note is model text: it goes in a quote, cut at the length of a review comment.
+	if (note !== undefined) lines.push("", "Note from the Steward:", "", quote(note));
 	if (scope.payerLine !== undefined) lines.push("", scope.payerLine);
 	return lines.join("\n");
 }

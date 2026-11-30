@@ -16,6 +16,7 @@ import {
 	type InstanceConfig,
 	instanceConfigSource,
 	loadInstanceConfig,
+	repoConfigOptions,
 	REVIEW_LEVELS,
 	type ReviewLevel,
 } from "./instance-config/instance-config.ts";
@@ -119,7 +120,9 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		onReviewed: (runName, repo, level) => ledger.recordReview(runName, repo, level),
 		onImportantFindings: async (pr, requestId) => steward.signal(await opened, pr, requestId, { type: "look" }),
 	});
-	const configCheck = createRepoConfigCheck(forge, { environments: [...config.sandbox.environments.keys()] });
+	// What the Instance config adds to the rules of every Repo config: `steward.sandbox` with `sandbox.repo_environments`.
+	const repoRules = repoConfigOptions(config.sandbox);
+	const configCheck = createRepoConfigCheck(forge, { ...repoRules, environments: [...config.sandbox.environments.keys()] });
 	const classifiers = createClassifierEngine(forge, {
 		checkoutDir: join(config.dataDir, "checkouts"),
 		roles: new Set(config.modelRoles.keys()),
@@ -133,7 +136,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		wakeSteward: async (pr, requestId, event) => steward.signal(await opened, pr, requestId, event),
 		// A custom Classifier runs on the Approvals Spend limit; at the limit it has no result.
 		async startClassifier(request) {
-			const loaded = await loadRepoConfig(forge, request.pr.repo, request.baseRef, config.repoDefaults);
+			const loaded = await loadRepoConfig(forge, request.pr.repo, request.baseRef, config.repoDefaults, repoRules);
 			const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 			const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
 			// The Durable runtime checks the Spend only when the Instance Credential may pay for the run.
@@ -149,7 +152,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			if (!config.agents.review) return false;
 			const pr = await forge.getPullRequest(ref);
 			if (!pr.open || pr.headSha !== headSha) return false;
-			const loaded = await loadRepoConfig(forge, ref.repo, pr.baseRef, config.repoDefaults);
+			const loaded = await loadRepoConfig(forge, ref.repo, pr.baseRef, config.repoDefaults, repoRules);
 			if (loaded.kind !== "ok") return false;
 			const repoConfig = loaded.config;
 			const fork = pr.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase();
@@ -200,7 +203,10 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			log(`WARNING: The local backend cannot turn the network off (Sandbox environment ${offline.join(", ")}). Its commands keep the network of the host.`);
 		}
 	}
-	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir, options.clock);
+	// The Sandbox environments of the Instance config, and the ones that Repo configs define (`steward.sandbox`), which
+	// the Steward adds before a round creates or opens its Sandbox.
+	const environments = new Map(config.sandbox.environments);
+	const sandboxes = createSandboxBackend({ ...config.sandbox, environments }, config.dataDir, options.clock);
 	const steward = createStewardEngine({
 		forge,
 		sandboxes,
@@ -209,6 +215,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		roles: new Set(config.modelRoles.keys()),
 		log,
 		sandbox: config.sandbox,
+		defineEnvironment: (environment) => environments.set(environment.name, environment),
 		repoDefaults: config.repoDefaults,
 	});
 	const ledger = SpendLedger.open(config.dataDir, options.now);
@@ -217,7 +224,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		instanceLimit: config.spendLimit,
 		async repoLimits(repo, ref) {
 			const [owner = "", name = ""] = repo.split("/");
-			const loaded = await loadRepoConfig(forge, { owner, name }, ref, config.repoDefaults);
+			const loaded = await loadRepoConfig(forge, { owner, name }, ref, config.repoDefaults, repoRules);
 			return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 		},
 	});
@@ -242,6 +249,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	const dispatcher = createDispatcher({
 		repos: config.repos,
 		repoDefaults: config.repoDefaults,
+		repoRules,
 		agents: config.agents,
 		tips: config.tips,
 		triggerPhrase: config.triggerPhrase,
