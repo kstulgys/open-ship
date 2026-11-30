@@ -37,7 +37,7 @@ You need:
    # compose.yaml
    services:
      open-ship:
-       image: ghcr.io/kstulgys/open-ship:0.3.4
+       image: ghcr.io/kstulgys/open-ship:0.3.5
        restart: unless-stopped
        ports:
          - "127.0.0.1:3000:3000"
