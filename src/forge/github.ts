@@ -10,6 +10,7 @@ import { App } from "@octokit/app";
 import { Octokit } from "@octokit/rest";
 import type { GitHubSettings } from "../instance-config/instance-config.ts";
 import { git, GitError, gitBytes, isAncestor } from "../git/git.ts";
+import { createMirrorHolds } from "./mirror-holds.ts";
 import type {
 	CommentReaction,
 	CheckFailure,
@@ -74,43 +75,6 @@ export interface GitHubForgeOptions {
 	readonly log?: (message: string) => void;
 	/** The time in milliseconds since the epoch, for the daily `git gc` of a mirror. The default is `Date.now`. */
 	readonly now?: () => number;
-}
-
-/**
- * The holds on the bare mirrors of one Forge. An export or a push holds its mirror shared: they can run at the same
- * time. A `git gc` holds its mirror alone, because it can delete objects that a fetch or an unbundle has written and
- * no ref holds yet. A hold waits for each hold that asked before it, so a gc does not wait for ever behind exports.
- */
-function createMirrorHolds() {
-	type State = { shared: number; alone: boolean; waiting: { alone: boolean; start: () => void }[] };
-	const states = new Map<string, State>();
-	return async function hold<T>(path: string, alone: boolean, work: () => Promise<T>): Promise<T> {
-		let state = states.get(path);
-		if (!state) {
-			state = { shared: 0, alone: false, waiting: [] };
-			states.set(path, state);
-		}
-		const s = state;
-		const fits = (asksAlone: boolean) => !s.alone && (!asksAlone || s.shared === 0);
-		const take = (asksAlone: boolean) => {
-			if (asksAlone) s.alone = true;
-			else s.shared++;
-		};
-		if (s.waiting.length === 0 && fits(alone)) take(alone);
-		else await new Promise<void>((start) => s.waiting.push({ alone, start }));
-		try {
-			return await work();
-		} finally {
-			if (alone) s.alone = false;
-			else s.shared--;
-			while (s.waiting.length > 0 && fits(s.waiting[0]!.alone)) {
-				const next = s.waiting.shift()!;
-				take(next.alone);
-				next.start();
-			}
-			if (s.shared === 0 && !s.alone && s.waiting.length === 0) states.delete(path);
-		}
-	};
 }
 
 const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -676,11 +640,12 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		},
 
 		async exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array> {
-			const cwd = await mirror(repo);
-			const auth = await gitAuth(repo);
 			// The ref stays after the export, so the next fetch of the branch gets only new commits. `releaseBranch` deletes it.
 			const remoteRef = `refs/open-ship/remote/${branch}`;
-			return holdMirror(cwd, false, async () => {
+			// The hold comes first: a gc must not run while the mirror is made or the git credentials are read.
+			return holdMirror(mirrorPath(repo), false, async () => {
+				const cwd = await mirror(repo);
+				const auth = await gitAuth(repo);
 				await git(["fetch", "-q", "--no-tags", auth.url, `+refs/heads/${branch}:${remoteRef}`], { cwd, env: auth.env });
 				if (!(await isAncestor(sha, remoteRef, { cwd }))) throw new Error(`${sha} is not on ${branch}`);
 				const ref = `refs/open-ship/export/${sha}`;
@@ -709,14 +674,15 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		},
 
 		async pushCommits(repo: RepoRef, push: PushCommits): Promise<void> {
-			const cwd = await mirror(repo);
 			const folder = await tempFolder("open-ship-push-");
 			try {
 				const file = join(folder, "push.bundle");
 				await writeFile(file, push.bundle);
-				const auth = await gitAuth(repo);
-				// No ref holds the unbundled commits, so a gc must not run between the unbundle and the push.
-				await holdMirror(cwd, false, async () => {
+				// No ref holds the unbundled commits, so a gc must not run between the unbundle and the push. The hold comes
+				// first, so a gc does not run while the mirror is made or the git credentials are read either.
+				await holdMirror(mirrorPath(repo), false, async () => {
+					const cwd = await mirror(repo);
+					const auth = await gitAuth(repo);
 					await git(["bundle", "unbundle", file], { cwd });
 					if (!(await isAncestor(push.oldSha, push.newSha, { cwd }))) throw new PushRejected("not a fast-forward");
 					// A plain push: no --force, no tags. GitHub refuses it when the branch is not an ancestor of newSha.

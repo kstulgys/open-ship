@@ -136,7 +136,7 @@ describe("The git mirror of a Repo", () => {
 			await forge.releaseBranch({ owner: "acme", name: "other" }, "feature-none");
 		});
 
-		it("does not start while a round of the same Repo uses the mirror, and a round that starts during it waits", async () => {
+		it("does not start while a round of the same Repo uses the mirror, and a round that starts during it waits with no request to GitHub", async () => {
 			const t = instance!;
 			const api = t.githubApi!;
 			const [a, b, c] = [await gitPullRequest(t, 51, "base-51"), await gitPullRequest(t, 52, "base-52"), await gitPullRequest(t, 53, "base-53")];
@@ -153,10 +153,13 @@ describe("The git mirror of a Repo", () => {
 			expect(order).toEqual([]);
 
 			const afterA = api.gitCalls.length;
+			const apiCallsAfterA = api.calls;
 			const roundB = forge.exportBranch(REPO_REF, b.headRef, b.headSha).then(() => order.push("round b"));
-			// Round b waits: it sends no git call while round a holds the mirror and the gc waits for it.
+			// Round b waits: it sends no git call, and no API call for its git credentials, while round a holds the mirror
+			// and the gc waits for it.
 			await pause(300);
 			expect(api.gitCalls.length).toBe(afterA);
+			expect(api.calls).toBe(apiCallsAfterA);
 
 			go();
 			await Promise.all([roundA, gc, roundB]);
