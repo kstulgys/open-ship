@@ -14,7 +14,6 @@ import { packagedDaemon } from "@earendil-works/pi-env";
 import type { ConnectionOpts, Sandbox as E2bSandbox } from "e2b";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
-import { environmentOf } from "./environment.ts";
 import {
 	checkId,
 	checkout,
@@ -219,12 +218,10 @@ export function e2bBackend(settings: SandboxSettings, dataDir: string): SandboxB
 		return info && Sandbox.connect(info.sandboxId, connection);
 	}
 
-	async function open(id: string, given?: SandboxEnvironment): Promise<Sandbox | undefined> {
+	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
 		const sandbox = await connectTo(id);
 		if (!sandbox) return undefined;
-		const environment = given ?? environmentOf(settings, (await sandbox.getInfo()).metadata[ENVIRONMENT_KEY]);
-		if (!environment) return undefined;
 		if ((await exec(sandbox, ["test", "-e", READY_FILE], environment, "/")).exitCode !== 0) return undefined;
 		await keepAlive(sandbox, true);
 		return make(id, sandbox, environment, await bridges.ensure(id, (socket) => serveDaemon(socket, sandbox.sandboxId)));

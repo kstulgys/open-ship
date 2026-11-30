@@ -207,10 +207,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			log(`WARNING: The local backend cannot turn the network off (Sandbox environment ${offline.join(", ")}). Its commands keep the network of the host.`);
 		}
 	}
-	// The Sandbox environments of the Instance config, and the ones that Repo configs define (`steward.sandbox`), which
-	// the Steward adds when it chooses the environment of a round. Only an `open` that gets no environment reads them.
-	const environments = new Map(config.sandbox.environments);
-	const sandboxes = createSandboxBackend({ ...config.sandbox, environments }, config.dataDir, options.clock);
+	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir, options.clock);
 	const steward = createStewardEngine({
 		forge,
 		sandboxes,
@@ -219,7 +216,6 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		roles: new Set(config.modelRoles.keys()),
 		log,
 		sandbox: config.sandbox,
-		addEnvironment: (environment) => environments.set(environment.name, environment),
 		repoConfigOf,
 	});
 	const ledger = SpendLedger.open(config.dataDir, options.now);

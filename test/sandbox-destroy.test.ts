@@ -1,4 +1,4 @@
-// Destroy by id on the local and docker Sandbox backends. The docker backend runs a fake docker CLI that is first on
+// Open with an environment, and destroy by id, on the local and docker Sandbox backends. The docker backend runs a fake docker CLI that is first on
 // PATH, so the test needs no Docker daemon. The tests with a real Docker daemon are in test/steward.test.ts and
 // test/sandbox-environments.test.ts.
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -47,9 +47,24 @@ describe("local Sandbox backend destroy by id", () => {
 
 		await backend.destroy("steward-local");
 		expect(await exists(join(dataDir, "sandboxes", "steward-local"))).toBe(false);
-		expect(await backend.open("steward-local")).toBeUndefined();
+		expect(await backend.open("steward-local", settings("local").environments.get("default")!)).toBeUndefined();
 
 		await backend.destroy("steward-local");
+	});
+
+	it("opens a Sandbox after a restart with the environment that the caller gives, also when the Instance config has no environment of that name", async () => {
+		const pr = await forge.addGitPullRequest({ repo: "acme/app", number: 2 }, { base: { "a.txt": "a\n" }, head: { "a.txt": "b\n" } });
+		const bundle = await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha);
+		const repoDefined = { name: "repo.0123456789abcdef", image: "", template: "", setup: undefined, env: { ROUND_SECRET: "canary-round-2" }, network: "on" as const };
+		await createSandboxBackend(settings("local"), dataDir).create({ id: "steward-given", bundle, branch: pr.headRef, sha: pr.headSha, environment: repoDefined });
+
+		// After a restart: the Instance config has only `default`.
+		const sandbox = await createSandboxBackend(settings("local"), dataDir).open("steward-given", repoDefined);
+
+		expect(sandbox?.environment.name).toBe("repo.0123456789abcdef");
+		expect((await sandbox!.run(["sh", "-c", 'printf "%s" "$ROUND_SECRET"'])).stdout).toBe("canary-round-2");
+		await createSandboxBackend(settings("local"), dataDir).destroy("steward-given");
+		expect(await createSandboxBackend(settings("local"), dataDir).open("steward-given", repoDefined)).toBeUndefined();
 	});
 });
 

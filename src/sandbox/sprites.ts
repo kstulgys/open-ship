@@ -22,7 +22,6 @@ import { finished } from "node:stream/promises";
 import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
-import { environmentOf } from "./environment.ts";
 import {
 	checkId,
 	discoverHome,
@@ -275,7 +274,7 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		});
 	}
 
-	async function open(id: string, given?: SandboxEnvironment): Promise<Sandbox | undefined> {
+	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
 		const sprites = await sdk();
 		const sprite = await sprites.getSprite(spriteName(id)).catch((error: unknown) => {
@@ -285,8 +284,6 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		if (!sprite) return undefined;
 		const { layout, readyFor } = await discover(sprite);
 		if (readyFor === undefined) return undefined;
-		const environment = given ?? environmentOf(settings, readyFor);
-		if (!environment) return undefined;
 		if (environment.network === "off") {
 			// After a restart, the Sprite must still deny the network. When it does not, it is removed.
 			await confirmDeny(sprite).catch(async (error: unknown) => {

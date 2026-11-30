@@ -77,10 +77,10 @@ export interface SandboxBackend {
 	/** Create a Sandbox with a checkout of `spec.branch` at `spec.sha`, or return the one that `spec.id` already names. */
 	create(spec: SandboxSpec): Promise<Sandbox>;
 	/**
-	 * The Sandbox with this id, if it exists and is ready, with the commands of `environment`. Without `environment`, the
-	 * backend finds the environment by the name that the Sandbox keeps.
+	 * The Sandbox with this id, if it exists and is ready, with the commands of `environment`. The caller gives the
+	 * environment: a backend never finds it by the name that the Sandbox keeps.
 	 */
-	open(id: string, environment?: SandboxEnvironment): Promise<Sandbox | undefined>;
+	open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined>;
 	/**
 	 * Remove the Sandbox with this id and everything in it, also when it is half-made. It does nothing when the Sandbox
 	 * does not exist. It needs no Sandbox environment, so it works after a restart, when the Instance cannot read the

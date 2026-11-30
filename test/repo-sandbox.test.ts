@@ -1,4 +1,5 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
@@ -568,5 +569,64 @@ describe("The Sandbox environment of a round, across an Instance restart", () =>
 		expect(comment.body).toContain("no longer allows the Sandbox secret `NPM_TOKEN`");
 		expect(comment.body).not.toContain("canary-npm-token-64");
 		expect(await noStewardSandboxes()).toEqual([]);
+	}, 120_000);
+
+	/** Remove the Sandbox environment from the durable state of the stopped Instance, as in a round from before the descriptor. */
+	function dropDescriptor(where: "round" | "workspace"): number {
+		const db = new DatabaseSync(join(instance!.dataDir, "state.sqlite"));
+		try {
+			const sql =
+				where === "round"
+					? "UPDATE tasks SET record = json_remove(record, '$.state.checkpoint.state.environment') WHERE json_extract(record, '$.kind') = 'openship.steward' AND json_extract(record, '$.state.checkpoint.state.environment') IS NOT NULL"
+					: "UPDATE document_revisions SET content = json_remove(content, '$.environment') WHERE json_extract(content, '$.sandboxId') IS NOT NULL AND json_extract(content, '$.environment') IS NOT NULL";
+			return Number(db.prepare(sql).run().changes);
+		} finally {
+			db.close();
+		}
+	}
+
+	it("ends a round whose durable state has no Sandbox environment with an error comment, removes its Sandbox, and the next event starts a new round", async () => {
+		instance = await TestInstance.start({ config: withSandbox({}) });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
+		const pr = await failingPullRequest(instance, 66);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		expect(await stewardSandboxes()).toHaveLength(1);
+		expect(dropDescriptor("round")).toBe(1);
+		await instance.boot();
+		await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("failed with an error")), 60_000);
+
+		const comment = instance.forge.comments(pr.repo, pr.number).find((c) => c.body.includes("failed with an error"))!;
+		expect(comment.body).toContain("has no Sandbox environment");
+		expect(await noStewardSandboxes()).toEqual([]);
+
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Looked." });
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => doneComments(pr).length === 1, 60_000);
+	}, 120_000);
+
+	it("gives the coding tools and the push of a resumed subagent no Sandbox when its workspace has no Sandbox environment", async () => {
+		instance = await TestInstance.start({ config: withSandbox({ environments: { ci: { env: ["CI_TOKEN"] } } }), env: { CI_TOKEN: "canary-ci-token-67" } });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", environment: "ci" } });
+		const pr = await failingPullRequest(instance, 67);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		expect(dropDescriptor("workspace")).toBeGreaterThan(0);
+		const seen: ToolResultSeen[] = [];
+		instance.steward.replyWithToolCall("bash", { command: "env" });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "push", { message: "Change nothing" });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked." });
+		await instance.boot();
+		await instance.forge.waitFor(() => doneComments(pr).length === 1, 60_000);
+
+		expect(seen[0]).toMatchObject({ toolName: "bash", isError: true, text: expect.stringContaining("No execution environment") });
+		expect(seen[0]!.text).not.toContain("canary-ci-token-67");
+		expect(seen[1]).toMatchObject({ toolName: "push", isError: true, text: expect.stringContaining("no Sandbox environment") });
 	}, 120_000);
 });

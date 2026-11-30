@@ -99,25 +99,9 @@ function repoDescriptor(repo: string, baseRef: string, sandbox: RepoSandbox): En
 	};
 }
 
-/** The Sandbox environment that `steward.sandbox` of the Repo config on `baseRef` defines, with the values of now. */
-export function repoEnvironment(settings: Settings, repo: string, baseRef: string, sandbox: RepoSandbox): SandboxEnvironment {
-	return resolveEnvironment(settings, repoDescriptor(repo, baseRef, sandbox));
-}
-
-/**
- * The environment that `name` names. A Sandbox from before environments existed has no name: it gets the default.
- * `undefined` for a Repo environment that this process did not define after a restart. A backend uses it only when
- * `open` gets no environment.
- */
-export function environmentOf(
-	settings: Pick<SandboxSettings, "environments" | "defaultEnvironment">,
-	name: string | undefined,
-): SandboxEnvironment | undefined {
-	return settings.environments.get(name || settings.defaultEnvironment);
-}
-
-export function mustEnvironment(settings: Pick<SandboxSettings, "environments" | "defaultEnvironment">, name: string): SandboxEnvironment {
-	const environment = environmentOf(settings, name);
+/** The environment of the Instance config that `name` names. */
+function mustEnvironment(settings: Settings, name: string): SandboxEnvironment {
+	const environment = settings.environments.get(name);
 	if (!environment) throw new Error(`No Sandbox environment named ${name}`);
 	return environment;
 }

@@ -367,11 +367,6 @@ export function createStewardEngine(options: {
 	 */
 	readonly sandbox: Pick<SandboxSettings, "environments" | "defaultEnvironment" | "repoEnvironments" | "repoSecrets">;
 	/**
-	 * Add a Sandbox environment that a Repo config defines to the environments that `sandboxes` reads, so that an
-	 * `open` that gets no environment finds it by name. The Steward calls it when it chooses the environment of a round.
-	 */
-	readonly addEnvironment: (environment: SandboxEnvironment) => void;
-	/**
 	 * Reads the Repo config of a Repo at a ref. A Repo with no Repo config file gets the Default Repo config of the
 	 * Instance config.
 	 */
@@ -1019,15 +1014,9 @@ export function createStewardEngine(options: {
 		return loaded.kind === "ok" ? loaded.config.steward.updateBranch : "conflict";
 	}
 
-	/**
-	 * Choose the Sandbox environment of the next round from the Repo config on the base branch (see
-	 * `chooseEnvironment`). A Repo-defined environment also goes in the environments that `sandboxes` reads, for an
-	 * `open` that gets no environment.
-	 */
+	/** Choose the Sandbox environment of the next round from the Repo config on the base branch (see `chooseEnvironment`). */
 	async function chooseRound(repo: RepoRef, baseRef: string): Promise<EnvironmentChoice> {
-		const choice = chooseEnvironment(options.sandbox, await repoConfigOf(repo, baseRef), repoFullName(repo), baseRef);
-		if ("descriptor" in choice && choice.descriptor.kind === "repo") options.addEnvironment(resolveEnvironment(options.sandbox, choice.descriptor));
-		return choice;
+		return chooseEnvironment(options.sandbox, await repoConfigOf(repo, baseRef), repoFullName(repo), baseRef);
 	}
 
 	/** The Sandbox environment of a subagent's workspace, with the values of now. */

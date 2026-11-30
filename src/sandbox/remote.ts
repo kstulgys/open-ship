@@ -19,7 +19,6 @@ import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
-import { environmentOf } from "./environment.ts";
 import {
 	checkId,
 	discoverHome,
@@ -291,12 +290,10 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 		});
 	}
 
-	async function open(id: string, given?: SandboxEnvironment): Promise<Sandbox | undefined> {
+	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
 		const record = await describe(id);
 		if (!record) return undefined;
-		const environment = given ?? environmentOf(settings, record.environment);
-		if (!environment) return undefined;
 		// After a restart, the service must still report the network off. When it does not, the Sandbox is destroyed.
 		try {
 			confirmNetwork(record, environment);

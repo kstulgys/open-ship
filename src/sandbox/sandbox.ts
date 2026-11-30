@@ -17,7 +17,6 @@ import {
 import type { Clock } from "../durable/durable.ts";
 import { exists } from "../shared/files.ts";
 import { e2bBackend } from "./e2b.ts";
-import { environmentOf } from "./environment.ts";
 import { remoteBackend } from "./remote.ts";
 import { spritesBackend } from "./sprites.ts";
 
@@ -113,14 +112,10 @@ function localBackend(settings: SandboxSettings, root: string): SandboxBackend {
 		});
 	}
 
-	async function open(id: string, given?: SandboxEnvironment): Promise<Sandbox | undefined> {
+	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
-		const p = paths(id);
-		if (!(await exists(p.ready))) return undefined;
-		if (given) return make(id, given);
-		const name = (await exists(p.environment)) ? (await readFile(p.environment, "utf8")).trim() : undefined;
-		const environment = environmentOf(settings, name);
-		return environment && make(id, environment);
+		if (!(await exists(paths(id).ready))) return undefined;
+		return make(id, environment);
 	}
 
 	return {
@@ -363,24 +358,18 @@ function dockerBackend(settings: SandboxSettings, dataDir: string): SandboxBacke
 		if (r.exitCode !== 0 && !/no such container/i.test(r.stderr)) throw new Error(`docker rm failed: ${r.stderr.trim()}`);
 	}
 
-	/**
-	 * The environment of a ready Sandbox: `given`, or the one that the label of its container names. `undefined` when it
-	 * is not ready.
-	 */
-	async function ready(id: string, given?: SandboxEnvironment): Promise<SandboxEnvironment | undefined> {
-		const r = await docker(["inspect", "-f", `{{.State.Running}} {{index .Config.Labels "${ENVIRONMENT_LABEL}"}}`, name(id)]);
-		if (r.exitCode !== 0) return undefined;
-		const [running, label] = r.stdout.toString("utf8").trim().split(" ");
+	/** Whether the container of Sandbox `id` exists, runs and has the ready file. */
+	async function ready(id: string): Promise<boolean> {
+		const r = await docker(["inspect", "-f", "{{.State.Running}}", name(id)]);
+		if (r.exitCode !== 0) return false;
 		// A stopped container (after a host restart) starts again with its files.
-		if (running !== "true" && (await docker(["start", name(id)])).exitCode !== 0) return undefined;
-		if ((await docker(["exec", name(id), "test", "-e", READY_FILE])).exitCode !== 0) return undefined;
-		return given ?? environmentOf(settings, label === "<no value>" ? undefined : label);
+		if (r.stdout.toString("utf8").trim() !== "true" && (await docker(["start", name(id)])).exitCode !== 0) return false;
+		return (await docker(["exec", name(id), "test", "-e", READY_FILE])).exitCode === 0;
 	}
 
-	async function open(id: string, given?: SandboxEnvironment): Promise<Sandbox | undefined> {
+	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
-		const environment = await ready(id, given);
-		return environment && make(id, environment);
+		return (await ready(id)) ? make(id, environment) : undefined;
 	}
 
 	return {
