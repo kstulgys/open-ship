@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { arr, int, obj, oneOf, str } from "@earendil-works/pi-schema";
+import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
 	defineAgentOutput,
 	defineWorkflow,
@@ -30,6 +30,8 @@ import {
 	inlineComment,
 	type LensFinding,
 	mergeDuplicates,
+	mergeSameProblems,
+	nearbyCandidates,
 	parseFindingComment,
 	reviewBody,
 	SEVERITIES,
@@ -86,7 +88,8 @@ const FollowUpOutput = defineAgentOutput<FollowUp>({
 	}),
 });
 
-type Verdict = { verdict: "confirmed" | "disproved"; severity: Severity; reason: string };
+/** `same_as`: the number of a nearby Candidate finding of another Lens that describes the same problem. */
+type Verdict = { verdict: "confirmed" | "disproved"; severity: Severity; reason: string; same_as?: number };
 
 const VerifierVerdict = defineAgentOutput<Verdict>({
 	name: "submit_verdict",
@@ -97,6 +100,9 @@ const VerifierVerdict = defineAgentOutput<Verdict>({
 		}),
 		severity: oneOf(SEVERITIES, { description: "important, nit or pre_existing" }),
 		reason: str({ description: "One sentence that says why" }),
+		same_as: opt(
+			int({ description: "The number of a nearby Candidate finding that describes the same problem. Leave it out when none does" }),
+		),
 	}),
 });
 
@@ -510,6 +516,9 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				const pr: PullRequestRef = { repo: { owner: input.owner, name: input.repo }, number: input.number };
 				const diff = await forge.getPullRequestDiff(pr);
 				const role = verifierRole(input.level);
+				// Each verifier also sees the earlier Candidate findings of other Lenses near its own, and names the one that
+				// describes the same problem, so that one problem gives one Finding.
+				const nearby = candidates.map((_, index) => nearbyCandidates(candidates, index));
 				// Quick verifies only Important Candidate findings; Standard and Deep verify all of them.
 				const verdicts = await Promise.all(
 					candidates.map((candidate, index) =>
@@ -518,7 +527,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 							: run.agent(`verify/${index}`, {
 									role,
 									instructions: VERIFIER_INSTRUCTIONS,
-									prompt: verifierPrompt(input, candidate, diff, state.instructions, state.earlier),
+									prompt: verifierPrompt(input, candidate, diff, state.instructions, state.earlier, nearby[index]!.map((n) => ({ number: n, candidate: candidates[n]! }))),
 									output: VerifierVerdict,
 									checkout: checkoutOf(state),
 									maxTurns: 30,
@@ -532,23 +541,27 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				);
 				const verifierErrors = [...new Set(errors.filter((e) => e !== undefined))];
 				const lines = commentableLines(diff);
-				const kept: Finding[] = [];
-				candidates.forEach((candidate, index) => {
+				const kept = candidates.map((candidate, index): Finding | undefined => {
 					const verdict = verdicts[index];
-					if (verdict?.verdict === "disproved") return;
+					if (verdict?.verdict === "disproved") return undefined;
 					// A Finding that a reply disproved is not reported again; one whose thread is still open is not posted again.
 					const earlier = matchEarlier(state.earlier, candidate);
-					if (earlier?.status === "disproved") return;
-					kept.push({
+					if (earlier?.status === "disproved") return undefined;
+					return {
 						path: candidate.path,
 						line: candidate.line,
 						severity: verdict?.severity ?? candidate.severity,
 						body: candidate.body,
 						inline: lines.get(candidate.path)?.has(candidate.line) ?? false,
 						...(earlier !== undefined && { earlierThread: earlier.threadId }),
-					});
+					};
 				});
-				return { next: "post", state: { ...state, findings: sortFindings(kept), verifierErrors } };
+				// A verifier can name only a nearby Candidate finding that its prompt listed.
+				const sameAs = verdicts.map((verdict, index) => {
+					const named = verdict?.same_as;
+					return named !== undefined && nearby[index]!.includes(named) ? named : undefined;
+				});
+				return { next: "post", state: { ...state, findings: sortFindings(mergeSameProblems(kept, sameAs)), verifierErrors } };
 			},
 
 			async post(input, state, run) {
@@ -810,12 +823,17 @@ function verifierPrompt(
 	diff: string,
 	instructions: ReviewInstructions | null | undefined,
 	earlier: readonly EarlierFinding[] | null | undefined,
+	nearby: readonly { number: number; candidate: Candidate }[] = [],
 ): string {
 	const { path, line, severity, body } = candidate;
 	const section = fileDiff(diff, path);
+	const listed = nearby.map((n) => ({ number: n.number, path: n.candidate.path, line: n.candidate.line, severity: n.candidate.severity, body: n.candidate.body }));
 	return [
 		`Pull request #${input.number}: ${input.title}`,
 		`\nCandidate finding:\n\`\`\`json\n${JSON.stringify({ path, line, severity, body }, null, 2)}\n\`\`\``,
+		listed.length === 0
+			? ""
+			: `\nNearby Candidate findings of other Lenses:\n\`\`\`json\n${JSON.stringify(listed, null, 2)}\n\`\`\``,
 		section ? `\nDiff of ${path}:\n\`\`\`diff\n${section}\n\`\`\`` : `\nThe diff does not change ${path}.`,
 		instructionsPrompt(instructions),
 		earlierFindingsPrompt(earlier),

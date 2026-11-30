@@ -159,6 +159,47 @@ describe("Review pipeline", () => {
 		expect(severityCounts(details)).toEqual({ important: 1, nit: 0, pre_existing: 0 });
 	});
 
+	it("merges one problem that two Lenses report on nearby lines into one Finding", async () => {
+		instance = await TestInstance.start(level("standard"));
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 17 });
+		instance.lens.findingsByLens({
+			general: [{ path: "src/sum.ts", line: 2, severity: "important", body: "The total starts at 1." }],
+			correctness: [{ path: "src/sum.ts", line: 3, severity: "important", body: "sum([]) returns 1, not 0, because of the start value." }],
+		});
+		// The verifier of the second report sees the first one as a nearby Candidate finding and names it as the same problem.
+		instance.verifier.judge((_candidate, nearby) =>
+			nearby[0]?.line === 2 ? { verdict: "confirmed", sameAs: nearby[0].number } : "confirmed",
+		);
+
+		const { review: posted, details } = await review(pr);
+
+		expect(posted.comments).toEqual([{ path: "src/sum.ts", line: 2, body: expect.stringContaining("starts at 1") }]);
+		expect(details).not.toContain("because of the start value");
+		expect(severityCounts(details)).toEqual({ important: 1, nit: 0, pre_existing: 0 });
+	});
+
+	it("keeps two problems that two Lenses report on nearby lines as two Findings", async () => {
+		instance = await TestInstance.start(level("standard"));
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 18 });
+		instance.lens.findingsByLens({
+			general: [{ path: "src/sum.ts", line: 2, severity: "important", body: "The total starts at 1." }],
+			correctness: [{ path: "src/sum.ts", line: 3, severity: "important", body: "The loop skips the last value." }],
+		});
+		const shown: string[] = [];
+		instance.verifier.judge((candidate, nearby) => {
+			shown.push(...nearby.map((n) => `${candidate.line}: ${n.line}`));
+			return "confirmed";
+		});
+
+		const { review: posted, details } = await review(pr);
+
+		expect(shown).toEqual(["3: 2"]);
+		expect(posted.comments.map((c) => c.line)).toEqual([2, 3]);
+		expect(severityCounts(details)).toEqual({ important: 2, nit: 0, pre_existing: 0 });
+	});
+
 	it("marks each inline comment with its Severity, and the verifier can change the Severity", async () => {
 		instance = await TestInstance.start(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });

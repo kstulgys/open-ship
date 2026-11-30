@@ -46,7 +46,13 @@ export type ScriptedFinding = {
 export type ScriptedVerdict =
 	| "confirmed"
 	| "disproved"
-	| { readonly verdict: "confirmed" | "disproved"; readonly severity?: ScriptedSeverity; readonly reason?: string };
+	| {
+			readonly verdict: "confirmed" | "disproved";
+			readonly severity?: ScriptedSeverity;
+			readonly reason?: string;
+			/** The number of a nearby Candidate finding that describes the same problem. */
+			readonly sameAs?: number;
+	  };
 
 /** The Candidate finding that a verifier request asks about, as the verifier prompt states it. */
 export type ScriptedCandidate = {
@@ -102,6 +108,7 @@ export function verdictMessage(candidate: ScriptedCandidate, verdict: ScriptedVe
 				verdict: full.verdict,
 				severity: full.severity ?? candidate.severity,
 				reason: full.reason ?? "Scripted verdict.",
+				...(typeof verdict !== "string" && verdict.sameAs !== undefined && { same_as: verdict.sameAs }),
 			}),
 		],
 		{ stopReason: "toolUse" },
@@ -159,6 +166,15 @@ export function candidateOf(context: ScriptedContext): ScriptedCandidate {
 	const match = /```json\n([\s\S]*?)\n```/.exec(userText(context));
 	if (!match) throw new Error("The verifier prompt has no JSON block");
 	return JSON.parse(match[1]!) as ScriptedCandidate;
+}
+
+/** A nearby Candidate finding of another Lens that a verifier prompt lists, with the number a verdict names it by. */
+export type ScriptedNearby = ScriptedCandidate & { readonly number: number };
+
+/** The nearby Candidate findings a verifier request lists: the second JSON block of the prompt; none without one. */
+export function nearbyOf(context: ScriptedContext): ScriptedNearby[] {
+	const blocks = [...userText(context).matchAll(/```json\n([\s\S]*?)\n```/g)];
+	return blocks[1] ? (JSON.parse(blocks[1][1]!) as ScriptedNearby[]) : [];
 }
 
 /**
@@ -338,15 +354,16 @@ export class ScriptedRole {
 	}
 
 	/**
-	 * Each verifier request that finds no queued reply gets the verdict `judge` gives. Returns the Candidate findings
-	 * that were asked about, in arrival order.
+	 * Each verifier request that finds no queued reply gets the verdict `judge` gives, from the Candidate finding and the
+	 * nearby Candidate findings of other Lenses that the prompt lists. Returns the Candidate findings that were asked
+	 * about, in arrival order.
 	 */
-	judge(judge: (candidate: ScriptedCandidate) => ScriptedVerdict): ScriptedCandidate[] {
+	judge(judge: (candidate: ScriptedCandidate, nearby: ScriptedNearby[]) => ScriptedVerdict): ScriptedCandidate[] {
 		const asked: ScriptedCandidate[] = [];
 		this.fallback((context) => {
 			const candidate = candidateOf(context);
 			asked.push(candidate);
-			return verdictMessage(candidate, judge(candidate));
+			return verdictMessage(candidate, judge(candidate, nearbyOf(context)));
 		});
 		return asked;
 	}

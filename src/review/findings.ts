@@ -110,6 +110,46 @@ export function mergeDuplicates(reports: readonly { lens: string; findings: read
 	return [...byLine.values()];
 }
 
+/** How many lines apart two Candidate findings of different Lenses can be and still describe one problem. */
+const NEARBY_LINES = 5;
+
+/**
+ * The indexes of the Candidate findings before `index` that are in the same file within a few lines of it and that
+ * other Lenses reported. The verifier of the Candidate finding at `index` decides if one of them is the same problem.
+ */
+export function nearbyCandidates(candidates: readonly Candidate[], index: number): number[] {
+	const candidate = candidates[index]!;
+	const nearby: number[] = [];
+	for (let i = 0; i < index; i++) {
+		const other = candidates[i]!;
+		if (other.path !== candidate.path || Math.abs(other.line - candidate.line) > NEARBY_LINES) continue;
+		if (other.lenses.some((lens) => candidate.lenses.includes(lens))) continue;
+		nearby.push(i);
+	}
+	return nearby;
+}
+
+/**
+ * Merge each kept Finding into the earlier kept Finding that its verifier named as the same problem. `kept[i]` is
+ * undefined for a Candidate finding that was dropped; `sameAs[i]` is the index of an earlier Candidate finding. The
+ * most severe Finding of a merge wins. A Finding whose named Candidate finding was dropped stays.
+ */
+export function mergeSameProblems(kept: readonly (Finding | undefined)[], sameAs: readonly (number | undefined)[]): Finding[] {
+	const merged = [...kept];
+	const into = new Map<number, number>();
+	merged.forEach((finding, index) => {
+		const named = sameAs[index];
+		if (finding === undefined || named === undefined || named >= index) return;
+		const target = into.get(named) ?? named;
+		const found = merged[target];
+		if (found === undefined) return;
+		if (rank(finding.severity) < rank(found.severity)) merged[target] = finding;
+		merged[index] = undefined;
+		into.set(index, target);
+	});
+	return merged.filter((f) => f !== undefined);
+}
+
 /** Sort Findings by Severity (Important first), then by file and line. */
 export function sortFindings<T extends LensFinding>(findings: readonly T[]): T[] {
 	return [...findings].sort(

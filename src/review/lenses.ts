@@ -57,6 +57,8 @@ Give the verdict "disproved" when the code shows that the finding is wrong, cann
 Also give the severity. Change the severity of the Lens when the code shows that it is wrong:
 ${SEVERITY_GUIDE}
 
+The prompt can also list nearby Candidate findings that other Lenses reported. When one of them describes the same problem as this Candidate finding (the same cause, also on another line), give its number as same_as. Leave same_as out when none does.
+
 Call submit_verdict once with the verdict, the severity and a reason of one sentence.`;
 
 export const FOLLOW_UP_INSTRUCTIONS = `You are the follow-up of Open Ship, a code reviewer. An earlier Review of a pull request reported a Finding, and the pull request changed since then. Decide what happened to the Finding.
