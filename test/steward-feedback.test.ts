@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { inlineComment } from "../src/review/findings.ts";
-import { toolResults, userText } from "./harness/scripted-models.ts";
+import { type ToolResultSeen, toolResults, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
@@ -91,9 +91,51 @@ describe("The Steward keeps a pull request mergeable", () => {
 		expect(instance.forge.pushes).toEqual([]);
 
 		instance.forge.setMergeable(pr, undefined);
-		instance.clock.advance(31_000);
-		await instance.forge.waitFor((f) => f.pushes.length === 1);
+		// The Steward asks again 30 s later on the Instance clock. The look that got `null` can end after one move of the
+		// clock and wait 30 s from the new time, so the clock moves on until the push lands.
+		const ticking = setInterval(() => instance!.clock.advance(31_000), 20);
+		try {
+			await instance.forge.waitFor((f) => f.pushes.length === 1);
+		} finally {
+			clearInterval(ticking);
+		}
 		expect(await mergeable(instance, pr)).toBe(true);
+	});
+
+	it("ends the round with an error, and pushes nothing, when git cannot start the merge of the base branch", async () => {
+		// The setup script leaves a lock file in the repository, so the merge that the Instance starts after it fails.
+		instance = await TestInstance.start({
+			config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: true, environments: { default: { setup: "touch .git/index.lock" } } }),
+		});
+		const pr = await gitPullRequest(instance, 204);
+		await instance.sendComment(pr, "@open-ship steward");
+		await waiting(instance, pr);
+
+		await instance.forge.commitToBranch("acme/app", "main", { "src/sum.ts": MAIN_SUM }, "Take readonly values");
+		instance.steward.replyWithToolCall("write", { path: "src/sum.ts", content: MERGED_SUM });
+		instance.steward.replyWithToolCall("push", { message: "Merge main into feature-204" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Kept both changes to sum." });
+		await instance.sendPush("acme/app", "main");
+
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /round 1 failed with an error/) === 1);
+		expect(commentsMatching(instance, pr, /git merge of main failed in the Sandbox with exit code 128: \w+: Unable to create/)).toBe(1);
+		expect(instance.forge.pushes).toEqual([]);
+		expect(instance.steward.calls).toBe(0);
+	});
+
+	it("turns off the background maintenance of git in the Sandbox, so that it cannot repack the objects while a merge writes them", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 205);
+		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
+		const seen: ToolResultSeen[] = [];
+		instance.steward.replyWithToolCall("bash", { command: "git config --get maintenance.auto; git config --get gc.auto" });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => seen.length === 1);
+
+		expect(seen[0]).toMatchObject({ toolName: "bash", isError: false });
+		expect(seen[0]!.text.split("\n").filter(Boolean)).toEqual(["false", "0"]);
 	});
 
 	it("refuses a push that leaves conflict markers", async () => {

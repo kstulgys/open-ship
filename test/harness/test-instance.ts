@@ -475,10 +475,16 @@ export class TestInstance {
 		await this.reviewCompleted(pr);
 	}
 
-	/** Wait until the Open Ship Review check on this pull request's head commit has completed. */
+	/**
+	 * Wait until the Open Ship Review check of this pull request on its head commit has completed. Two pull requests can
+	 * share a head commit, so the check must be the one of this pull request (its external ID names the number).
+	 */
 	async reviewCompleted(pr: FakePullRequest): Promise<void> {
+		const ownCheck = `${pr.repo}#${pr.number}/review/${pr.headSha}`;
 		await this.forge.waitFor((f) =>
-			f.checks(pr.repo).some((c) => c.headSha === pr.headSha && c.name === "Open Ship Review" && c.status === "completed"),
+			f
+				.checks(pr.repo)
+				.some((c) => c.headSha === pr.headSha && c.name === "Open Ship Review" && c.status === "completed" && c.externalId?.startsWith(ownCheck)),
 		);
 	}
 }

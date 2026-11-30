@@ -191,10 +191,17 @@ export function sandboxOf(parts: {
 	};
 }
 
-/** Fill an empty workspace from a bundle: fetch it, check out the branch, and set the commit identity. */
+/**
+ * Fill an empty workspace from a bundle: turn off the background maintenance of git, fetch the bundle, check out the
+ * branch, and set the commit identity.
+ */
 export async function checkout(run: (argv: readonly string[]) => Promise<RunResult>, bundlePath: string, spec: SandboxSpec) {
 	for (const argv of [
 		["git", "init", "-q"],
+		// After a fetch, git can start a repack in the background. A repack that runs while a merge writes objects makes
+		// the merge fail. Each workspace lives for one round, so it needs no maintenance.
+		["git", "config", "maintenance.auto", "false"],
+		["git", "config", "gc.auto", "0"],
 		["git", "fetch", "-q", "--no-tags", bundlePath, "+refs/open-ship/*:refs/open-ship/*"],
 		["git", "checkout", "-q", "-B", spec.branch, spec.sha],
 		["git", "config", "user.name", GIT_NAME],

@@ -930,8 +930,14 @@ export function createStewardEngine(options: {
 		if (!merging && !merged) {
 			await sandbox.fetch(await forge.exportBranch(repo, conflict.baseRef, conflict.baseSha));
 			const message = `Merge branch '${conflict.baseRef}' into ${head.ref}`;
-			// A conflict ends the merge with a nonzero exit; the files with conflicts are listed below.
-			await sandbox.run(["git", "merge", "--no-ff", "--no-edit", "-m", message, conflict.baseSha]);
+			// A conflict ends the merge with exit code 1 and leaves it started; the files with conflicts are listed below.
+			const merge = await sandbox.run(["git", "merge", "--no-ff", "--no-edit", "-m", message, conflict.baseSha]);
+			const started = merge.exitCode === 1 && (await sandbox.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0;
+			// Any other failure leaves no merge, and a push without the merge would not resolve the conflict.
+			if (merge.exitCode !== 0 && !started) {
+				const output = (merge.stderr.trim() || merge.stdout.trim()).slice(-2000);
+				throw new Error(`git merge of ${conflict.baseRef} failed in the Sandbox with exit code ${merge.exitCode}: ${output}`);
+			}
 		}
 		const unmerged = await sandbox.run(["git", "diff", "--name-only", "--diff-filter=U"]);
 		return unmerged.stdout.split("\n").filter(Boolean);

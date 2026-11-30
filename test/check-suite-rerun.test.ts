@@ -34,6 +34,10 @@ const RELAX_ON_LOW_RISK = {
 const PASSED = "Passed with no approval from Open Ship";
 const TWO_SEATS = "Waiting on human review from any person (1/2)";
 
+function pause(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function reviewChecks(t: TestInstance, pr: FakePullRequest): readonly FakeCheck[] {
 	return t.forge.checks(REPO).filter((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
 }
@@ -148,6 +152,27 @@ describe("Re-run all checks", () => {
 		);
 		// Each pull request keeps its own Review Check on the shared commit.
 		expect(reviewChecks(t, prs[0]!).map((c) => c.externalId).sort()).toEqual([`${REPO}#4/review/${headSha}`, `${REPO}#5/review/${headSha}`]);
+	});
+
+	it("waits in the harness for the Review of the pull request itself, not of another pull request on the same commit", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
+		const headSha = "shared2".padEnd(40, "0");
+		const first = t.forge.addPullRequest({ repo: REPO, number: 6, headSha });
+		t.lens.replyWithFindings([]);
+		await t.sendPullRequest("opened", first);
+		await t.reviewCompleted(first);
+
+		const second = t.forge.addPullRequest({ repo: REPO, number: 7, headSha });
+		const held = t.lens.holdStream("Reading the change.");
+		await t.sendPullRequest("opened", second);
+		await held.reached;
+		const early = await Promise.race([t.reviewCompleted(second).then(() => "completed"), pause(300).then(() => "waiting")]);
+		expect(early).toBe("waiting");
+
+		held.release();
+		await t.reviewCompleted(second);
+		expect(t.forge.reviews(REPO, 7)).toHaveLength(1);
 	});
 
 	const ignored: { name: string; send: (t: TestInstance, pr: FakePullRequest) => Promise<unknown> }[] = [
