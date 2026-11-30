@@ -34,6 +34,13 @@ export interface FakeRemoteCreate {
 	readonly size?: string;
 }
 
+/** One create request and the status of its answer. `at` is the time of the service's clock. */
+export interface FakeRemoteCreateRequest {
+	readonly id: string;
+	readonly status: number;
+	readonly at: number;
+}
+
 /** One command that a Sandbox ran, as the exec request gave it. */
 export interface FakeRemoteExec {
 	readonly sandbox: string;
@@ -71,6 +78,14 @@ export class FakeRemoteSandboxes {
 	readonly bodies: string[] = [];
 	/** When set, the service reports this network for each Sandbox, as a service that did not apply the setting would. */
 	reportedNetwork: "on" | "off" | undefined;
+	/** How many of the next create requests get 429, as a service at its Sandbox limit answers. */
+	refuseCreates = 0;
+	/** The `Retry-After` header of a 429 answer; `undefined` sends none. */
+	retryAfter: string | undefined = "60";
+	/** Each create request with the status of its answer, in order. A 429 is here and not in `created`. */
+	readonly createRequests: FakeRemoteCreateRequest[] = [];
+	/** The clock of the service, for the `at` of each create request. Tests give the Instance clock. */
+	now: () => number = () => Date.now();
 
 	private constructor(root: string, token: string) {
 		this.#root = root;
@@ -171,7 +186,14 @@ export class FakeRemoteSandboxes {
 			if (size !== undefined && !(FAKE_REMOTE_SIZES as readonly string[]).includes(size)) {
 				return send(response, 400, { error: `unknown sandbox size ${String(size)}` });
 			}
+			if (this.refuseCreates > 0) {
+				this.refuseCreates--;
+				this.createRequests.push({ id, status: 429, at: this.now() });
+				const headers: Record<string, string> = this.retryAfter === undefined ? {} : { "retry-after": this.retryAfter };
+				return send(response, 429, { error: "sandbox limit reached" }, headers);
+			}
 			if (this.#sandboxes.has(id)) return send(response, 409, { error: "sandbox already exists" });
+			this.createRequests.push({ id, status: 201, at: this.now() });
 			this.created.push({ id, environment, ...(size !== undefined && { size }) });
 			return send(response, 201, this.#json(await this.#create(id, environment)));
 		}
@@ -257,8 +279,8 @@ export class FakeRemoteSandboxes {
 	}
 }
 
-function send(response: ServerResponse, status: number, json: unknown): void {
-	response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(json));
+function send(response: ServerResponse, status: number, json: unknown, headers: Record<string, string> = {}): void {
+	response.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(json));
 }
 
 async function body(request: IncomingMessage): Promise<Buffer> {
