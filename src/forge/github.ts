@@ -2,7 +2,7 @@
 // them with the App private key, or gets them from a token broker (ADR 0008).
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -60,6 +60,10 @@ const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "startup_failure"]);
 const LOG_TAIL_CHARS = 30_000;
 /** The request log line that Octokit writes for a 404 answer. */
 const NOT_FOUND_LINE = / - 404 with id /;
+/** A mirror gets a `git gc` at most once in this time. */
+const MIRROR_GC_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/** The git config key in a mirror that records the time of its last `git gc`, in milliseconds since the epoch. */
+const MIRROR_GC_KEY = "open-ship.lastgc";
 
 export interface GitHubForgeOptions {
 	/** Folder for the bare git mirrors that exports and pushes go through. Put it on the data volume. */
@@ -68,6 +72,45 @@ export interface GitHubForgeOptions {
 	readonly tempDir?: string;
 	/** Where failed GitHub requests are logged. The default is `console.error`. */
 	readonly log?: (message: string) => void;
+	/** The time in milliseconds since the epoch, for the daily `git gc` of a mirror. The default is `Date.now`. */
+	readonly now?: () => number;
+}
+
+/**
+ * The holds on the bare mirrors of one Forge. An export or a push holds its mirror shared: they can run at the same
+ * time. A `git gc` holds its mirror alone, because it can delete objects that a fetch or an unbundle has written and
+ * no ref holds yet. A hold waits for each hold that asked before it, so a gc does not wait for ever behind exports.
+ */
+function createMirrorHolds() {
+	type State = { shared: number; alone: boolean; waiting: { alone: boolean; start: () => void }[] };
+	const states = new Map<string, State>();
+	return async function hold<T>(path: string, alone: boolean, work: () => Promise<T>): Promise<T> {
+		let state = states.get(path);
+		if (!state) {
+			state = { shared: 0, alone: false, waiting: [] };
+			states.set(path, state);
+		}
+		const s = state;
+		const fits = (asksAlone: boolean) => !s.alone && (!asksAlone || s.shared === 0);
+		const take = (asksAlone: boolean) => {
+			if (asksAlone) s.alone = true;
+			else s.shared++;
+		};
+		if (s.waiting.length === 0 && fits(alone)) take(alone);
+		else await new Promise<void>((start) => s.waiting.push({ alone, start }));
+		try {
+			return await work();
+		} finally {
+			if (alone) s.alone = false;
+			else s.shared--;
+			while (s.waiting.length > 0 && fits(s.waiting[0]!.alone)) {
+				const next = s.waiting.shift()!;
+				take(next.alone);
+				next.start();
+			}
+			if (s.shared === 0 && !s.alone && s.waiting.length === 0) states.delete(path);
+		}
+	};
 }
 
 const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -157,6 +200,8 @@ type CheckRunData = {
 export function createGitHubForge(settings: GitHubSettings, options: GitHubForgeOptions = {}): Forge {
 	const gitDir = options.gitDir ?? join(tmpdir(), "open-ship-forge-git");
 	const tempDir = options.tempDir ?? tmpdir();
+	const now = options.now ?? Date.now;
+	const holdMirror = createMirrorHolds();
 	const tempFolder = async (prefix: string) => {
 		await mkdir(tempDir, { recursive: true });
 		return mkdtemp(join(tempDir, prefix));
@@ -315,9 +360,14 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		};
 	}
 
-	/** The bare mirror of a Repo on the host. */
+	/** The folder of the bare mirror of a Repo on the host. */
+	function mirrorPath(repo: RepoRef): string {
+		return join(gitDir, repo.owner, `${repo.name}.git`);
+	}
+
+	/** The bare mirror of a Repo on the host, made when it does not exist. */
 	async function mirror(repo: RepoRef): Promise<string> {
-		const path = join(gitDir, repo.owner, `${repo.name}.git`);
+		const path = mirrorPath(repo);
 		await mkdir(path, { recursive: true });
 		await git(["init", "-q", "--bare"], { cwd: path });
 		return path;
@@ -628,16 +678,34 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 		async exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array> {
 			const cwd = await mirror(repo);
 			const auth = await gitAuth(repo);
+			// The ref stays after the export, so the next fetch of the branch gets only new commits. `releaseBranch` deletes it.
 			const remoteRef = `refs/open-ship/remote/${branch}`;
-			await git(["fetch", "-q", "--no-tags", auth.url, `+refs/heads/${branch}:${remoteRef}`], { cwd, env: auth.env });
-			if (!(await isAncestor(sha, remoteRef, { cwd }))) throw new Error(`${sha} is not on ${branch}`);
-			const ref = `refs/open-ship/export/${sha}`;
-			await git(["update-ref", ref, sha], { cwd });
-			try {
-				return await gitBytes(["bundle", "create", "-q", "-", ref], { cwd });
-			} finally {
-				await git(["update-ref", "-d", ref], { cwd });
-			}
+			return holdMirror(cwd, false, async () => {
+				await git(["fetch", "-q", "--no-tags", auth.url, `+refs/heads/${branch}:${remoteRef}`], { cwd, env: auth.env });
+				if (!(await isAncestor(sha, remoteRef, { cwd }))) throw new Error(`${sha} is not on ${branch}`);
+				const ref = `refs/open-ship/export/${sha}`;
+				await git(["update-ref", ref, sha], { cwd });
+				try {
+					return await gitBytes(["bundle", "create", "-q", "-", ref], { cwd });
+				} finally {
+					await git(["update-ref", "-d", ref], { cwd });
+				}
+			});
+		},
+
+		async releaseBranch(repo: RepoRef, branch: string): Promise<void> {
+			const cwd = mirrorPath(repo);
+			if (!(await access(cwd).then(() => true, () => false))) return;
+			await holdMirror(cwd, true, async () => {
+				const remoteRef = `refs/open-ship/remote/${branch}`;
+				if (await git(["rev-parse", "--verify", "-q", remoteRef], { cwd }).catch(() => "")) {
+					await git(["update-ref", "-d", remoteRef], { cwd });
+				}
+				const last = Number(await git(["config", "--get", MIRROR_GC_KEY], { cwd }).catch(() => "0"));
+				if (now() - last < MIRROR_GC_INTERVAL_MS) return;
+				await git(["gc", "-q", "--prune=now"], { cwd });
+				await git(["config", MIRROR_GC_KEY, String(now())], { cwd });
+			});
 		},
 
 		async pushCommits(repo: RepoRef, push: PushCommits): Promise<void> {
@@ -646,13 +714,16 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 			try {
 				const file = join(folder, "push.bundle");
 				await writeFile(file, push.bundle);
-				await git(["bundle", "unbundle", file], { cwd });
-				if (!(await isAncestor(push.oldSha, push.newSha, { cwd }))) throw new PushRejected("not a fast-forward");
 				const auth = await gitAuth(repo);
-				// A plain push: no --force, no tags. GitHub refuses it when the branch is not an ancestor of newSha.
-				await git(["push", "-q", "--no-follow-tags", auth.url, `${push.newSha}:refs/heads/${push.branch}`], {
-					cwd,
-					env: auth.env,
+				// No ref holds the unbundled commits, so a gc must not run between the unbundle and the push.
+				await holdMirror(cwd, false, async () => {
+					await git(["bundle", "unbundle", file], { cwd });
+					if (!(await isAncestor(push.oldSha, push.newSha, { cwd }))) throw new PushRejected("not a fast-forward");
+					// A plain push: no --force, no tags. GitHub refuses it when the branch is not an ancestor of newSha.
+					await git(["push", "-q", "--no-follow-tags", auth.url, `${push.newSha}:refs/heads/${push.branch}`], {
+						cwd,
+						env: auth.env,
+					});
 				});
 			} catch (error) {
 				if (error instanceof GitError && error.args[0] === "push") throw new PushRejected(error.stderr.trim());

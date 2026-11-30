@@ -581,6 +581,7 @@ export function createStewardEngine(options: {
 				await clearLabels(input);
 				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
 				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+				await releaseHead(input, state);
 			},
 			/**
 			 * A monthly Spend limit stopped a round or the start of one: the session is Paused. It keeps its watching label
@@ -617,6 +618,7 @@ export function createStewardEngine(options: {
 				`**Open Ship Steward** stopped: round ${state.round} failed with an error, so the session ended.\n\n\`\`\`\n${errorText(error).replaceAll("\`\`\`", "'''")}\n\`\`\`\n\nComment \`${triggerPhrase} steward\` to start a new session.`,
 			);
 			await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+			await releaseHead(input, state);
 		},
 		steps: {
 			async start(input, state, run) {
@@ -874,6 +876,7 @@ export function createStewardEngine(options: {
 				};
 				const body = text[reason];
 				if (body) await postOnce(run, input, `end ${reason}`, body);
+				await releaseHead(input, state);
 				return { done: true };
 			},
 		},
@@ -896,6 +899,20 @@ export function createStewardEngine(options: {
 		}
 		const unmerged = await sandbox.run(["git", "diff", "--name-only", "--diff-filter=U"]);
 		return unmerged.stdout.split("\n").filter(Boolean);
+	}
+
+	/**
+	 * The session has ended: free the disk space that the exports of the head branch keep on the host. Only disk space
+	 * depends on it, so an error is logged and the session ends all the same.
+	 */
+	async function releaseHead(input: StewardInput, state: StewardState): Promise<void> {
+		const pr = prOf(input);
+		try {
+			const headRef = state.head?.ref ?? (await forge.getPullRequest(pr)).headRef;
+			await forge.releaseBranch(pr.repo, headRef);
+		} catch (error) {
+			log(`Steward: could not release the head branch of ${repoFullName(pr.repo)}#${pr.number}`, error);
+		}
 	}
 
 	async function unregister(run: RunContext, input: StewardInput): Promise<void> {

@@ -66,6 +66,15 @@ A later pause, after a round ran, posts a new comment.
 
 A session also ends when the pull request closes, after 7 days with no activity, at the Steward Spend limit of the pull request (`spend_limits.steward_per_pull_request`, see [Spend limits](credentials.md#spend-limits)), and when a round fails with an error. It posts a comment that says why, except on a closed pull request. After an error, the comment gives the error message, and the session removes its Sandbox. Comment `@open-ship steward` to start a new session.
 
+### Disk space of the Steward
+
+The Steward keeps git data on the data volume of the Instance:
+
+- `forge-git/<owner>/<repo>.git`: one bare mirror for each Repo. Each round fetches the head branch of its pull request into the mirror, and pushes its commits from it. The mirror keeps its copy of the head branch while the session runs, so that the next fetch gets only the new commits. A round that merges the base branch also fetches the base branch. That copy stays, because the sessions of other pull requests use the same base branch.
+- `steward/`: one bare repository for each round that runs. The round deletes it with its Sandbox when it ends.
+
+When a session ends, for each of the reasons above, the Instance deletes the copy of the head branch from the mirror. After a session end, it also runs `git gc --prune=now` on the mirror, at most once a day, which deletes the commits that no copy of a branch holds. The gc starts when each fetch and push of the same Repo has finished, and a round that starts during the gc waits for it. The mirror thus holds the history of the base branches and of the head branches of running sessions, and an ended session frees its space at the next gc.
+
 ### Steward instructions
 
 The Steward follows `.open-ship/steward.md`, `AGENTS.md` and `CLAUDE.md` from the base branch, in that order. Write in `.open-ship/steward.md` the rules that only the Steward needs, for example how to write commit messages or which tests to run before a push. The Review does not read this file. Open Ship reads these files only at the root of the Repo, and at most 20,000 characters from each file. A pull request that changes one of these files does not change how the Steward works on it. `.open-ship/steward.md` is a protected file (see [Protected files](approvals.md#protected-files)).

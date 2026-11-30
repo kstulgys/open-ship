@@ -33,6 +33,8 @@ export class FakeGitHubRestApi {
 	readonly unknown: string[] = [];
 	/** Each accepted git call over HTTP, as `METHOD path`, such as `POST /git/acme/app.git/git-receive-pack`. */
 	readonly gitCalls: string[] = [];
+	/** Git calls that `holdGit` holds: each one goes on when its function is called. */
+	#held: (() => void)[] | undefined;
 
 	/** `accepts`: whether a call with this `Authorization` header may go on; the others get 401. */
 	constructor(forge: FakeForge, accepts: (authorization: string | undefined) => boolean) {
@@ -299,6 +301,8 @@ export class FakeGitHubRestApi {
 		}
 		this.calls++;
 		this.gitCalls.push(route);
+		const held = this.#held;
+		if (held) await new Promise<void>((resolve) => held.push(resolve));
 		const match = /^\/git\/([^/]+)\/([^/]+)\.git(\/.*)$/.exec(url.pathname);
 		if (!match) {
 			write(res, this.#unknown(route));
@@ -330,6 +334,19 @@ export class FakeGitHubRestApi {
 			}
 		}
 		res.writeHead(output.status, output.headers).end(output.body);
+	}
+
+	/**
+	 * Hold each accepted git call over HTTP from now on, as a slow fetch or push would. A held call is in `gitCalls`.
+	 * Call the returned function to let every held call go on and to stop holding new ones.
+	 */
+	holdGit(): () => void {
+		const held: (() => void)[] = [];
+		this.#held = held;
+		return () => {
+			if (this.#held === held) this.#held = undefined;
+			for (const go of held.splice(0)) go();
+		};
 	}
 
 	#unknown(route: string): Answer {
