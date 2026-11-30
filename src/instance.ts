@@ -200,7 +200,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			log(`WARNING: The local backend cannot turn the network off (Sandbox environment ${offline.join(", ")}). Its commands keep the network of the host.`);
 		}
 	}
-	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir);
+	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir, options.clock);
 	const steward = createStewardEngine({
 		forge,
 		sandboxes,

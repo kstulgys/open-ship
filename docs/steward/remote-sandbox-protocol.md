@@ -28,7 +28,7 @@ The Instance shows it as `Remote Sandbox API error <status>: <error>`, for examp
 
 | Call | Request | Answer |
 | --- | --- | --- |
-| Create | `POST /v1/sandboxes` with a JSON body | `201` and the Sandbox JSON. `409` when the id exists. |
+| Create | `POST /v1/sandboxes` with a JSON body | `201` and the Sandbox JSON. `409` when the id exists. `429` at the Sandbox limit. |
 | Get | `GET /v1/sandboxes/{id}` | `200` and the Sandbox JSON. `404` when there is no such Sandbox. |
 | List | `GET /v1/sandboxes` | `200` and `{"sandboxes": [<Sandbox JSON>, ...]}` |
 | Destroy | `DELETE /v1/sandboxes/{id}` | `204`. `404` when there is no such Sandbox. |
@@ -76,6 +76,20 @@ The Sandbox JSON:
 
 `network` is the network setting that the service enforces. When the Sandbox environment has `network: off` and the service reports another value, the Instance destroys the Sandbox and the round stops before the model runs. The Instance reads the setting again after a restart, before it uses the Sandbox of a round.
 
+### Sandbox limit
+
+A service can limit how many Sandboxes the token's owner runs at the same time. It answers `429` to a create past the limit, with a `Retry-After` header: a number of seconds or an HTTP date.
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 60
+Content-Type: application/json
+
+{ "error": "sandbox limit reached" }
+```
+
+For the create of a round, the Instance sends the same create again after the `Retry-After` time. With no `Retry-After` header that it can read, it waits 30 seconds. It waits at least 1 second between two creates. When the service still answers `429` after 30 minutes, or the next wait goes past 30 minutes, the round fails with the last `429` error. `check-config` does not send the create again: it shows the `429` at once.
+
 ### Files
 
 The Instance puts and gets files in the Sandbox's home folder: the code goes in as a git bundle, the pi-env daemon goes in as a binary, and the new commits come out as a git bundle. The Instance sends each file in one request, and a code bundle can be larger than 16 MiB, so the service must take a large body. Put makes the folders of the path and replaces a file that exists.
@@ -100,7 +114,7 @@ The first byte of a binary message is the stream, and the other bytes are the da
 For each round of a Steward session, the Instance:
 
 1. Gets the Sandbox of the round. When it exists and has the ready file, the round continues in it.
-2. Otherwise, destroys a half-made Sandbox with the same id, then creates the Sandbox, with the Sandbox size of the Repo config when it sets one.
+2. Otherwise, destroys a half-made Sandbox with the same id, then creates the Sandbox, with the Sandbox size of the Repo config when it sets one. A create that gets `429` runs again after the `Retry-After` time, for at most 30 minutes (see [Sandbox limit](#sandbox-limit)).
 3. Runs `sh -c 'printf "%s\n%s\n" "$HOME" "$PATH"'` to find the home folder and `PATH`.
 4. Makes `~/workspace` and `~/.open-ship/tmp`, runs `uname -m`, and puts the pi-env daemon in `~/.open-ship/pi-env`.
 5. Puts the code bundle in `~/.open-ship/tmp`, makes the checkout in `~/workspace` with git, and writes the ready file `~/.open-ship/ready`.
