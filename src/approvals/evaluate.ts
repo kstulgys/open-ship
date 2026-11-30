@@ -17,15 +17,13 @@ import {
 	type ReviewFinding,
 	type Truth,
 } from "./conditions.ts";
-import { compilePaths } from "./paths.ts";
-import { policiesMode, walkRuleReach } from "./rule-reach.ts";
+import { policiesMode, type ReachedRule, walkRuleReach } from "./rule-reach.ts";
 import {
 	ANY_PERSON,
 	OPEN_SHIP_ACTIONS,
 	type OpenShipAction,
 	type PeopleEntry,
 	type PeopleList,
-	inFolder,
 	type PlacedPolicy,
 	policyFolder,
 	maxAgeText,
@@ -490,15 +488,15 @@ async function decide(
 }
 
 /**
- * The custom Classifier calls (`repo/<name>`, with their inputs) of the Rules whose paths match a changed file, in each
- * Policy with `run: parallel`: in their conditions and as advisory. `run: parallel` starts them all at once. With an
+ * The custom Classifier calls (`repo/<name>`, with their inputs) of the reached Rules (the Rule reach) in each Policy
+ * with `run: parallel`: in their conditions and as advisory. `run: parallel` starts them all at once. With an
  * earlier head commit (`earlier`), a Classifier whose answer the Rule's `reuse` can keep is left out: it is asked
  * only when the keep is decided.
  */
-export function matchedClassifiers(policies: readonly PlacedPolicy[], files: readonly DiffFile[], earlier = false): ClassifierCall[] {
+export function matchedClassifiers(reached: readonly ReachedRule[], earlier = false): ClassifierCall[] {
 	const calls = new Map<string, ClassifierCall>();
 	const add = (name: ClassifierName, inputs?: CallInputs) => calls.set(callText(name, inputs), { name, ...(inputs && { inputs }) });
-	for (const { rule, policy } of matchingRules(policies, files)) {
+	for (const { rule, policy } of reached) {
 		if (policy.policy.run !== "parallel") continue;
 		for (const [path, condition] of ruleConditions(rule, "")) {
 			// The condition of an override keeps answers under the override's own `reuse`.
@@ -513,28 +511,6 @@ export function matchedClassifiers(policies: readonly PlacedPolicy[], files: rea
 		for (const name of rule.advisory) if (!(earlier && reuseCondition(rule.reuse, name))) add(name);
 	}
 	return [...calls.values()];
-}
-
-/**
- * The Rules whose paths match a changed file, each with its Policy, in the Policies that count: in an Enforce mode
- * Check, the Policies in Enforce mode. A Nested Policy matches only the files in its folder, by their paths relative to
- * it.
- */
-export function matchingRules(policies: readonly PlacedPolicy[], files: readonly DiffFile[]): { rule: Rule; policy: PlacedPolicy }[] {
-	const mode = policiesMode(policies, files);
-	const matching: { rule: Rule; policy: PlacedPolicy }[] = [];
-	for (const policy of policies) {
-		if (mode === "enforce" && policy.policy.mode !== "enforce") continue;
-		for (const rule of policy.policy.rules) {
-			const matcher = compilePaths(rule.paths);
-			const matches = (p: string) => {
-				const relative = inFolder(policy.folder, p);
-				return relative !== undefined && matcher.matches(relative);
-			};
-			if (files.some((f) => matches(f.path) || matches(f.oldPath))) matching.push({ rule, policy });
-		}
-	}
-	return matching;
 }
 
 /** A Classifier call: the Classifier name and the inputs that the call gives. */

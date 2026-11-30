@@ -27,10 +27,11 @@ import {
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
 import { classifierRound, isVouched, readResolutions } from "./commands.ts";
 import { type CallInputs, type ClassifierName, type ClassifierValue, callText, CODE_REVIEW, DIFF } from "./conditions.ts";
-import { matchedClassifiers, matchingRules } from "./evaluate.ts";
+import { matchedClassifiers } from "./evaluate.ts";
 import type { PlacedPolicy, PolicyMode } from "./policy.ts";
 import { pullRequestKey } from "./records.ts";
 import { readDiff, type TrackedHead } from "./reuse.ts";
+import { walkRuleReach } from "./rule-reach.ts";
 
 export interface EvaluationClassifiers {
 	/** Whether Classifier answers count: false on a fork pull request whose head commit no maintainer vouched for. */
@@ -71,11 +72,15 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 	let codeReview: Promise<CodeReviewResult> | undefined;
 	/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
 	const reasons = new Map<string, string>();
-	// The calls of the Rules whose paths match a changed file merge before any run starts.
-	const calls = policyCalls(matchingRules(policies, files).map(({ rule }) => rule));
-	// The custom Classifiers of the Rules in Policies with `run: parallel` start at once; the others one at a time.
+	// The Rules that can count: the Rule reach with the judgment "surely applies" (a Verdict and no `if`). A Rule that a
+	// nearer Rule surely decides for each of its files is not reached. A Rule that a nearer Rule replaces only on a
+	// condition is still reached, so that its runs do not start late when the condition is false.
+	const reached = await walkRuleReach(policies, files, ({ rule }) => rule.verdict !== undefined && rule.if === undefined);
+	// The calls of the reached Rules merge before any run starts.
+	const calls = policyCalls(reached.map(({ rule }) => rule));
+	// The custom Classifiers of the reached Rules in Policies with `run: parallel` start at once; the others one at a time.
 	const parallel = {
-		calls: matchedClassifiers(policies, files, head.previous !== null),
+		calls: matchedClassifiers(reached, head.previous !== null),
 		all: policies.every((p) => p.policy.run === "parallel"),
 	};
 	const startsAtOnce = new Set(parallel.calls.map((call) => call.name));

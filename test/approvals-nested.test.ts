@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { diffOf, rule } from "./harness/approvals.ts";
 import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
+import { classificationMessage, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 const REPO = "acme/app";
@@ -211,6 +212,109 @@ describe("Nested Policies", () => {
 
 		const other = await open(t, 2, "docs/guide.md");
 		await t.approvalsCheck(other, "Waiting on human review from any person (1/2)");
+	});
+
+	describe("Classifier calls under a Nested Policy", () => {
+		/** A Classifier that rates the risk of a change, and reads it more closely at a greater depth (merge: max). */
+		const changeRisk = (prompt = "Rate how risky this change is to ship.") => ({
+			version: 1,
+			description: "How risky is this change to ship?",
+			model: "classifier",
+			prompt,
+			inputs: { depth: { description: "How closely to read the change", min: 1, max: 5, default: 1, merge: "max" } },
+			outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
+		});
+		/** A Rule that needs two people, and one person when the call answers low or medium. */
+		const relaxedBy = (purpose: string, call: string) => ({ ...rule(purpose, ["**"], "comments", 2), override: [{ if: `${call} <= medium`, verdict: { seats: 1 } }] });
+
+		/** Answer each run low, and keep the prompt and the depth that each run got, in order. */
+		function answerLow(t: TestInstance): string[] {
+			const asked: string[] = [];
+			t.classifier.fallback((context) => {
+				const text = userText(context);
+				asked.push(`${/question \w/.exec(text)?.[0] ?? "change_risk"}, ${/depth: (\d+)/.exec(text)?.[0] ?? "no depth"}`);
+				return classificationMessage({ risk: "low" });
+			});
+			return asked;
+		}
+
+		it("does not merge the calls of a root Rule that a Nested Rule surely replaces", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setClassifier(REPO, "change_risk", changeRisk());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [relaxedBy("Code changes", "repo/change_risk(depth=4)")] });
+			setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [relaxedBy("Billing changes", "repo/change_risk(depth=2)")] });
+			const asked = answerLow(t);
+
+			const pr = await open(t, 1, "services/billing/src/charge.ts");
+			const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+			expect(check.output?.summary).toContain("Billing changes");
+			expect(check.output?.summary).not.toContain("Code changes");
+			expect(asked).toEqual(["change_risk, depth: 2"]);
+		});
+
+		it("starts no run: parallel run for a root Rule that a Nested Rule surely replaces", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setClassifier(REPO, "risk_a", changeRisk("Rate the risk (question A)."));
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", run: "parallel", rules: [relaxedBy("Code changes", "repo/risk_a")] });
+			setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [rule("Billing is routine", ["**"], "approves")] });
+			const asked = answerLow(t);
+
+			const pr = await open(t, 1, "services/billing/src/charge.ts");
+			await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+			await t.settle();
+			expect(asked).toEqual([]);
+		});
+
+		it("still merges the calls of a root Rule, and starts its run: parallel run, under a Nested Rule with an if", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setClassifier(REPO, "change_risk", changeRisk());
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", run: "parallel", rules: [relaxedBy("Code changes", "repo/change_risk(depth=4)")] });
+			setNestedPolicy(t, "services/billing", {
+				version: 1,
+				mode: "enforce",
+				rules: [{ ...rule("Low-risk billing changes are routine", ["**"], "approves"), if: "repo/change_risk(depth=2) = low" }],
+			});
+			const asked = answerLow(t);
+
+			const pr = await open(t, 1, "services/billing/src/charge.ts");
+			const check = await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+			expect(check.output?.summary).toContain("Low-risk billing changes are routine");
+			expect(asked).toEqual(["change_risk, depth: 4"]);
+		});
+
+		it("still starts the run: parallel run of a root Rule under a Nested Rule with an if, when the Nested Rule then applies", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setClassifier(REPO, "risk_a", changeRisk("Rate the risk (question A)."));
+			t.forge.setClassifier(REPO, "risk_b", changeRisk("Rate the risk (question B)."));
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", run: "parallel", rules: [relaxedBy("Code changes", "repo/risk_a")] });
+			setNestedPolicy(t, "services/billing", {
+				version: 1,
+				mode: "enforce",
+				run: "parallel",
+				rules: [{ ...rule("Low-risk billing changes are routine", ["**"], "approves"), if: "repo/risk_b = low" }],
+			});
+			const asked = answerLow(t);
+
+			const pr = await open(t, 1, "services/billing/src/charge.ts");
+			const check = await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+			expect(check.output?.summary).not.toContain("Code changes");
+			await t.settle();
+			expect([...asked].sort()).toEqual(["question A, depth: 1", "question B, depth: 1"]);
+		});
+
+		it("still starts the run: parallel run of a root Rule with nested: inherit", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setClassifier(REPO, "risk_a", changeRisk("Rate the risk (question A)."));
+			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", run: "parallel", rules: [{ ...relaxedBy("Code changes", "repo/risk_a"), nested: "inherit" }] });
+			setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [rule("Billing is routine", ["**"], "approves")] });
+			const asked = answerLow(t);
+
+			const pr = await open(t, 1, "services/billing/src/charge.ts");
+			const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+			expect(check.output?.summary).toContain("Billing is routine");
+			expect(check.output?.summary).toContain("Code changes");
+			expect(asked).toEqual(["question A, depth: 1"]);
+		});
 	});
 
 	describe("a pull request that changes a Nested Policy", () => {

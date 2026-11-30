@@ -187,7 +187,7 @@ The approvals file in a Repo that says who must approve a change to which paths.
 _Avoid_: CODEOWNERS, approval config
 
 **Nested Policy**:
-A Policy in a folder below the Repo root. For a file in that folder, the nearest Policy decides, and a Rule of a higher Policy counts only when it inherits.
+A Policy in a folder below the Repo root. For a file in that folder, the nearest Policy with a Rule that applies decides, and a Rule of a higher Policy counts only when it inherits.
 _Avoid_: sub-policy, folder policy
 
 **Rule**:
