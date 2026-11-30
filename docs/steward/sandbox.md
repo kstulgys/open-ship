@@ -20,7 +20,7 @@ With the opt-in, `serve` logs a warning at each start.
 
 ## Sandbox environments
 
-A Sandbox environment is what a Sandbox starts with: an image, a setup script, environment variables and network access. The Instance config defines named environments, and a Repo config selects one by name:
+A Sandbox environment is what a Sandbox starts with: an image, a setup script, environment variables and network access. The Instance config defines named environments, and a Repo config selects one by name. When the Instance config allows it, a Repo config can also define its own (see [Sandbox environment in the Repo config](#sandbox-environment-in-the-repo-config)):
 
 ```yaml
 # Instance config
@@ -55,6 +55,54 @@ steward:
 - `check-config` prints each environment with the names of its variables, never their values.
 
 **Warning:** model-written code can read every secret of a Sandbox environment and send it out. The network is on by default, and a setup script or a test can also send a value out. Give an environment only scoped, low-risk secrets, such as a read-only package registry token, and never a token that can push code or change settings. The Forge token never enters a Sandbox. It is an installation token that Open Ship makes at run time, and no environment variable holds it. The GitHub App keys, the webhook secret, the dashboard client secret, the sign-in key, the API key of each Credential, the remote Docker host settings, the E2B API key, the Sprites token and the remote Sandbox token also never enter a Sandbox: `serve` and `check-config` refuse an environment that names one of their variables (ADR 0005, ADR 0006, ADR 0007).
+
+## Sandbox environment in the Repo config
+
+An Instance config can let each Repo config define the Sandbox environment of its own Steward rounds. It is off by default:
+
+```yaml
+# Instance config
+sandbox:
+  repo_environments: true
+  # Sandbox secrets that a Repo config can name. Each value comes from the Instance environment.
+  repo_secrets: [NPM_TOKEN]
+```
+
+```yaml
+# .open-ship/config.yml
+steward:
+  sandbox:
+    # Runs in the checkout at the start of each round, before the model's first command.
+    setup: |
+      corepack enable
+      pnpm install --frozen-lockfile
+    # Names of Sandbox secrets that each command gets. Never values.
+    secrets: [NPM_TOKEN]
+    # on (default) or off.
+    network: on
+```
+
+- The Instance reads `steward.sandbox` from the Repo config on the base branch, as it reads `steward.environment`. A pull request cannot change the setup script of its own rounds.
+- `steward.sandbox` uses the image or the template of the default Sandbox environment. It does not get the variables or the setup script of that environment.
+- A Repo config cannot set both `steward.sandbox` and `steward.environment`.
+- Each name in `steward.sandbox.secrets` must be in `sandbox.repo_secrets`. The value comes from the Instance environment variable of that name, which must be set when `serve` and `check-config` start. `sandbox.repo_secrets` cannot name an Instance secret (see the warning above).
+- Without `sandbox.repo_environments: true`, `steward.sandbox` is an unknown key, and `sandbox.repo_secrets` is an error in the Instance config.
+- The Repo config check comment lists the errors in `steward.sandbox`, as it lists other Repo config errors.
+- When the setup script fails, the round ends, as for a Sandbox environment of the Instance config.
+- `check-config` prints whether Repo configs can define a Sandbox environment, with the names of the Sandbox secrets, never their values.
+
+ADR 0009 records this decision.
+
+## Tools in the Sandbox
+
+When no setup script runs, the model prepares the workspace itself (see [The workspace of a round](../steward.md#the-workspace-of-a-round)). It needs network access and a way to install the toolchain version that a project asks for:
+
+- `docker` with the default image `node:22-bookworm`: commands run as root. The image has Node.js 22, npm, corepack, git, curl, python3, gcc and make. The model can install other languages with `apt-get`, or install `mise` with curl and then the version that the project asks for.
+- `remote`: the Sandbox service sets the base Sandbox. On the Sandbox service of a Control plane, commands run as a user with no root access. The base has Node.js 24, npm, corepack, git, curl and python3, and no C compiler. The model installs other toolchains with `mise` in the home folder, where `~/.local/bin` is on `PATH`: for example `curl https://mise.run | sh`, then `mise use node@20`.
+- `e2b` and `sprites`: the E2B template or the base Sprite sets the tools. Give a setup script that installs what the Repo needs when the base does not have it.
+- `local`: the tools of the Instance host.
+
+With `network: off`, the model cannot install anything. Give such an environment a setup script or an image that has the dependencies.
 
 ## Docker socket
 

@@ -31,6 +31,18 @@ steward:
   # its image, setup script, variables and network. Default: the default
   # environment of the Instance config.
   # environment: node-private
+  # The Sandbox environment of this Repo's own Steward rounds, in place of
+  # environment. Only an Instance config with sandbox.repo_environments: true
+  # allows it. The Instance reads it from the base branch.
+  # sandbox:
+  #   # Runs in the checkout at the start of each round.
+  #   setup: |
+  #     corepack enable
+  #     pnpm install --frozen-lockfile
+  #   # Names of Sandbox secrets from sandbox.repo_secrets. Never values.
+  #   secrets: [NPM_TOKEN]
+  #   # on (default) or off.
+  #   network: on
   # Bots whose review comments and reviews wake the session, as GitHub logins
   # without the [bot] suffix (lintbot for lintbot[bot]). The Steward pushes a
   # fix when one fits and never replies to a bot. Other bots are ignored.

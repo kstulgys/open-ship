@@ -1,0 +1,318 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
+import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { FakeRemoteSandboxes } from "./harness/fake-remote-sandboxes.ts";
+import { type ScriptedContext, type ToolResultSeen, userText } from "./harness/scripted-models.ts";
+import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
+const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
+
+/** A pull request on a real git repository whose \`test\` check fails. */
+async function failingPullRequest(instance: TestInstance, number: number): Promise<FakePullRequest> {
+	const pr = await instance.forge.addGitPullRequest(
+		{ repo: "acme/app", number },
+		{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
+	);
+	instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
+	return pr;
+}
+
+const CONFIG_DIFF = "diff --git a/.open-ship/config.yml b/.open-ship/config.yml\n";
+
+/** Wait until the Steward session has used every scripted reply and posted a comment. */
+async function stewardSettled(instance: TestInstance, pr: FakePullRequest): Promise<void> {
+	await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).length > 0 && instance.steward.pending === 0);
+	await new Promise((resolve) => setTimeout(resolve, 300));
+}
+
+function toolCall(name: string, args: JsonObject) {
+	return fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+}
+
+/** An Instance config on the local backend, with these \`sandbox\` keys. */
+function withSandbox(extra: Record<string, unknown>): TestInstanceOptions["config"] {
+	return (c) => (c.sandbox = { backend: "local", allow_unsafe_local: true, ...extra });
+}
+
+/** Run one Steward round that only finishes, and return the prompt of its first model request. */
+async function roundPromptOf(instance: TestInstance, pr: FakePullRequest): Promise<string> {
+	let prompt = "";
+	instance.steward.reply((context: ScriptedContext) => {
+		prompt = userText(context);
+		return toolCall("finish_steward", { summary: "Looked." });
+	});
+	await instance.sendComment(pr, "@open-ship steward");
+	await stewardSettled(instance, pr);
+	return prompt;
+}
+
+describe("The round prompt", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("asks the model to find the toolchain, install the dependencies and reproduce each failing check when no setup script runs", async () => {
+		instance = await TestInstance.start({ config: withSandbox({}) });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
+		const pr = await failingPullRequest(instance, 1);
+
+		const prompt = await roundPromptOf(instance, pr);
+
+		expect(prompt).toContain("No setup script ran");
+		for (const file of ["package-lock.json", "pnpm-lock.yaml", "pyproject.toml", "go.mod", "Cargo.toml", ".nvmrc", ".tool-versions", ".github/workflows/*.yml"]) {
+			expect(prompt).toContain(file);
+		}
+		expect(prompt).toContain("Install the dependencies with the project's own commands");
+		expect(prompt).toContain("Run the command of each failing check to reproduce the failure");
+		expect(prompt).toContain("steward.sandbox");
+	});
+
+	it("says that the workspace is prepared, and points to the CI workflow files, when a setup script runs", async () => {
+		instance = await TestInstance.start({ config: withSandbox({ environments: { default: { setup: "true" } } }) });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
+		const pr = await failingPullRequest(instance, 2);
+
+		const prompt = await roundPromptOf(instance, pr);
+
+		expect(prompt).toContain("the workspace is prepared");
+		expect(prompt).toContain(".github/workflows/*.yml");
+		expect(prompt).not.toContain("No setup script ran");
+	});
+
+	it("shows the note of push in the push comment, so the model can say what it could not install", async () => {
+		instance = await TestInstance.start({ config: withSandbox({}) });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
+		const pr = await failingPullRequest(instance, 3);
+		instance.steward.replyWithToolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
+		instance.steward.replyWithToolCall("push", {
+			message: "Start the sum at 0",
+			note: "I could not run the tests: the private registry npm.acme.dev needs a token. A Sandbox secret NPM_TOKEN would let me install.",
+		});
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		const pushComment = instance.forge.comments("acme/app", 3).find((c) => c.body.includes("pushed 1 commit"));
+		expect(pushComment?.body).toContain("> I could not run the tests: the private registry npm.acme.dev needs a token.");
+	});
+});
+
+describe("A setup script in the Repo config (steward.sandbox)", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("runs the setup script of the base branch in the Sandbox before the model, and not the one of the head branch", async () => {
+		instance = await TestInstance.start({ config: withSandbox({ repo_environments: true }) });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { setup: 'echo "base setup ran" > "$HOME/base.txt"' } } });
+		const pr = await failingPullRequest(instance, 11);
+		const head = { steward: { mode: "manual", sandbox: { setup: 'echo "head setup ran" > "$HOME/head.txt"' } } };
+		instance.forge.setRepoConfig("acme/app", head, pr.headRef);
+		instance.forge.setRepoConfig("acme/app", head, pr.headSha);
+		let prompt = "";
+		const seen: ToolResultSeen[] = [];
+		instance.steward.reply((context: ScriptedContext) => {
+			prompt = userText(context);
+			return toolCall("bash", { command: 'cat "$HOME/base.txt"; ls "$HOME"' });
+		});
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		expect(seen[0]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("base setup ran") });
+		expect(seen[0]!.text).not.toContain("head.txt");
+		expect(prompt).toContain("the workspace is prepared");
+	});
+});
+
+describe("Sandbox secrets of a Repo config", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("give each Sandbox command a secret that sandbox.repo_secrets allows, and no other variable of the Instance environment", async () => {
+		instance = await TestInstance.start({
+			config: withSandbox({ repo_environments: true, repo_secrets: ["NPM_TOKEN", "PYPI_TOKEN"] }),
+			env: { NPM_TOKEN: "canary-npm-token-21", PYPI_TOKEN: "canary-pypi-token-22", OTHER_TOKEN: "canary-other-token-23" },
+		});
+		instance.forge.setRepoConfig("acme/app", {
+			steward: { mode: "manual", sandbox: { setup: 'printf "setup saw %s" "$NPM_TOKEN" > "$HOME/setup.txt"', secrets: ["NPM_TOKEN"] } },
+		});
+		const pr = await failingPullRequest(instance, 21);
+		const seen: ToolResultSeen[] = [];
+		instance.steward.replyWithToolCall("bash", { command: 'cat "$HOME/setup.txt"; echo; env' });
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		expect(seen[0]).toMatchObject({ toolName: "bash", isError: false });
+		expect(seen[0]!.text).toContain("setup saw canary-npm-token-21");
+		expect(seen[0]!.text).toContain("NPM_TOKEN=canary-npm-token-21");
+		expect(seen[0]!.text).not.toContain("canary-pypi-token-22");
+		expect(seen[0]!.text).not.toContain("canary-other-token-23");
+	});
+
+	it("is a Repo config error in the Repo config check comment when sandbox.repo_secrets does not allow the name", async () => {
+		instance = await TestInstance.start({
+			config: withSandbox({ repo_environments: true, repo_secrets: ["NPM_TOKEN"] }),
+			env: { NPM_TOKEN: "t" },
+		});
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 22, diff: CONFIG_DIFF });
+		instance.forge.setFile("acme/app", pr.headSha, ".open-ship/config.yml", "steward:\n  mode: manual\n  sandbox:\n    secrets: [AWS_SECRET_ACCESS_KEY]\n");
+		await instance.sendPullRequest("opened", pr);
+		await instance.forge.waitFor((f) => f.comments("acme/app", 22).length > 0);
+
+		const body = instance.forge.comments("acme/app", 22)[0]!.body;
+		expect(body).toContain("1 error");
+		expect(body).toContain("`steward.sandbox.secrets[0]`");
+		expect(body).toContain("`AWS_SECRET_ACCESS_KEY`");
+		expect(body).toContain("allowed: NPM_TOKEN");
+	});
+});
+
+describe("steward.sandbox without sandbox.repo_environments", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("is the unknown-key error in the Repo config check comment", async () => {
+		instance = await TestInstance.start({ config: withSandbox({}) });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 31, diff: CONFIG_DIFF });
+		instance.forge.setFile("acme/app", pr.headSha, ".open-ship/config.yml", "steward:\n  mode: manual\n  sandbox:\n    setup: npm ci\n");
+		await instance.sendPullRequest("opened", pr);
+		await instance.forge.waitFor((f) => f.comments("acme/app", 31).length > 0);
+
+		const body = instance.forge.comments("acme/app", 31)[0]!.body;
+		expect(body).toContain("1 error");
+		expect(body).toContain("`steward.sandbox`: unknown key (known keys here: mode, authors, bots, environment, update_branch)");
+	});
+
+	it("never runs the setup script of the base branch: the round runs in the default environment, as before", async () => {
+		instance = await TestInstance.start({ config: withSandbox({}) });
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { setup: 'echo ran > "$HOME/base.txt"' } } });
+		const pr = await failingPullRequest(instance, 32);
+		let prompt = "";
+		const seen: ToolResultSeen[] = [];
+		instance.steward.reply((context: ScriptedContext) => {
+			prompt = userText(context);
+			return toolCall("bash", { command: 'ls "$HOME"' });
+		});
+		instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		expect(seen[0]).toMatchObject({ toolName: "bash", isError: false });
+		expect(seen[0]!.text).not.toContain("base.txt");
+		expect(prompt).toContain("No setup script ran");
+	});
+
+	it("is an error with sandbox.repo_environments too when the Repo config also sets steward.environment", async () => {
+		instance = await TestInstance.start({ config: withSandbox({ repo_environments: true, environments: { ci: {} } }) });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 33, diff: CONFIG_DIFF });
+		instance.forge.setFile("acme/app", pr.headSha, ".open-ship/config.yml", "steward:\n  environment: ci\n  sandbox:\n    setup: npm ci\n");
+		await instance.sendPullRequest("opened", pr);
+		await instance.forge.waitFor((f) => f.comments("acme/app", 33).length > 0);
+
+		expect(instance.forge.comments("acme/app", 33)[0]!.body).toContain("`steward.sandbox`: set steward.sandbox or steward.environment, not both");
+	});
+});
+
+describe("check-config and the Instance config keys sandbox.repo_environments and sandbox.repo_secrets", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("lists that Repo configs can define a Sandbox environment, with the names of the Sandbox secrets and never their values", async () => {
+		instance = await TestInstance.start({
+			boot: false,
+			config: withSandbox({ repo_environments: true, repo_secrets: ["NPM_TOKEN"] }),
+			env: { NPM_TOKEN: "canary-npm-token-41" },
+		});
+		const output = await instance.checkConfigOutput();
+
+		expect(output.stdout).toContain("Sandbox environments of Repo configs (steward.sandbox): on, image of the default environment, Sandbox secrets NPM_TOKEN");
+		expect(output.stdout).not.toContain("canary-npm-token-41");
+	});
+
+	it("says that Repo configs cannot define a Sandbox environment without the key", async () => {
+		instance = await TestInstance.start({ boot: false, config: withSandbox({}) });
+		const output = await instance.checkConfigOutput();
+
+		expect(output.stdout).toContain("Sandbox environments of Repo configs (steward.sandbox): off");
+	});
+
+	it("refuses a Sandbox secret that holds an Instance secret, a secret that is not set, and repo_secrets without repo_environments", async () => {
+		const options: TestInstanceOptions = {
+			config: withSandbox({ repo_secrets: ["GITHUB_WEBHOOK_SECRET", "NOT_SET_ANYWHERE"] }),
+		};
+		const error = await TestInstance.start(options).catch((e: unknown) => e as Error);
+		for (const issue of [
+			"sandbox.repo_secrets: applies only with sandbox.repo_environments: true",
+			"sandbox.repo_secrets[0]: GITHUB_WEBHOOK_SECRET holds the webhook secret; an Instance secret never enters a Sandbox",
+			"sandbox.repo_secrets[1]: the environment variable NOT_SET_ANYWHERE is not set",
+		]) {
+			expect((error as Error).message).toContain(issue);
+		}
+		instance = await TestInstance.start({ ...options, boot: false });
+		await expect(instance.checkConfigOutput()).rejects.toThrow("sandbox.repo_secrets: applies only with sandbox.repo_environments: true");
+	});
+
+	it("checks steward.sandbox in the Default Repo config against sandbox.repo_secrets", async () => {
+		const error = await TestInstance.start({
+			config: (c) => {
+				c.sandbox = { backend: "local", allow_unsafe_local: true, repo_environments: true };
+				c.repo_defaults = { steward: { mode: "manual", sandbox: { secrets: ["NPM_TOKEN"] } } };
+			},
+		}).catch((e: unknown) => e as Error);
+
+		expect((error as Error).message).toContain("repo_defaults: `steward.sandbox.secrets[0]`: the Instance config allows no Sandbox secret `NPM_TOKEN`");
+	});
+});
+
+describe("steward.sandbox on the remote backend (fake Sandbox service)", () => {
+	const TOKEN = "remote-sandbox-token-for-repo-environments";
+	let instance: TestInstance | undefined;
+	let service: FakeRemoteSandboxes | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+		await service?.close();
+		service = undefined;
+	});
+
+	it("creates the Sandbox with the setup script, the network and only the Sandbox secrets of the Repo config", async () => {
+		service = await FakeRemoteSandboxes.start(TOKEN);
+		const url = service.url;
+		instance = await TestInstance.start({
+			config: (c) => (c.sandbox = { backend: "remote", remote: { url }, repo_environments: true, repo_secrets: ["NPM_TOKEN", "PYPI_TOKEN"] }),
+			env: { REMOTE_SANDBOX_TOKEN: TOKEN, NPM_TOKEN: "canary-npm-token-51", PYPI_TOKEN: "canary-pypi-token-52" },
+		});
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { setup: "true", secrets: ["NPM_TOKEN"], network: "off" } } });
+		const pr = await failingPullRequest(instance, 51);
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Looked." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		const created = service.created.filter((c) => c.id.startsWith("steward-"));
+		expect(created).toHaveLength(1);
+		expect(created[0]!.environment).toMatchObject({ setup: "true", network: "off", env: { NPM_TOKEN: "canary-npm-token-51" } });
+		expect(created[0]!.environment.name).toMatch(/^repo\./);
+		expect(Object.keys(created[0]!.environment.env)).toEqual(["NPM_TOKEN"]);
+	});
+});

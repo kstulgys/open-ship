@@ -47,6 +47,15 @@ describe("ADR 0008: an Instance can take GitHub tokens, Sandboxes and dashboard 
 	});
 });
 
+describe("ADR 0009: a Repo config can set the setup script of its Steward Sandbox", () => {
+	it("exists, and is linked from ADR 0005, which it amends", () => {
+		const target = adrFile("0009");
+		expect(target, "ADR 0009").toBeDefined();
+		expect(adrText("0009")).toMatch(/^# A Repo config can set the setup script of its Steward Sandbox\n/);
+		expect(relativeLinks(adrText("0005"))).toContain(target);
+	});
+});
+
 describe("the glossary", () => {
 	it.each(["Control plane", "Token broker", "Proxy sign-in", "Sandbox service"])("defines %s, with an Avoid line", (term) => {
 		const glossary = readFileSync(join(ROOT, "GLOSSARY.md"), "utf8");

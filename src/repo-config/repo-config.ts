@@ -37,6 +37,11 @@ export interface RepoConfig {
 		/** The Sandbox environment of the Instance config that Steward rounds use; `undefined`: the default one. */
 		readonly environment: string | undefined;
 		/**
+		 * The Sandbox environment that the Repo config defines for its own Steward rounds, in place of `environment`;
+		 * `undefined`: none. Only an Instance config with `sandbox.repo_environments: true` allows it.
+		 */
+		readonly sandbox: RepoSandbox | undefined;
+		/**
 		 * Bot logins in lower case, without the `[bot]` suffix. A review comment or a review from one of these bots
 		 * wakes the Steward session, which pushes a fix when one fits and never replies to the bot.
 		 */
@@ -54,6 +59,15 @@ export interface RepoConfig {
 		readonly stewardPerPullRequest: number | undefined;
 		readonly approvals: number | undefined;
 	};
+}
+
+/** `steward.sandbox`: a setup script, the names of Sandbox secrets (never values) and the network of a Steward round. */
+export interface RepoSandbox {
+	/** A shell script that runs in the workspace at the start of each round, before the model's first command. */
+	readonly setup: string | undefined;
+	/** Names of Sandbox secrets that `sandbox.repo_secrets` of the Instance config allows. */
+	readonly secrets: readonly string[];
+	readonly network: "on" | "off";
 }
 
 export type RepoConfigResult =
@@ -77,6 +91,12 @@ export interface RepoConfigOptions {
 	 * one of them; without it, any name is valid.
 	 */
 	readonly environments?: readonly string[];
+	/**
+	 * Set when the Instance config turns on `sandbox.repo_environments`: then `steward.sandbox` is a known key, and each
+	 * name in `steward.sandbox.secrets` must be in `secrets`, the Sandbox secrets of `sandbox.repo_secrets`. Without
+	 * it, `steward.sandbox` is an unknown key.
+	 */
+	readonly repoEnvironments?: { readonly secrets: readonly string[] };
 }
 
 /**
@@ -117,7 +137,11 @@ export function readRepoConfig(raw: unknown, options: RepoConfigOptions = {}): R
 	if (top.version !== undefined && top.version !== 1) errors.push("`version`: must be 1");
 
 	const review = object(errors, "review", top.review ?? {}, ["trigger", "level"]) ?? {};
-	const steward = object(errors, "steward", top.steward ?? {}, ["mode", "authors", "bots", "environment", "update_branch"]) ?? {};
+	const stewardKeys = ["mode", "authors", "bots", "environment", "update_branch", ...(options.repoEnvironments ? ["sandbox"] : [])];
+	const steward = object(errors, "steward", top.steward ?? {}, stewardKeys) ?? {};
+	if (steward.sandbox !== undefined && steward.environment !== undefined && options.repoEnvironments) {
+		errors.push("`steward.sandbox`: set steward.sandbox or steward.environment, not both");
+	}
 	const authors = object(errors, "steward.authors", steward.authors ?? {}, ["include", "exclude"]) ?? {};
 	const limits =
 		object(errors, "spend_limits", top.spend_limits ?? {}, ["review", "steward", "steward_per_pull_request", "approvals"]) ??
@@ -135,6 +159,7 @@ export function readRepoConfig(raw: unknown, options: RepoConfigOptions = {}): R
 				exclude: logins(errors, "steward.authors.exclude", authors.exclude),
 			},
 			environment: environment(errors, steward.environment, options.environments),
+			sandbox: options.repoEnvironments ? repoSandbox(errors, steward.sandbox, options.repoEnvironments.secrets) : undefined,
 			bots: botLogins(errors, "steward.bots", steward.bots),
 			updateBranch: oneOf(errors, label("steward.update_branch"), steward.update_branch, UPDATE_BRANCH_MODES, "conflict"),
 		},
@@ -191,6 +216,36 @@ function environment(errors: string[], value: unknown, known: readonly string[] 
 		return undefined;
 	}
 	return value;
+}
+
+/** `steward.sandbox`. Each secret name must be one of `allowed`, the Sandbox secrets of the Instance config. */
+function repoSandbox(errors: string[], value: unknown, allowed: readonly string[]): RepoSandbox | undefined {
+	if (value === undefined) return undefined;
+	const raw = object(errors, "steward.sandbox", value, ["setup", "secrets", "network"]);
+	if (!raw) return undefined;
+	let setup: string | undefined;
+	if (raw.setup !== undefined) {
+		if (typeof raw.setup !== "string" || raw.setup.trim() === "") errors.push(`${label("steward.sandbox.setup")}: must be a shell script`);
+		else setup = raw.setup;
+	}
+	const secrets: string[] = [];
+	if (raw.secrets !== undefined) {
+		if (!Array.isArray(raw.secrets)) errors.push(`${label("steward.sandbox.secrets")}: must be a list of Sandbox secret names`);
+		else {
+			raw.secrets.forEach((name: unknown, index: number) => {
+				const path = label(`steward.sandbox.secrets[${index}]`);
+				if (typeof name !== "string" || name.trim() === "") errors.push(`${path}: must be the name of a Sandbox secret`);
+				else if (!allowed.includes(name)) {
+					const list = allowed.length === 0 ? "it allows none" : `allowed: ${allowed.join(", ")}`;
+					errors.push(`${path}: the Instance config allows no Sandbox secret \`${name}\` in sandbox.repo_secrets (${list})`);
+				} else secrets.push(name);
+			});
+		}
+	}
+	let network: "on" | "off" = "on";
+	if (raw.network === false || raw.network === "off") network = "off";
+	else if (raw.network !== undefined && raw.network !== true && raw.network !== "on") errors.push(`${label("steward.sandbox.network")}: must be on or off`);
+	return { setup, secrets, network };
 }
 
 /** Bot logins as GitHub shows them without the `[bot]` suffix, such as `dependabot` for `dependabot[bot]`. */

@@ -62,6 +62,8 @@ const SETTINGS: SandboxSettings = {
 	allowUnsafeLocal: false,
 	environments: new Map([["default", ENVIRONMENT]]),
 	defaultEnvironment: "default",
+	repoEnvironments: false,
+	repoSecrets: {},
 	memory: undefined,
 	cpus: undefined,
 	dockerHost: undefined,

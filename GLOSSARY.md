@@ -153,7 +153,7 @@ The isolated workspace where a Steward session runs commands on a copy of the pu
 _Avoid_: container, VM, environment
 
 **Sandbox environment**:
-A named set of things that a Sandbox starts with: a setup script, environment variables, network access and, on a Sandbox backend that uses one, an image or a template. The Instance config defines it, and a Repo config selects one by name.
+A named set of things that a Sandbox starts with: a setup script, environment variables, network access and, on a Sandbox backend that uses one, an image or a template. The Instance config defines it, and a Repo config selects one by name. When the Instance config allows it, a Repo config can also define one for its own Steward rounds (`steward.sandbox`).
 _Avoid_: env, runtime, bundle
 
 **Sandbox backend**:

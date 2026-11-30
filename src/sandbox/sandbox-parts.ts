@@ -1,9 +1,11 @@
 // The parts that every Sandbox backend uses: the Sandbox types, the paths in a Sandbox, the Sandbox environment of a
 // Sandbox, the git work on a workspace, and shell quoting. The backends import them from here, so no backend imports
 // the Sandbox module that chooses the backend.
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { packagedDaemon } from "@earendil-works/pi-env";
 import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
+import type { RepoSandbox } from "../repo-config/repo-config.ts";
 
 /** The workspace of a container or E2B Sandbox: the checkout of the pull request branch. */
 export const WORKSPACE = "/workspace";
@@ -79,12 +81,48 @@ export interface SandboxBackend {
 const GIT_NAME = "Open Ship Steward";
 const GIT_EMAIL = "open-ship-steward@users.noreply.github.com";
 
-/** The environment that `name` names. A Sandbox from before environments existed has no name: it gets the default. */
-export function environmentOf(settings: SandboxSettings, name: string | undefined): SandboxEnvironment | undefined {
-	return settings.environments.get(name || settings.defaultEnvironment);
+/**
+ * The start of the name of a Sandbox environment that a Repo config defines (`steward.sandbox`). The name of an
+ * environment in the Instance config cannot have a dot, so the two never clash.
+ */
+export const REPO_ENVIRONMENT_PREFIX = "repo.";
+
+/**
+ * The Sandbox environment that `steward.sandbox` of the Repo config on `baseRef` defines. It has the image and the
+ * template of the default environment, and the values of its secrets come from `sandbox.repo_secrets`. Each round of
+ * the same Repo and base branch gets the same name, so a Sandbox finds its environment again by name.
+ */
+export function repoEnvironment(
+	settings: Pick<SandboxSettings, "environments" | "defaultEnvironment" | "repoSecrets">,
+	repo: string,
+	baseRef: string,
+	sandbox: RepoSandbox,
+): SandboxEnvironment {
+	const base = mustEnvironment(settings, settings.defaultEnvironment);
+	const env: Record<string, string> = {};
+	for (const name of sandbox.secrets) {
+		const value = settings.repoSecrets[name];
+		if (value === undefined) throw new Error(`The Instance config allows no Sandbox secret named ${name}`);
+		env[name] = value;
+	}
+	const hash = createHash("sha256").update(`${repo}@${baseRef}`).digest("hex").slice(0, 16);
+	return { name: `${REPO_ENVIRONMENT_PREFIX}${hash}`, image: base.image, template: base.template, setup: sandbox.setup, env, network: sandbox.network };
 }
 
-export function mustEnvironment(settings: SandboxSettings, name: string): SandboxEnvironment {
+/** The environment that `name` names. A Sandbox from before environments existed has no name: it gets the default. */
+export function environmentOf(
+	settings: Pick<SandboxSettings, "environments" | "defaultEnvironment">,
+	name: string | undefined,
+): SandboxEnvironment | undefined {
+	const found = settings.environments.get(name || settings.defaultEnvironment);
+	if (found || !name?.startsWith(REPO_ENVIRONMENT_PREFIX)) return found;
+	// A Sandbox of a Repo environment that this process did not define since a restart. It opens with no setup script and
+	// no variables, so it can be removed. A round defines its environment again before it opens its Sandbox.
+	const base = settings.environments.get(settings.defaultEnvironment);
+	return base && { ...base, name, setup: undefined, env: {}, network: "on" };
+}
+
+export function mustEnvironment(settings: Pick<SandboxSettings, "environments" | "defaultEnvironment">, name: string): SandboxEnvironment {
 	const environment = environmentOf(settings, name);
 	if (!environment) throw new Error(`No Sandbox environment named ${name}`);
 	return environment;

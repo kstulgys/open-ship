@@ -192,6 +192,8 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 			allowUnsafeLocal: false,
 			environments: new Map([["default", { name: "default", image: "", template: "base", setup: undefined, env: {}, network }]]),
 			defaultEnvironment: "default",
+			repoEnvironments: false,
+			repoSecrets: {},
 			memory: undefined,
 			cpus: undefined,
 			dockerHost: undefined,

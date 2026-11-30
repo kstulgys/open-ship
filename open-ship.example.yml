@@ -181,6 +181,15 @@ sandbox:
   #     network: on
   # The environment of a Repo whose Repo config selects none. Default: default.
   # default_environment: default
+  # Let each Repo config define the Sandbox environment of its own Steward
+  # rounds (steward.sandbox): a setup script, the network and the names of
+  # Sandbox secrets. It uses the image of the default environment. Default:
+  # false. See "Sandbox environment in the Repo config" in
+  # docs/steward/sandbox.md.
+  # repo_environments: true
+  # The Sandbox secrets that steward.sandbox.secrets can name, by name. Each
+  # value comes from the Instance environment.
+  # repo_secrets: [NPM_TOKEN]
 
 # The web dashboard, on the same port as the webhooks. It only reads, except for
 # the "My sign-in" page of Personal sign-ins. People sign in

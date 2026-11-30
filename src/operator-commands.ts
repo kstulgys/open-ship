@@ -67,6 +67,7 @@ export async function checkConfigCommand(
 	}
 	lines.push(...agentRoleLines(config));
 	lines.push(...sandboxEnvironmentLines(config));
+	lines.push(repoEnvironmentsLine(config));
 	lines.push(...personalSignInLines(config));
 	const backend = skipSandbox ? { line: `${backendName(config)}: not checked (--skip-sandbox)`, ok: true } : await checkBackend(config);
 	lines.push(backend.line);
@@ -115,6 +116,15 @@ function sandboxEnvironmentLines(config: InstanceConfig): string[] {
 		const from = environmentStart(config.sandbox.backend, e);
 		return `Sandbox environment ${name}: ${from}, network ${e.network}, ${variables}, ${setup}`;
 	});
+}
+
+/** Whether a Repo config can define the Sandbox environment of its Steward rounds, with the names of the Sandbox secrets. */
+function repoEnvironmentsLine(config: InstanceConfig): string {
+	const { repoEnvironments, repoSecrets } = config.sandbox;
+	const name = "Sandbox environments of Repo configs (steward.sandbox)";
+	if (!repoEnvironments) return `${name}: off`;
+	const names = Object.keys(repoSecrets);
+	return `${name}: on, image of the default environment, ${names.length === 0 ? "no Sandbox secrets" : `Sandbox secrets ${names.join(", ")}`}`;
 }
 
 function backendName(config: InstanceConfig): string {
