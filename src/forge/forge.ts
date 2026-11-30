@@ -288,6 +288,11 @@ export interface Forge {
 	/** A git bundle with the history of `sha`, a commit on `branch`. Its refs are under `refs/open-ship/`. */
 	exportBranch(repo: RepoRef, branch: string, sha: string): Promise<Uint8Array>;
 	/**
+	 * The Steward no longer works on `branch`: free the disk space that `exportBranch` keeps for it on the host, such as
+	 * the copy of the branch in a git mirror. A later export of the branch works as the first one did.
+	 */
+	releaseBranch(repo: RepoRef, branch: string): Promise<void>;
+	/**
 	 * Push commits to a branch of the Repo with the Forge credentials. The push is a fast-forward or nothing: it never
 	 * forces, never pushes tags, and throws `PushRejected` when the branch is not at `oldSha`.
 	 */

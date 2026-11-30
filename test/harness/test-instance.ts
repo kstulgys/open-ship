@@ -204,6 +204,7 @@ export class TestInstance {
 							gitDir: join(config.dataDir, "forge-git"),
 							tempDir: join(config.dataDir, "tmp"),
 							log: (message) => this.logs.push(message),
+							now: () => this.clock.now(),
 						})
 				: this.forge,
 			extraProviders: this.#extraProviders(),
