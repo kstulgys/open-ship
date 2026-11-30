@@ -45,6 +45,7 @@ import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxBackend, SandboxRequestSize } from "../sandbox/sandbox.ts";
+import { hideSecrets } from "../sandbox/hide-secrets.ts";
 import { repoEnvironment } from "../sandbox/sandbox-parts.ts";
 import {
 	mappedRole,
@@ -1034,7 +1035,7 @@ export function createStewardEngine(options: {
 	/**
 	 * Run the setup script of the Sandbox environment in the workspace, before the model's first command. The files that
 	 * it adds stay out of the Steward's commits. `ran`: a setup script ran. `failure`: its exit code and the end of its
-	 * output when it failed.
+	 * output when it failed, with the value of each variable of the Sandbox environment shown as `***`.
 	 */
 	async function runSetup(sandboxId: string): Promise<{ ran: boolean; failure?: { exitCode: number; output: string } }> {
 		const sandbox = await sandboxes.open(sandboxId);
@@ -1043,7 +1044,8 @@ export function createStewardEngine(options: {
 		if (script === undefined) return { ran: false };
 		const result = await sandbox.run(["sh", "-c", `exec 2>&1\n${script}`]);
 		if (result.exitCode !== 0) {
-			const output = `${result.stdout}${result.stderr}`.trimEnd();
+			// The comment can be public: hide the values of the Sandbox secrets before the Steward cuts or keeps the output.
+			const output = hideSecrets(`${result.stdout}${result.stderr}`, Object.values(sandbox.environment.env)).trimEnd();
 			return {
 				ran: true,
 				failure: { exitCode: result.exitCode, output: output.length > SETUP_OUTPUT_CHARS ? output.slice(-SETUP_OUTPUT_CHARS) : output },

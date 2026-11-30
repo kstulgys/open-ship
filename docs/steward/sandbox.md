@@ -51,6 +51,7 @@ steward:
 - An environment with no `image` uses `node:22-bookworm`. On the `e2b` backend, an environment names a `template` in place of an `image` (see [E2B](remote-sandboxes.md#e2b)). On the `sprites` and `remote` backends, an environment has no image, and its setup script prepares the Sandbox (see [Sprites](remote-sandboxes.md#sprites) and [Remote Sandbox service](remote-sandboxes.md#remote-sandbox-service)).
 - A variable that an environment names must be set when `serve` and `check-config` start.
 - When the setup script fails, the round ends: the Steward posts a comment with the end of its output and runs no model. Files that the setup script adds, such as `node_modules`, stay out of the Steward's commits.
+- Before the Steward posts the output of a setup script, it replaces the value of each variable of the Sandbox environment with `***`. It also replaces the base64 form of each value. It does not replace a value of fewer than 4 characters, or a value in another form, for example in a URL or inside a longer base64 string. This keeps a value out of a comment when a script prints it by accident, for example with `set -x` or `env`. It does not stop code that reads a value and sends it out (see the warning below).
 - The Repo config check comment lists a `steward.environment` that the Instance config does not define. A Steward round on such a Repo config posts an error comment and runs no model.
 - `check-config` prints each environment with the names of its variables, never their values.
 
@@ -89,7 +90,7 @@ steward:
 - Each name in `steward.sandbox.secrets` must be in `sandbox.repo_secrets`. The value comes from the Instance environment variable of that name, which must be set when `serve` and `check-config` start. `sandbox.repo_secrets` cannot name an Instance secret (see the warning above).
 - Without `sandbox.repo_environments: true`, `steward.sandbox` is an unknown key, and `sandbox.repo_secrets` is an error in the Instance config.
 - The Repo config check comment lists the errors in `steward.sandbox`, as it lists other Repo config errors.
-- When the setup script fails, the round ends, as for a Sandbox environment of the Instance config.
+- When the setup script fails, the round ends, as for a Sandbox environment of the Instance config. The comment shows each Sandbox secret value as `***`. Code in a pull request can still read a Sandbox secret and send it out.
 - `check-config` prints whether Repo configs can define a Sandbox environment, with the names of the Sandbox secrets, never their values.
 
 ADR 0009 records this decision.

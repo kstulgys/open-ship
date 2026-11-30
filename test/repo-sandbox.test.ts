@@ -164,6 +164,30 @@ describe("Sandbox secrets of a Repo config", () => {
 		expect(seen[0]!.text).not.toContain("canary-other-token-23");
 	});
 
+	it("are hidden as *** in the comment that shows the output of a setup script that fails", async () => {
+		instance = await TestInstance.start({
+			config: withSandbox({ repo_environments: true, repo_secrets: ["NPM_TOKEN"] }),
+			env: { NPM_TOKEN: "canary-npm-token-24" },
+		});
+		instance.forge.setRepoConfig("acme/app", {
+			steward: {
+				mode: "manual",
+				sandbox: { setup: 'echo "token is $NPM_TOKEN"\nprintf "%s" "$NPM_TOKEN" | base64\nexit 3\n', secrets: ["NPM_TOKEN"] },
+			},
+		});
+		const pr = await failingPullRequest(instance, 24);
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		const [comment, ...rest] = instance.forge.comments("acme/app", 24);
+		expect(rest).toEqual([]);
+		expect(comment!.body).toContain("exit code 3");
+		expect(comment!.body).toContain("token is ***");
+		expect(comment!.body).not.toContain("canary-npm-token-24");
+		expect(comment!.body).not.toContain(Buffer.from("canary-npm-token-24").toString("base64"));
+	});
+
 	it("is a Repo config error in the Repo config check comment when sandbox.repo_secrets does not allow the name", async () => {
 		instance = await TestInstance.start({
 			config: withSandbox({ repo_environments: true, repo_secrets: ["NPM_TOKEN"] }),
