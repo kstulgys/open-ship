@@ -223,6 +223,7 @@ describe("Sandbox environments in the Instance config", () => {
 		const output = await instance.checkConfigOutput();
 
 		expect(output.stdout).toContain("Sandbox environment default (the default): image acme/builder:1, network on, no variables, no setup script");
+		expect(output.stdout).toContain("Repo config key steward.sandbox_size: only the remote backend reads it; on the local backend it has no effect");
 	});
 
 	it("warns at boot that the local backend keeps the network of an environment with network: off", async () => {

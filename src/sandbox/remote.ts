@@ -31,6 +31,7 @@ import {
 	type RunResult,
 	type Sandbox,
 	type SandboxBackend,
+	type SandboxRequestSize,
 } from "./sandbox-parts.ts";
 
 /** The stream ids of the first byte of each binary exec frame. */
@@ -109,13 +110,17 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string): Sandb
 		}
 	}
 
-	async function createRemote(id: string, environment: SandboxEnvironment): Promise<void> {
-		const response = await call("POST", `${base}/v1/sandboxes`, {
-			json: {
-				id,
-				environment: { name: environment.name, setup: environment.setup ?? null, network: environment.network, env: environment.env },
-			},
-		});
+	/** The body of a create request. `size` is there only when the round asks for one. */
+	function createBody(id: string, environment: SandboxEnvironment, size: SandboxRequestSize | undefined) {
+		return {
+			id,
+			environment: { name: environment.name, setup: environment.setup ?? null, network: environment.network, env: environment.env },
+			...(size !== undefined && { size }),
+		};
+	}
+
+	async function createRemote(id: string, environment: SandboxEnvironment, size?: SandboxRequestSize): Promise<void> {
+		const response = await call("POST", `${base}/v1/sandboxes`, { json: createBody(id, environment, size) });
 		try {
 			confirmNetwork((await response!.json()) as SandboxJson, environment);
 		} catch (error) {
@@ -282,7 +287,7 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string): Sandb
 			// A Sandbox that a crash left half-made is destroyed first.
 			bridges.close(spec.id);
 			await destroy(spec.id);
-			await createRemote(spec.id, environment);
+			await createRemote(spec.id, environment, spec.size);
 			try {
 				const { layout } = await discover(spec.id);
 				await provisionHome(access(spec.id), layout, spec, environment, "Sandbox");

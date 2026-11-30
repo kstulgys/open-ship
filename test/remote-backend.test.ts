@@ -91,6 +91,7 @@ describe("remote Sandbox backend settings", () => {
 		expect(output.stdout).toContain("Sandbox environment default (the default): base Sandbox of the service, network on, no variables, no setup script");
 		expect(output.stdout).toContain("Sandbox environment ci: base Sandbox of the service, network off, no variables, a setup script");
 		expect(output.stdout).toContain(`Sandbox backend remote on ${URL}: not checked (--skip-sandbox)`);
+		expect(output.stdout).toContain("Repo config key steward.sandbox_size: the remote backend sends it to the Sandbox service as size");
 		expect(output.stdout).not.toContain("remote_not_a_real_token");
 		expect(output.code).toBe(0);
 	});
