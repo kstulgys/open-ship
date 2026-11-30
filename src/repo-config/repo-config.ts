@@ -3,6 +3,7 @@
 // with no Default Repo config it gets no automatic Runs.
 import { parse } from "yaml";
 import type { Forge, RepoRef } from "../forge/forge.ts";
+import type { SandboxNetwork } from "../instance-config/instance-config.ts";
 import { oneOf } from "../shared/validation.ts";
 
 export const REVIEW_LEVELS = ["quick", "standard", "deep"] as const;
@@ -76,7 +77,7 @@ export interface RepoSandbox {
 	readonly setup: string | undefined;
 	/** Names of Sandbox secrets that `sandbox.repo_secrets` of the Instance config allows. */
 	readonly secrets: readonly string[];
-	readonly network: "on" | "off";
+	readonly network: SandboxNetwork;
 }
 
 export type RepoConfigResult =
@@ -123,6 +124,14 @@ export async function loadRepoConfig(
 	if (text === undefined) return defaults ? { kind: "ok", config: defaults, fromDefaults: true } : { kind: "missing" };
 	const result = parseRepoConfig(text, options);
 	return result.ok ? { kind: "ok", config: result.config } : { kind: "invalid", errors: result.errors };
+}
+
+/** Reads the Repo config of a Repo at a ref, with the Default Repo config and the options of the Instance config. */
+export type RepoConfigLoader = (repo: RepoRef, ref: string) => Promise<LoadedRepoConfig>;
+
+/** A `loadRepoConfig` with the Default Repo config and the options of the Instance config bound to it. */
+export function repoConfigLoader(forge: Forge, defaults: RepoConfig | undefined, options: RepoConfigOptions): RepoConfigLoader {
+	return (repo, ref) => loadRepoConfig(forge, repo, ref, defaults, options);
 }
 
 /** Parse and validate the text of a Repo config. Each error names the key it is about. */
@@ -263,7 +272,7 @@ function repoSandbox(errors: string[], value: unknown, allowed: readonly string[
 			});
 		}
 	}
-	let network: "on" | "off" = "on";
+	let network: SandboxNetwork = "on";
 	if (raw.network === false || raw.network === "off") network = "off";
 	else if (raw.network !== undefined && raw.network !== true && raw.network !== "on") errors.push(`${label("steward.sandbox.network")}: must be on or off`);
 	return { setup, secrets, network };

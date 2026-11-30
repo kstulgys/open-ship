@@ -223,6 +223,33 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 	);
 
 	it(
+		"reads a Retry-After date against the Instance clock",
+		async () => {
+			instance = await TestInstance.start(onRemote());
+			// The Instance clock is one hour ahead of the system clock, so a wait read against the system clock is past 30 minutes.
+			instance.clock.advance(60 * 60_000);
+			service.now = () => instance!.clock.now();
+			service.refuseCreates = 1;
+			service.retryAfter = new Date(instance.clock.now() + 121_000).toUTCString();
+			const pr = await failingPullRequest(instance.forge, 87);
+			instance.steward.replyWithToolCall("finish_steward", { summary: "Looked after a 429." });
+
+			await instance.sendComment(pr, "@open-ship steward");
+			await instance.forge.waitFor(() => service.createRequests.length === 1, 60_000);
+			await instance.forge.waitFor(() => {
+				instance!.clock.advance(30_000);
+				return service.createRequests.length === 2 || instance!.forge.comments(pr.repo, pr.number).length > 0;
+			}, 60_000);
+
+			const [refused, made] = service.createRequests;
+			expect(made).toMatchObject({ id: refused!.id, status: 201 });
+			expect(made!.at - refused!.at).toBeGreaterThanOrEqual(120_000);
+			expect(made!.at - refused!.at).toBeLessThan(10 * 60_000);
+		},
+		120_000,
+	);
+
+	it(
 		"fails the round with the 429 when the service refuses the create for 30 minutes",
 		async () => {
 			instance = await TestInstance.start(onRemote());

@@ -49,11 +49,10 @@ import { repoEnvironment } from "../sandbox/sandbox-parts.ts";
 import {
 	mappedRole,
 	type ModelRoleName,
-	repoConfigOptions,
 	type SandboxEnvironment,
 	type SandboxSettings,
 } from "../instance-config/instance-config.ts";
-import { loadRepoConfig, type RepoConfig, type SandboxSize, type UpdateBranchMode } from "../repo-config/repo-config.ts";
+import type { RepoConfigLoader, SandboxSize, UpdateBranchMode } from "../repo-config/repo-config.ts";
 
 /**
  * The label that starts a Steward session when a person adds it and ends it when a person removes it. Open Ship adds it
@@ -361,19 +360,21 @@ export function createStewardEngine(options: {
 	 */
 	readonly sandbox: Pick<SandboxSettings, "environments" | "defaultEnvironment" | "repoEnvironments" | "repoSecrets">;
 	/**
-	 * Give `sandboxes` a Sandbox environment that a Repo config defines, so that `create` and `open` find it by name.
-	 * A round calls it before it creates or opens its Sandbox.
+	 * Add a Sandbox environment that a Repo config defines to the environments that `sandboxes` reads, so that
+	 * `create` and `open` find it by name. A round calls it before it creates or opens its Sandbox.
 	 */
-	readonly defineEnvironment: (environment: SandboxEnvironment) => void;
-	/** The Default Repo config of the Instance config, for Repos with no Repo config file. */
-	readonly repoDefaults?: RepoConfig;
+	readonly addEnvironment: (environment: SandboxEnvironment) => void;
+	/**
+	 * Reads the Repo config of a Repo at a ref. A Repo with no Repo config file gets the Default Repo config of the
+	 * Instance config.
+	 */
+	readonly repoConfigOf: RepoConfigLoader;
 }): StewardEngine {
 	const { forge, sandboxes, triggerPhrase } = options;
 	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
 	const role = mappedRole(options.roles, "steward");
 	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
-	const repoConfigRules = repoConfigOptions(options.sandbox);
-	const repoConfigOf = (repo: RepoRef, ref: string) => loadRepoConfig(forge, repo, ref, options.repoDefaults, repoConfigRules);
+	const { repoConfigOf } = options;
 
 	/** The Sandbox and the host mirror for a round, made again when a restart or a crash lost them. */
 	async function ensureWorkspace(
@@ -397,8 +398,14 @@ export function createStewardEngine(options: {
 		await sandboxes.create({ id: sandboxId, bundle, branch: head.ref, sha: head.sha, environment, ...(size !== undefined && { size }) });
 	}
 
-	async function disposeWorkspace(run: RunContext, sandboxId: string): Promise<void> {
+	/**
+	 * Remove the Sandbox and the host mirror of a round. After a restart, this process has not defined the Repo
+	 * environment of the Sandbox, and the Sandbox does not open. With `input`, the Repo config on the base branch
+	 * defines it again first. The ends that run outside a round give `input`.
+	 */
+	async function disposeWorkspace(run: RunContext, sandboxId: string, input?: StewardInput): Promise<void> {
 		run.releaseWorkspace(sandboxId);
+		if (input !== undefined) await defineEnvironmentAgain(input);
 		await (await sandboxes.open(sandboxId))?.dispose();
 		await rm(mirrorOf(sandboxId), { recursive: true, force: true });
 	}
@@ -604,7 +611,7 @@ export function createStewardEngine(options: {
 				await unregister(run, input);
 				await clearLabels(input);
 				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
-				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`), input);
 				await releaseHead(input, state);
 			},
 			/**
@@ -612,7 +619,7 @@ export function createStewardEngine(options: {
 			 * and the work it holds, says once why it waits, and sleeps until an event wakes it.
 			 */
 			async pause(input, state, run, stop) {
-				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+				await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`), input);
 				await setLabel(input, STEWARD_WORKING_LABEL, false);
 				let next = state;
 				if (!state.paused) {
@@ -641,7 +648,7 @@ export function createStewardEngine(options: {
 				"end error",
 				`**Open Ship Steward** stopped: round ${state.round} failed with an error, so the session ended.\n\n\`\`\`\n${errorText(error).replaceAll("\`\`\`", "'''")}\n\`\`\`\n\nComment \`${triggerPhrase} steward\` to start a new session.`,
 			);
-			await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+			await disposeWorkspace(run, sandboxIdOf(`${run.runName} round ${state.round}`), input);
 			await releaseHead(input, state);
 		},
 		steps: {
@@ -933,6 +940,19 @@ export function createStewardEngine(options: {
 	 * The session has ended: free the disk space that the exports of the head branch keep on the host. Only disk space
 	 * depends on it, so an error is logged and the session ends all the same.
 	 */
+	/**
+	 * Define the Sandbox environment that the Repo config on the base branch defines, so that the Sandbox of a round
+	 * opens after a restart. When this fails, the Sandbox does not open, so an error is logged and the end goes on.
+	 */
+	async function defineEnvironmentAgain(input: StewardInput): Promise<void> {
+		const pr = prOf(input);
+		try {
+			await environmentOf(pr.repo, (await forge.getPullRequest(pr)).baseRef);
+		} catch (error) {
+			log(`Steward: could not read the Sandbox environment of ${repoFullName(pr.repo)}#${pr.number}`, error);
+		}
+	}
+
 	async function releaseHead(input: StewardInput, state: StewardState): Promise<void> {
 		const pr = prOf(input);
 		try {
@@ -996,14 +1016,15 @@ export function createStewardEngine(options: {
 	): Promise<{ name: string; unknown?: string; fromRepo?: true; size?: SandboxSize }> {
 		const loaded = await repoConfigOf(repo, baseRef);
 		const size = loaded.kind === "ok" ? loaded.config.steward.sandboxSize : undefined;
+		const sized = size !== undefined ? { size } : {};
 		const defined = loaded.kind === "ok" ? loaded.config.steward.sandbox : undefined;
 		if (defined !== undefined) {
 			const environment = repoEnvironment(options.sandbox, repoFullName(repo), baseRef, defined);
-			options.defineEnvironment(environment);
-			return { name: environment.name, fromRepo: true, ...(size !== undefined && { size }) };
+			options.addEnvironment(environment);
+			return { name: environment.name, fromRepo: true, ...sized };
 		}
 		const name = (loaded.kind === "ok" && loaded.config.steward.environment) || options.sandbox.defaultEnvironment;
-		return { name, ...(!options.sandbox.environments.has(name) && { unknown: name }), ...(size !== undefined && { size }) };
+		return { name, ...(!options.sandbox.environments.has(name) && { unknown: name }), ...sized };
 	}
 
 	function environmentNames(): string {
@@ -1255,15 +1276,15 @@ function roundPrompt(
 /** The part of the round prompt when a setup script prepared the workspace. */
 const PREPARED_WORKSPACE = `
 ## Workspace
-A setup script ran in your working folder, so the workspace is prepared. The CI workflow files (\`.github/workflows/*.yml\`) name the commands that the checks run. Run the command of each failing check to reproduce the failure, then fix it, then run the command again before you call push.`;
+A setup script ran in your working folder, so the workspace is prepared. The CI workflow files (\`.github/workflows/*.yml\`) name the commands that the checks run. For each failing check, if any: run its command to reproduce the failure, fix it, and run the command again before you call push.`;
 
 /** The part of the round prompt when no setup script ran: the model prepares the workspace itself. */
 const UNPREPARED_WORKSPACE = `
 ## Prepare the workspace
 No setup script ran in your working folder, so the dependencies of the project are not installed. Before you change code:
-1. Find the toolchain and the package manager from the files of the Repo: lockfiles and manifests (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`, \`bun.lockb\`, \`pyproject.toml\`, \`uv.lock\`, \`requirements*.txt\`, \`go.mod\`, \`Cargo.toml\`, \`Gemfile\`, \`pom.xml\`, \`build.gradle\` and so on), version files (\`.nvmrc\`, \`.tool-versions\`, \`.python-version\`, \`rust-toolchain.toml\`), and the CI workflow files (\`.github/workflows/*.yml\`). The CI workflow files name the install, build and test commands that the checks run.
+1. Find the toolchain and the package manager from the files of the Repo. Look at the lockfiles and manifests (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`, \`bun.lockb\`, \`pyproject.toml\`, \`uv.lock\`, \`requirements*.txt\`, \`go.mod\`, \`Cargo.toml\`, \`Gemfile\`, \`pom.xml\`, \`build.gradle\` and so on), the version files (\`.nvmrc\`, \`.tool-versions\`, \`.python-version\`, \`rust-toolchain.toml\`) and the CI workflow files (\`.github/workflows/*.yml\`). The CI workflow files name the install, build and test commands that the checks run.
 2. Install the dependencies with the project's own commands. When the Sandbox does not have the toolchain version that the project asks for, install it, for example with \`mise\` or, as root, with \`apt-get\`.
-3. Run the command of each failing check to reproduce the failure, then fix it, then run the command again before you call push.
+3. For each failing check, if any: run its command to reproduce the failure, fix it, and run the command again before you call push.
 When the install cannot work, for example because a private registry needs a token or the tests need a service, say so in the \`note\` of push, or in your summary when you push nothing. Name what a setup script (\`steward.sandbox.setup\` in the Repo config) or a Sandbox secret would add.`;
 
 /** A review comment as a Markdown quote, cut at `REVIEW_COMMENT_CHARS`. */

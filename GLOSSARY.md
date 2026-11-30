@@ -157,8 +157,16 @@ A named set of things that a Sandbox starts with: a setup script, environment va
 _Avoid_: env, runtime, bundle
 
 **Sandbox size**:
-The size of a Sandbox that a Repo config asks for with `steward.sandbox_size`: `standard` (the default) or `large`. Only the `remote` Sandbox backend sends it, and the Sandbox service sets the CPU, memory and disk of each size. The merge of `update_branch: behind` asks for `small`, which a Repo config cannot select.
+The size of a Sandbox that a Repo config asks for with `steward.sandbox_size`: `standard` or `large`. Without the key, the create request has no size, and the Sandbox service uses its default size. Only the `remote` Sandbox backend sends it, and the Sandbox service sets the CPU, memory and disk of each size. The merge of `update_branch: behind` asks for `small`, which a Repo config cannot select.
 _Avoid_: shape, tier, machine type
+
+**Sandbox secret**:
+A secret that a Repo config can give to the Sandbox of its Steward rounds, by name, in `steward.sandbox.secrets`. The Operator lists the names that a Repo config may use in `sandbox.repo_secrets` of the Instance config, and each value comes from the Instance environment. Code in a pull request can read it, so it must be a secret that each pull request author may read, such as a read-only registry token.
+_Avoid_: repo secret, env var, credential
+
+**Sandbox limit**:
+How many Sandboxes a Sandbox service runs at the same time for one token. A create past the limit gets HTTP `429`. The Instance sends the create of a round again after the `Retry-After` time, for at most 30 minutes.
+_Avoid_: quota, slots, concurrency cap
 
 **Sandbox backend**:
 Where the Sandboxes of an Instance run: a Docker daemon on the Instance host or on a remote Docker host, a hosted sandbox service, a Sandbox service, or a folder on the Instance host for development.

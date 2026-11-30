@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SandboxSettings } from "../src/instance-config/instance-config.ts";
 import { createSandboxBackend } from "../src/sandbox/sandbox.ts";
+import { repoEnvironment } from "../src/sandbox/sandbox-parts.ts";
 import { FakeForge, type FakePullRequest } from "./harness/fake-forge.ts";
 import { FakeSprites } from "./harness/fake-sprites.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
@@ -265,6 +266,28 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 		sprites.reportedPolicy = { rules: [{ domain: "*", action: "allow" }] };
 
 		await expect(createSandboxBackend(settings("off"), dataDir).open(spec.id)).rejects.toThrow("did not report the deny policy");
+		expect(sprites.live()).toEqual([]);
+	});
+
+	it("opens the Sprite of a Repo environment only when the environment is defined again, and then reads the deny policy back", async () => {
+		const pr = await failingPullRequest(forge, 68);
+		const base = settings();
+		const environment = repoEnvironment(base, "acme/app", "main", { setup: "true", secrets: [], network: "off" });
+		const withRepo = (): SandboxSettings => ({ ...base, environments: new Map([...base.environments, [environment.name, environment]]) });
+		const spec = {
+			id: "steward-repo-network-off",
+			bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
+			branch: pr.headRef,
+			sha: pr.headSha,
+			environment: environment.name,
+		};
+		await createSandboxBackend(withRepo(), dataDir).create(spec);
+		sprites.reportedPolicy = { rules: [{ domain: "*", action: "allow" }] };
+
+		// After a restart, before a round defines its Repo environment again: the Sprite does not open.
+		expect(await createSandboxBackend(base, dataDir).open(spec.id)).toBeUndefined();
+		expect(sprites.live()).toHaveLength(1);
+		await expect(createSandboxBackend(withRepo(), dataDir).open(spec.id)).rejects.toThrow("did not report the deny policy");
 		expect(sprites.live()).toEqual([]);
 	});
 });
