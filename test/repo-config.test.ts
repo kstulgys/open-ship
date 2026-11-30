@@ -62,6 +62,15 @@ describe("A pull request that changes the Repo config", () => {
 		expect(comment!.body).toContain("conflict, behind, never");
 	});
 
+	it("names `steward.sandbox_size` and its values when the value is unknown", async () => {
+		const { t } = await open(6, "steward:\n  sandbox_size: small\n");
+		await t.forge.waitFor((f) => f.comments("acme/app", 6).length > 0);
+
+		const [comment] = t.forge.comments("acme/app", 6);
+		expect(comment!.body).toContain("`steward.sandbox_size`");
+		expect(comment!.body).toContain("standard, large");
+	});
+
 	it("reports a file that is not valid YAML", async () => {
 		const { t } = await open(2, "review: [unclosed");
 		await t.forge.waitFor((f) => f.comments("acme/app", 2).length > 0);

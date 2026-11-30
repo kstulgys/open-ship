@@ -35,7 +35,7 @@ import {
 	WORKSPACE,
 } from "./sandbox-parts.ts";
 
-export type { ExecTarget, RunResult, Sandbox, SandboxBackend, SandboxSpec } from "./sandbox-parts.ts";
+export type { ExecTarget, RunResult, Sandbox, SandboxBackend, SandboxRequestSize, SandboxSpec } from "./sandbox-parts.ts";
 
 export function createSandboxBackend(settings: SandboxSettings, dataDir: string): SandboxBackend {
 	switch (settings.backend) {

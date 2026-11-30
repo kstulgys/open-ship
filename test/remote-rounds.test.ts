@@ -133,6 +133,64 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 	);
 
 	it(
+		"sends size large in the create request when the Repo config on the base branch sets steward.sandbox_size: large",
+		async () => {
+			instance = await TestInstance.start(onRemote());
+			const pr = await failingPullRequest(instance.forge, 88);
+			instance.forge.setFile("acme/app", pr.baseRef, ".open-ship/config.yml", "steward:\n  mode: manual\n  sandbox_size: large\n");
+			instance.steward.replyWithToolCall("finish_steward", { summary: "Looked in a large Sandbox." });
+
+			await instance.sendComment(pr, "@open-ship steward");
+			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).length > 0 && instance!.steward.pending === 0, 60_000);
+
+			expect(stewardSandboxes()).toEqual([{ id: expect.stringMatching(/^steward-/), environment: expect.objectContaining({ name: "default" }), size: "large" }]);
+		},
+		120_000,
+	);
+
+	it(
+		"sends no size in the create request when the Repo config has no steward.sandbox_size",
+		async () => {
+			instance = await TestInstance.start(onRemote());
+			const pr = await failingPullRequest(instance.forge, 89);
+			instance.forge.setFile("acme/app", pr.baseRef, ".open-ship/config.yml", "steward:\n  mode: manual\n");
+			instance.steward.replyWithToolCall("finish_steward", { summary: "Looked in a standard Sandbox." });
+
+			await instance.sendComment(pr, "@open-ship steward");
+			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).length > 0 && instance!.steward.pending === 0, 60_000);
+
+			expect(stewardSandboxes()).toHaveLength(1);
+			expect(stewardSandboxes()[0]).not.toHaveProperty("size");
+			const create = service.bodies.map((b) => JSON.parse(b || "null") as Record<string, unknown> | null).find((b) => String(b?.id).startsWith("steward-"));
+			expect(create).not.toHaveProperty("size");
+		},
+		120_000,
+	);
+
+
+	it(
+		"sends size small for the merge of update_branch: behind, which runs only git, also when the Repo config asks for large",
+		async () => {
+			instance = await TestInstance.start(onRemote());
+			instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", update_branch: "behind", sandbox_size: "large" } });
+			const pr = await instance.forge.addGitPullRequest(
+				{ repo: "acme/app", number: 90 },
+				{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BASE_SUM.replace("0);", "0) + 0;") } },
+			);
+			await instance.sendComment(pr, "@open-ship steward");
+			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => /waits for/i.test(c.body)), 60_000);
+
+			await instance.forge.commitToBranch("acme/app", "main", { "README.md": "# app\n\nMore.\n" }, "Extend the README");
+			await instance.sendPush("acme/app", "main");
+			await instance.forge.waitFor((f) => f.pushes.length === 1, 60_000);
+
+			expect(instance.steward.calls).toBe(0);
+			expect(stewardSandboxes()).toEqual([{ id: expect.stringMatching(/^steward-/), environment: expect.objectContaining({ setup: null }), size: "small" }]);
+		},
+		120_000,
+	);
+
+	it(
 		"continues a round in the same Sandbox after an Instance restart",
 		async () => {
 			instance = await TestInstance.start(onRemote());

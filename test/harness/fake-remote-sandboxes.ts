@@ -24,10 +24,14 @@ export interface FakeRemoteEnvironment {
 	readonly env: Readonly<Record<string, string>>;
 }
 
-/** One create request, as the service got it. */
+/** The Sandbox sizes that the fake knows. A create request with another size gets 400. */
+export const FAKE_REMOTE_SIZES = ["small", "standard", "large"] as const;
+
+/** One create request, as the service got it. `size` is there only when the request has it. */
 export interface FakeRemoteCreate {
 	readonly id: string;
 	readonly environment: FakeRemoteEnvironment;
+	readonly size?: string;
 }
 
 /** One command that a Sandbox ran, as the exec request gave it. */
@@ -162,10 +166,13 @@ export class FakeRemoteSandboxes {
 			return send(response, 200, { sandboxes: [...this.#sandboxes.values()].map((s) => this.#json(s)) });
 		}
 		if (request.method === "POST" && path === "/v1/sandboxes") {
-			const { id, environment } = JSON.parse(bytes.toString("utf8")) as FakeRemoteCreate;
+			const { id, environment, size } = JSON.parse(bytes.toString("utf8")) as FakeRemoteCreate;
 			if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(id ?? "")) return send(response, 400, { error: "invalid sandbox id" });
+			if (size !== undefined && !(FAKE_REMOTE_SIZES as readonly string[]).includes(size)) {
+				return send(response, 400, { error: `unknown sandbox size ${String(size)}` });
+			}
 			if (this.#sandboxes.has(id)) return send(response, 409, { error: "sandbox already exists" });
-			this.created.push({ id, environment });
+			this.created.push({ id, environment, ...(size !== undefined && { size }) });
 			return send(response, 201, this.#json(await this.#create(id, environment)));
 		}
 		const match = /^\/v1\/sandboxes\/([^/]+)(\/.*)?$/.exec(path);

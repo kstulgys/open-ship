@@ -38,6 +38,14 @@ A listed bot can steer what the session pushes, so list only bots that you trust
 - `behind`: also when the head branch is behind the base branch with no conflict. The Steward merges the base branch in and pushes the merge commit with a push comment. This needs no model call. It merges each base branch commit in at most once, so it pushes at most one merge for each push to the base branch. When git finds a conflict in the merge, a round resolves it as above.
 - `never`: the Steward never merges the base branch in. For a merge conflict, it posts one comment that asks for the branch to be updated, and pushes nothing. It posts again only when a new head commit also conflicts.
 
+`steward.sandbox_size` in the Repo config asks for a Sandbox size: `standard` (default) or `large`, for example for the build of a large monorepo. Only the `remote` backend reads it. It sends the size to the Sandbox service, and the service sets the CPU, memory and disk of each size (see [Remote Sandbox service](steward/remote-sandboxes.md#remote-sandbox-service)). On the other backends the key has no effect, and `check-config` says so. The merge of `update_branch: behind` runs only git, so it asks for the `small` size whatever the Repo config says. A Repo config cannot select `small`.
+
+```yaml
+steward:
+  mode: manual
+  sandbox_size: large
+```
+
 A GitHub App made before the Steward handled merge conflicts must also subscribe to the `push` event (app settings, Permissions & events), so that a push to a base branch reaches the session.
 
 The Steward can run a failed GitHub Actions job again when the log shows a flaky failure, such as a timeout or a network error. It calls the Instance tool `rerun_failed_job` with the check name, and the Instance runs the failed job again with the app token. The Sandbox gets no token. The Instance runs each job again at most once for each head commit, and refuses a check that GitHub Actions did not run. When the job fails again, the next round looks at the failure, and it cannot run the job again. A GitHub App made before this feature must also get the `actions` write permission (app settings, Permissions & events, Repository permissions, Actions: Read and write). After you save the change, accept the new permission on each installation. Without it, GitHub refuses the re-run and the round reads the error.
