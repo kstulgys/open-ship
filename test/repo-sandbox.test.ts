@@ -316,4 +316,53 @@ describe("steward.sandbox on the remote backend (fake Sandbox service)", () => {
 		expect(Object.keys(created[0]!.environment.env)).toEqual(["NPM_TOKEN"]);
 		expect(created[0]!.size).toBe("large");
 	});
+
+	it("after an Instance restart, opens the Sandbox only with the network off of the Repo config, and destroys it when the service reports the network on", async () => {
+		service = await FakeRemoteSandboxes.start(TOKEN);
+		const url = service.url;
+		instance = await TestInstance.start({
+			config: (c) => (c.sandbox = { backend: "remote", remote: { url }, repo_environments: true }),
+			env: { REMOTE_SANDBOX_TOKEN: TOKEN },
+		});
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox: { setup: "true", network: "off" } } });
+		const pr = await failingPullRequest(instance, 52);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		const sandboxId = service.created.find((c) => c.id.startsWith("steward-"))!.id;
+		service.reportedNetwork = "on";
+		const execsBefore = service.execs.length;
+		instance.steward.replyWithToolCall("bash", { command: "echo network-on" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Looked." });
+		await instance.boot();
+		await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => c.body.includes("network: off")), 60_000);
+
+		expect(service.destroyed).toContain(sandboxId);
+		expect(service.execs.slice(execsBefore).some((e) => e.argv.join(" ").includes("network-on"))).toBe(false);
+	}, 120_000);
+
+	it("after an Instance restart, destroys the Sandbox of a Repo environment when a Spend limit stops the round before it defines the environment again", async () => {
+		service = await FakeRemoteSandboxes.start(TOKEN);
+		const url = service.url;
+		instance = await TestInstance.start({
+			config: (c) => (c.sandbox = { backend: "remote", remote: { url }, repo_environments: true }),
+			env: { REMOTE_SANDBOX_TOKEN: TOKEN },
+		});
+		const sandbox = { setup: "true", network: "off" };
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox } });
+		const pr = await failingPullRequest(instance, 53);
+		const hung = instance.steward.hang();
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await hung.reached;
+		await instance.stop();
+		const sandboxId = service.created.find((c) => c.id.startsWith("steward-"))!.id;
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", sandbox }, spend_limits: { steward_per_pull_request: 0 } });
+		await instance.boot();
+		await instance.forge.waitFor(() => service!.destroyed.includes(sandboxId), 60_000);
+
+		expect(service.destroyed).toContain(sandboxId);
+	}, 120_000);
 });

@@ -117,17 +117,16 @@ export function repoEnvironment(
 	return { name: `${REPO_ENVIRONMENT_PREFIX}${hash}`, image: base.image, template: base.template, setup: sandbox.setup, env, network: sandbox.network };
 }
 
-/** The environment that `name` names. A Sandbox from before environments existed has no name: it gets the default. */
+/**
+ * The environment that `name` names. A Sandbox from before environments existed has no name: it gets the default.
+ * `undefined` for a Repo environment that this process did not define after a restart, so its Sandbox does not open.
+ * The Steward defines it again from the Repo config on the base branch before it opens the Sandbox.
+ */
 export function environmentOf(
 	settings: Pick<SandboxSettings, "environments" | "defaultEnvironment">,
 	name: string | undefined,
 ): SandboxEnvironment | undefined {
-	const found = settings.environments.get(name || settings.defaultEnvironment);
-	if (found || !name?.startsWith(REPO_ENVIRONMENT_PREFIX)) return found;
-	// A Sandbox of a Repo environment that this process did not define since a restart. It opens with no setup script and
-	// no variables, so it can be removed. A round defines its environment again before it opens its Sandbox.
-	const base = settings.environments.get(settings.defaultEnvironment);
-	return base && { ...base, name, setup: undefined, env: {}, network: "on" };
+	return settings.environments.get(name || settings.defaultEnvironment);
 }
 
 export function mustEnvironment(settings: Pick<SandboxSettings, "environments" | "defaultEnvironment">, name: string): SandboxEnvironment {
