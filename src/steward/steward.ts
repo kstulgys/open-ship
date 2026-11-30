@@ -49,11 +49,10 @@ import { repoEnvironment } from "../sandbox/sandbox-parts.ts";
 import {
 	mappedRole,
 	type ModelRoleName,
-	repoConfigOptions,
 	type SandboxEnvironment,
 	type SandboxSettings,
 } from "../instance-config/instance-config.ts";
-import { loadRepoConfig, type RepoConfig, type SandboxSize, type UpdateBranchMode } from "../repo-config/repo-config.ts";
+import type { RepoConfigLoader, SandboxSize, UpdateBranchMode } from "../repo-config/repo-config.ts";
 
 /**
  * The label that starts a Steward session when a person adds it and ends it when a person removes it. Open Ship adds it
@@ -361,19 +360,21 @@ export function createStewardEngine(options: {
 	 */
 	readonly sandbox: Pick<SandboxSettings, "environments" | "defaultEnvironment" | "repoEnvironments" | "repoSecrets">;
 	/**
-	 * Give `sandboxes` a Sandbox environment that a Repo config defines, so that `create` and `open` find it by name.
-	 * A round calls it before it creates or opens its Sandbox.
+	 * Add a Sandbox environment that a Repo config defines to the environments that `sandboxes` reads, so that
+	 * `create` and `open` find it by name. A round calls it before it creates or opens its Sandbox.
 	 */
-	readonly defineEnvironment: (environment: SandboxEnvironment) => void;
-	/** The Default Repo config of the Instance config, for Repos with no Repo config file. */
-	readonly repoDefaults?: RepoConfig;
+	readonly addEnvironment: (environment: SandboxEnvironment) => void;
+	/**
+	 * Reads the Repo config of a Repo at a ref. A Repo with no Repo config file gets the Default Repo config of the
+	 * Instance config.
+	 */
+	readonly repoConfigOf: RepoConfigLoader;
 }): StewardEngine {
 	const { forge, sandboxes, triggerPhrase } = options;
 	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
 	const role = mappedRole(options.roles, "steward");
 	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
-	const repoConfigRules = repoConfigOptions(options.sandbox);
-	const repoConfigOf = (repo: RepoRef, ref: string) => loadRepoConfig(forge, repo, ref, options.repoDefaults, repoConfigRules);
+	const { repoConfigOf } = options;
 
 	/** The Sandbox and the host mirror for a round, made again when a restart or a crash lost them. */
 	async function ensureWorkspace(
@@ -1015,14 +1016,15 @@ export function createStewardEngine(options: {
 	): Promise<{ name: string; unknown?: string; fromRepo?: true; size?: SandboxSize }> {
 		const loaded = await repoConfigOf(repo, baseRef);
 		const size = loaded.kind === "ok" ? loaded.config.steward.sandboxSize : undefined;
+		const sized = size !== undefined ? { size } : {};
 		const defined = loaded.kind === "ok" ? loaded.config.steward.sandbox : undefined;
 		if (defined !== undefined) {
 			const environment = repoEnvironment(options.sandbox, repoFullName(repo), baseRef, defined);
-			options.defineEnvironment(environment);
-			return { name: environment.name, fromRepo: true, ...(size !== undefined && { size }) };
+			options.addEnvironment(environment);
+			return { name: environment.name, fromRepo: true, ...sized };
 		}
 		const name = (loaded.kind === "ok" && loaded.config.steward.environment) || options.sandbox.defaultEnvironment;
-		return { name, ...(!options.sandbox.environments.has(name) && { unknown: name }), ...(size !== undefined && { size }) };
+		return { name, ...(!options.sandbox.environments.has(name) && { unknown: name }), ...sized };
 	}
 
 	function environmentNames(): string {

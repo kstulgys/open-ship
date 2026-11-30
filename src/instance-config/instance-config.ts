@@ -636,7 +636,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: Saved
 	const tips = readOnOff(v, "tips", top.tips);
 	const review = readReview(v, top.review ?? {});
 	const sandbox = readSandbox(v, top.sandbox ?? {}, instanceSecretNames(top, credentials, signIns), baseDir);
-	const repoDefaults = readRepoDefaults(v, top.repo_defaults, { ...repoConfigOptions(sandbox), environments: [...sandbox.environments.keys()] });
+	const repoDefaults = readRepoDefaults(v, top.repo_defaults, repoConfigCheckOptions(sandbox));
 	const spendLimit = readSpendLimit(v, top.spend_limit);
 	const dashboard = readDashboard(v, top.dashboard, baseDir);
 	if (personalSignIns && top.dashboard === undefined) {
@@ -1267,6 +1267,15 @@ function readRepoDefaults(v: Validator, raw: unknown, options: RepoConfigOptions
  */
 export function repoConfigOptions(sandbox: Pick<SandboxSettings, "repoEnvironments" | "repoSecrets">): RepoConfigOptions {
 	return sandbox.repoEnvironments ? { repoEnvironments: { secrets: Object.keys(sandbox.repoSecrets) } } : {};
+}
+
+/**
+ * The rules of `repoConfigOptions`, and `steward.environment` must name a Sandbox environment of the Instance config.
+ * The Repo config check and `repo_defaults` use them. A round loads the Repo config without the names, and reports an
+ * unknown name itself.
+ */
+export function repoConfigCheckOptions(sandbox: Pick<SandboxSettings, "environments" | "repoEnvironments" | "repoSecrets">): RepoConfigOptions {
+	return { ...repoConfigOptions(sandbox), environments: [...sandbox.environments.keys()] };
 }
 
 /**
