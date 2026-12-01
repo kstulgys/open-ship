@@ -113,11 +113,11 @@ The first byte of a binary message is the stream, and the other bytes are the da
 
 For each round of a Steward session, the Instance:
 
-1. Gets the Sandbox of the round. When it exists and has the ready file, the round continues in it.
-2. Otherwise, destroys a half-made Sandbox with the same id, then creates the Sandbox, with the Sandbox size of the Repo config when it sets one. A create that gets `429` runs again after the `Retry-After` time, for at most 30 minutes (see [Sandbox limit](#sandbox-limit)).
+1. Gets the Sandbox of the round. When it exists and has the ready file, the round continues in it. For `network: off`, the Instance first checks the `network` of the answer.
+2. Otherwise, destroys a half-made Sandbox with the same id, then creates the Sandbox, with the Sandbox size of the Repo config when it sets one. A create that gets `429` runs again after the `Retry-After` time, for at most 30 minutes (see [Sandbox limit](#sandbox-limit)). For `network: off`, the Instance gets the Sandbox and checks its `network` before it runs a command.
 3. Runs `sh -c 'printf "%s\n%s\n" "$HOME" "$PATH"'` to find the home folder and `PATH`.
 4. Makes `~/workspace` and `~/.open-ship/tmp`, runs `uname -m`, and puts the pi-env daemon in `~/.open-ship/pi-env`.
-5. Puts the code bundle in `~/.open-ship/tmp`, makes the checkout in `~/workspace` with git, and writes the ready file `~/.open-ship/ready`.
+5. Puts the code bundle in `~/.open-ship/tmp`, makes the checkout in `~/workspace` with git, and writes the ready file `~/.open-ship/ready` last. The ready file holds the name of the Sandbox environment.
 6. Runs the setup script of the Sandbox environment as a command in `~/workspace`, then the model's commands. The Instance runs the setup script. The service does not run it.
 7. Gets the bundle of the new commits, and pushes them with the app token. The Sandbox never gets the Forge token (ADR 0003).
 8. Destroys the Sandbox when the round ends.
