@@ -964,9 +964,14 @@ export function createStewardEngine(options: {
 		if (!merging && !merged) {
 			await sandbox.fetch(await forge.exportBranch(repo, conflict.baseRef, conflict.baseSha));
 			const message = `Merge branch '${conflict.baseRef}' into ${head.ref}`;
-			// A conflict ends the merge with exit code 1 and leaves it started; the files with conflicts are listed below.
+			// A conflict ends the merge with exit code 1 and leaves it started, with the files with conflicts unmerged in the
+			// index; they are listed below. git 2.39 also ends with exit code 1 and writes MERGE_HEAD when it cannot write
+			// the index, but then no file is unmerged: that merge did not start.
 			const merge = await sandbox.run(["git", "merge", "--no-ff", "--no-edit", "-m", message, conflict.baseSha]);
-			const started = merge.exitCode === 1 && (await sandbox.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0;
+			const started =
+				merge.exitCode === 1 &&
+				(await sandbox.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0 &&
+				(await sandbox.run(["git", "diff", "--name-only", "--diff-filter=U"])).stdout.trim() !== "";
 			// Any other failure leaves no merge, and a push without the merge would not resolve the conflict.
 			if (merge.exitCode !== 0 && !started) {
 				const output = (merge.stderr.trim() || merge.stdout.trim()).slice(-2000);

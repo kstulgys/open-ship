@@ -118,7 +118,7 @@ describe("The Steward keeps a pull request mergeable", () => {
 		await instance.sendPush("acme/app", "main");
 
 		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /round 1 failed with an error/) === 1);
-		expect(commentsMatching(instance, pr, /git merge of main failed in the Sandbox with exit code 128: \w+: Unable to create/)).toBe(1);
+		expect(commentsMatching(instance, pr, /git merge of main failed in the Sandbox with exit code \d+: \w+: Unable to /)).toBe(1);
 		expect(instance.forge.pushes).toEqual([]);
 		expect(instance.steward.calls).toBe(0);
 	});
