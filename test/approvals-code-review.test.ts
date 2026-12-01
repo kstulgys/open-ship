@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { stringify } from "yaml";
 import { diffOf } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
@@ -262,5 +263,76 @@ describe("open-ship/code_review where the Repo config allows no automatic Review
 		await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
 		await t.settle();
 		expect(t.forge.checks(REPO).filter((c) => c.headSha === pr.headSha && c.name === REVIEW_CHECK)).toEqual([]);
+	});
+});
+
+describe("An Approvals Run after a Review ends", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	/**
+	 * Open a pull request whose Review the Repo config starts, and hold that Review. While it runs, a person approves
+	 * with no webhook, so only an Approvals Run that starts after the Review ends can count the approval.
+	 */
+	async function openAndApproveDuringReview(t: TestInstance, number: number, waiting: string, ...paths: string[]): Promise<FakePullRequest> {
+		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
+		const held = t.lens.hold();
+		const pr = t.forge.addPullRequest({ repo: REPO, number, ...(paths.length > 0 && { diff: diffOf(...paths) }) });
+		await t.sendPullRequest("opened", pr);
+		await held.reached;
+		await t.approvalsCheck(pr, waiting);
+		t.forge.addSubmittedReview(pr, { author: "alice", state: "approved" });
+		held.release([]);
+		await t.reviewCompleted(pr);
+		return pr;
+	}
+
+	it("starts no Approvals Run when the Policy names open-ship/code_review only in a YAML comment", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(
+			REPO,
+			[
+				"# A later change can relax this Rule with open-ship/code_review = pass.",
+				"version: 1",
+				"mode: enforce",
+				"rules:",
+				"  - purpose: Code changes",
+				'    paths: ["**"]',
+				"    verdict: { open_ship: comments, seats: 2 }",
+				"",
+			].join("\n"),
+		);
+		const waiting = "Waiting on human review from any person (1/2)";
+		const pr = await openAndApproveDuringReview(t, 50, waiting);
+
+		await t.settle();
+
+		expect((await t.approvalsCheck(pr)).output?.title).toBe(waiting);
+	});
+
+	it("starts an Approvals Run when a Nested Policy reads open-ship/code_review through a Fragment", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, {
+			version: 1,
+			mode: "enforce",
+			rules: [{ purpose: "Code changes", paths: ["**"], verdict: { open_ship: "comments", seats: 1 } }],
+		});
+		t.forge.setFile(
+			REPO,
+			"main",
+			"services/billing/.open-ship/approvals.yml",
+			stringify({
+				version: 1,
+				mode: "enforce",
+				locals: { strict: { override: [{ if: "open-ship/code_review = fail", verdict: { seats: 3 } }] } },
+				rules: [{ purpose: "Billing changes", paths: ["**"], verdict: { open_ship: "comments", seats: 2 }, use: ["@strict"] }],
+			}),
+		);
+		const pr = await openAndApproveDuringReview(t, 51, "Waiting on open-ship/code_review", "services/billing/charge.ts");
+
+		await t.approvalsCheck(pr, /^Passed/);
 	});
 });

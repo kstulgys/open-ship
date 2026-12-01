@@ -23,7 +23,6 @@ import { evaluationClassifiers } from "./classifier-calls.ts";
 import type { ClassifierRequest, LoadedClassifier } from "./classifiers.ts";
 import type { RequestReview } from "./code-review.ts";
 import { answerWithoutPolicy, type ApprovalsAction, applyAction, readCommentApprovals } from "./commands.ts";
-import { CODE_REVIEW } from "./conditions.ts";
 import {
 	breaksPolicyResult,
 	type CheckResult,
@@ -39,7 +38,7 @@ import { gatherFacts } from "./facts.ts";
 import { createMergeQueueStamp, type MergeGroupRequest } from "./merge-queue.ts";
 import { createPolicyChange, type PolicyChangeRequest } from "./policy-change.ts";
 import { createApprovalsOutput, type KeptApprovals } from "./outcome.ts";
-import { createGoverningPolicies, readPolicyFiles } from "./governing-policies.ts";
+import { createGoverningPolicies } from "./governing-policies.ts";
 import type { PlacedPolicy, PolicyFile, PolicyMode } from "./policy.ts";
 import { earlierHead, keptApprovals, readHeld, type TrackedHead, trackHead } from "./reuse.ts";
 import { NO_STEWARD_WORK, type StewardWork, stewardWork, wakeAfterResult } from "./wakes.ts";
@@ -253,18 +252,13 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	return {
 		workflows: [workflow, stamp.workflow, policyChange.workflow],
 		/**
-		 * Evaluate the Policy again after a Review of a head commit ended, when the Policy on the default branch reads
-		 * the Review. Other Repos get no Approvals Run.
+		 * Evaluate the Policy again after a Review of a head commit ended, when a Rule of the usable Governing Policies
+		 * reads the Review. No Policy, Policies that Open Ship cannot read with the diff, and Policies that cannot be used
+		 * start no Approvals Run.
 		 */
 		async afterReview(runtime: DurableRuntime, pr: PullRequestRef, headSha: string, runName: string): Promise<StartRunResult | undefined> {
-			const defaultBranch = await forge.getDefaultBranch(pr.repo);
-			const found = await governingPolicies.rootPolicy(pr.repo, defaultBranch);
-			if (found === undefined) return undefined;
-			if (!found.text.includes(CODE_REVIEW)) {
-				const files = diffFiles(await forge.getPullRequestDiff(pr));
-				const all = await readPolicyFiles(forge, pr.repo, defaultBranch, files, found);
-				if (!all.some((f) => f.text.includes(CODE_REVIEW))) return undefined;
-			}
+			const governing = await governingPolicies.read(pr);
+			if (governing.kind !== "usable" || !governing.readsReview) return undefined;
 			return this.start(runtime, { repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` });
 		},
 		/** Evaluate the Policy again after a custom Classifier run stored its result. */

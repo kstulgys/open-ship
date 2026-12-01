@@ -417,6 +417,19 @@ export function policyClassifiers(policy: Policy): string[] {
 	return [...names];
 }
 
+/**
+ * Whether a Rule of a Policy calls `open-ship/code_review`: in its condition, its overrides, its `reuse` or its advisory
+ * Classifiers. The parse copies each local that a Rule names with `use` into the Rule, so a call in a local counts. Rule
+ * reach does not limit the answer.
+ */
+export function readsCodeReview(policy: Policy): boolean {
+	return policy.rules.some(
+		(rule) =>
+			rule.advisory.includes(CODE_REVIEW) ||
+			ruleConditions(rule, "").some(([, condition]) => classifierReads(condition).some((read) => read.name === CODE_REVIEW)),
+	);
+}
+
 /** The `mode` a Policy text asks for, read as well as the text allows, for a Policy that is not valid. */
 export function rawPolicyMode(text: string): PolicyMode {
 	try {

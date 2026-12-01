@@ -27,6 +27,7 @@ import {
 	policyFilesBytes,
 	policyFilesLimitError,
 	rawPolicyMode,
+	readsCodeReview,
 	usesInheritedLocal,
 } from "./policy.ts";
 
@@ -39,7 +40,8 @@ const POLICY_COMMENT_MARKER = "<!-- open-ship-policy-check -->";
  * - `unread`: Open Ship cannot read the diff, for example of a change too large to fetch. The mode is the root mode.
  * - `unusable`: a Policy file does not parse, or a Policy reads a Classifier that Open Ship cannot read. `path` and
  *   `errors` name the first Policy that cannot be used.
- * - `usable`: the parsed Policies with their folders, and the custom Classifiers that they read.
+ * - `usable`: the parsed Policies with their folders, and the custom Classifiers that they read. `readsReview` says
+ *   whether a Rule of one of them calls `open-ship/code_review` (see `readsCodeReview`).
  */
 export type GoverningPolicies =
 	| { readonly kind: "none" }
@@ -58,6 +60,7 @@ export type GoverningPolicies =
 			readonly policies: readonly PlacedPolicy[];
 			readonly loaded: ReadonlyMap<string, LoadedClassifier>;
 			readonly mode: PolicyMode;
+			readonly readsReview: boolean;
 	  };
 
 /** What the caller of `read` already has, so that the module does not ask the Forge for it again. */
@@ -135,7 +138,8 @@ export function createGoverningPolicies(forge: Forge, defaultPolicy?: PolicyFile
 		// A Classifier that Open Ship cannot read does not change the mode: the parsed Policies give it.
 		const unusable = classifierErrors(parsed.policies, loaded);
 		if (unusable) return { kind: "unusable", root, files, mode, path: unusable.path, errors: unusable.errors };
-		return { kind: "usable", root, policies: parsed.policies, loaded, mode };
+		const readsReview = parsed.policies.some((p) => readsCodeReview(p.policy));
+		return { kind: "usable", root, policies: parsed.policies, loaded, mode, readsReview };
 	}
 
 	/**
@@ -364,7 +368,7 @@ const POLICY_READS_AT_ONCE = 8;
  * folder above a changed file. There is no listing of the Repo's files, so Open Ship reads the Policy file names in
  * each such folder. A folder in a `.open-ship` folder holds no Policy.
  */
-export async function readPolicyFiles(forge: Forge, repo: RepoRef, ref: string, files: readonly DiffFile[], root: PolicyFile): Promise<PolicyFile[]> {
+async function readPolicyFiles(forge: Forge, repo: RepoRef, ref: string, files: readonly DiffFile[], root: PolicyFile): Promise<PolicyFile[]> {
 	const folders = new Set<string>();
 	for (const path of files.flatMap((f) => [f.path, f.oldPath])) {
 		const parts = path.split("/").slice(0, -1);
