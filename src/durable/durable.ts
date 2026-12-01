@@ -917,7 +917,11 @@ export function stopVerb(stop: RunStop): string {
 function notPaidStop(paidBy: Extract<PaidBy, { type: "none" }>, mySignInUrl: string): RunStop {
 	const { payer, role, provider } = paidBy;
 	let message: string;
-	if (payer === undefined) {
+	if (paidBy.fallbackPayer && role !== undefined) {
+		message = `@${payer} is the Fallback Payer of this Instance, and the Personal sign-in of @${payer} (${provider}) has no model for the ${role} role. The Operator can map a model of ${provider} to the ${role} role, or @${payer} can connect a subscription of a provider that each role has a model for, on My sign-in: ${mySignInUrl}`;
+	} else if (paidBy.fallbackPayer) {
+		message = `@${payer} is the Fallback Payer of this Instance and has no working Personal sign-in. @${payer}, connect your subscription on My sign-in, then start the Run again: ${mySignInUrl}`;
+	} else if (payer === undefined) {
 		message = `No Member pays for this Run: no Member caused it, or a bot did. On this Instance only Personal sign-ins pay for Runs, and a Member's Personal sign-in pays only for the Runs that the Member causes. See My sign-in: ${mySignInUrl}`;
 	} else if (role !== undefined) {
 		message = `The Personal sign-in of @${payer} (${provider}) has no model for the ${role} role, and on this Instance only Personal sign-ins pay for Runs. The Operator can map a model of ${provider} to the ${role} role, or @${payer} can connect a subscription of a provider that each role has a model for, on My sign-in: ${mySignInUrl}`;

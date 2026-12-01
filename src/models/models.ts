@@ -122,6 +122,11 @@ function modelErrorClass(message: string): string {
 
 /** The payer line of the Check details and the Run page: who paid for the model calls of a Run. */
 export function payerLine(paidBy: PaidBy): string {
+	if (paidBy.type === "none" && paidBy.fallbackPayer) {
+		return paidBy.role === undefined
+			? `Not paid: the Fallback Payer @${paidBy.payer} has no working Personal sign-in`
+			: `Not paid: the Personal sign-in of the Fallback Payer @${paidBy.payer} has no model for the ${paidBy.role} role`;
+	}
 	if (paidBy.type === "none") {
 		return paidBy.role === undefined
 			? "Not paid: no working Personal sign-in"

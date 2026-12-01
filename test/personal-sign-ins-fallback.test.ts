@@ -645,3 +645,25 @@ describe("fallback: payer on My sign-in", () => {
 		expect((await bob.page("/me/sign-in")).body).toContain("Until then, the Fallback Payer @alice pays for the Runs that you cause.");
 	});
 });
+
+describe("fallback: payer when the Fallback Payer's sign-in does not pay", () => {
+	const NO_SIGN_IN = `@alice is the Fallback Payer of this Instance and has no working Personal sign-in. @alice, connect your subscription on My sign-in, then start the Run again: ${MY_SIGN_IN}`;
+
+	it("does not start the Command Review of a Member with no sign-in when the Fallback Payer has none: the comment and the Check name the Fallback Payer", async () => {
+		const open = await startPayer();
+
+		const pr = await commandReview(open, 60, "bob");
+
+		expect(open.lens.calls + open.verifier.calls + open.subscription.calls).toBe(0);
+		const comments = signInComments(open, 60);
+		expect(comments).toHaveLength(1);
+		expect(comments[0]).toContain(NO_SIGN_IN);
+		expect(comments[0]).not.toContain("@bob");
+		const check = reviewCheck(open, pr);
+		expect(check).toMatchObject({ status: "completed", conclusion: "neutral" });
+		expect(check.output.title).toBe("Not started: no Personal sign-in pays");
+		expect(check.output.summary).toContain(NO_SIGN_IN);
+		expect(check.output.summary).not.toContain("@bob");
+		expect(check.output.summary).toContain("Not paid: the Fallback Payer @alice has no working Personal sign-in");
+	});
+});
