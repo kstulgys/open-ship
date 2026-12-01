@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join as joinPath, resolve } from "node:path";
 import { parse, stringify } from "yaml";
-import { parsePolicy, type PolicyMode } from "../approvals/policy.ts";
+import { defaultPolicyFile, parsePolicy, type PolicyFile, type PolicyMode } from "../approvals/policy.ts";
 import { type RepoConfigOptions, readRepoConfig, type RepoConfig, REVIEW_LEVELS, type ReviewLevel } from "../repo-config/repo-config.ts";
 
 export { REVIEW_LEVELS, type ReviewLevel };
@@ -341,9 +341,8 @@ export interface InstanceConfig {
 	readonly personalSignIns: PersonalSignInSettings | undefined;
 }
 
-/** The Default Policy as Approvals reads it: the YAML text of `default_policy`, and its mode. */
-export interface DefaultPolicy {
-	readonly text: string;
+/** The Default Policy as Approvals reads it: the root Policy from the YAML text of `default_policy`, with its mode. */
+export interface DefaultPolicy extends PolicyFile {
 	readonly mode: PolicyMode;
 }
 
@@ -1306,15 +1305,16 @@ function readRepoDefaults(v: Validator, raw: unknown, options: RepoConfigOptions
 }
 
 /**
- * The Default Policy, checked with the rules and limits of a Policy file. Approvals reads it as the text of a Policy
- * file, so the check reads the same text.
+ * The Default Policy, checked with the rules and limits of a Policy file. The Instance config holds no separate text of
+ * it: Open Ship writes `default_policy` as YAML, and Approvals reads that text as a Policy file. So the check reads the
+ * same text, and the size limit of a Policy file applies to it, not to the lines of the Instance config.
  */
 function readDefaultPolicy(v: Validator, raw: unknown): DefaultPolicy | undefined {
 	if (raw === undefined) return undefined;
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return v.fail("default_policy", "must be a mapping");
-	const text = stringify(raw);
-	const result = parsePolicy(text);
-	if (result.ok) return { text, mode: result.policy.mode };
+	const file = defaultPolicyFile(stringify(raw));
+	const result = parsePolicy(file.text);
+	if (result.ok) return { ...file, mode: result.policy.mode };
 	for (const error of result.errors) v.fail("default_policy", error);
 	return undefined;
 }

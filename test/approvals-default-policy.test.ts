@@ -1,13 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
-import { diffOf } from "./harness/approvals.ts";
+import { DEFAULT_POLICY_NOTE } from "../src/approvals/evaluate.ts";
+import { diffOf, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
 const REPO = "acme/app";
-
-/** What the Check summary and the results comment say when the Policy is the Default Policy. */
-const DEFAULT_POLICY_NOTE = "The Policy comes from `default_policy` in the Instance config, because this Repo has no `.open-ship/approvals.yml` on its default branch.";
 
 /** The Policy that the Control plane writes for Approvals "On": Open Ship approves when the Review leaves no Important Finding open. */
 function controlPlanePolicy(mode: "enforce" | "observe"): ConfigObject {
@@ -91,6 +89,54 @@ describe("Default Policy", () => {
 		expect(comment?.body).toContain(DEFAULT_POLICY_NOTE);
 	});
 
+	it("names both file names of a root Policy file in the note of the Check", async () => {
+		const t = await start();
+		const pr = await open(t, 4);
+
+		const check = await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+
+		expect(check.output?.summary).toContain("no `.open-ship/approvals.yml` and no `.open-ship/approvals.yaml` on its default branch");
+	});
+
+	it("says that the Policy comes from the Instance config on a change too large to evaluate", async () => {
+		const t = await start();
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 9, changedFiles: 2000 });
+		await t.sendPullRequest("opened", pr);
+
+		const check = await t.approvalsCheck(pr, "Change too large to evaluate");
+
+		expect(check.conclusion).toBe("failure");
+		expect(check.output?.summary).toContain(DEFAULT_POLICY_NOTE);
+	});
+
+	it("stamps a merge group in a Repo with no Policy file", async () => {
+		const t = await start();
+		const first = await open(t, 10);
+		const second = await open(t, 11);
+		await t.approvalsCheck(first, "Passed and approved by Open Ship");
+		await t.approvalsCheck(second, "Passed and approved by Open Ship");
+		const group = t.forge.addMergeGroup([first, second]);
+
+		await t.sendMergeGroup(group);
+		const stamp = await t.mergeQueueStamp(group);
+
+		expect(stamp).toMatchObject({ status: "completed", conclusion: "success", output: { title: "Stamped for merge queue" } });
+	});
+
+	it("withholds two pull requests with one head commit in a Repo with no Policy file", async () => {
+		const t = await start();
+		const shared = "shared".padEnd(40, "0");
+		const first = t.forge.addPullRequest({ repo: REPO, number: 12, headSha: shared, headRef: "one" });
+		await t.sendPullRequest("opened", first);
+		await t.approvalsCheck(first, "Passed and approved by Open Ship");
+		const second = t.forge.addPullRequest({ repo: REPO, number: 13, headSha: shared, headRef: "two" });
+		await t.sendPullRequest("opened", second);
+
+		const withheld = "Withheld: another open pull request has the same head commit";
+		await Promise.all([t.approvalsCheck(first, withheld), t.approvalsCheck(second, withheld)]);
+		expect(t.forge.approvals(REPO, 13)).toEqual([]);
+	});
+
 	it("follows only the root Policy file of a Repo that has one", async () => {
 		const t = await start();
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [{ purpose: "Two people approve", paths: ["**"], verdict: { open_ship: "comments", seats: 2 } }] });
@@ -158,11 +204,76 @@ describe("Default Policy", () => {
 	it("check-config says whether a Default Policy is set, and its mode", async () => {
 		instance = await TestInstance.start({ boot: false, config: (c) => (c.default_policy = controlPlanePolicy("observe")) });
 		const set = await instance.checkConfigOutput({ skipSandbox: true });
-		expect(set.stdout).toContain("Default Policy (default_policy): set, mode observe. Each Repo with no .open-ship/approvals.yml gets it.");
+		expect(set.stdout).toContain("Default Policy (default_policy): set, mode observe. Each Repo with no .open-ship/approvals.yml and no .open-ship/approvals.yaml gets it.");
 		await instance.close();
 
 		instance = await TestInstance.start({ boot: false });
 		const unset = await instance.checkConfigOutput({ skipSandbox: true });
-		expect(unset.stdout).toContain("Default Policy (default_policy): not set. A Repo with no .open-ship/approvals.yml gets no Approvals Check.");
+		expect(unset.stdout).toContain("Default Policy (default_policy): not set. A Repo with no .open-ship/approvals.yml and no .open-ship/approvals.yaml gets no Approvals Check.");
+	});
+
+	describe("Changed Policy files and the locals of the Default Policy", () => {
+		const strict = { verdict: { open_ship: "comments", seats: 1 } };
+		const withStrict: ConfigObject = { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] };
+		const usesStrict = { version: 1, mode: "enforce", rules: [{ purpose: "Billing", paths: ["**"], use: ["@strict"] }] };
+		const POLICY_CHECK_MARKER = "<!-- open-ship-policy-check -->";
+
+		function setNestedPolicy(t: TestInstance, folder: string, policy: Record<string, unknown>, ref: string): void {
+			t.forge.setFile(REPO, ref, `${folder}/.open-ship/approvals.yml`, stringify(policy));
+		}
+
+		/** The Policy errors comment of a pull request, when Open Ship wrote one. */
+		function policyComment(t: TestInstance, number: number): string | undefined {
+			return t.forge.comments(REPO, number).find((c) => c.body.includes(POLICY_CHECK_MARKER))?.body;
+		}
+
+		it("checks a changed Nested Policy with the locals of the Default Policy", async () => {
+			const t = await start(withStrict);
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 20, diff: diffOf("services/billing/.open-ship/approvals.yml") });
+			setNestedPolicy(t, "services/billing", usesStrict, pr.headSha);
+			await t.sendPullRequest("opened", pr);
+
+			const check = await t.approvalsCheck(pr);
+
+			expect(check.output?.title).not.toBe("This change breaks a policy file");
+			expect(policyComment(t, 20)).toBeUndefined();
+		});
+
+		it("checks an unchanged Nested Policy with the locals of the Default Policy when a pull request deletes the root Policy file", async () => {
+			const t = await start(withStrict);
+			t.forge.setPolicy(REPO, withStrict);
+			setNestedPolicy(t, "services/billing", usesStrict, "main");
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 21, diff: diffOf(".open-ship/approvals.yml") });
+			setNestedPolicy(t, "services/billing", usesStrict, pr.headSha);
+			await t.sendPullRequest("opened", pr);
+
+			const check = await t.approvalsCheck(pr);
+
+			expect(check.output?.title).not.toBe("This change breaks a policy file");
+			expect(policyComment(t, 21)).toBeUndefined();
+		});
+
+		it("checks a changed Nested Policy with the locals of the Default Policy when the same pull request deletes the root Policy file", async () => {
+			const t = await start(withStrict);
+			t.forge.setPolicy(REPO, withStrict);
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 22, diff: diffOf(".open-ship/approvals.yml", "services/billing/.open-ship/approvals.yml") });
+			setNestedPolicy(t, "services/billing", usesStrict, pr.headSha);
+			await t.sendPullRequest("opened", pr);
+
+			const check = await t.approvalsCheck(pr);
+
+			expect(check.output?.title).not.toBe("This change breaks a policy file");
+			expect(policyComment(t, 22)).toBeUndefined();
+		});
+
+		it("still reports a Nested Policy that uses a local that neither the Default Policy nor a Policy above it gives", async () => {
+			const t = await start();
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 23, diff: diffOf("services/billing/.open-ship/approvals.yml") });
+			setNestedPolicy(t, "services/billing", usesStrict, pr.headSha);
+			await t.sendPullRequest("opened", pr);
+
+			await t.approvalsCheck(pr, "This change breaks a policy file");
+			expect(policyComment(t, 23)).toContain("@strict is not a local");
+		});
 	});
 });

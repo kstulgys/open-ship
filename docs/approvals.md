@@ -53,6 +53,8 @@ default_policy:
 
 `serve` does not start, and `check-config` fails with each error, when the Default Policy breaks the rules or the limits of a Policy file. `check-config` prints whether a Default Policy is set, and its mode.
 
+The Instance config holds no separate file of the Default Policy. Open Ship writes `default_policy` as YAML, and Approvals reads that text as a Policy file. So the size limit of a Policy file applies to that YAML, not to the lines in the Instance config. In each Repo on the Default Policy, the Default Policy counts as one Policy file toward the limits on the number of Policy files and on their bytes.
+
 ## Approvals Commands
 
 People with write access can comment these Commands on a pull request:

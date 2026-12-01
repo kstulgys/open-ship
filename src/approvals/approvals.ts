@@ -26,11 +26,11 @@ import { answerWithoutPolicy, type ApprovalsAction, applyAction, readCommentAppr
 import { CODE_REVIEW } from "./conditions.ts";
 import {
 	breaksPolicyResult,
-	defaultPolicyResult,
 	type CheckResult,
 	evaluatePolicy,
 	MAX_CHANGED_FILES,
 	type PullRequestFacts,
+	resultUnderRoot,
 	tooLargeResult,
 	unfinishedResult,
 	unusablePolicyResult,
@@ -40,8 +40,8 @@ import { createMergeQueueStamp, type MergeGroupRequest } from "./merge-queue.ts"
 import { createPolicyChange, type PolicyChangeRequest } from "./policy-change.ts";
 import { createApprovalsOutput, type KeptApprovals } from "./outcome.ts";
 import { policiesMode } from "./rule-reach.ts";
-import { type PlacedPolicy, parsePolicies, type PolicyMode } from "./policy.ts";
-import { classifierErrors, createPolicyFiles, defaultPolicyFile, rawMode, readPolicy, readPolicyFiles } from "./policy-files.ts";
+import { type PlacedPolicy, parsePolicies, type PolicyFile, type PolicyMode } from "./policy.ts";
+import { classifierErrors, createPolicyFiles, rawMode, readPolicyFiles } from "./policy-files.ts";
 import { earlierHead, keptApprovals, readHeld, type TrackedHead, trackHead } from "./reuse.ts";
 import { NO_STEWARD_WORK, type StewardWork, stewardWork, wakeAfterResult } from "./wakes.ts";
 import { createWithheld } from "./withheld.ts";
@@ -75,8 +75,8 @@ export interface ApprovalsEngineOptions {
 	 * wakes from a `max_age` sleep ends at once and writes nothing.
 	 */
 	readonly on?: boolean;
-	/** The YAML text of the Default Policy, which Approvals reads for each Repo with no root Policy file. */
-	readonly defaultPolicy?: string;
+	/** The Default Policy (`defaultPolicyFile`), which Approvals reads for each Repo with no root Policy file. */
+	readonly defaultPolicy?: PolicyFile | undefined;
 }
 
 /** What one evaluation of the Policy found: the result, what `reuse` keeps, and what the Steward can work on. */
@@ -89,11 +89,10 @@ interface Evaluation {
 export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOptions = {}) {
 	const requestReview: RequestReview = options.requestReview ?? (async () => false);
 	const queues = new Map<string, Promise<void>>();
-	const defaultPolicy = options.defaultPolicy === undefined ? undefined : defaultPolicyFile(options.defaultPolicy);
-	const policyFiles = createPolicyFiles(forge, defaultPolicy);
+	const policyFiles = createPolicyFiles(forge, options.defaultPolicy);
 	const output = createApprovalsOutput(forge);
-	const withheld = createWithheld(forge, options.evaluate, defaultPolicy);
-	const stamp = createMergeQueueStamp(forge, { on: options.on, ...(defaultPolicy && { defaultPolicy }) });
+	const withheld = createWithheld(forge, policyFiles, options.evaluate);
+	const stamp = createMergeQueueStamp(forge, policyFiles, { on: options.on });
 
 	/** The key of the queue in which the Runs of one pull request wait for each other. */
 	function pullRequestQueue(ref: PullRequestRef): string {
@@ -143,9 +142,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 	// The Policy change Run evaluates and writes each pull request one at a time with its Approvals Runs, so the waiting
 	// Check never comes between the evaluation of an Approvals Run and the result that it writes.
-	const policyChange = createPolicyChange(forge, {
+	const policyChange = createPolicyChange(forge, policyFiles, {
 		on: options.on !== false,
-		...(defaultPolicy && { defaultPolicy }),
 		evaluate: (ref, headSha, run) => oneAtATime(pullRequestQueue(ref), () => evaluate(ref, headSha, run)),
 		failed,
 		writeCheck: (ref, headSha, result) => oneAtATime(pullRequestQueue(ref), () => output.writeCheck(ref, headSha, result)),
@@ -173,11 +171,10 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		if (shared === "withheld") return;
 		// A change this large is not read at all: its diff is too big to fetch and to judge.
 		if (pr.changedFiles >= MAX_CHANGED_FILES) {
-			const found = await readPolicy(forge, repo, defaultBranch, defaultPolicy);
+			const found = await policyFiles.readRootPolicy(repo, defaultBranch);
 			if (found === undefined) return withoutPolicy();
 			const tooLargeMode = await policyFiles.pullRequestMode(ref, defaultBranch, found);
-			const tooLarge = tooLargeResult(tooLargeMode, pr.changedFiles);
-			await output.publish(ref, pr.headSha, found === defaultPolicy ? defaultPolicyResult(tooLarge) : tooLarge, reviews, { mode: tooLargeMode });
+			await output.publish(ref, pr.headSha, resultUnderRoot(found, tooLargeResult(tooLargeMode, pr.changedFiles)), reviews, { mode: tooLargeMode });
 			return;
 		}
 		const diff = await forge.getPullRequestDiff(ref);
@@ -187,7 +184,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 		// The rules that apply are the ones on the default branch, never the pull request's own. The root Policy turns
 		// Approvals on; the Nested Policies in the folders above the changed files join it.
-		const found = await readPolicy(forge, repo, defaultBranch, defaultPolicy);
+		const found = await policyFiles.readRootPolicy(repo, defaultBranch);
 		if (found === undefined) return withoutPolicy();
 		const all = await readPolicyFiles(forge, repo, defaultBranch, files, found);
 		const head = await trackHead(run, ref, pr.headSha, diff);
@@ -197,15 +194,15 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const unusable = parsed.ok ? classifierErrors(policies, loaded) : parsed;
 		const mode: PolicyMode = parsed.ok ? policiesMode(policies, files) : rawMode(all);
 
-		const evaluated: Evaluation = unusable
+		const evaluation: Evaluation = unusable
 			? { result: unusablePolicyResult(mode, unusable.path, unusable.errors) }
 			: headErrors.length > 0
 				? { result: breaksPolicyResult(mode, headErrors) }
 				: await evaluatePolicies(ref, pr, run, { mode, policies, files, head, loaded, reviews });
 		// A reader of the Check and of the results comment learns where the Default Policy comes from.
-		const evaluation = found === defaultPolicy ? { ...evaluated, result: defaultPolicyResult(evaluated.result) } : evaluated;
-		await output.publish(ref, pr.headSha, evaluation.result, reviews, { mode, ...(evaluation.kept && { kept: evaluation.kept }) });
-		await wakeAfterResult(options, ref, pr.headSha, evaluation.result, evaluation.work ?? NO_STEWARD_WORK);
+		const result = resultUnderRoot(found, evaluation.result);
+		await output.publish(ref, pr.headSha, result, reviews, { mode, ...(evaluation.kept && { kept: evaluation.kept }) });
+		await wakeAfterResult(options, ref, pr.headSha, result, evaluation.work ?? NO_STEWARD_WORK);
 	}
 
 	/** Evaluate usable Policies: gather the facts, ask the Classifiers, and apply `reuse`. */
@@ -266,7 +263,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		 */
 		async afterReview(runtime: DurableRuntime, pr: PullRequestRef, headSha: string, runName: string): Promise<StartRunResult | undefined> {
 			const defaultBranch = await forge.getDefaultBranch(pr.repo);
-			const found = await readPolicy(forge, pr.repo, defaultBranch, defaultPolicy);
+			const found = await policyFiles.readRootPolicy(pr.repo, defaultBranch);
 			if (found === undefined) return undefined;
 			if (!found.text.includes(CODE_REVIEW)) {
 				const files = diffFiles(await forge.getPullRequestDiff(pr));

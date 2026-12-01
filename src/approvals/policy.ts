@@ -251,8 +251,19 @@ export function parsePolicy(text: string, inherited: PolicyLocals = new Map()): 
 /** A Policy file as read from a ref: the folder it holds (`""` for the root Policy), its path and its text. */
 export interface PolicyFile {
 	readonly folder: string;
+	/** The path of the file in the Repo. Errors name the Policy by it. The Default Policy has the name `default_policy`. */
 	readonly path: string;
 	readonly text: string;
+	/** `instance-config` for the Default Policy, which no file of the Repo holds; absent for a Policy file of the Repo. */
+	readonly source?: "instance-config";
+}
+
+/**
+ * The Default Policy as the root Policy: the YAML text of `default_policy` in the Instance config. Approvals reads it for
+ * each Repo with no root Policy file.
+ */
+export function defaultPolicyFile(text: string): PolicyFile {
+	return { folder: "", path: "default_policy", text, source: "instance-config" };
 }
 
 /** A valid Policy in its folder. The paths of its Rules are relative to that folder. */

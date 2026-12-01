@@ -113,8 +113,8 @@ function defaultPolicyLine(config: InstanceConfig): string {
 	const name = "Default Policy (default_policy)";
 	const policy = config.defaultPolicy;
 	return policy
-		? `${name}: set, mode ${policy.mode}. Each Repo with no .open-ship/approvals.yml gets it.`
-		: `${name}: not set. A Repo with no .open-ship/approvals.yml gets no Approvals Check.`;
+		? `${name}: set, mode ${policy.mode}. Each Repo with no .open-ship/approvals.yml and no .open-ship/approvals.yaml gets it.`
+		: `${name}: not set. A Repo with no .open-ship/approvals.yml and no .open-ship/approvals.yaml gets no Approvals Check.`;
 }
 
 /** Each Sandbox environment, with the names of its variables. A value never appears. */

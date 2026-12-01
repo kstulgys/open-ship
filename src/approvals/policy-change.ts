@@ -10,8 +10,8 @@ import type { Forge, OpenPullRequest, PullRequestRef, RepoRef } from "../forge/f
 import { noPolicyResult, policyChangedResult, type CheckResult } from "./evaluate.ts";
 import { approvalsExternalId } from "./outcome.ts";
 import { CLASSIFIERS_DIR } from "./classifiers.ts";
-import { readPolicy } from "./policy-files.ts";
-import { type PolicyFile, policyFolder } from "./policy.ts";
+import type { PolicyFiles } from "./policy-files.ts";
+import { policyFolder } from "./policy.ts";
 
 type PolicyChangeInput = { owner: string; repo: string };
 type PolicyChangeState = { branch: string; pulls: { number: number; headSha: string }[]; next: number } | null;
@@ -28,11 +28,10 @@ export function changesPolicy(path: string): boolean {
 
 export function createPolicyChange(
 	forge: Forge,
+	policyFiles: PolicyFiles,
 	deps: {
 		/** Whether Approvals is on. With `agents.approvals: off`, a Policy change Run ends at once and writes nothing. */
 		readonly on: boolean;
-		/** The Default Policy, for a Repo with no root Policy file. */
-		readonly defaultPolicy?: PolicyFile;
 		/** Evaluate the Policy for a head commit of a pull request, and write the result, as an Approvals Run does. */
 		evaluate(ref: PullRequestRef, headSha: string, run: RunContext): Promise<void>;
 		/** Write the result of an evaluation that failed, as an Approvals Run does. */
@@ -53,7 +52,7 @@ export function createPolicyChange(
 				const branch = await forge.getDefaultBranch(repo);
 				const pulls: OpenPullRequest[] = [...(await forge.listOpenPullRequests(repo))];
 				// With no root Policy, nothing is evaluated: the next step completes each Check from before.
-				if ((await readPolicy(forge, repo, branch, deps.defaultPolicy)) !== undefined) {
+				if ((await policyFiles.readRootPolicy(repo, branch)) !== undefined) {
 					for (const pull of pulls) await deps.writeCheck({ repo, number: pull.number }, pull.headSha, policyChangedResult(branch));
 				}
 				return { next: "evaluate", state: { branch, pulls: pulls.map((p) => ({ number: p.number, headSha: p.headSha })), next: 0 } };
@@ -63,7 +62,7 @@ export function createPolicyChange(
 				if (!state || !pull) return { done: true };
 				const repo: RepoRef = { owner: input.owner, name: input.repo };
 				const ref: PullRequestRef = { repo, number: pull.number };
-				if ((await readPolicy(forge, repo, state.branch, deps.defaultPolicy)) === undefined) {
+				if ((await policyFiles.readRootPolicy(repo, state.branch)) === undefined) {
 					// Only a pull request that has an Approvals Check gets a result: a Repo with no Policy gets no Check.
 					if (await forge.findCheck(repo, pull.headSha, approvalsExternalId(ref, pull.headSha))) {
 						await deps.writeCheck(ref, pull.headSha, noPolicyResult(state.branch));

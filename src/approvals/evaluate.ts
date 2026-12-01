@@ -23,6 +23,7 @@ import {
 	type PeopleEntry,
 	type PeopleList,
 	type PlacedPolicy,
+	type PolicyFile,
 	policyFolder,
 	maxAgeText,
 	overrideReuse,
@@ -116,10 +117,11 @@ export const MAX_AUTHOR_COMMITS = 250;
 
 /** What the summary of a result of the Default Policy adds: where the Policy comes from, and how a Repo replaces it. */
 export const DEFAULT_POLICY_NOTE =
-	"The Policy comes from `default_policy` in the Instance config, because this Repo has no `.open-ship/approvals.yml` on its default branch. Add that file to give this Repo its own Policy.";
+	"The Policy comes from `default_policy` in the Instance config, because this Repo has no `.open-ship/approvals.yml` and no `.open-ship/approvals.yaml` on its default branch. Add one of these files to give this Repo its own Policy.";
 
-/** A result of the Default Policy: the summary ends with `DEFAULT_POLICY_NOTE`. */
-export function defaultPolicyResult(result: CheckResult): CheckResult {
+/** A result under the root Policy `root`. When `root` is the Default Policy, the summary ends with `DEFAULT_POLICY_NOTE`. */
+export function resultUnderRoot(root: PolicyFile, result: CheckResult): CheckResult {
+	if (root.source !== "instance-config") return result;
 	return { ...result, summary: `${result.summary}\n\n${DEFAULT_POLICY_NOTE}` };
 }
 

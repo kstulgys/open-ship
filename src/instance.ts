@@ -137,7 +137,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	});
 	const approvals = createApprovalsEngine(forge, {
 		on: config.agents.approvals,
-		...(config.defaultPolicy && { defaultPolicy: config.defaultPolicy.text }),
+		defaultPolicy: config.defaultPolicy,
 		evaluate: async (request) => approvals.start(await opened, request),
 		wakeSteward: async (pr, requestId, event) => steward.signal(await opened, pr, requestId, event),
 		// A custom Classifier runs on the Approvals Spend limit; at the limit it has no result.
@@ -150,9 +150,9 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			return started !== "spend-stopped";
 		},
 		// A Policy that reads `open-ship/code_review` starts the Review it needs, but only where the Repo config allows an
-		// automatic Review (a Repo config, a trigger other than manual, no draft, no fork) and no Spend limit is reached.
-		// Otherwise the Classifier has no result until a person asks for a Review. With Review off in the Instance config,
-		// it has no result. A Policy that asks for a Review level gets a Review at that level, or at the Repo config level
+		// automatic Review (a Repo config or the Default Repo config, a trigger other than manual, no draft, no fork) and
+		// no Spend limit is reached. Otherwise the Classifier has no result until a person asks for a Review. With Review
+		// off in the Instance config, it has no result. A Policy that asks for a Review level gets a Review at that level, or at the Repo config level
 		// when that is deeper, and it replaces a Review that ran below it on the same Check.
 		async requestReview(ref, headSha, asked) {
 			if (!config.agents.review) return false;

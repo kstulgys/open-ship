@@ -105,10 +105,11 @@ repos:
 #     mode: manual
 
 # The Default Policy: the Policy of each connected Repo that has no
-# .open-ship/approvals.yml on the default branch. It has the same keys as that
-# file (see docs/approvals.md), and serve and check-config check it with the
-# same rules. A Policy file in the Repo root replaces it completely; nothing is
-# merged. Leave it out, and a Repo with no Policy file gets no Approvals Check.
+# .open-ship/approvals.yml and no .open-ship/approvals.yaml on the default
+# branch. It has the same keys as that file (see docs/approvals.md), and serve
+# and check-config check it with the same rules. A Policy file in the Repo root
+# replaces it completely; nothing is merged. Leave it out, and a Repo with no
+# Policy file gets no Approvals Check.
 # default_policy:
 #   version: 1
 #   mode: observe
