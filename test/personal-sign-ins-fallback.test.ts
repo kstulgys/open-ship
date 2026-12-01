@@ -667,3 +667,64 @@ describe("fallback: payer when the Fallback Payer's sign-in does not pay", () =>
 		expect(check.output.summary).toContain("Not paid: the Fallback Payer @alice has no working Personal sign-in");
 	});
 });
+
+describe("fallback: payer when the Fallback Payer's sign-in has no model for a role", () => {
+	it("does not start the Run, and the comment and the Check name the Fallback Payer, the provider and the role", async () => {
+		const open = await startPayer({ review: { trigger: "manual" } }, (c) => {
+			fallbackPayer(c);
+			c.model_roles.lens.personal = { "scripted-sub": "scripted-pro", "scripted-sub-b": "scripted" };
+		});
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub-b", "alice");
+
+		const pr = await commandReview(open, 61, "bob");
+
+		expect(open.lens.calls + open.verifier.calls + open.subscription.calls + open.subscriptionB.calls).toBe(0);
+		const comments = signInComments(open, 61);
+		expect(comments).toHaveLength(1);
+		expect(comments[0]).toContain("@alice is the Fallback Payer of this Instance, and the Personal sign-in of @alice (scripted-sub-b) has no model for the verifier role.");
+		expect(comments[0]).toContain(MY_SIGN_IN);
+		expect(comments[0]).not.toContain("@bob");
+		const check = reviewCheck(open, pr);
+		expect(check).toMatchObject({ status: "completed", conclusion: "neutral" });
+		expect(check.output.title).toBe("Not started: no Personal sign-in pays");
+		expect(check.output.summary).toContain("has no model for the verifier role");
+		expect(check.output.summary).toContain("Not paid: the Personal sign-in of the Fallback Payer @alice has no model for the verifier role");
+	});
+});
+
+describe("fallback: payer when the provider rejects the Fallback Payer's sign-in", () => {
+	it("ends the Run with one comment that names the Fallback Payer, and later Runs that need the Fallback Payer do not start until they connect again", async () => {
+		const open = await startPayer();
+		const alice = await member(open, "alice");
+		open.subscription.signInLifetimeMs = -1_000;
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		open.subscription.refreshError = "invalid_grant: refresh token revoked";
+
+		const rejected = await commandReview(open, 62, "bob");
+
+		expect(open.subscription.accessTokens).toEqual([]);
+		const comments = signInComments(open, 62);
+		expect(comments).toHaveLength(1);
+		expect(comments[0]).toContain("scripted-sub rejected the Personal sign-in of @alice, so this Run ended. @alice, connect your subscription again on My sign-in");
+		expect(comments[0]).not.toContain("@bob");
+		expect(reviewCheck(open, rejected)).toMatchObject({ conclusion: "neutral", output: { title: "Stopped: Personal sign-in rejected" } });
+		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
+		expect((await alice.page("/me/sign-in")).body).toContain("needs reconnect");
+		const refreshes = open.subscription.refreshes;
+
+		const next = await commandReview(open, 63, "bob");
+
+		expect(open.subscription.refreshes).toBe(refreshes);
+		expect(open.subscription.calls).toBe(0);
+		expect(signInComments(open, 63)[0]).toContain("@alice is the Fallback Payer of this Instance and has no working Personal sign-in.");
+		expect(reviewCheck(open, next).output.title).toBe("Not started: no Personal sign-in pays");
+
+		open.subscription.refreshError = undefined;
+		open.subscription.signInLifetimeMs = 3_600_000;
+		await connectPersonalSignIn(alice, "scripted-sub", "alice-again");
+		const paid = await commandReview(open, 64, "bob");
+
+		expect(new Set(open.subscription.accessTokens)).toEqual(new Set(["access-alice-again"]));
+		expect(reviewCheck(open, paid).output.summary).toContain("Paid by @alice (scripted-sub subscription, Fallback Payer)");
+	});
+});
