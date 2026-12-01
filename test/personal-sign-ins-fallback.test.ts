@@ -614,3 +614,34 @@ describe("fallback: payer, the payer line and the Spend", () => {
 		expect(check.output?.summary).toContain("`repo/change_risk`: risk = low · Paid by @alice (scripted-sub subscription, Fallback Payer)");
 	});
 });
+
+describe("fallback: payer on My sign-in", () => {
+	it("tells a Member with no sign-in that the Fallback Payer pays, and tells the Fallback Payer what their sign-in pays for", async () => {
+		const open = await startPayer();
+		const alice = await member(open, "alice");
+		const bob = await member(open, "bob");
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+
+		const bobPage = (await bob.page("/me/sign-in")).body;
+		expect(bobPage).toContain("You have no Personal sign-in. The Fallback Payer @alice pays for the Runs that you cause.");
+		expect(bobPage).not.toContain("You are the Fallback Payer");
+		expect(await bob.json<{ fallback: string; fallbackPayer: string }>("/me/sign-in")).toMatchObject({ fallback: "payer", fallbackPayer: "alice" });
+
+		const alicePage = (await alice.page("/me/sign-in")).body;
+		expect(alicePage).toContain("You are the Fallback Payer of this Instance: your Personal sign-in pays for each Run that no other Personal sign-in pays for.");
+		expect(alicePage).toContain("Open Ship deletes your sign-in. You are the Fallback Payer, so after this the Runs that no other Personal sign-in pays for do not start.");
+	});
+
+	it("tells a Member whose sign-in the provider rejected that the Fallback Payer pays until they connect again", async () => {
+		const open = await startPayer();
+		const alice = await member(open, "alice");
+		const bob = await member(open, "bob");
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		open.subscription.signInLifetimeMs = -1_000;
+		await connectPersonalSignIn(bob, "scripted-sub", "bob");
+		open.subscription.refreshError = "invalid_grant: refresh token revoked";
+		await commandReview(open, 50, "bob");
+
+		expect((await bob.page("/me/sign-in")).body).toContain("Until then, the Fallback Payer @alice pays for the Runs that you cause.");
+	});
+});

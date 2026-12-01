@@ -53,7 +53,11 @@ export interface DashboardOptions {
 	readonly spend: Pick<SpendLedger, "run" | "total" | "month">;
 	readonly log: (message: string, error?: unknown) => void;
 	/** Personal sign-ins, with the fallback of the Instance config; without it, there is no "My sign-in" page. */
-	readonly personal?: { readonly signIns: PersonalSignIns; readonly fallback: PersonalSignInSettings["fallback"] };
+	readonly personal?: {
+		readonly signIns: PersonalSignIns;
+		readonly fallback: PersonalSignInSettings["fallback"];
+		readonly fallbackPayer?: PersonalSignInSettings["fallbackPayer"];
+	};
 	/** The Instance clock: the time of connection and the time limit of a connect flow. Default: the system clock. */
 	readonly clock?: Clock;
 }
@@ -338,6 +342,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			const data: MySignInData = {
 				csrf: csrfToken(req, user),
 				fallback: personal.fallback,
+				...(personal.fallbackPayer !== undefined && { fallbackPayer: personal.fallbackPayer }),
 				providers: personal.signIns.providers,
 				signIn: signIn ? { provider: signIn.provider, connectedAt: new Date(signIn.connectedAt).toISOString(), state: signIn.state } : null,
 				flow: flows.view(user.login) ?? null,
