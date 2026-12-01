@@ -14,7 +14,7 @@ import { e2bDriver } from "./e2b.ts";
 import { localDriver } from "./local.ts";
 import { remoteDriver } from "./remote.ts";
 import type { SandboxBackend } from "./sandbox-parts.ts";
-import { spritesBackend } from "./sprites.ts";
+import { spritesDriver } from "./sprites.ts";
 
 export type { ExecTarget, RunResult, Sandbox, SandboxBackend, SandboxRequestSize, SandboxSpec } from "./sandbox-parts.ts";
 
@@ -25,7 +25,7 @@ export function createSandboxBackend(settings: SandboxSettings, dataDir: string,
 		case "e2b":
 			return sandboxLifecycle(e2bDriver(settings, dataDir));
 		case "sprites":
-			return spritesBackend(settings, dataDir);
+			return sandboxLifecycle(spritesDriver(settings, dataDir));
 		case "remote":
 			return sandboxLifecycle(remoteDriver(settings, dataDir, clock));
 		case "local":

@@ -151,7 +151,9 @@ describe("sprites Sandbox backend on a fake Sprites API", () => {
 
 		const output = await instance.checkConfigOutput();
 
-		expect(output.stdout).toContain("Sandbox backend sprites, environment default: failing: network: off, but the Sprite did not report the deny policy");
+		expect(output.stdout).toMatch(
+			/Sandbox backend sprites, environment default: failing: The Sandbox environment default has network: off, but the sprites backend reports network on for Sandbox check-[0-9a-f]+/,
+		);
 		expect(output.code).toBe(1);
 		expect(sprites.created).toHaveLength(1);
 		expect(sprites.live()).toEqual([]);
