@@ -6,7 +6,7 @@ import { errorText } from "../shared/errors.ts";
 import { mergeQueueStampResult, unfinishedResult } from "./evaluate.ts";
 import { approvalsExternalId, createApprovalsOutput, stampExternalId } from "./outcome.ts";
 import { rawPolicyMode } from "./policy.ts";
-import type { PolicyFiles } from "./policy-files.ts";
+import type { GoverningPoliciesModule } from "./governing-policies.ts";
 
 /** A `merge_group` event: GitHub asks for the checks of a merge queue commit. */
 export interface MergeGroupRequest {
@@ -18,8 +18,8 @@ export interface MergeGroupRequest {
 type StampInput = { owner: string; repo: string; headSha: string; headRef: string; baseRef: string };
 
 /** `on`: whether Approvals is on (the default). With Approvals off, a stamp Run ends at once and writes nothing. */
-export function createMergeQueueStamp(forge: Forge, policyFiles: PolicyFiles, options: { readonly on?: boolean } = {}) {
-	const { modeAfterError, pullRequestMode, readRootPolicy } = policyFiles;
+export function createMergeQueueStamp(forge: Forge, governingPolicies: GoverningPoliciesModule, options: { readonly on?: boolean } = {}) {
+	const { modeAfterError, mode, rootPolicy } = governingPolicies;
 	const { upsertCheck } = createApprovalsOutput(forge);
 
 	// The Merge queue stamp: the Approvals Check on a merge group commit, from the Approvals Checks of its pull requests.
@@ -38,11 +38,8 @@ export function createMergeQueueStamp(forge: Forge, policyFiles: PolicyFiles, op
 		async fail(input, _state, _run, error) {
 			const repo: RepoRef = { owner: input.owner, name: input.repo };
 			const group: MergeGroupRef = { headSha: input.headSha, headRef: input.headRef, baseRef: input.baseRef };
-			const mode = await modeAfterError(repo, async (defaultBranch, root) => {
-				const numbers = await forge.listMergeGroupPullRequests(repo, group);
-				return Promise.all(numbers.map((number) => pullRequestMode({ repo, number }, defaultBranch, root)));
-			});
-			await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), unfinishedResult(mode, errorText(error)));
+			const failedMode = await modeAfterError(repo, () => forge.listMergeGroupPullRequests(repo, group));
+			await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), unfinishedResult(failedMode, errorText(error)));
 		},
 	});
 
@@ -50,7 +47,7 @@ export function createMergeQueueStamp(forge: Forge, policyFiles: PolicyFiles, op
 		const repo: RepoRef = { owner: input.owner, name: input.repo };
 		// A Repo with no Policy gets no Approvals Check, so its merge groups get no stamp either.
 		const defaultBranch = await forge.getDefaultBranch(repo);
-		const found = await readRootPolicy(repo, defaultBranch);
+		const found = await rootPolicy(repo, defaultBranch);
 		if (found === undefined) return;
 		const group: MergeGroupRef = { headSha: input.headSha, headRef: input.headRef, baseRef: input.baseRef };
 		const numbers = await forge.listMergeGroupPullRequests(repo, group);
@@ -60,7 +57,7 @@ export function createMergeQueueStamp(forge: Forge, policyFiles: PolicyFiles, op
 				const ref: PullRequestRef = { repo, number };
 				const { headSha } = await forge.getPullRequest(ref);
 				const check = await forge.findCheck(repo, headSha, approvalsExternalId(ref, headSha));
-				return { number, headSha, check, mode: await pullRequestMode(ref, defaultBranch, found) };
+				return { number, headSha, check, mode: await mode(ref, defaultBranch, found) };
 			}),
 		);
 		await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), mergeQueueStampResult(rawPolicyMode(found.text), pulls));

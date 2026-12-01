@@ -198,6 +198,10 @@ _Avoid_: sub-policy, folder policy
 The Policy that the Instance config gives to each connected Repo whose default branch has no root Policy file. A root Policy file replaces it completely. The Nested Policies of the Repo apply below it, as below a root Policy file.
 _Avoid_: org policy, fallback policy
 
+**Governing Policies**:
+The Policies that apply to a pull request: the root Policy (or the Default Policy) and the Nested Policies in the folders above its changed files, read from the default branch.
+_Avoid_: applicable policies, effective policy
+
 **Rule reach**:
 The changed files for which a Rule can count. A Rule can count for a file when its paths match the file and no nearer Policy decides the file. A Rule that inherits can count under a nearer Policy too. Before Open Ship reads a condition, a nearer Rule takes a file away only when it surely applies. A Rule surely applies when it has a Verdict and no condition.
 _Avoid_: reached Rule, matching Rule

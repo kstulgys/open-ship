@@ -10,8 +10,8 @@
 // Runs of one pull request evaluate one at a time, so the last evaluation reads the latest Forge state. Every write
 // first looks for what an earlier attempt wrote, so a Run that resumes after a restart writes nothing twice.
 //
-// The parts of an evaluation live in their own modules: the Policy files (`policy-files.ts`), the Command records
-// (`commands.ts`), Withheld (`withheld.ts`), Reuse after a push (`reuse.ts`), the Classifier calls
+// The parts of an evaluation live in their own modules: the Governing Policies (`governing-policies.ts`), the Command
+// records (`commands.ts`), Withheld (`withheld.ts`), Reuse after a push (`reuse.ts`), the Classifier calls
 // (`classifier-calls.ts`), the people facts (`facts.ts`), the writes (`outcome.ts`), the wakes after a result
 // (`wakes.ts`) and the Merge queue stamp (`merge-queue.ts`).
 import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../durable/durable.ts";
@@ -39,9 +39,8 @@ import { gatherFacts } from "./facts.ts";
 import { createMergeQueueStamp, type MergeGroupRequest } from "./merge-queue.ts";
 import { createPolicyChange, type PolicyChangeRequest } from "./policy-change.ts";
 import { createApprovalsOutput, type KeptApprovals } from "./outcome.ts";
-import { policiesMode } from "./rule-reach.ts";
-import { type PlacedPolicy, parsePolicies, type PolicyFile, type PolicyMode } from "./policy.ts";
-import { classifierErrors, createPolicyFiles, rawMode, readPolicyFiles } from "./policy-files.ts";
+import { createGoverningPolicies, readPolicyFiles } from "./governing-policies.ts";
+import type { PlacedPolicy, PolicyFile, PolicyMode } from "./policy.ts";
 import { earlierHead, keptApprovals, readHeld, type TrackedHead, trackHead } from "./reuse.ts";
 import { NO_STEWARD_WORK, type StewardWork, stewardWork, wakeAfterResult } from "./wakes.ts";
 import { createWithheld } from "./withheld.ts";
@@ -89,10 +88,10 @@ interface Evaluation {
 export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOptions = {}) {
 	const requestReview: RequestReview = options.requestReview ?? (async () => false);
 	const queues = new Map<string, Promise<void>>();
-	const policyFiles = createPolicyFiles(forge, options.defaultPolicy);
+	const governingPolicies = createGoverningPolicies(forge, options.defaultPolicy);
 	const output = createApprovalsOutput(forge);
-	const withheld = createWithheld(forge, policyFiles, options.evaluate);
-	const stamp = createMergeQueueStamp(forge, policyFiles, { on: options.on });
+	const withheld = createWithheld(forge, governingPolicies, options.evaluate);
+	const stamp = createMergeQueueStamp(forge, governingPolicies, { on: options.on });
 
 	/** The key of the queue in which the Runs of one pull request wait for each other. */
 	function pullRequestQueue(ref: PullRequestRef): string {
@@ -136,13 +135,13 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 	/** Write the result of an evaluation that an error ended. */
 	async function failed(ref: PullRequestRef, headSha: string, error: unknown): Promise<void> {
-		const mode = await policyFiles.modeAfterError(ref.repo, async (defaultBranch, root) => [await policyFiles.pullRequestMode(ref, defaultBranch, root)]);
+		const mode = await governingPolicies.modeAfterError(ref.repo, [ref.number]);
 		await output.writeCheck(ref, headSha, unfinishedResult(mode, errorText(error)));
 	}
 
 	// The Policy change Run evaluates and writes each pull request one at a time with its Approvals Runs, so the waiting
 	// Check never comes between the evaluation of an Approvals Run and the result that it writes.
-	const policyChange = createPolicyChange(forge, policyFiles, {
+	const policyChange = createPolicyChange(forge, governingPolicies, {
 		on: options.on !== false,
 		evaluate: (ref, headSha, run) => oneAtATime(pullRequestQueue(ref), () => evaluate(ref, headSha, run)),
 		failed,
@@ -171,36 +170,32 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		if (shared === "withheld") return;
 		// A change this large is not read at all: its diff is too big to fetch and to judge.
 		if (pr.changedFiles >= MAX_CHANGED_FILES) {
-			const found = await policyFiles.readRootPolicy(repo, defaultBranch);
-			if (found === undefined) return withoutPolicy();
-			const tooLargeMode = await policyFiles.pullRequestMode(ref, defaultBranch, found);
-			await output.publish(ref, pr.headSha, resultUnderRoot(found, tooLargeResult(tooLargeMode, pr.changedFiles)), reviews, { mode: tooLargeMode });
+			const root = await governingPolicies.rootPolicy(repo, defaultBranch);
+			if (root === undefined) return withoutPolicy();
+			const tooLargeMode = await governingPolicies.mode(ref, defaultBranch, root);
+			await output.publish(ref, pr.headSha, resultUnderRoot(root, tooLargeResult(tooLargeMode, pr.changedFiles)), reviews, { mode: tooLargeMode });
 			return;
 		}
 		const diff = await forge.getPullRequestDiff(ref);
 		const files = diffFiles(diff);
 
-		const headErrors = await policyFiles.checkChangedPolicyFiles(ref, pr.headSha, files);
+		const headErrors = await governingPolicies.checkChangedPolicyFiles(ref, pr.headSha, files);
 
 		// The rules that apply are the ones on the default branch, never the pull request's own. The root Policy turns
 		// Approvals on; the Nested Policies in the folders above the changed files join it.
-		const found = await policyFiles.readRootPolicy(repo, defaultBranch);
-		if (found === undefined) return withoutPolicy();
-		const all = await readPolicyFiles(forge, repo, defaultBranch, files, found);
+		const governing = await governingPolicies.read(ref, { defaultBranch, diff });
+		if (governing.kind === "none") return withoutPolicy();
 		const head = await trackHead(run, ref, pr.headSha, diff);
-		const parsed = parsePolicies(all);
-		const policies = parsed.ok ? parsed.policies : [];
-		const loaded = parsed.ok ? await policyFiles.loadClassifiers(repo, policies.map((p) => p.policy), defaultBranch) : new Map<string, LoadedClassifier>();
-		const unusable = parsed.ok ? classifierErrors(policies, loaded) : parsed;
-		const mode: PolicyMode = parsed.ok ? policiesMode(policies, files) : rawMode(all);
+		const { mode } = governing;
 
-		const evaluation: Evaluation = unusable
-			? { result: unusablePolicyResult(mode, unusable.path, unusable.errors) }
-			: headErrors.length > 0
-				? { result: breaksPolicyResult(mode, headErrors) }
-				: await evaluatePolicies(ref, pr, run, { mode, policies, files, head, loaded, reviews });
+		const evaluation: Evaluation =
+			governing.kind === "unusable"
+				? { result: unusablePolicyResult(mode, governing.path, governing.errors) }
+				: headErrors.length > 0
+					? { result: breaksPolicyResult(mode, headErrors) }
+					: await evaluatePolicies(ref, pr, run, { mode, policies: governing.policies, files, head, loaded: governing.loaded, reviews });
 		// A reader of the Check and of the results comment learns where the Default Policy comes from.
-		const result = resultUnderRoot(found, evaluation.result);
+		const result = resultUnderRoot(governing.root, evaluation.result);
 		await output.publish(ref, pr.headSha, result, reviews, { mode, ...(evaluation.kept && { kept: evaluation.kept }) });
 		await wakeAfterResult(options, ref, pr.headSha, result, evaluation.work ?? NO_STEWARD_WORK);
 	}
@@ -263,7 +258,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		 */
 		async afterReview(runtime: DurableRuntime, pr: PullRequestRef, headSha: string, runName: string): Promise<StartRunResult | undefined> {
 			const defaultBranch = await forge.getDefaultBranch(pr.repo);
-			const found = await policyFiles.readRootPolicy(pr.repo, defaultBranch);
+			const found = await governingPolicies.rootPolicy(pr.repo, defaultBranch);
 			if (found === undefined) return undefined;
 			if (!found.text.includes(CODE_REVIEW)) {
 				const files = diffFiles(await forge.getPullRequestDiff(pr));

@@ -1,6 +1,8 @@
-// Policy files: the root Policy and the Nested Policies of a Repo. Open Ship reads them from the default branch, with the
-// Classifier definitions they read, and checks the ones that a pull request changes at its head commit. A change to a
-// Policy also checks the Nested Policies below it, which can use its locals.
+// Governing Policies: the Policies that apply to a pull request. They are the root Policy (or the Default Policy) and the
+// Nested Policies in the folders above its changed files, read from the default branch, with the Classifier
+// definitions they read. Each reader of Policies goes through this module, so the order of the reads and the rules of
+// the mode live in one place. The module also checks the Policy files that a pull request changes at its head commit.
+// A change to a Policy also checks the Nested Policies below it, which can use its locals.
 import { type DiffFile, diffFiles } from "../forge/diff.ts";
 import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import { upsertMarkedComment } from "../forge/marked-comment.ts";
@@ -30,20 +32,62 @@ import {
 
 const POLICY_COMMENT_MARKER = "<!-- open-ship-policy-check -->";
 
-/** The Policy files of a Repo as `createPolicyFiles` reads them. */
-export type PolicyFiles = ReturnType<typeof createPolicyFiles>;
+/**
+ * The Governing Policies of a pull request, by kind. Each kind except `none` carries the root Policy and the mode of the
+ * Approvals Check.
+ * - `none`: the Repo has no root Policy file and the Instance config gives no Default Policy.
+ * - `unread`: Open Ship cannot read the diff, for example of a change too large to fetch. The mode is the root mode.
+ * - `unusable`: a Policy file does not parse, or a Policy reads a Classifier that Open Ship cannot read. `path` and
+ *   `errors` name the first Policy that cannot be used.
+ * - `usable`: the parsed Policies with their folders, and the custom Classifiers that they read.
+ */
+export type GoverningPolicies =
+	| { readonly kind: "none" }
+	| { readonly kind: "unread"; readonly root: PolicyFile; readonly mode: PolicyMode }
+	| {
+			readonly kind: "unusable";
+			readonly root: PolicyFile;
+			readonly files: readonly PolicyFile[];
+			readonly mode: PolicyMode;
+			readonly path: string;
+			readonly errors: readonly string[];
+	  }
+	| {
+			readonly kind: "usable";
+			readonly root: PolicyFile;
+			readonly policies: readonly PlacedPolicy[];
+			readonly loaded: ReadonlyMap<string, LoadedClassifier>;
+			readonly mode: PolicyMode;
+	  };
+
+/** What the caller of `read` already has, so that the module does not ask the Forge for it again. */
+export interface KnownFacts {
+	/** The default branch of the Repo. */
+	readonly defaultBranch?: string;
+	/** The diff of the pull request. With it, the answer is never `unread`. */
+	readonly diff?: string;
+}
+
+/** The Governing Policies module as `createGoverningPolicies` makes it. */
+export type GoverningPoliciesModule = ReturnType<typeof createGoverningPolicies>;
+
+/** The Policy files up to the parse: the diff could not be read, the files do not parse, or the parsed Policies. */
+type ParsedPolicyFiles =
+	| { readonly kind: "unread" }
+	| { readonly kind: "unparsed"; readonly files: PolicyFile[]; readonly mode: PolicyMode; readonly path: string; readonly errors: readonly string[] }
+	| { readonly kind: "parsed"; readonly files: PolicyFile[]; readonly mode: PolicyMode; readonly policies: readonly PlacedPolicy[] };
 
 /**
- * The Policy files of a Repo as one Forge reads them. `defaultPolicy`: the Default Policy, which takes the place of
- * the root Policy in a Repo with no root Policy file. Each read of the root Policy goes through `readRootPolicy`, so
- * no reader can leave out the Default Policy.
+ * The Governing Policies of pull requests as one Forge reads them. `defaultPolicy`: the Default Policy, which takes the
+ * place of the root Policy in a Repo with no root Policy file. Each read of the root Policy goes through `rootPolicy`,
+ * so no reader can leave out the Default Policy.
  */
-export function createPolicyFiles(forge: Forge, defaultPolicy?: PolicyFile | undefined) {
+export function createGoverningPolicies(forge: Forge, defaultPolicy?: PolicyFile | undefined) {
 	/**
 	 * The root Policy at a ref: `.open-ship/approvals.yml`, or `.open-ship/approvals.yaml` when the first does not exist.
 	 * With neither file, the Default Policy, if the Instance config gives one.
 	 */
-	async function readRootPolicy(repo: RepoRef, ref: string): Promise<PolicyFile | undefined> {
+	async function rootPolicy(repo: RepoRef, ref: string): Promise<PolicyFile | undefined> {
 		return (await readPolicyIn(forge, repo, "", ref)) ?? defaultPolicy;
 	}
 
@@ -53,41 +97,74 @@ export function createPolicyFiles(forge: Forge, defaultPolicy?: PolicyFile | und
 	}
 
 	/**
-	 * The mode of a result after an error ended a Run: `enforce` when one of the `modes` is, or when Open Ship cannot
-	 * read them. With no mode to read, the root Policy decides; with no root Policy that Open Ship can read, `enforce`.
+	 * Read and parse the Policy files of a pull request on the default branch: the root Policy and the Nested Policies
+	 * above its changed files. Without `diff`, fetch it once. Parsed Policies give the mode of the Rule reach rule; Policy
+	 * files that do not parse give `enforce` when one of them asks for it.
 	 */
-	async function modeAfterError(
-		repo: RepoRef,
-		modes: (defaultBranch: string, root: PolicyFile) => Promise<readonly PolicyMode[]>,
-	): Promise<PolicyMode> {
-		try {
-			const defaultBranch = await forge.getDefaultBranch(repo);
-			const root = await readRootPolicy(repo, defaultBranch);
-			if (root === undefined) return "enforce";
-			const read = await modes(defaultBranch, root).catch(() => undefined);
-			if (read === undefined) return "enforce";
-			if (read.length === 0) return rawPolicyMode(root.text);
-			return read.includes("enforce") ? "enforce" : "observe";
-		} catch {
-			return "enforce";
+	async function parsePolicyFiles(ref: PullRequestRef, defaultBranch: string, root: PolicyFile, diff?: string): Promise<ParsedPolicyFiles> {
+		let text = diff;
+		if (text === undefined) {
+			try {
+				text = await forge.getPullRequestDiff(ref);
+			} catch {
+				return { kind: "unread" };
+			}
 		}
+		const changed = diffFiles(text);
+		const files = await readPolicyFiles(forge, ref.repo, defaultBranch, changed, root);
+		const parsed = parsePolicies(files);
+		if (!parsed.ok) return { kind: "unparsed", files, mode: rawMode(files), path: parsed.path, errors: parsed.errors };
+		return { kind: "parsed", files, mode: policiesMode(parsed.policies, changed), policies: parsed.policies };
 	}
 
 	/**
-	 * The mode of the Approvals Check of a pull request, by the rule of the Check itself: `enforce` when a Policy in
-	 * Enforce mode holds a changed file. Policy files that cannot all be used give `enforce` when one of them asks for
-	 * it. When the diff cannot be read (a change too large to fetch), only the root Policy counts.
+	 * The Governing Policies of a pull request, with the custom Classifiers that they read. `known` gives what the caller
+	 * already has: without the default branch or the diff, the module asks the Forge once for each.
 	 */
-	async function pullRequestMode(ref: PullRequestRef, defaultBranch: string, root: PolicyFile): Promise<PolicyMode> {
-		let files: DiffFile[];
+	async function read(ref: PullRequestRef, known: KnownFacts & { readonly diff: string }): Promise<Exclude<GoverningPolicies, { kind: "unread" }>>;
+	async function read(ref: PullRequestRef, known?: KnownFacts): Promise<GoverningPolicies>;
+	async function read(ref: PullRequestRef, known: KnownFacts = {}): Promise<GoverningPolicies> {
+		const defaultBranch = known.defaultBranch ?? (await forge.getDefaultBranch(ref.repo));
+		const root = await rootPolicy(ref.repo, defaultBranch);
+		if (root === undefined) return { kind: "none" };
+		const parsed = await parsePolicyFiles(ref, defaultBranch, root, known.diff);
+		if (parsed.kind === "unread") return { kind: "unread", root, mode: rawPolicyMode(root.text) };
+		const { files, mode } = parsed;
+		if (parsed.kind === "unparsed") return { kind: "unusable", root, files, mode, path: parsed.path, errors: parsed.errors };
+		const loaded = await loadClassifiers(ref.repo, parsed.policies.map((p) => p.policy), defaultBranch);
+		// A Classifier that Open Ship cannot read does not change the mode: the parsed Policies give it.
+		const unusable = classifierErrors(parsed.policies, loaded);
+		if (unusable) return { kind: "unusable", root, files, mode, path: unusable.path, errors: unusable.errors };
+		return { kind: "usable", root, policies: parsed.policies, loaded, mode };
+	}
+
+	/**
+	 * The mode of the Approvals Check of a pull request under the root Policy `root`, by the rule of the Check itself.
+	 * It stops after the parse and reads no Classifier definition. When the diff cannot be read (a change too large to
+	 * fetch), only the root Policy counts.
+	 */
+	async function mode(ref: PullRequestRef, defaultBranch: string, root: PolicyFile): Promise<PolicyMode> {
+		const parsed = await parsePolicyFiles(ref, defaultBranch, root);
+		return parsed.kind === "unread" ? rawPolicyMode(root.text) : parsed.mode;
+	}
+
+	/**
+	 * The mode of a result after an error ended a Run of the pull requests `numbers`: one for an Approvals Run, the pull
+	 * requests of a merge group for the Merge queue stamp. `enforce` when one of them is in Enforce mode, or when a read
+	 * fails. With no pull request, the root Policy decides; with no root Policy, `enforce`.
+	 */
+	async function modeAfterError(repo: RepoRef, numbers: readonly number[] | (() => Promise<readonly number[]>)): Promise<PolicyMode> {
 		try {
-			files = diffFiles(await forge.getPullRequestDiff(ref));
+			const defaultBranch = await forge.getDefaultBranch(repo);
+			const root = await rootPolicy(repo, defaultBranch);
+			if (root === undefined) return "enforce";
+			const listed = typeof numbers === "function" ? await numbers() : numbers;
+			const modes = await Promise.all(listed.map((number) => mode({ repo, number }, defaultBranch, root)));
+			if (modes.length === 0) return rawPolicyMode(root.text);
+			return modes.includes("enforce") ? "enforce" : "observe";
 		} catch {
-			return rawPolicyMode(root.text);
+			return "enforce";
 		}
-		const policyFiles = await readPolicyFiles(forge, ref.repo, defaultBranch, files, root);
-		const parsed = parsePolicies(policyFiles);
-		return parsed.ok ? policiesMode(parsed.policies, files) : rawMode(policyFiles);
 	}
 
 	/** Read the custom Classifiers that the Policies read, at a ref. */
@@ -162,7 +239,7 @@ export function createPolicyFiles(forge: Forge, defaultPolicy?: PolicyFile | und
 		if (changedFolders.length === 0) return [];
 		const listed = await forge.listFiles(repo, headSha);
 		if (listed === undefined) {
-			if ((await readRootPolicy(repo, headSha)) === undefined) return [];
+			if ((await rootPolicy(repo, headSha)) === undefined) return [];
 			return ["Policy files: Open Ship cannot list every file at the head commit, so it cannot check the Nested Policies below the changed Policy files"];
 		}
 		const policyPaths = policyPathsOf(listed);
@@ -231,7 +308,7 @@ export function createPolicyFiles(forge: Forge, defaultPolicy?: PolicyFile | und
 		await upsertMarkedComment(forge, ref, POLICY_COMMENT_MARKER, body, { create: false });
 	}
 
-	return { readRootPolicy, loadClassifiers, checkChangedPolicyFiles, pullRequestMode, modeAfterError };
+	return { read, mode, modeAfterError, rootPolicy, checkChangedPolicyFiles };
 }
 
 /** The Policy file of a folder at a ref (`""` is the Repo root), with the same two names as the root Policy. */
@@ -306,12 +383,12 @@ export async function readPolicyFiles(forge: Forge, repo: RepoRef, ref: string, 
 }
 
 /** The mode of Policy files that cannot all be used: `enforce` when one of them asks for it. */
-export function rawMode(files: readonly PolicyFile[]): PolicyMode {
+function rawMode(files: readonly PolicyFile[]): PolicyMode {
 	return files.some((f) => rawPolicyMode(f.text) === "enforce") ? "enforce" : "observe";
 }
 
 /** The first Policy that reads a Classifier it cannot read, with its errors; `undefined` when there is none. */
-export function classifierErrors(policies: readonly PlacedPolicy[], loaded: ReadonlyMap<string, LoadedClassifier>): { path: string; errors: string[] } | undefined {
+function classifierErrors(policies: readonly PlacedPolicy[], loaded: ReadonlyMap<string, LoadedClassifier>): { path: string; errors: string[] } | undefined {
 	for (const placed of policies) {
 		const errors = classifierReadErrors(placed.policy, loaded);
 		if (errors.length > 0) return { path: placed.path, errors };

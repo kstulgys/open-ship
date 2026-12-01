@@ -10,7 +10,7 @@ import type { Forge, OpenPullRequest, PullRequestRef, RepoRef } from "../forge/f
 import { noPolicyResult, policyChangedResult, type CheckResult } from "./evaluate.ts";
 import { approvalsExternalId } from "./outcome.ts";
 import { CLASSIFIERS_DIR } from "./classifiers.ts";
-import type { PolicyFiles } from "./policy-files.ts";
+import type { GoverningPoliciesModule } from "./governing-policies.ts";
 import { policyFolder } from "./policy.ts";
 
 type PolicyChangeInput = { owner: string; repo: string };
@@ -28,7 +28,7 @@ export function changesPolicy(path: string): boolean {
 
 export function createPolicyChange(
 	forge: Forge,
-	policyFiles: PolicyFiles,
+	governingPolicies: GoverningPoliciesModule,
 	deps: {
 		/** Whether Approvals is on. With `agents.approvals: off`, a Policy change Run ends at once and writes nothing. */
 		readonly on: boolean;
@@ -52,7 +52,7 @@ export function createPolicyChange(
 				const branch = await forge.getDefaultBranch(repo);
 				const pulls: OpenPullRequest[] = [...(await forge.listOpenPullRequests(repo))];
 				// With no root Policy, nothing is evaluated: the next step completes each Check from before.
-				if ((await policyFiles.readRootPolicy(repo, branch)) !== undefined) {
+				if ((await governingPolicies.rootPolicy(repo, branch)) !== undefined) {
 					for (const pull of pulls) await deps.writeCheck({ repo, number: pull.number }, pull.headSha, policyChangedResult(branch));
 				}
 				return { next: "evaluate", state: { branch, pulls: pulls.map((p) => ({ number: p.number, headSha: p.headSha })), next: 0 } };
@@ -62,7 +62,7 @@ export function createPolicyChange(
 				if (!state || !pull) return { done: true };
 				const repo: RepoRef = { owner: input.owner, name: input.repo };
 				const ref: PullRequestRef = { repo, number: pull.number };
-				if ((await policyFiles.readRootPolicy(repo, state.branch)) === undefined) {
+				if ((await governingPolicies.rootPolicy(repo, state.branch)) === undefined) {
 					// Only a pull request that has an Approvals Check gets a result: a Repo with no Policy gets no Check.
 					if (await forge.findCheck(repo, pull.headSha, approvalsExternalId(ref, pull.headSha))) {
 						await deps.writeCheck(ref, pull.headSha, noPolicyResult(state.branch));

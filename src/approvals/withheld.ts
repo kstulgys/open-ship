@@ -6,11 +6,11 @@ import type { Forge, PullRequestRef, SubmittedReview } from "../forge/forge.ts";
 import type { ApprovalsRequest } from "./approvals.ts";
 import { TITLES, withheldResult } from "./evaluate.ts";
 import { approvalsExternalId, createApprovalsOutput } from "./outcome.ts";
-import type { PolicyFiles } from "./policy-files.ts";
+import type { GoverningPoliciesModule } from "./governing-policies.ts";
 import { pullRequestKey } from "./records.ts";
 
 /** `evaluate`: start an Approvals Run for another pull request, as an event would. */
-export function createWithheld(forge: Forge, policyFiles: PolicyFiles, evaluate?: (request: ApprovalsRequest) => Promise<unknown>) {
+export function createWithheld(forge: Forge, governingPolicies: GoverningPoliciesModule, evaluate?: (request: ApprovalsRequest) => Promise<unknown>) {
 	const { publish } = createApprovalsOutput(forge);
 
 	/**
@@ -32,10 +32,10 @@ export function createWithheld(forge: Forge, policyFiles: PolicyFiles, evaluate?
 			await release(ref, run);
 			return "alone";
 		}
-		const root = await policyFiles.readRootPolicy(repo, defaultBranch);
+		const root = await governingPolicies.rootPolicy(repo, defaultBranch);
 		if (root === undefined) return "no-policy";
 		// In Enforce mode, a dismissal that GitHub refuses holds the Check, as it does after an evaluation.
-		const mode = await policyFiles.pullRequestMode(ref, defaultBranch, root);
+		const mode = await governingPolicies.mode(ref, defaultBranch, root);
 		await publish(ref, headSha, withheldResult(sharing, headSha), reviews, { mode });
 		await run.writeRecord(withheldKey(ref), { sha: headSha, with: sharing });
 		// The other pull requests are withheld too; each one that is not yet is evaluated again.
