@@ -5,6 +5,7 @@ import {
 	environmentStart,
 	InstanceConfigError,
 	type InstanceConfig,
+	instanceNeverPays,
 	mappedRole,
 	type ModelRoleName,
 } from "./instance-config/instance-config.ts";
@@ -162,14 +163,13 @@ async function checkBackend(config: InstanceConfig): Promise<{ line: string; ok:
 function personalSignInLines(config: InstanceConfig): string[] {
 	const settings = config.personalSignIns;
 	if (!settings) return ["Personal sign-ins: off"];
-	const fallbackPayer = settings.fallbackPayer === undefined ? "" : `, Fallback Payer: @${settings.fallbackPayer}`;
+	const fallbackPayer = settings.fallback === "payer" ? `, Fallback Payer: @${settings.fallbackPayer}` : "";
 	const lines = [`Personal sign-ins: on, fallback: ${settings.fallback}${fallbackPayer}`];
 	// A role with no model for the provider of a Personal sign-in uses the fallback: the Instance Credential, or nothing.
 	// With `fallback: payer`, the Fallback Payer's sign-in has no model for that role either.
-	const unmapped =
-		settings.fallback === "instance"
-			? "on a Personal sign-in, its calls use the Instance Credential"
-			: "a Run on a Personal sign-in that needs it does not start";
+	const unmapped = instanceNeverPays(settings)
+		? "a Run on a Personal sign-in that needs it does not start"
+		: "on a Personal sign-in, its calls use the Instance Credential";
 	for (const role of config.modelRoles.values()) {
 		if (role.personal.size === 0) lines.push(`Model role ${role.name} has no personal map: ${unmapped}`);
 		for (const [provider, model] of role.personal) {

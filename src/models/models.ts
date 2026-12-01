@@ -36,6 +36,7 @@ import {
 	type InstanceConfig,
 	type Credential,
 	InstanceConfigError,
+	instanceNeverPays,
 	type ModelRoleName,
 	personalSignInsFolder,
 	type ProviderApi,
@@ -337,7 +338,7 @@ export async function createInstanceModels(
 					paidBy,
 				};
 			}
-			if (paidBy.type === "personal" && fallback !== "instance") {
+			if (paidBy.type === "personal" && instanceNeverPays(config.personalSignIns)) {
 				throw new Error(`The ${name} role has no model for ${paidBy.provider}, and with fallback: ${fallback} the Instance Credential pays for nothing`);
 			}
 			const credential = role.credential ? config.credentials.get(role.credential) : undefined;
@@ -352,10 +353,11 @@ export async function createInstanceModels(
 		async paidBy(payer, runRoles) {
 			if (!personalFiles) return INSTANCE_PAYS;
 			const own = payer === undefined ? undefined : await workingProvider(personalFiles, payer);
-			if (fallback === "payer") {
+			const settings = config.personalSignIns;
+			if (settings?.fallback === "payer") {
 				if (own !== undefined && unmappedRole(runRoles, own) === undefined) return { type: "personal", login: payer!.toLowerCase(), provider: own };
 				// No other working Personal sign-in pays for the Run: the Fallback Payer's sign-in pays, or nothing does.
-				const login = config.personalSignIns!.fallbackPayer!;
+				const login = settings.fallbackPayer;
 				const provider = await workingProvider(personalFiles, login);
 				if (provider === undefined) return { type: "none", payer: login, fallbackPayer: true };
 				const unmapped = unmappedRole(runRoles, provider);
@@ -371,7 +373,7 @@ export async function createInstanceModels(
 		},
 		instanceMayPay(paidBy, runRoles) {
 			if (paidBy.type !== "personal") return paidBy.type === "instance";
-			return fallback === "instance" && unmappedRole(runRoles, paidBy.provider) !== undefined;
+			return !instanceNeverPays(config.personalSignIns) && unmappedRole(runRoles, paidBy.provider) !== undefined;
 		},
 		personalSignIns: personalFiles && {
 			providers: personalProviders.map((id) => ({ id, name: collection.getProvider(id)!.auth.oauth!.name })),
@@ -661,7 +663,7 @@ export async function checkCredentials(
 			results.push({ ...base, status: "unused" });
 			continue;
 		}
-		if (config.personalSignIns !== undefined && config.personalSignIns.fallback !== "instance") {
+		if (instanceNeverPays(config.personalSignIns)) {
 			results.push({ ...base, status: "not-tested" });
 			continue;
 		}
