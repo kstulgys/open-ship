@@ -1,9 +1,10 @@
-// The parts that every Sandbox backend uses: the Sandbox types, the paths in a Sandbox, the git work on a workspace,
-// and shell quoting. The backends import them from here, so no backend imports the Sandbox module that chooses the
-// backend.
+// The parts that every Sandbox backend uses: the Sandbox types, the Sandbox driver interface, the paths in a Sandbox,
+// the git work on a workspace, and shell quoting. The backends import them from here, so no backend imports the
+// Sandbox module that chooses the backend.
+import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { packagedDaemon } from "@earendil-works/pi-env";
-import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
+import type { SandboxEnvironment, SandboxNetwork, SandboxSettings } from "../instance-config/instance-config.ts";
 import type { SandboxSize } from "../repo-config/repo-config.ts";
 
 /** The workspace of a container or E2B Sandbox: the checkout of the pull request branch. */
@@ -94,6 +95,58 @@ export interface SandboxBackend {
 	check(environment: SandboxEnvironment): Promise<string>;
 }
 
+/** Where things are in one Sandbox. `home` exists once the Sandbox has started; `create` makes the other folders. */
+export interface SandboxLayout {
+	readonly home: string;
+	/** The checkout of the pull request branch. */
+	readonly workspace: string;
+	/** Where the pi-env daemon goes, when the coding tools reach the Sandbox through it. */
+	readonly daemon: string;
+	readonly tmp: string;
+	/** A file that `create` writes last, with the name of the Sandbox environment. Only its presence counts. */
+	readonly ready: string;
+}
+
+export interface SandboxExecOptions {
+	readonly cwd: string;
+	/** The variables of the Sandbox environment. The fixed variables of the driver win over a variable of the same name. */
+	readonly env: Readonly<Record<string, string>>;
+	/** Bytes for the standard input of the program. */
+	readonly input?: Uint8Array;
+}
+
+/**
+ * What one Sandbox backend can do on its platform. The Sandbox lifecycle (lifecycle.ts) writes `create`, `open`,
+ * `destroy` and `check` once over these calls, so a new Sandbox backend is one driver.
+ */
+export interface SandboxDriver {
+	readonly kind: SandboxSettings["backend"];
+	/**
+	 * Whether the backend can turn the network off. When it can, the lifecycle reads the network back for each Sandbox
+	 * of an environment with `network: off`. False only for local.
+	 */
+	readonly enforcesNetwork: boolean;
+	/**
+	 * Make the Sandbox `id`, with the network of `environment` applied before any command runs. Retries and
+	 * keep-alives stay in the driver.
+	 */
+	start(id: string, environment: SandboxEnvironment, size?: SandboxRequestSize): Promise<void>;
+	/** Whether a Sandbox with this id exists, ready or half-made. */
+	find(id: string): Promise<boolean>;
+	/** The network that the platform reports for the Sandbox. */
+	network(id: string): Promise<SandboxNetwork>;
+	/** Run a program with no shell. */
+	exec(id: string, argv: readonly string[], options: SandboxExecOptions): Promise<RunResult>;
+	/** The bytes of a file in the Sandbox; `undefined` when the file does not exist. */
+	readFile(id: string, path: string): Promise<Uint8Array | undefined>;
+	writeFile(id: string, path: string, bytes: Uint8Array): Promise<void>;
+	/** Remove the Sandbox and close the transport of the coding tools. A Sandbox that does not exist is no error. */
+	destroy(id: string): Promise<void>;
+	layout(id: string): Promise<SandboxLayout>;
+	/** How the coding tools reach the Sandbox. Its `env` is the variables of `environment` and the fixed variables, which win. */
+	target(id: string, layout: SandboxLayout, environment: SandboxEnvironment): ExecTarget;
+}
+
 const GIT_NAME = "Open Ship Steward";
 const GIT_EMAIL = "open-ship-steward@users.noreply.github.com";
 
@@ -177,6 +230,33 @@ export async function checkout(run: (argv: readonly string[]) => Promise<RunResu
 /** `value` as one word for a POSIX shell, in single quotes. */
 export function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/** Run a program on the Instance host with exactly `env`, and collect its output. */
+export function spawnCollect(
+	command: string,
+	argv: readonly string[],
+	options: { cwd?: string; env: Record<string, string>; input?: Uint8Array },
+): Promise<{ exitCode: number; stdout: Buffer; stderr: string }> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(command, argv, {
+			cwd: options.cwd,
+			env: options.env,
+			stdio: [options.input ? "pipe" : "ignore", "pipe", "pipe"],
+		});
+		const out: Buffer[] = [];
+		const err: Buffer[] = [];
+		child.stdout!.on("data", (c: Buffer) => out.push(c));
+		child.stderr!.on("data", (c: Buffer) => err.push(c));
+		child.on("error", reject);
+		child.on("close", (code) =>
+			resolve({ exitCode: code ?? 1, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") }),
+		);
+		if (options.input) {
+			child.stdin?.on("error", () => undefined);
+			child.stdin?.end(options.input);
+		}
+	});
 }
 
 /** The pi-env daemon build for a machine, from what `uname -m` prints on it. */
