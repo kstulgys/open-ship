@@ -10,7 +10,7 @@ import type { Clock } from "../durable/durable.ts";
 import type { SandboxSettings } from "../instance-config/instance-config.ts";
 import { dockerBackend } from "./docker.ts";
 import { sandboxLifecycle } from "./lifecycle.ts";
-import { e2bBackend } from "./e2b.ts";
+import { e2bDriver } from "./e2b.ts";
 import { localDriver } from "./local.ts";
 import { remoteBackend } from "./remote.ts";
 import type { SandboxBackend } from "./sandbox-parts.ts";
@@ -23,7 +23,7 @@ export function createSandboxBackend(settings: SandboxSettings, dataDir: string,
 		case "docker":
 			return dockerBackend(settings, dataDir);
 		case "e2b":
-			return e2bBackend(settings, dataDir);
+			return sandboxLifecycle(e2bDriver(settings, dataDir));
 		case "sprites":
 			return sandboxLifecycle(spritesDriver(settings, dataDir));
 		case "remote":
