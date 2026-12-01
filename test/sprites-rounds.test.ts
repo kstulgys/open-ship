@@ -1,6 +1,7 @@
 // The sprites Sandbox backend in Steward rounds, on the fake Sprites API of test/harness/fake-sprites.ts. The fake runs
-// each command on the test host, so the code bundle, the setup script and the pi-env daemon really run. The opt-in test
-// against real Sprites is in test/sprites-contract.test.ts.
+// each command on the test host, so the code bundle, the setup script and the pi-env daemon really run. These tests keep
+// what is special to Sprites; the Sandbox lifecycle on the sprites driver is in test/sandbox-lifecycle.test.ts. The
+// opt-in test against real Sprites is in test/sprites-contract.test.ts.
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -104,49 +105,6 @@ describe("Steward rounds on the sprites backend (fake Sprites API)", () => {
 	);
 
 	it(
-		"turns the network off with a policy that denies every domain before the Sprite runs a command, and the round runs",
-		async () => {
-			instance = await TestInstance.start(onSprites({ environments: { ci: { network: "off" } }, default_environment: "ci" }));
-			const pr = await failingPullRequest(instance.forge, 64);
-			const seen: ToolResultSeen[] = [];
-			instance.steward.replyWithToolCall("bash", { command: "git log --oneline -1" });
-			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked with the network off." });
-
-			await instance.sendComment(pr, "@open-ship steward");
-			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).length > 0 && instance!.steward.pending === 0, 60_000);
-
-			expect(seen[0]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("Change for pull request 64") });
-			expect(stewardSprites()).toHaveLength(1);
-			expect(sprites.policyUpdates).toEqual([
-				{ sprite: stewardSprites()[0], policy: { rules: [{ domain: "*", action: "deny" }] }, execsBefore: 0 },
-			]);
-		},
-		120_000,
-	);
-
-	it(
-		"stops the round before the model runs and posts an error comment when the Sprite does not report the deny policy",
-		async () => {
-			instance = await TestInstance.start(onSprites({ environments: { ci: { network: "off" } }, default_environment: "ci" }));
-			// The Sprite reports the empty policy, which means no limit.
-			sprites.reportedPolicy = { rules: [] };
-			const pr = await failingPullRequest(instance.forge, 65);
-			instance.steward.replyWithToolCall("bash", { command: "echo the model ran" });
-
-			await instance.sendComment(pr, "@open-ship steward");
-			const failed = (body: string) => body.includes("failed with an error");
-			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => failed(c.body)), 60_000);
-			await instance.forge.waitFor(() => stewardSprites().length > 0 && sprites.live().length === 0, 30_000);
-
-			expect(instance.steward.calls).toBe(0);
-			const comment = instance.forge.comments(pr.repo, pr.number).find((c) => failed(c.body))!;
-			expect(comment.body).toContain("did not report the deny policy");
-			expect(await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha)).toEqual([]);
-		},
-		120_000,
-	);
-
-	it(
 		"continues a round in the same Sprite after an Instance restart",
 		async () => {
 			instance = await TestInstance.start(onSprites());
@@ -171,7 +129,7 @@ describe("Steward rounds on the sprites backend (fake Sprites API)", () => {
 	);
 });
 
-describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
+describe("sprites Sandbox backend: the Sprite of a Sandbox id and its network policy", () => {
 	let sprites: FakeSprites;
 	let forge: FakeForge;
 	let dataDir: string;
@@ -203,31 +161,6 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 		};
 	}
 
-	it("removes a half-made Sprite with the same name before it makes the Sprite, and dispose removes the Sprite", async () => {
-		const pr = await failingPullRequest(forge, 63);
-		const spec = {
-			id: "steward-half-made",
-			bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
-			branch: pr.headRef,
-			sha: pr.headSha,
-			environment: settings().environments.get("default")!,
-		};
-		// A crash left this Sprite with no ready file.
-		await sprites.add("open-ship-steward-half-made");
-		const backend = createSandboxBackend(settings(), dataDir);
-
-		expect(await backend.open(spec.id, spec.environment)).toBeUndefined();
-		const sandbox = await backend.create(spec);
-
-		expect(sprites.deleted).toEqual(["open-ship-steward-half-made"]);
-		expect(sprites.live()).toEqual(["open-ship-steward-half-made"]);
-		expect(await sandbox.head()).toBe(pr.headSha);
-		const again = await createSandboxBackend(settings(), dataDir).open(spec.id, spec.environment);
-		expect(await again?.head()).toBe(pr.headSha);
-		await again!.dispose();
-		expect(sprites.live()).toEqual([]);
-	});
-
 	it("keeps the Sprite name of the longest Sandbox id within 63 characters, and two such ids get two Sprites", async () => {
 		const pr = await failingPullRequest(forge, 67);
 		const bundle = await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha);
@@ -250,64 +183,16 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id", () => {
 		expect(sprites.live()).toHaveLength(1);
 	});
 
-	it("reads the deny policy back after a restart, and removes a Sprite that no longer reports it", async () => {
-		const pr = await failingPullRequest(forge, 66);
-		const spec = {
-			id: "steward-network-off",
-			bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
-			branch: pr.headRef,
-			sha: pr.headSha,
-			environment: settings("off").environments.get("default")!,
-		};
-		await createSandboxBackend(settings("off"), dataDir).create(spec);
-		expect(await (await createSandboxBackend(settings("off"), dataDir).open(spec.id, spec.environment))?.head()).toBe(pr.headSha);
+	it("sets the policy that denies every domain before the Sprite runs a command, for network: off", async () => {
+		const pr = await failingPullRequest(forge, 64);
+		const bundle = await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha);
+		const environment = settings("off").environments.get("default")!;
 
-		sprites.reportedPolicy = { rules: [{ domain: "*", action: "allow" }] };
+		await createSandboxBackend(settings("off"), dataDir).create({ id: "steward-deny", bundle, branch: pr.headRef, sha: pr.headSha, environment });
 
-		await expect(createSandboxBackend(settings("off"), dataDir).open(spec.id, spec.environment)).rejects.toThrow("did not report the deny policy");
-		expect(sprites.live()).toEqual([]);
-	});
-
-	/** A Sandbox environment that a Repo config defines (`steward.sandbox`), with the network off. */
-	const repoDefined = { name: "repo.0123456789abcdef", image: "", template: "base", setup: "true", env: {}, network: "off" as const };
-
-	it("after a restart, opens the Sprite of a Repo environment with the environment of the round, and removes it when it no longer reports the deny policy", async () => {
-		const pr = await failingPullRequest(forge, 68);
-		const base: SandboxSettings = { ...settings(), repoEnvironments: true };
-		const environment = repoDefined;
-		const spec = {
-			id: "steward-repo-network-off",
-			bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
-			branch: pr.headRef,
-			sha: pr.headSha,
-			environment,
-		};
-		await createSandboxBackend(base, dataDir).create(spec);
-
-		// After a restart: the Instance config has no environment of that name, and the round gives the environment.
-		expect(await (await createSandboxBackend(base, dataDir).open(spec.id, environment))?.head()).toBe(pr.headSha);
-		sprites.reportedPolicy = { rules: [{ domain: "*", action: "allow" }] };
-		await expect(createSandboxBackend(base, dataDir).open(spec.id, environment)).rejects.toThrow("did not report the deny policy");
-		expect(sprites.live()).toEqual([]);
-	});
-
-	it("a destroy after a restart removes the Sprite of a Repo environment, and does nothing when the Sprite does not exist", async () => {
-		const pr = await failingPullRequest(forge, 69);
-		const base: SandboxSettings = { ...settings(), repoEnvironments: true };
-		const environment = repoDefined;
-		const spec = {
-			id: "steward-repo-destroy",
-			bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
-			branch: pr.headRef,
-			sha: pr.headSha,
-			environment,
-		};
-		await createSandboxBackend(base, dataDir).create(spec);
-
-		// After a restart: the destroy gets only the Sandbox id, and no Sandbox environment.
-		await createSandboxBackend(base, dataDir).destroy(spec.id);
-		expect(sprites.live()).toEqual([]);
-		await createSandboxBackend(base, dataDir).destroy(spec.id);
-		expect(sprites.deleted).toEqual(["open-ship-steward-repo-destroy"]);
+		expect(sprites.policyUpdates).toEqual([
+			{ sprite: "open-ship-steward-deny", policy: { rules: [{ domain: "*", action: "deny" }] }, execsBefore: 0 },
+		]);
 	});
 });
+
