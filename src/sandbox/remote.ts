@@ -20,14 +20,12 @@ import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
 import type { SandboxEnvironment, SandboxNetwork, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
-import { homeLayout, INPUT_CHUNK, type RunResult, type SandboxDriver, type SandboxLayout, type SandboxRequestSize, type SandboxStartOptions } from "./sandbox-parts.ts";
+import { INPUT_CHUNK, probeHome, type RunResult, type SandboxDriver, type SandboxLayout, type SandboxRequestSize, type SandboxStartOptions } from "./sandbox-parts.ts";
 
 /** How long a round waits in all for a create that the service refuses with 429, before the round fails. */
 export const CREATE_RETRY_LIMIT_MS = 30 * 60_000;
 /** The wait before a retry when a 429 has no `Retry-After` header that the Instance can read. */
 const DEFAULT_RETRY_AFTER_MS = 30_000;
-/** The command that finds the home folder and PATH of a Sandbox. The protocol doc names it. */
-const PROBE = ["sh", "-c", 'printf "%s\\n%s\\n" "$HOME" "$PATH"'];
 
 /** The stream ids of the first byte of each binary exec frame. */
 const STDIN = 0;
@@ -235,11 +233,7 @@ export function remoteDriver(settings: SandboxSettings, dataDir: string, clock?:
 		 * The bridge socket of the coding tools starts here, so `target` can name it.
 		 */
 		async layout(id) {
-			const r = await command(id, PROBE);
-			if (r.exitCode !== 0) throw new Error(`The Sandbox ${id} did not answer: ${r.stderr.trim()}`);
-			const [home = "", path = ""] = r.stdout.split("\n");
-			if (!home.startsWith("/")) throw new Error(`The Sandbox ${id} has no home folder`);
-			const { layout, fixed } = homeLayout(home, path);
+			const { layout, fixed } = await probeHome(`The Sandbox ${id}`, (argv) => command(id, argv));
 			const bridge = await bridges.ensure(id, (socket) => serveDaemon(socket, id, layout));
 			found.set(id, { fixed, bridge });
 			return layout;
