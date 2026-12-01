@@ -71,11 +71,15 @@ A Subscription sign-in that one Member connects for themselves on the dashboard.
 _Avoid_: user credential, my subscription, account link
 
 **Payer**:
-The Member whose Personal sign-in pays for a Run. A Command can start a Run, or turn on Runs that start later. The person who commented the Command pays for those Runs. The person who started a Steward session pays for that session. The person who re-runs the Review Check pays for the Review that it starts. For other automatic Runs, the person who opened the pull request pays. For example, the person who commented the Command `review always` pays for the Reviews on later pushes. A Run that no Member pays for uses a Credential from the Instance config, or does not start when the Personal sign-in fallback is `none`.
+The Member whose Personal sign-in pays for a Run. A Command can start a Run, or turn on Runs that start later. The person who commented the Command pays for those Runs. The person who started a Steward session pays for that session. The person who re-runs the Review Check pays for the Review that it starts. For other automatic Runs, the person who opened the pull request pays. For example, the person who commented the Command `review always` pays for the Reviews on later pushes. A Run that no Member pays for uses a Credential from the Instance config, or does not start when the Personal sign-in fallback is `none`. When the fallback is `payer` and the fallback applies, the Fallback Payer is the Payer of the Run.
 _Avoid_: owner, billed user, sponsor
 
+**Fallback Payer**:
+The Member whose Personal sign-in pays for each Run that no other Member's working Personal sign-in pays for, when the Personal sign-in fallback is `payer`. These are the Runs whose Payer has no working Personal sign-in, the Runs with no Payer (for example on a pull request that a bot opened), and the Runs whose Payer's sign-in has no model for a Model role. The Instance config names the Fallback Payer by GitHub login in `personal_sign_ins.fallback_payer`.
+_Avoid_: team payer, sponsor, default payer
+
 **Model role**:
-A named job that a model does: lens, verifier, deep_verifier, steward or classifier. The Instance config maps each Model role to one model, and to one Credential when the provider is a built-in one, except with the Personal sign-in fallback `none`, where no Credential pays. Only lens is required. When the Instance config does not map verifier, deep_verifier or steward, that job uses the model of another Model role. For each Model role, the Instance config can also name one model for each provider of Personal sign-ins.
+A named job that a model does: lens, verifier, deep_verifier, steward or classifier. The Instance config maps each Model role to one model, and to one Credential when the provider is a built-in one, except with the Personal sign-in fallback `none` or `payer`, where no Credential pays. Only lens is required. When the Instance config does not map verifier, deep_verifier or steward, that job uses the model of another Model role. For each Model role, the Instance config can also name one model for each provider of Personal sign-ins.
 _Avoid_: agent model, profile
 
 ## Work
