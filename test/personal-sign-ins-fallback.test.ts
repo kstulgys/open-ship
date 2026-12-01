@@ -667,6 +667,37 @@ describe("fallback: payer on My sign-in", () => {
 
 		expect((await bob.page("/me/sign-in")).body).toContain("Until then, the Fallback Payer @alice pays for the Runs that you cause.");
 	});
+
+	it("tells the Fallback Payer with no sign-in that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
+		const open = await startPayer();
+		const alice = await member(open, "alice");
+
+		const page = (await alice.page("/me/sign-in")).body;
+
+		expect(page).toContain("You are the Fallback Payer of this Instance: your Personal sign-in pays for each Run that no other Personal sign-in pays for.");
+		expect(page).toContain(
+			"You have no Personal sign-in. The Runs that you cause, and each Run that no other Personal sign-in pays for, do not start until you connect one.",
+		);
+		expect(page).not.toContain("Instance Credential");
+		expect(page).not.toContain("The Fallback Payer @alice");
+	});
+
+	it("tells the Fallback Payer whose sign-in the provider rejected that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
+		const open = await startPayer();
+		const alice = await member(open, "alice");
+		open.subscription.signInLifetimeMs = -1_000;
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		open.subscription.refreshError = "invalid_grant: refresh token revoked";
+		await commandReview(open, 51, "bob");
+
+		const page = (await alice.page("/me/sign-in")).body;
+
+		expect(page).toContain("You are the Fallback Payer of this Instance");
+		expect(page).toContain(
+			"The provider rejected this sign-in. Connect your subscription again below. Until then, the Runs that you cause, and each Run that no other Personal sign-in pays for, do not start.",
+		);
+		expect(page).not.toContain("The Fallback Payer @alice");
+	});
 });
 
 describe("fallback: payer when the Fallback Payer's sign-in does not pay", () => {
