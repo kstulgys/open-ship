@@ -1,5 +1,5 @@
 // A failure at each step of create, on the in-memory Sandbox driver: the Sandbox backend throws the error of the step,
-// leaves no Sandbox, and the next create succeeds.
+// leaves no Sandbox, and the next create succeeds. A failure to read the network when a Sandbox opens keeps the Sandbox.
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { sandboxLifecycle } from "../src/sandbox/lifecycle.ts";
 import { INJECTED_FAILURE, type InMemoryCall, InMemorySandboxes } from "./harness/in-memory-sandboxes.ts";
@@ -52,4 +52,23 @@ it.each<[string, (call: InMemoryCall) => boolean]>([
 	const sandbox = await sandboxLifecycle(platform.driver()).create(spec);
 	expect(await sandbox.head()).toBe(pr.headSha);
 	expect(platform.live()).toEqual(["steward-crash"]);
+});
+
+it("throws a failure to read the network when a Sandbox opens, and keeps the Sandbox", async () => {
+	const pr = await forge.addGitPullRequest({ repo: "acme/app", number: 1 }, { base: { "a.txt": "a\n" }, head: { "a.txt": "b\n" } });
+	const off = environment({ network: "off" });
+	await sandboxLifecycle(platform.driver()).create({
+		id: "steward-read",
+		bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
+		branch: pr.headRef,
+		sha: pr.headSha,
+		environment: off,
+	});
+	platform.failWhen = (call) => call.op === "network";
+
+	await expect(sandboxLifecycle(platform.driver()).open("steward-read", off)).rejects.toThrow(INJECTED_FAILURE);
+	expect(platform.live()).toEqual(["steward-read"]);
+
+	platform.failWhen = undefined;
+	expect(await (await sandboxLifecycle(platform.driver()).open("steward-read", off))?.head()).toBe(pr.headSha);
 });

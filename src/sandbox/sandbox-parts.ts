@@ -113,6 +113,17 @@ export interface SandboxExecOptions {
 	readonly input?: Uint8Array;
 }
 
+/** What the lifecycle tells a driver about the Sandbox that `start` makes. */
+export interface SandboxStartOptions {
+	/** The Sandbox size to ask for; `undefined` asks for none. Only the remote driver reads it. */
+	readonly size?: SandboxRequestSize;
+	/**
+	 * True for the Sandbox of the backend check (`check-config`). A driver that waits and tries again when the platform
+	 * is busy throws at once instead, so `check-config` shows the error.
+	 */
+	readonly check?: boolean;
+}
+
 /**
  * What one Sandbox backend can do on its platform. The Sandbox lifecycle (lifecycle.ts) writes `create`, `open`,
  * `destroy` and `check` once over these calls, so a new Sandbox backend is one driver.
@@ -128,8 +139,12 @@ export interface SandboxDriver {
 	 * Make the Sandbox `id`, with the network of `environment` applied before any command runs. Retries and
 	 * keep-alives stay in the driver.
 	 */
-	start(id: string, environment: SandboxEnvironment, size?: SandboxRequestSize): Promise<void>;
-	/** Whether a Sandbox with this id exists, ready or half-made. */
+	start(id: string, environment: SandboxEnvironment, options?: SandboxStartOptions): Promise<void>;
+	/**
+	 * Whether a Sandbox with this id exists, ready or half-made. It can do more than answer, so that the Sandbox it finds
+	 * is ready for commands: docker starts a stopped container again, and e2b connects to the E2B Sandbox and extends
+	 * its timeout.
+	 */
 	find(id: string): Promise<boolean>;
 	/** The network that the platform reports for the Sandbox. */
 	network(id: string): Promise<SandboxNetwork>;
@@ -141,7 +156,12 @@ export interface SandboxDriver {
 	/** Remove the Sandbox and close the transport of the coding tools. A Sandbox that does not exist is no error. */
 	destroy(id: string): Promise<void>;
 	layout(id: string): Promise<SandboxLayout>;
-	/** How the coding tools reach the Sandbox. Its `env` is the variables of `environment` and the fixed variables, which win. */
+	/**
+	 * How the coding tools reach the Sandbox. Its `env` is the variables of `environment` and the fixed variables, which win.
+	 * It cannot wait, so it reads what an earlier call of this driver kept: call it only after `layout` and after
+	 * `start` or `find` for the same Sandbox. The remote and sprites drivers start the bridge socket in `layout`, and
+	 * the e2b driver connects in `start` or `find`.
+	 */
 	target(id: string, layout: SandboxLayout, environment: SandboxEnvironment): ExecTarget;
 }
 
@@ -266,8 +286,21 @@ export function daemonArch(machine: string): "x64" | "arm64" {
 // Home-folder Sandboxes: the sprites and remote backends. Every command runs as the Sandbox's own user, so Open Ship
 // keeps all its files in that user's home folder. One probe of the Sandbox's own $HOME and $PATH finds the layout.
 
-/** Where things are in a home-folder Sandbox, and the fixed variables of each command: the Sandbox's own PATH and home. */
-export function homeLayout(home: string, path: string): { layout: SandboxLayout; fixed: Readonly<Record<string, string>> } {
+/** The command that prints the home folder and PATH of a home-folder Sandbox. The remote protocol doc names it. */
+const HOME_PROBE: readonly string[] = ["sh", "-c", 'printf "%s\\n%s\\n" "$HOME" "$PATH"'];
+
+/**
+ * Where things are in a home-folder Sandbox, and the fixed variables of each command: the Sandbox's own PATH and home.
+ * `run` runs `HOME_PROBE` with the Sandbox's own variables. `name` names the Sandbox in an error.
+ */
+export async function probeHome(
+	name: string,
+	run: (argv: readonly string[]) => Promise<RunResult>,
+): Promise<{ layout: SandboxLayout; fixed: Readonly<Record<string, string>> }> {
+	const r = await run(HOME_PROBE);
+	if (r.exitCode !== 0) throw new Error(`${name} did not answer: ${r.stderr.trim()}`);
+	const [home = "", path = ""] = r.stdout.split("\n");
+	if (!home.startsWith("/")) throw new Error(`${name} has no home folder`);
 	const own = `${home}/.open-ship`;
 	return {
 		layout: { home, workspace: `${home}/workspace`, daemon: `${own}/pi-env`, tmp: `${own}/tmp`, ready: `${own}/ready` },

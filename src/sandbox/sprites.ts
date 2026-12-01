@@ -23,8 +23,8 @@ import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
 import type { SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
-	homeLayout,
 	INPUT_CHUNK,
+	probeHome,
 	type RunResult,
 	type SandboxDriver,
 	type SandboxLayout,
@@ -171,11 +171,10 @@ export function spritesDriver(settings: SandboxSettings, dataDir: string): Sandb
 	 */
 	async function probe(id: string): Promise<Found> {
 		const handle = await sprite(id);
-		const r = await command(handle, ["sh", "-c", 'printf "%s\\n%s\\n" "$HOME" "$PATH"'], {});
-		if (r.exitCode !== 0) throw new Error(`The Sprite ${handle.name} did not answer: ${r.stderr.toString("utf8").trim()}`);
-		const [home = "", path = ""] = r.stdout.toString("utf8").split("\n");
-		if (!home.startsWith("/")) throw new Error(`The Sprite ${handle.name} has no home folder`);
-		const { layout, fixed } = homeLayout(home, path);
+		const { layout, fixed } = await probeHome(`The Sprite ${handle.name}`, async (argv) => {
+			const r = await command(handle, argv, {});
+			return { exitCode: r.exitCode, stdout: r.stdout.toString("utf8"), stderr: r.stderr.toString("utf8") };
+		});
 		const socket = await bridges.ensure(id, (connection) => serveDaemon(connection, handle, layout, fixed));
 		const entry = { layout, fixed, socket };
 		found.set(id, entry);

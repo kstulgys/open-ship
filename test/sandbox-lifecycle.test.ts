@@ -128,6 +128,17 @@ describe.each(cases)("Sandbox lifecycle on the $name driver", (driverCase) => {
 	describe.runIf(driverCase.enforcesNetwork)("network read-back", () => {
 		const off = environment({ name: "offline", network: "off" });
 
+		it("does not open a half-made Sandbox of a network: off environment that reports the network on, and create replaces it", async () => {
+			await fixture.addHalfMade("steward-half-off");
+			const s = await spec("steward-half-off", off);
+
+			expect(await fixture.backend().open("steward-half-off", off)).toBeUndefined();
+			const created = await fixture.backend().create(s);
+
+			expect(await created.head()).toBe(s.sha);
+			expect(await fixture.live()).toEqual(["steward-half-off"]);
+		});
+
 		it("destroys a Sandbox of a network: off environment that reports the network on at create", async () => {
 			fixture.reportNetworkOn();
 

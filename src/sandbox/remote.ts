@@ -20,19 +20,12 @@ import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
 import type { SandboxEnvironment, SandboxNetwork, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
-import { homeLayout, INPUT_CHUNK, type RunResult, type SandboxDriver, type SandboxLayout, type SandboxRequestSize } from "./sandbox-parts.ts";
+import { INPUT_CHUNK, probeHome, type RunResult, type SandboxDriver, type SandboxLayout, type SandboxRequestSize, type SandboxStartOptions } from "./sandbox-parts.ts";
 
 /** How long a round waits in all for a create that the service refuses with 429, before the round fails. */
 export const CREATE_RETRY_LIMIT_MS = 30 * 60_000;
 /** The wait before a retry when a 429 has no `Retry-After` header that the Instance can read. */
 const DEFAULT_RETRY_AFTER_MS = 30_000;
-/**
- * The start of the id of the Sandbox that `check-config` makes (see lifecycle.ts and the protocol doc). Its create does
- * not wait after a 429: `check-config` shows the 429 at once.
- */
-const CHECK_ID_PREFIX = "check-";
-/** The command that finds the home folder and PATH of a Sandbox. The protocol doc names it. */
-const PROBE = ["sh", "-c", 'printf "%s\\n%s\\n" "$HOME" "$PATH"'];
 
 /** The stream ids of the first byte of each binary exec frame. */
 const STDIN = 0;
@@ -129,16 +122,17 @@ export function remoteDriver(settings: SandboxSettings, dataDir: string, clock?:
 	/**
 	 * Create Sandbox `id`. A service at its Sandbox limit answers 429: the create of a round runs again after the
 	 * `Retry-After` time, for at most `CREATE_RETRY_LIMIT_MS` in all. Then the round fails with the last 429. That error has
-	 * no HTTP status, so the Run does not start the 30 minutes again. The create of `check-config` throws the 429 at once.
+	 * no HTTP status, so the Run does not start the 30 minutes again. The create of the backend check (`check-config`)
+	 * throws the 429 at once.
 	 */
-	async function create(id: string, environment: SandboxEnvironment, size?: SandboxRequestSize): Promise<void> {
+	async function create(id: string, environment: SandboxEnvironment, { size, check = false }: SandboxStartOptions = {}): Promise<void> {
 		const deadline = now() + CREATE_RETRY_LIMIT_MS;
 		for (;;) {
 			try {
 				await call("POST", `${base}/v1/sandboxes`, { json: createBody(id, environment, size) });
 				return;
 			} catch (error) {
-				if (!(error instanceof RemoteApiError) || error.status !== 429 || id.startsWith(CHECK_ID_PREFIX)) throw error;
+				if (!(error instanceof RemoteApiError) || error.status !== 429 || check) throw error;
 				const wait = Math.max(error.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS, 1_000);
 				if (now() + wait > deadline) {
 					throw new Error(`${error.message}. The Sandbox service refused the create for ${CREATE_RETRY_LIMIT_MS / 60_000} minutes`);
@@ -239,11 +233,7 @@ export function remoteDriver(settings: SandboxSettings, dataDir: string, clock?:
 		 * The bridge socket of the coding tools starts here, so `target` can name it.
 		 */
 		async layout(id) {
-			const r = await command(id, PROBE);
-			if (r.exitCode !== 0) throw new Error(`The Sandbox ${id} did not answer: ${r.stderr.trim()}`);
-			const [home = "", path = ""] = r.stdout.split("\n");
-			if (!home.startsWith("/")) throw new Error(`The Sandbox ${id} has no home folder`);
-			const { layout, fixed } = homeLayout(home, path);
+			const { layout, fixed } = await probeHome(`The Sandbox ${id}`, (argv) => command(id, argv));
 			const bridge = await bridges.ensure(id, (socket) => serveDaemon(socket, id, layout));
 			found.set(id, { fixed, bridge });
 			return layout;

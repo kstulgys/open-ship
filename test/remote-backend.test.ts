@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SandboxSettings } from "../src/instance-config/instance-config.ts";
+import { remoteDriver } from "../src/sandbox/remote.ts";
 import { createSandboxBackend } from "../src/sandbox/sandbox.ts";
 import { FakeForge } from "./harness/fake-forge.ts";
 import { FakeRemoteSandboxes } from "./harness/fake-remote-sandboxes.ts";
@@ -198,6 +199,17 @@ describe("remote Sandbox backend calls on a fake Sandbox service", () => {
 			remote: { url: service.url, tokenEnv: "REMOTE_SANDBOX_TOKEN", token: TOKEN },
 		};
 	}
+
+	it("waits after a 429 for any create that is not the check, whatever its id", async () => {
+		service.refuseCreates = 1;
+		service.retryAfter = "1";
+		const environment = { name: "default", image: "", template: "", setup: undefined, env: {}, network: "on" as const };
+
+		await remoteDriver(settings(), dataDir).start("check-like-id", environment);
+
+		expect(service.createRequests.map((r) => r.status)).toEqual([429, 201]);
+		expect(service.live()).toEqual(["check-like-id"]);
+	});
 
 	it("creates a Sandbox in the order of the protocol: the create request with the whole environment, the home folder, then the checkout and the ready file", async () => {
 		const forge = new FakeForge();
