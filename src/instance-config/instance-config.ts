@@ -93,22 +93,42 @@ export interface ModelRole {
 	readonly personal: ReadonlyMap<string, string>;
 }
 
-export const PERSONAL_FALLBACKS = ["instance", "none"] as const;
+export const PERSONAL_FALLBACKS = ["instance", "none", "payer"] as const;
+
+/**
+ * A GitHub login: 1 to 39 letters, digits and hyphens, with no hyphen at the start. GitHub refuses a double or a
+ * trailing hyphen in a new login, but some old accounts have one, and the Control plane writes the login that GitHub gives.
+ */
+const GITHUB_LOGIN = /^(?=.{1,39}$)[a-z0-9][a-z0-9-]*$/i;
 
 /** The folder on the data volume with one encrypted Personal sign-in file for each Member. */
 export function personalSignInsFolder(dataDir: string): string {
 	return joinPath(dataDir, "personal-sign-ins");
 }
 
+/**
+ * What pays when the Payer has no working Personal sign-in: `instance`, the Instance Credential of the Model role;
+ * `none`, nothing, and the Run does not start; `payer`, the Personal sign-in of the Fallback Payer. `fallbackPayer`
+ * is the GitHub login of the Fallback Payer, in lower case.
+ */
+export type PersonalFallback =
+	| { readonly fallback: "instance" | "none" }
+	| { readonly fallback: "payer"; readonly fallbackPayer: string };
+
 /** Members connect their own subscriptions on the dashboard (ADR 0004). */
-export interface PersonalSignInSettings {
-	/**
-	 * What pays when the Payer has no working Personal sign-in: `instance`, the Instance Credential of the Model role;
-	 * `none`, nothing, and the Run does not start.
-	 */
-	readonly fallback: (typeof PERSONAL_FALLBACKS)[number];
+export type PersonalSignInSettings = PersonalFallback & {
 	/** The folder on the data volume with one encrypted file for each Member. */
 	readonly folder: string;
+};
+
+/** The fallback of `settings`, with no other setting. */
+export function personalFallback(settings: PersonalFallback): PersonalFallback {
+	return settings.fallback === "payer" ? { fallback: "payer", fallbackPayer: settings.fallbackPayer } : { fallback: settings.fallback };
+}
+
+/** True when Personal sign-ins are on with `fallback: none` or `payer`: the Instance Credential then pays for nothing. */
+export function instanceNeverPays(settings: PersonalFallback | undefined): boolean {
+	return settings !== undefined && settings.fallback !== "instance";
 }
 
 /** A service that the Instance calls with a bearer token, such as the token broker or the Sandbox service. */
@@ -629,7 +649,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: Saved
 	const personalSignIns = readPersonalSignIns(v, top.personal_sign_ins, dataDir);
 	const signIns = readSignIns(v, top.sign_in_key_env, dataDir, credentials, personalSignIns !== undefined);
 	const providers = readProviders(v, top.providers ?? {});
-	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers, personalSignIns?.fallback === "none");
+	const modelRoles = readModelRoles(v, top.model_roles, credentials, providers, instanceNeverPays(personalSignIns));
 	const repos = readRepos(v, top.repos);
 	const switches = v.object("agents", top.agents ?? {}, AGENT_NAMES) ?? {};
 	const agents = Object.fromEntries(AGENT_NAMES.map((name) => [name, readOnOff(v, `agents.${name}`, switches[name])])) as Record<AgentName, boolean>;
@@ -666,9 +686,21 @@ function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: Saved
 
 function readPersonalSignIns(v: Validator, raw: unknown, dataDir: string): PersonalSignInSettings | undefined {
 	if (raw === undefined) return undefined;
-	const settings = v.object("personal_sign_ins", raw ?? {}, ["fallback"]) ?? {};
+	const settings = v.object("personal_sign_ins", raw ?? {}, ["fallback", "fallback_payer"]) ?? {};
 	const fallback = v.oneOf("personal_sign_ins.fallback", settings.fallback ?? "instance", PERSONAL_FALLBACKS) ?? "instance";
-	return { fallback, folder: personalSignInsFolder(dataDir) };
+	const folder = personalSignInsFolder(dataDir);
+	const login = v.optionalString("personal_sign_ins.fallback_payer", settings.fallback_payer);
+	if (fallback !== "payer") {
+		if (login !== undefined) v.fail("personal_sign_ins.fallback_payer", `is only for fallback: payer (fallback: ${fallback})`);
+		return { fallback, folder };
+	}
+	if (login === undefined) {
+		v.fail("personal_sign_ins.fallback_payer", "is required with fallback: payer: give the GitHub login of the Member whose Personal sign-in pays");
+		// The Instance config is refused. `none` keeps the other checks as they are with `payer`: the Instance Credential pays for nothing.
+		return { fallback: "none", folder };
+	}
+	if (!GITHUB_LOGIN.test(login)) v.fail("personal_sign_ins.fallback_payer", `is not a GitHub login: ${login}`);
+	return { fallback, fallbackPayer: login.toLowerCase(), folder };
 }
 
 function readDashboard(v: Validator, raw: unknown, baseDir: string): DashboardSettings | undefined {
@@ -1193,7 +1225,7 @@ function readModelRoles(
 		if (provider && subscription?.type === "subscription" && subscription.provider !== provider) {
 			v.fail(join(path, "credential"), `is a Subscription sign-in for provider ${subscription.provider}, not ${provider}`);
 		}
-		// With `fallback: none`, the Instance Credential pays for nothing, so a built-in provider needs none.
+		// With `fallback: none` or `payer`, the Instance Credential pays for nothing, so a built-in provider needs none.
 		if (provider && credential === undefined && !providers.has(provider) && !instanceNeverPays) {
 			v.fail(join(path, "credential"), "is required for a built-in provider");
 		}

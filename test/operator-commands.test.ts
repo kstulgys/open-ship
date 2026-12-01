@@ -132,6 +132,20 @@ describe("open-ship check-config", () => {
 		expect(open.lens.calls).toBe(0);
 	});
 
+	it("names fallback: payer on a Credential that it does not test", async () => {
+		const open = await start((c) => {
+			withDashboard(c);
+			c.personal_sign_ins = { fallback: "payer", fallback_payer: "alice" };
+			c.model_roles.lens.personal = { "scripted-sub": "scripted-pro" };
+		});
+
+		const run = await open.checkConfigOutput();
+
+		expect(run.code).toBe(0);
+		expect(run.stdout).toContain("Credential scripted (api_key): not tested, fallback: payer, so it pays for nothing\n");
+		expect(open.lens.calls).toBe(0);
+	});
+
 	it("says that Personal sign-ins are off, and prints no personal map then", async () => {
 		const open = await start((c) => {
 			withDashboard(c);

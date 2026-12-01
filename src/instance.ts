@@ -16,6 +16,7 @@ import {
 	type InstanceConfig,
 	instanceConfigSource,
 	loadInstanceConfig,
+	personalFallback,
 	repoConfigCheckOptions,
 	repoConfigOptions,
 	REVIEW_LEVELS,
@@ -301,7 +302,12 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 				spend: ledger,
 				log,
 				...(models.personalSignIns &&
-					config.personalSignIns && { personal: { signIns: models.personalSignIns, fallback: config.personalSignIns.fallback } }),
+					config.personalSignIns && {
+						personal: {
+							signIns: models.personalSignIns,
+							...personalFallback(config.personalSignIns),
+						},
+					}),
 				...(options.clock && { clock: options.clock }),
 			}));
 	} catch (error) {

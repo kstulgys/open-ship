@@ -11,7 +11,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { type Clock, type Json, type RunSummary, type RunView, type RunWatch, SYSTEM_CLOCK } from "../durable/durable.ts";
 import type { Forge, ForgeSignIn } from "../forge/forge.ts";
-import { connectsRepo, type DashboardSettings, type PersonalSignInSettings } from "../instance-config/instance-config.ts";
+import { connectsRepo, type DashboardSettings, type PersonalFallback, personalFallback } from "../instance-config/instance-config.ts";
 import type { PersonalSignIns } from "../models/models.ts";
 import { SEVERITIES, type Severity } from "../review/findings.ts";
 import { reviewFindingsKey, reviewResolvedKey } from "../review/review.ts";
@@ -53,7 +53,7 @@ export interface DashboardOptions {
 	readonly spend: Pick<SpendLedger, "run" | "total" | "month">;
 	readonly log: (message: string, error?: unknown) => void;
 	/** Personal sign-ins, with the fallback of the Instance config; without it, there is no "My sign-in" page. */
-	readonly personal?: { readonly signIns: PersonalSignIns; readonly fallback: PersonalSignInSettings["fallback"] };
+	readonly personal?: { readonly signIns: PersonalSignIns } & PersonalFallback;
 	/** The Instance clock: the time of connection and the time limit of a connect flow. Default: the system clock. */
 	readonly clock?: Clock;
 }
@@ -337,7 +337,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			const signIn = await personal.signIns.read(user.login);
 			const data: MySignInData = {
 				csrf: csrfToken(req, user),
-				fallback: personal.fallback,
+				...personalFallback(personal),
 				providers: personal.signIns.providers,
 				signIn: signIn ? { provider: signIn.provider, connectedAt: new Date(signIn.connectedAt).toISOString(), state: signIn.state } : null,
 				flow: flows.view(user.login) ?? null,

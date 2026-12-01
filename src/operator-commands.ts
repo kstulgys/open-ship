@@ -5,6 +5,7 @@ import {
 	environmentStart,
 	InstanceConfigError,
 	type InstanceConfig,
+	instanceNeverPays,
 	mappedRole,
 	type ModelRoleName,
 } from "./instance-config/instance-config.ts";
@@ -61,7 +62,7 @@ export async function checkConfigCommand(
 	for (const check of report) {
 		const name = `Credential ${check.credential} (${check.type})`;
 		if (check.status === "unused") lines.push(`${name}: unused, no Model role names it`);
-		else if (check.status === "not-tested") lines.push(`${name}: not tested, fallback: none, so it pays for nothing`);
+		else if (check.status === "not-tested") lines.push(`${name}: not tested, fallback: ${config.personalSignIns?.fallback}, so it pays for nothing`);
 		else if (check.status === "working") lines.push(`${name} on ${check.model}: working`);
 		else lines.push(`${name} on ${check.model}: failing: ${check.error}`);
 	}
@@ -162,12 +163,13 @@ async function checkBackend(config: InstanceConfig): Promise<{ line: string; ok:
 function personalSignInLines(config: InstanceConfig): string[] {
 	const settings = config.personalSignIns;
 	if (!settings) return ["Personal sign-ins: off"];
-	const lines = [`Personal sign-ins: on, fallback: ${settings.fallback}`];
+	const fallbackPayer = settings.fallback === "payer" ? `, Fallback Payer: @${settings.fallbackPayer}` : "";
+	const lines = [`Personal sign-ins: on, fallback: ${settings.fallback}${fallbackPayer}`];
 	// A role with no model for the provider of a Personal sign-in uses the fallback: the Instance Credential, or nothing.
-	const unmapped =
-		settings.fallback === "none"
-			? "a Run on a Personal sign-in that needs it does not start"
-			: "on a Personal sign-in, its calls use the Instance Credential";
+	// With `fallback: payer`, the Fallback Payer's sign-in has no model for that role either.
+	const unmapped = instanceNeverPays(settings)
+		? "a Run on a Personal sign-in that needs it does not start"
+		: "on a Personal sign-in, its calls use the Instance Credential";
 	for (const role of config.modelRoles.values()) {
 		if (role.personal.size === 0) lines.push(`Model role ${role.name} has no personal map: ${unmapped}`);
 		for (const [provider, model] of role.personal) {
