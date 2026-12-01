@@ -37,7 +37,7 @@ A person who signs in to the dashboard of an Instance. With GitHub sign-in, only
 _Avoid_: user, account, developer
 
 **Instance config**:
-The settings file of an Instance: the GitHub App, Credentials, Model roles, connected Repos, the Default Repo config, the Agents that are on, Sandbox environments, the default Review level, the Instance Spend limit, the dashboard and Personal sign-ins.
+The settings file of an Instance: the GitHub App, Credentials, Model roles, connected Repos, the Default Repo config, the Default Policy, the Agents that are on, Sandbox environments, the default Review level, the Instance Spend limit, the dashboard and Personal sign-ins.
 _Avoid_: server settings, env
 
 **Forge**:
@@ -193,6 +193,10 @@ _Avoid_: CODEOWNERS, approval config
 **Nested Policy**:
 A Policy in a folder below the Repo root. For a file in that folder, the nearest Policy with a Rule that applies decides, and a Rule of a higher Policy counts only when it inherits.
 _Avoid_: sub-policy, folder policy
+
+**Default Policy**:
+The Policy that the Instance config gives to each connected Repo whose default branch has no root Policy file. A root Policy file replaces it completely. The Nested Policies of the Repo apply below it, as below a root Policy file.
+_Avoid_: org policy, fallback policy
 
 **Rule reach**:
 The changed files for which a Rule can count. A Rule can count for a file when its paths match the file and no nearer Policy decides the file. A Rule that inherits can count under a nearer Policy too. Before Open Ship reads a condition, a nearer Rule takes a file away only when it surely applies. A Rule surely applies when it has a Verdict and no condition.

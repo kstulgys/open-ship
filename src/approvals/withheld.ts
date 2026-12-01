@@ -7,12 +7,16 @@ import type { ApprovalsRequest } from "./approvals.ts";
 import { TITLES, withheldResult } from "./evaluate.ts";
 import { approvalsExternalId, createApprovalsOutput } from "./outcome.ts";
 import { createPolicyFiles, readPolicy } from "./policy-files.ts";
+import type { PolicyFile } from "./policy.ts";
 import { pullRequestKey } from "./records.ts";
 
-/** `evaluate`: start an Approvals Run for another pull request, as an event would. */
-export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsRequest) => Promise<unknown>) {
+/**
+ * `evaluate`: start an Approvals Run for another pull request, as an event would. `defaultPolicy`: the Default Policy,
+ * for a Repo with no root Policy file.
+ */
+export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsRequest) => Promise<unknown>, defaultPolicy?: PolicyFile) {
 	const { publish } = createApprovalsOutput(forge);
-	const policyFiles = createPolicyFiles(forge);
+	const policyFiles = createPolicyFiles(forge, defaultPolicy);
 
 	/**
 	 * Withhold the pull request when other open pull requests have its head commit: write the Withheld result, evaluate
@@ -33,7 +37,7 @@ export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsReque
 			await release(ref, run);
 			return "alone";
 		}
-		const root = await readPolicy(forge, repo, defaultBranch);
+		const root = await readPolicy(forge, repo, defaultBranch, defaultPolicy);
 		if (root === undefined) return "no-policy";
 		// In Enforce mode, a dismissal that GitHub refuses holds the Check, as it does after an evaluation.
 		const mode = await policyFiles.pullRequestMode(ref, defaultBranch, root);

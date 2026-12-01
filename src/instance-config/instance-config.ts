@@ -3,7 +3,8 @@
 import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join as joinPath, resolve } from "node:path";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
+import { parsePolicy, type PolicyMode } from "../approvals/policy.ts";
 import { type RepoConfigOptions, readRepoConfig, type RepoConfig, REVIEW_LEVELS, type ReviewLevel } from "../repo-config/repo-config.ts";
 
 export { REVIEW_LEVELS, type ReviewLevel };
@@ -323,6 +324,8 @@ export interface InstanceConfig {
 	readonly repos: readonly string[];
 	/** The Default Repo config: the Repo config of each connected Repo that has no Repo config file; `undefined` for none. */
 	readonly repoDefaults: RepoConfig | undefined;
+	/** The Default Policy: the Policy of each connected Repo that has no root Policy file; `undefined` for none. */
+	readonly defaultPolicy: DefaultPolicy | undefined;
 	/** Which Agents are on for the whole Instance. An Agent that is off starts no Runs and answers a Command with one comment. */
 	readonly agents: AgentSwitches;
 	/** Whether Open Ship posts tip comments, such as why it did not review a draft or a fork pull request. */
@@ -336,6 +339,12 @@ export interface InstanceConfig {
 	readonly dashboard: DashboardSettings | undefined;
 	/** The Personal sign-in settings; `undefined` when Personal sign-ins are off. */
 	readonly personalSignIns: PersonalSignInSettings | undefined;
+}
+
+/** The Default Policy as Approvals reads it: the YAML text of `default_policy`, and its mode. */
+export interface DefaultPolicy {
+	readonly text: string;
+	readonly mode: PolicyMode;
 }
 
 export const AGENT_NAMES = ["review", "steward", "approvals"] as const;
@@ -621,6 +630,7 @@ const TOP_KEYS = [
 	"model_roles",
 	"repos",
 	"repo_defaults",
+	"default_policy",
 	"agents",
 	"tips",
 	"review",
@@ -657,6 +667,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: Saved
 	const review = readReview(v, top.review ?? {});
 	const sandbox = readSandbox(v, top.sandbox ?? {}, instanceSecretNames(top, credentials, signIns), baseDir);
 	const repoDefaults = readRepoDefaults(v, top.repo_defaults, repoConfigCheckOptions(sandbox));
+	const defaultPolicy = readDefaultPolicy(v, top.default_policy);
 	const spendLimit = readSpendLimit(v, top.spend_limit);
 	const dashboard = readDashboard(v, top.dashboard, baseDir);
 	if (personalSignIns && top.dashboard === undefined) {
@@ -674,6 +685,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: Saved
 		modelRoles,
 		repos,
 		repoDefaults,
+		defaultPolicy,
 		agents,
 		tips,
 		review,
@@ -1290,6 +1302,20 @@ function readRepoDefaults(v: Validator, raw: unknown, options: RepoConfigOptions
 	const result = readRepoConfig(raw, options);
 	if (result.ok) return result.config;
 	for (const error of result.errors) v.fail("repo_defaults", error);
+	return undefined;
+}
+
+/**
+ * The Default Policy, checked with the rules and limits of a Policy file. Approvals reads it as the text of a Policy
+ * file, so the check reads the same text.
+ */
+function readDefaultPolicy(v: Validator, raw: unknown): DefaultPolicy | undefined {
+	if (raw === undefined) return undefined;
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return v.fail("default_policy", "must be a mapping");
+	const text = stringify(raw);
+	const result = parsePolicy(text);
+	if (result.ok) return { text, mode: result.policy.mode };
+	for (const error of result.errors) v.fail("default_policy", error);
 	return undefined;
 }
 

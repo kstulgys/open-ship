@@ -67,6 +67,7 @@ export async function checkConfigCommand(
 		else lines.push(`${name} on ${check.model}: failing: ${check.error}`);
 	}
 	lines.push(...agentRoleLines(config));
+	lines.push(defaultPolicyLine(config));
 	lines.push(...sandboxEnvironmentLines(config));
 	lines.push(repoEnvironmentsLine(config));
 	lines.push(sandboxSizeLine(config));
@@ -105,6 +106,15 @@ function agentRoleLines(config: InstanceConfig): string[] {
 		`Steward uses ${uses("steward")}`,
 		"Approvals Classifiers use the Model role that each Classifier names",
 	];
+}
+
+/** Whether the Instance config gives a Default Policy, and its mode. */
+function defaultPolicyLine(config: InstanceConfig): string {
+	const name = "Default Policy (default_policy)";
+	const policy = config.defaultPolicy;
+	return policy
+		? `${name}: set, mode ${policy.mode}. Each Repo with no .open-ship/approvals.yml gets it.`
+		: `${name}: not set. A Repo with no .open-ship/approvals.yml gets no Approvals Check.`;
 }
 
 /** Each Sandbox environment, with the names of its variables. A value never appears. */

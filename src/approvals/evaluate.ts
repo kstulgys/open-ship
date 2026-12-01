@@ -114,6 +114,15 @@ export const MAX_CHANGED_FILES = 2000;
 /** The Forge lists the authors of this many commits at most (GitHub stops at 250). */
 export const MAX_AUTHOR_COMMITS = 250;
 
+/** What the summary of a result of the Default Policy adds: where the Policy comes from, and how a Repo replaces it. */
+export const DEFAULT_POLICY_NOTE =
+	"The Policy comes from `default_policy` in the Instance config, because this Repo has no `.open-ship/approvals.yml` on its default branch. Add that file to give this Repo its own Policy.";
+
+/** A result of the Default Policy: the summary ends with `DEFAULT_POLICY_NOTE`. */
+export function defaultPolicyResult(result: CheckResult): CheckResult {
+	return { ...result, summary: `${result.summary}\n\n${DEFAULT_POLICY_NOTE}` };
+}
+
 /** Check titles. Keep them stable once released: people and tools read them. */
 export const TITLES = {
 	waiting: (who: string, filled: number, needed: number) => `Waiting on human review from ${who} (${filled}/${needed})`,

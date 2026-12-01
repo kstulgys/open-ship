@@ -104,6 +104,22 @@ repos:
 #   steward:
 #     mode: manual
 
+# The Default Policy: the Policy of each connected Repo that has no
+# .open-ship/approvals.yml on the default branch. It has the same keys as that
+# file (see docs/approvals.md), and serve and check-config check it with the
+# same rules. A Policy file in the Repo root replaces it completely; nothing is
+# merged. Leave it out, and a Repo with no Policy file gets no Approvals Check.
+# default_policy:
+#   version: 1
+#   mode: observe
+#   rules:
+#     - purpose: Open Ship approves when the Review leaves no Important Finding open
+#       paths: ["**"]
+#       verdict: { open_ship: approves, seats: 0 }
+#       override:
+#         - if: "open-ship/code_review != pass"
+#           verdict: { open_ship: comments }
+
 # Turn an Agent off for the whole Instance, for example in an incident. An
 # Agent that is off starts no Runs, and it answers a Command with one comment.
 # With approvals off, Open Ship posts no Approvals Check and never approves.

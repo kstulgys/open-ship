@@ -30,8 +30,11 @@ import {
 
 const POLICY_COMMENT_MARKER = "<!-- open-ship-policy-check -->";
 
-/** The Policy files of a Repo as one Forge reads them. */
-export function createPolicyFiles(forge: Forge) {
+/**
+ * The Policy files of a Repo as one Forge reads them. `defaultPolicy`: the Default Policy, which takes the place of
+ * the root Policy in a Repo with no root Policy file.
+ */
+export function createPolicyFiles(forge: Forge, defaultPolicy?: PolicyFile) {
 	/**
 	 * The mode of a result after an error ended a Run: `enforce` when one of the `modes` is, or when Open Ship cannot
 	 * read them. With no mode to read, the root Policy decides; with no root Policy that Open Ship can read, `enforce`.
@@ -42,7 +45,7 @@ export function createPolicyFiles(forge: Forge) {
 	): Promise<PolicyMode> {
 		try {
 			const defaultBranch = await forge.getDefaultBranch(repo);
-			const root = await readPolicy(forge, repo, defaultBranch);
+			const root = await readPolicy(forge, repo, defaultBranch, defaultPolicy);
 			if (root === undefined) return "enforce";
 			const read = await modes(defaultBranch, root).catch(() => undefined);
 			if (read === undefined) return "enforce";
@@ -96,7 +99,7 @@ export function createPolicyFiles(forge: Forge) {
 			read.push(found);
 		}
 		const aboveFolders = [...new Set(folders.flatMap(foldersAbove))].filter((f) => !folders.includes(f));
-		const above = (await Promise.all(aboveFolders.map((f) => readPolicyIn(forge, ref.repo, f, headSha)))).filter((f) => f !== undefined);
+		const above = (await Promise.all(aboveFolders.map((f) => readPolicyAbove(ref.repo, f, headSha)))).filter((f) => f !== undefined);
 		const reaching = inheritedLocals([...above, ...read]);
 		/** The changed Policies with errors: the locals that they give to the Policies below them are not known. */
 		const broken: string[] = [];
@@ -141,11 +144,11 @@ export function createPolicyFiles(forge: Forge) {
 		if (changedFolders.length === 0) return [];
 		const listed = await forge.listFiles(repo, headSha);
 		if (listed === undefined) {
-			if ((await readPolicy(forge, repo, headSha)) === undefined) return [];
+			if ((await readPolicy(forge, repo, headSha, defaultPolicy)) === undefined) return [];
 			return ["Policy files: Open Ship cannot list every file at the head commit, so it cannot check the Nested Policies below the changed Policy files"];
 		}
 		const policyPaths = policyPathsOf(listed);
-		if (!policyPaths.has("")) return [];
+		if (!policyPaths.has("") && defaultPolicy === undefined) return [];
 		const isBelow = (folder: string) => changedFolders.some((c) => c !== folder && inFolder(c, `${folder}/x`) !== undefined);
 		const folders = [...policyPaths.keys()].filter((f) => !changedFolders.includes(f) && isBelow(f) && !isBelowAny(f, broken)).sort();
 		if (folders.length === 0) return [];
@@ -171,7 +174,8 @@ export function createPolicyFiles(forge: Forge) {
 		const tooLarge = policyFilesLimitError(changed.length + files.length, policyFilesBytes([...changed, ...files]));
 		if (tooLarge !== undefined) return [tooLarge];
 
-		const reaching = inheritedLocals([...changed, ...aboveFolders.map(fileOf).filter((f) => f !== undefined), ...files]);
+		const root = !policyPaths.has("") && !changedFolders.includes("") ? [defaultPolicy!] : [];
+		const reaching = inheritedLocals([...root, ...changed, ...aboveFolders.map(fileOf).filter((f) => f !== undefined), ...files]);
 		const errors: string[] = [];
 		for (const file of files) {
 			if (!usesInheritedLocal(file.text)) continue;
@@ -180,6 +184,12 @@ export function createPolicyFiles(forge: Forge) {
 			errors.push(...own.map((e) => `In \`${file.path}\`: ${e}`));
 		}
 		return errors;
+	}
+
+	/** The Policy file of a folder above a changed Policy, at a ref. The Default Policy stands in for a missing root Policy. */
+	async function readPolicyAbove(repo: RepoRef, folder: string, ref: string): Promise<PolicyFile | undefined> {
+		const found = await readPolicyIn(forge, repo, folder, ref);
+		return found ?? (folder === "" ? defaultPolicy : undefined);
 	}
 
 	/**
@@ -210,9 +220,23 @@ export function createPolicyFiles(forge: Forge) {
 	return { loadClassifiers, checkChangedPolicyFiles, pullRequestMode, modeAfterError };
 }
 
-/** The root Policy at a ref: `.open-ship/approvals.yml`, or `.open-ship/approvals.yaml` when the first does not exist. */
-export function readPolicy(forge: Forge, repo: RepoRef, ref: string): Promise<PolicyFile | undefined> {
-	return readPolicyIn(forge, repo, "", ref);
+/**
+ * The `path` of the Default Policy: the Policy that the Instance config (`default_policy`) gives to each Repo with no
+ * root Policy file.
+ */
+export const DEFAULT_POLICY_PATH = "default_policy";
+
+/** The Default Policy as a root Policy file, from its YAML text. */
+export function defaultPolicyFile(text: string): PolicyFile {
+	return { folder: "", path: DEFAULT_POLICY_PATH, text };
+}
+
+/**
+ * The root Policy at a ref: `.open-ship/approvals.yml`, or `.open-ship/approvals.yaml` when the first does not exist.
+ * With neither file, the Default Policy (`defaultPolicy`), if the Instance config gives one.
+ */
+export async function readPolicy(forge: Forge, repo: RepoRef, ref: string, defaultPolicy?: PolicyFile): Promise<PolicyFile | undefined> {
+	return (await readPolicyIn(forge, repo, "", ref)) ?? defaultPolicy;
 }
 
 /** The Policy file of a folder at a ref (`""` is the Repo root), with the same two names as the root Policy. */

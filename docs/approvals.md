@@ -30,6 +30,29 @@ A file that no Rule covers asks nobody, and Open Ship does not approve a pull re
 
 When GitHub refuses to dismiss Open Ship's approval in Enforce mode, the Check waits with the title "Open Ship's approval still stands; dismiss it", and its summary names the review. Dismiss that review on the pull request: Open Ship then evaluates the Policy again. Each evaluation also tries the dismissal again, and the Check shows the result of the Policy when the approval is gone.
 
+## A Default Policy for each Repo
+
+An Operator can give a Policy to each Repo that has no Policy file: `default_policy` in the Instance config, in the format of `.open-ship/approvals.yml`. A Repo whose default branch has no `.open-ship/approvals.yml` and no `.open-ship/approvals.yaml` then gets the "Open Ship Approvals" Check from the Default Policy. A Policy file in the Repo root replaces the Default Policy completely; nothing is merged. Nested Policies apply below the Default Policy, as below a root Policy file. The Check summary and the results comment say when the Policy comes from the Instance config.
+
+This Default Policy lets Open Ship approve a pull request when its Review leaves no Important Finding open:
+
+```yaml
+default_policy:
+  version: 1
+  mode: enforce
+  rules:
+    - purpose: Open Ship approves a pull request when its Review leaves no Important Finding open
+      paths: ["**"]
+      verdict: { open_ship: approves, seats: 0 }
+      override:
+        - if: "open-ship/code_review != pass"
+          verdict: { open_ship: comments }
+```
+
+`seats: 0` asks for no Seat. `open-ship/code_review` starts the Review that it needs only where the Repo config, or the Default Repo config, has a Review trigger other than `manual`. Protected files still need one person with write access (see [Protected files](#protected-files)).
+
+`serve` does not start, and `check-config` fails with each error, when the Default Policy breaks the rules or the limits of a Policy file. `check-config` prints whether a Default Policy is set, and its mode.
+
 ## Approvals Commands
 
 People with write access can comment these Commands on a pull request:
