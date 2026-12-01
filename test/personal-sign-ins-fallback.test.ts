@@ -2,6 +2,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { type Browser, connectPersonalSignIn, DASHBOARD_ENV, type MySignIn, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { candidateOf, classificationMessage, verdictMessage } from "./harness/scripted-models.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
 // What pays when the Payer has no working Personal sign-in (`personal_sign_ins.fallback`), and what happens when the
@@ -415,5 +416,232 @@ describe("fallback: none for the Runs that the opener pays for, and for the Stew
 		const stopped = comments.filter((c) => c.includes("Classifier run"));
 		expect(stopped).toHaveLength(1);
 		expect(stopped[0]).toContain("**Open Ship** did not start a Classifier run: No Member pays for this Run");
+	});
+});
+
+/** `personalSignIns("payer")` with `fallback_payer: alice`, and no Instance Credential. */
+function fallbackPayer(c: ConfigObject): void {
+	noInstanceCredential("instance")(c);
+	c.personal_sign_ins = { fallback: "payer", fallback_payer: "Alice" };
+}
+
+async function startPayer(repoConfig: Record<string, unknown> = { review: { trigger: "manual" } }, config: (c: ConfigObject) => void = fallbackPayer): Promise<TestInstance> {
+	instance = await TestInstance.start({ config, env: { ...ENV, SCRIPTED_API_KEY: undefined } });
+	for (const login of ["alice", "bob"]) instance.forge.addOrgMember("acme", login);
+	instance.forge.setRepoConfig("acme/app", repoConfig);
+	return instance;
+}
+
+describe("fallback: payer", () => {
+	it("runs the Command Review of a Member with no sign-in on the Fallback Payer's sign-in, and the payer line says so", async () => {
+		const open = await startPayer();
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+
+		const pr = await commandReview(open, 30, "bob");
+
+		expect(open.subscription.accessTokens.length).toBeGreaterThan(0);
+		expect(new Set(open.subscription.accessTokens)).toEqual(new Set(["access-alice"]));
+		expect(open.lens.calls + open.verifier.calls).toBe(0);
+		expect(signInComments(open, 30)).toEqual([]);
+		expect(reviewCheck(open, pr).output.summary).toContain("Paid by @alice (scripted-sub subscription, Fallback Payer)");
+	});
+
+	it("runs a Run with no Payer, such as the automatic Review of a pull request that a bot opened, on the Fallback Payer's sign-in", async () => {
+		const open = await startPayer({ review: { trigger: "once" } });
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+
+		const pr = await botPullRequest(open, 31);
+
+		expect(new Set(open.subscription.accessTokens)).toEqual(new Set(["access-alice"]));
+		expect(signInComments(open, 31)).toEqual([]);
+		expect(reviewCheck(open, pr).output.summary).toContain("Paid by @alice (scripted-sub subscription, Fallback Payer)");
+	});
+
+	it("runs the Run of a Member whose sign-in has no model for one of its roles on the Fallback Payer's sign-in", async () => {
+		const open = await startPayer({ review: { trigger: "manual" } }, (c) => {
+			fallbackPayer(c);
+			c.model_roles.lens.personal = { "scripted-sub": "scripted-pro", "scripted-sub-b": "scripted" };
+		});
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await connectPersonalSignIn(await member(open, "bob"), "scripted-sub-b", "bob");
+
+		const pr = await commandReview(open, 32, "bob");
+
+		expect(open.subscriptionB.calls).toBe(0);
+		expect(new Set(open.subscription.accessTokens)).toEqual(new Set(["access-alice"]));
+		expect(signInComments(open, 32)).toEqual([]);
+		expect(reviewCheck(open, pr).output.summary).toContain("Paid by @alice (scripted-sub subscription, Fallback Payer)");
+	});
+
+	it("runs the Command Review of a Member with a working sign-in on that Member's own sign-in", async () => {
+		const open = await startPayer();
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await connectPersonalSignIn(await member(open, "bob"), "scripted-sub", "bob");
+
+		const pr = await commandReview(open, 33, "bob");
+
+		expect(new Set(open.subscription.accessTokens)).toEqual(new Set(["access-bob"]));
+		const summary = reviewCheck(open, pr).output.summary;
+		expect(summary).toContain("Paid by @bob (scripted-sub subscription)");
+		expect(summary).not.toContain("Fallback Payer");
+	});
+
+	it("keeps the Fallback Payer across a restart: the calls after the restart use the same sign-in", async () => {
+		const open = await startPayer();
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 34 });
+		const held = open.subscription.hold();
+		await open.sendComment(pr, "@open-ship review", { author: "bob" });
+		await held.reached;
+
+		await open.stop();
+		open.subscription.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		open.subscription.fallback((context) => verdictMessage(candidateOf(context), "confirmed"));
+		await open.boot();
+		await open.reviewCompleted(pr);
+
+		// The held Lens call, the Lens call again after the restart, then the verifier that started after it.
+		expect(open.subscription.accessTokens).toEqual(["access-alice", "access-alice", "access-alice"]);
+		expect(open.lens.calls + open.verifier.calls).toBe(0);
+		expect(reviewCheck(open, pr).output.summary).toContain("Paid by @alice (scripted-sub subscription, Fallback Payer)");
+	});
+});
+
+describe("fallback: payer in the Instance config", () => {
+	const env = { ...ENV, SCRIPTED_API_KEY: undefined };
+
+	it("passes check-config with no Instance Credential, which makes no model call and names the Fallback Payer", async () => {
+		instance = await TestInstance.start({ boot: false, config: fallbackPayer, env });
+
+		const output = await instance.checkConfigOutput({ skipSandbox: true });
+
+		expect(output).toMatchObject({ code: 0, stderr: "" });
+		expect(output.stdout).toContain("is valid.");
+		expect(output.stdout).toContain("Personal sign-ins: on, fallback: payer, Fallback Payer: @alice");
+		expect(output.stdout).not.toContain("Credential ");
+		expect(instance.lens.calls + instance.verifier.calls + instance.subscription.calls).toBe(0);
+	});
+
+	for (const [name, settings, error] of [
+		["fallback: payer with no fallback_payer", { fallback: "payer" }, "personal_sign_ins.fallback_payer: is required with fallback: payer"],
+		["fallback_payer with fallback: none", { fallback: "none", fallback_payer: "alice" }, "personal_sign_ins.fallback_payer: is only for fallback: payer (fallback: none)"],
+		["fallback_payer with the default fallback", { fallback_payer: "alice" }, "personal_sign_ins.fallback_payer: is only for fallback: payer (fallback: instance)"],
+		["a fallback_payer that is no GitHub login", { fallback: "payer", fallback_payer: "@alice" }, "personal_sign_ins.fallback_payer: is not a GitHub login: @alice"],
+	] as const) {
+		it(`refuses ${name}: the Instance does not start, and check-config fails`, async () => {
+			const config = (c: ConfigObject) => {
+				personalSignIns(undefined)(c);
+				c.personal_sign_ins = settings;
+			};
+			await expect(TestInstance.start({ config, env: ENV })).rejects.toThrow(error);
+			await expect(TestInstance.start({ boot: false, config, env: ENV }).then((i) => (instance = i).checkConfig())).rejects.toThrow(error);
+		});
+	}
+});
+
+describe("fallback: payer, the payer line and the Spend", () => {
+	const BASE = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
+	const BROKEN = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
+
+	/** `fallbackPayer` with a model for each Model role on a `scripted-sub` sign-in, and each Spend limit at 0. */
+	function everyRole(c: ConfigObject): void {
+		fallbackPayer(c);
+		c.model_roles.steward.personal = { "scripted-sub": "scripted" };
+		c.model_roles.classifier.personal = { "scripted-sub": "scripted" };
+		c.spend_limit = 0;
+	}
+
+	it("shows the payer line on the Run page, and counts the tokens in the Fallback Payer's My Spend, not in the Spend limits", async () => {
+		const open = await startPayer({ review: { trigger: "manual" } }, everyRole);
+		open.now = new Date("2026-11-20T10:00:00Z");
+		const alice = await member(open, "alice");
+		const bob = await member(open, "bob");
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+
+		const pr = await commandReview(open, 40, "bob");
+
+		const tokens = open.subscription.usages.reduce((total, u) => total + u.totalTokens, 0);
+		expect(tokens).toBeGreaterThan(0);
+		expect(open.forge.comments("acme/app", 40).map((c) => c.body).join("\n")).not.toContain("Spend limit");
+		const name = encodeURIComponent(open.reviewRunName(pr));
+		expect((await bob.json<{ run: { paidBy: unknown } }>(`/run?name=${name}`)).run.paidBy).toEqual({
+			type: "personal",
+			login: "alice",
+			provider: "scripted-sub",
+			fallbackPayer: true,
+		});
+		expect((await bob.page(`/run?name=${name}`)).body).toContain("Paid by @alice (scripted-sub subscription, Fallback Payer)");
+		type MySpend = { mine: { total: { totalTokens: number } } };
+		expect((await alice.json<MySpend>("/spend?month=2026-11")).mine.total.totalTokens).toBe(tokens);
+		expect((await bob.json<MySpend>("/spend?month=2026-11")).mine.total.totalTokens).toBe(0);
+	});
+
+	it("is in the Steward comment of a session that a Member with no sign-in starts", async () => {
+		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, everyRole);
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		const pr = await open.forge.addGitPullRequest({ repo: "acme/app", number: 41 }, { base: { "src/sum.ts": BASE }, head: { "src/sum.ts": BROKEN } });
+
+		await open.sendComment(pr, "@open-ship steward", { author: "bob" });
+		const comments = await commentLike(open, 41, /waits for/);
+
+		expect(comments.find((c) => c.includes("waits for"))).toContain("Paid by @alice (scripted-sub subscription, Fallback Payer)");
+		expect(comments.join("\n")).not.toContain("Spend limit");
+	});
+
+	it("is beside each Classifier answer in the Approvals Check of a pull request that a bot opened", async () => {
+		const open = await startPayer({ review: { trigger: "manual" } }, everyRole);
+		open.forge.setPolicy("acme/app", {
+			version: 1,
+			mode: "enforce",
+			rules: [{ purpose: "Code changes", paths: ["**"], verdict: { open_ship: "comments", seats: 2 }, override: [{ if: "repo/change_risk <= medium", verdict: { seats: 1 } }] }],
+		});
+		open.forge.setClassifier("acme/app", "change_risk", {
+			version: 1,
+			description: "How risky is this change to ship?",
+			model: "classifier",
+			prompt: "Rate how risky this change is to ship.",
+			outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
+		});
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		open.subscription.reply(classificationMessage({ risk: "low" }));
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 42, author: "renovate[bot]", authorType: "Bot" });
+
+		await open.sendPullRequest("opened", pr);
+		// A bot is no person, so the one seat waits for a human review.
+		const check = await open.approvalsCheck(pr, "Waiting on human review from any person (0/1)");
+
+		expect(open.subscription.accessTokens).toEqual(["access-alice"]);
+		expect(check.output?.summary).toContain("`repo/change_risk`: risk = low · Paid by @alice (scripted-sub subscription, Fallback Payer)");
+	});
+});
+
+describe("fallback: payer on My sign-in", () => {
+	it("tells a Member with no sign-in that the Fallback Payer pays, and tells the Fallback Payer what their sign-in pays for", async () => {
+		const open = await startPayer();
+		const alice = await member(open, "alice");
+		const bob = await member(open, "bob");
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+
+		const bobPage = (await bob.page("/me/sign-in")).body;
+		expect(bobPage).toContain("You have no Personal sign-in. The Fallback Payer @alice pays for the Runs that you cause.");
+		expect(bobPage).not.toContain("You are the Fallback Payer");
+		expect(await bob.json<{ fallback: string; fallbackPayer: string }>("/me/sign-in")).toMatchObject({ fallback: "payer", fallbackPayer: "alice" });
+
+		const alicePage = (await alice.page("/me/sign-in")).body;
+		expect(alicePage).toContain("You are the Fallback Payer of this Instance: your Personal sign-in pays for each Run that no other Personal sign-in pays for.");
+		expect(alicePage).toContain("Open Ship deletes your sign-in. You are the Fallback Payer, so after this the Runs that no other Personal sign-in pays for do not start.");
+	});
+
+	it("tells a Member whose sign-in the provider rejected that the Fallback Payer pays until they connect again", async () => {
+		const open = await startPayer();
+		const alice = await member(open, "alice");
+		const bob = await member(open, "bob");
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		open.subscription.signInLifetimeMs = -1_000;
+		await connectPersonalSignIn(bob, "scripted-sub", "bob");
+		open.subscription.refreshError = "invalid_grant: refresh token revoked";
+		await commandReview(open, 50, "bob");
+
+		expect((await bob.page("/me/sign-in")).body).toContain("Until then, the Fallback Payer @alice pays for the Runs that you cause.");
 	});
 });

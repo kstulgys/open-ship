@@ -272,6 +272,8 @@ export interface MySignInData {
 	readonly csrf: string;
 	/** What pays when the Member has no working Personal sign-in. */
 	readonly fallback: PersonalSignInSettings["fallback"];
+	/** The GitHub login of the Fallback Payer, with `fallback: payer`. */
+	readonly fallbackPayer?: string;
 	readonly providers: readonly { readonly id: string; readonly name: string }[];
 	/** `connectedAt` as an ISO time. */
 	readonly signIn: { readonly provider: string; readonly connectedAt: string; readonly state: string } | null;
@@ -283,19 +285,38 @@ export function renderMySignIn(user: PageUser, data: MySignInData): string {
 	const intro = `<p>Connect your own model subscription here. Your subscription then pays for the Runs that you cause: the Reviews that you ask for with a Command, the Steward sessions that you start and the automatic Runs on the pull requests that you open.</p>
 <p>Read the terms of your provider before you connect. When an automated service uses a consumer subscription, this can break the terms of your provider, also when the subscription pays only for your own work.</p>
 <p>Open Ship keeps your sign-in encrypted on the data volume of this Instance. The Operator of this Instance can decrypt your sign-in.</p>`;
-	const noSignIn =
-		data.fallback === "none"
-			? "You have no Personal sign-in. Runs that you cause do not start until you connect one."
-			: "You have no Personal sign-in. Runs that you cause use the Instance Credential.";
+	const youPay = data.fallbackPayer !== undefined && data.fallbackPayer === user.login.toLowerCase();
+	const otherPays = data.fallbackPayer !== undefined && !youPay;
+	const fallbackPayer = youPay
+		? "<p>You are the Fallback Payer of this Instance: your Personal sign-in pays for each Run that no other Personal sign-in pays for.</p>"
+		: "";
+	// What the Runs that the Member causes use when the Member has no working sign-in.
+	const until = otherPays
+		? `the Fallback Payer @${escapeHtml(data.fallbackPayer!)} pays for the Runs that you cause`
+		: youPay
+			? "the Runs that you cause, and each Run that no other Personal sign-in pays for, do not start"
+			: data.fallback === "none"
+				? "Runs that you cause do not start"
+				: "Runs that you cause use the Instance Credential";
+	const noSignIn = otherPays
+		? `You have no Personal sign-in. The Fallback Payer @${escapeHtml(data.fallbackPayer!)} pays for the Runs that you cause.`
+		: youPay
+			? "You have no Personal sign-in. The Runs that you cause, and each Run that no other Personal sign-in pays for, do not start until you connect one."
+			: data.fallback === "none"
+				? "You have no Personal sign-in. Runs that you cause do not start until you connect one."
+				: "You have no Personal sign-in. Runs that you cause use the Instance Credential.";
 	const reconnect =
 		data.signIn?.state === "needs-reconnect"
-			? `<p>The provider rejected this sign-in. Connect your subscription again below. Until then, ${data.fallback === "none" ? "Runs that you cause do not start" : "Runs that you cause use the Instance Credential"}.</p>`
+			? `<p>The provider rejected this sign-in. Connect your subscription again below. Until then, ${until}.</p>`
 			: "";
-	const current = data.signIn
+	const current = fallbackPayer + (data.signIn
 		? `<table><tr><th>Provider</th><th>Connected</th><th>State</th></tr><tr><td>${escapeHtml(data.signIn.provider)}</td><td>${escapeHtml(data.signIn.connectedAt.replace("T", " ").slice(0, 19))} UTC</td><td>${escapeHtml(data.signIn.state.replace("-", " "))}</td></tr></table>${reconnect}`
-		: `<p>${noSignIn}</p>`;
+		: `<p>${noSignIn}</p>`);
+	const afterDisconnect = youPay
+		? "You are the Fallback Payer, so after this the Runs that no other Personal sign-in pays for do not start."
+		: "The Runs that start after this use the fallback.";
 	const disconnect = data.signIn
-		? `<form method="post" action="/me/sign-in/disconnect">${csrf}<button>Disconnect</button> <span class="muted">Open Ship deletes your sign-in. The Runs that start after this use the fallback.</span></form>`
+		? `<form method="post" action="/me/sign-in/disconnect">${csrf}<button>Disconnect</button> <span class="muted">Open Ship deletes your sign-in. ${afterDisconnect}</span></form>`
 		: "";
 	const flow = data.flow;
 	let flowHtml = "";

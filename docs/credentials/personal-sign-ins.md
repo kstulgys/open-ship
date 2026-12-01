@@ -6,7 +6,7 @@ With Personal sign-ins, each Member connects their own model subscription on the
 - A Steward session: the person who added the `open-ship-steward` label or commented `@open-ship steward`, for every round of the session. An instruction from another person does not change the Payer.
 - An automatic Review, a Review that a Policy starts for `open-ship/code_review`, a custom Classifier run, and a Steward session that the Repo config starts: the person who opened the pull request.
 
-A pull request that a bot opened gives no Payer to these automatic Runs. Runs with no Payer, and Runs whose Payer has no working Personal sign-in, use the fallback (see [Fallback](#fallback) below): by default the Instance Credential of each Model role. A Run keeps its Payer until it ends, also after a restart.
+A pull request that a bot opened gives no Payer to these automatic Runs. Runs with no Payer, and Runs whose Payer has no working Personal sign-in, use the fallback (see [Fallback](#fallback) below): by default the Instance Credential of each Model role, or the Personal sign-in of the Fallback Payer with `fallback: payer`. A Run keeps its Payer until it ends, also after a restart.
 
 > [!WARNING]
 > When an automated service uses a consumer subscription, this can break the terms of the provider, also when each person pays only for their own work. The "My sign-in" page tells each Member this before they connect.
@@ -29,7 +29,7 @@ A pull request that a bot opened gives no Payer to these automatic Runs. Runs wi
 
 4. Run `open-ship check-config`.
 
-The `personal` map accepts only providers whose sign-in works from a server: `anthropic` (the Member pastes a code), `openai-codex` and `github-copilot` (device codes). The Instance does not start when `personal_sign_ins` is set and the `dashboard` block or the key variable is missing, or when a `personal` map names an unknown provider or model, or a provider with no such sign-in. A Model role with no model for the provider of the Payer's sign-in uses the fallback: with `instance`, its calls use the Instance Credential of the role, and the Spend limits apply to the Run; with `none`, the Run does not start (see [Fallback](#fallback)).
+The `personal` map accepts only providers whose sign-in works from a server: `anthropic` (the Member pastes a code), `openai-codex` and `github-copilot` (device codes). The Instance does not start when `personal_sign_ins` is set and the `dashboard` block or the key variable is missing, or when a `personal` map names an unknown provider or model, or a provider with no such sign-in. A Model role with no model for the provider of the Payer's sign-in uses the fallback: with `instance`, its calls use the Instance Credential of the role, and the Spend limits apply to the Run; with `none`, the Run does not start; with `payer`, the Personal sign-in of the Fallback Payer pays (see [Fallback](#fallback)).
 
 A Member opens "My sign-in" on the dashboard (`/me/sign-in`) and selects a provider. The page offers only the providers that the `personal` maps name. Each provider has its own sign-in flow:
 
@@ -43,7 +43,7 @@ When the sign-in is complete, the page shows the provider, the time of connectio
 
 Each Member's sign-in is in its own file, `<data_dir>/personal-sign-ins/<login>.enc`, named by the lower-case GitHub login. The format and the lock are the same as for `sign-ins.enc`, so a refresh for one Member never blocks the sign-in of another. The Operator holds the key and can decrypt every Personal sign-in. A Member whose GitHub login changes must connect again. Model calls stay in the Instance process, so the Sandbox never gets a Personal sign-in.
 
-Each Run shows who paid for its model calls, in a payer line: "Paid by @<login> (<provider> subscription)" when a Personal sign-in paid, "Instance Credential" when the Instance Credential paid, or "Not paid: …" when the fallback is `none` and the Run did not start. The line is in the Check details of a Review, in the comments of a Steward session, beside each Classifier answer in the Approvals Check, and on the Run page of the dashboard. On the Spend page, "My Spend" shows the tokens that your own Personal sign-in paid for in the month, by Agent and Repo.
+Each Run shows who paid for its model calls, in a payer line: "Paid by @<login> (<provider> subscription)" when a Personal sign-in paid, "Paid by @<login> (<provider> subscription, Fallback Payer)" when the Personal sign-in of the Fallback Payer paid, "Instance Credential" when the Instance Credential paid, or "Not paid: …" when the fallback is `none` or `payer` and the Run did not start. The line is in the Check details of a Review, in the comments of a Steward session, beside each Classifier answer in the Approvals Check, and on the Run page of the dashboard. On the Spend page, "My Spend" shows the tokens that your own Personal sign-in paid for in the month, by Agent and Repo. For the Fallback Payer, this includes the Runs that their sign-in paid for as Fallback Payer.
 
 ## Fallback
 
@@ -57,7 +57,19 @@ personal_sign_ins:
   fallback: none
 ```
 
-With `fallback: none`, the Instance needs no Instance Credential. A Model role on a built-in provider can leave out `credential`, and the Instance config can leave out the `credentials` block. Then only the Personal sign-ins of Members pay for model calls, and `check-config` makes no model call. With `fallback: instance`, each Model role on a built-in provider must name a Credential.
+- `payer`: the Instance Credential never pays. The Personal sign-in of the Fallback Payer, the Member that `fallback_payer` names by GitHub login, pays for each Run that no other working Personal sign-in pays for: a Run whose Payer has no working Personal sign-in, a Run with no Payer, and a Run whose Payer's sign-in has no model for one of its Model roles. A Member with a working Personal sign-in that has a model for each Model role of the Run still pays for their own Runs. The Fallback Payer is then the Payer of the Run, and the Run keeps this Payer until it ends, also after a restart. The Spend limits do not count these Runs, the same as for other Personal sign-ins. When the sign-in of the Fallback Payer does not work, or has no model for one of the Model roles of the Run, the Run does not start, and the comment names the Fallback Payer. When the provider rejects the sign-in of the Fallback Payer, the Run ends with one comment that names the Fallback Payer. The later Runs that need the Fallback Payer do not start until the Fallback Payer connects again. There is no second fallback.
+
+```yaml
+personal_sign_ins:
+  fallback: payer
+  fallback_payer: alice
+```
+
+`fallback: payer` puts the load of the team on the plan of one Member. This breaks the terms of the provider more clearly than the use of one person (see [ADR 0004](../adr/0004-members-pay-with-own-subscriptions.md)). Name a Member only when that Member agrees to take this risk to their account. Open Ship compares `fallback_payer` with GitHub logins in lower case. The Instance does not start, and `check-config` fails, when `fallback: payer` has no `fallback_payer`, when `fallback_payer` is set with another fallback, or when `fallback_payer` is not a GitHub login.
+
+With `fallback: payer`, "My sign-in" tells a Member with no working Personal sign-in that the Fallback Payer pays for the Runs that they cause. It tells the Fallback Payer that their sign-in pays for each Run that no other Personal sign-in pays for, and that after Disconnect those Runs do not start.
+
+With `fallback: none` or `payer`, the Instance needs no Instance Credential. A Model role on a built-in provider can leave out `credential`, and the Instance config can leave out the `credentials` block. Then only Personal sign-ins pay for model calls, and `check-config` makes no model call. With `fallback: instance`, each Model role on a built-in provider must name a Credential.
 
 The link in the comment is `<public_url>/me/sign-in`. Set `dashboard.public_url`, or the comment has only the path `/me/sign-in`.
 

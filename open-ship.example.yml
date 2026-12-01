@@ -222,7 +222,11 @@ sandbox:
 # personal_sign_ins:
 #   # What pays when the Payer has no working Personal sign-in, or when a Model
 #   # role has no model for the provider of the Payer's sign-in: instance (the
-#   # Instance Credential of each Model role) or none (the Instance Credential
+#   # Instance Credential of each Model role), none (the Instance Credential
 #   # never pays: the Run does not start, and Open Ship links the Payer to
-#   # "My sign-in"). Default: instance.
+#   # "My sign-in") or payer (the Personal sign-in of the Fallback Payer pays,
+#   # and the Instance Credential never pays). Default: instance.
 #   fallback: instance
+#   # With fallback: payer only: the GitHub login of the Fallback Payer. Read
+#   # the terms risk of one plan for the whole team first.
+#   # fallback_payer: alice

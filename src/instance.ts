@@ -301,7 +301,13 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 				spend: ledger,
 				log,
 				...(models.personalSignIns &&
-					config.personalSignIns && { personal: { signIns: models.personalSignIns, fallback: config.personalSignIns.fallback } }),
+					config.personalSignIns && {
+						personal: {
+							signIns: models.personalSignIns,
+							fallback: config.personalSignIns.fallback,
+							...(config.personalSignIns.fallbackPayer !== undefined && { fallbackPayer: config.personalSignIns.fallbackPayer }),
+						},
+					}),
 				...(options.clock && { clock: options.clock }),
 			}));
 	} catch (error) {
