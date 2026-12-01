@@ -569,6 +569,43 @@ describe("Nested Policies", () => {
 			expect(check.conclusion).toBe("failure");
 		});
 
+		it("keeps the root mode for a change too large to evaluate when its diff cannot be read", async () => {
+			const t = (instance = await TestInstance.start());
+			observeRootEnforcingBilling(t);
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf("services/billing/src/charge.ts"), changedFiles: 2000 });
+			t.forge.failNext("getPullRequestDiff", forgeHttpError(406, "Not Acceptable"));
+			// This event starts an Approvals Run and no other read of the diff, so the Run gets the failed read.
+			await t.sendPullRequest("ready_for_review", pr);
+
+			const check = await t.approvalsCheck(pr, "(observe mode) Change too large to evaluate");
+			expect(check.conclusion).toBe("neutral");
+		});
+
+		it("fails when an enforcing Nested Policy that holds a changed file cannot be parsed", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "observe", rules: [rule("Routine", ["**"], "approves")] });
+			setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [{ purpose: "Billing", paths: ["**"], use: ["@missing"] }] });
+
+			const pr = await open(t, 1, "services/billing/src/charge.ts");
+			const check = await t.approvalsCheck(pr, "The policy file on the default branch cannot be used");
+			expect(check.conclusion).toBe("failure");
+		});
+
+		it("fails when an enforcing Nested Policy that holds a changed file reads a Classifier with no definition", async () => {
+			const t = (instance = await TestInstance.start());
+			t.forge.setPolicy(REPO, { version: 1, mode: "observe", rules: [rule("Routine", ["**"], "approves")] });
+			setNestedPolicy(t, "services/billing", {
+				version: 1,
+				mode: "enforce",
+				rules: [{ purpose: "Low risk only", paths: ["**"], if: "repo/change_risk = low", verdict: { open_ship: "approves" } }],
+			});
+
+			const pr = await open(t, 1, "services/billing/src/charge.ts");
+			const check = await t.approvalsCheck(pr, "The policy file on the default branch cannot be used");
+			expect(check.conclusion).toBe("failure");
+			expect(check.output?.summary).toContain("no Classifier definition");
+		});
+
 		it("fails an evaluation that did not finish when an enforcing Nested Policy holds a changed file", async () => {
 			const t = (instance = await TestInstance.start());
 			observeRootEnforcingBilling(t);

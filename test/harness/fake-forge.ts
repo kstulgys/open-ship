@@ -72,8 +72,11 @@ export type HeldOperation =
 	| "removeLabel"
 	| "addReaction";
 
-/** The operations that `failNext` can make fail: each write that `holdNext` can hold, and the download of a commit. */
-export type FailingOperation = HeldOperation | "downloadCommit";
+/**
+ * The operations that `failNext` can make fail: each write that `holdNext` can hold, the download of a commit, and the
+ * fetch of the diff of a pull request.
+ */
+export type FailingOperation = HeldOperation | "downloadCommit" | "getPullRequestDiff";
 
 /** The login the fake Forge gives everything the Instance writes. */
 export const OPEN_SHIP_LOGIN = "open-ship[bot]";
@@ -760,6 +763,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async getPullRequestDiff(pr: PullRequestRef): Promise<string> {
+		this.#beforeWrite("getPullRequestDiff");
 		return this.#pull(pr).diff;
 	}
 
