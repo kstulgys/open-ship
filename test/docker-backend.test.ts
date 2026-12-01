@@ -63,4 +63,11 @@ describe("docker Sandbox backend (fake docker CLI)", () => {
 
 		expect(await docker.live()).toEqual([]);
 	});
+
+	it("fails a destroy with the error of docker when the Docker daemon cannot be reached", async () => {
+		await backend().create(await spec("steward-down"));
+		docker.stopDaemon();
+
+		await expect(backend().destroy("steward-down")).rejects.toThrow("docker rm failed: Cannot connect to the Docker daemon");
+	});
 });

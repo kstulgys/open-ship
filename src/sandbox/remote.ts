@@ -20,7 +20,7 @@ import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
 import type { SandboxEnvironment, SandboxNetwork, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
-import { INPUT_CHUNK, type RunResult, type SandboxDriver, type SandboxLayout, type SandboxRequestSize } from "./sandbox-parts.ts";
+import { homeLayout, INPUT_CHUNK, type RunResult, type SandboxDriver, type SandboxLayout, type SandboxRequestSize } from "./sandbox-parts.ts";
 
 /** How long a round waits in all for a create that the service refuses with 429, before the round fails. */
 export const CREATE_RETRY_LIMIT_MS = 30 * 60_000;
@@ -243,15 +243,9 @@ export function remoteDriver(settings: SandboxSettings, dataDir: string, clock?:
 			if (r.exitCode !== 0) throw new Error(`The Sandbox ${id} did not answer: ${r.stderr.trim()}`);
 			const [home = "", path = ""] = r.stdout.split("\n");
 			if (!home.startsWith("/")) throw new Error(`The Sandbox ${id} has no home folder`);
-			const layout: SandboxLayout = {
-				home,
-				workspace: `${home}/workspace`,
-				daemon: `${home}/.open-ship/pi-env`,
-				tmp: `${home}/.open-ship/tmp`,
-				ready: `${home}/.open-ship/ready`,
-			};
+			const { layout, fixed } = homeLayout(home, path);
 			const bridge = await bridges.ensure(id, (socket) => serveDaemon(socket, id, layout));
-			found.set(id, { fixed: { PATH: path, HOME: home, LANG: "C.UTF-8", GIT_TERMINAL_PROMPT: "0" }, bridge });
+			found.set(id, { fixed, bridge });
 			return layout;
 		},
 		target(id, layout, environment) {
