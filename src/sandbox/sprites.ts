@@ -23,11 +23,11 @@ import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
 import type { SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
-	type HomeLayout,
 	homeLayout,
 	INPUT_CHUNK,
 	type RunResult,
 	type SandboxDriver,
+	type SandboxLayout,
 	shellQuote,
 } from "./sandbox-parts.ts";
 
@@ -143,6 +143,13 @@ function withStatus(error: unknown): Error {
 	return new Error(`Sprites API error ${status}: ${(error as Error).message}`, { cause: error });
 }
 
+
+/** What the driver keeps for a Sprite once it has found its layout: the layout, the fixed variables and the bridge socket. */
+interface Found {
+	readonly layout: SandboxLayout;
+	readonly fixed: Readonly<Record<string, string>>;
+	readonly socket: string;
+}
 export function spritesDriver(settings: SandboxSettings, dataDir: string): SandboxDriver {
 	const account = settings.sprites;
 	if (!account) throw new Error("The sprites backend needs sandbox.sprites settings");
@@ -152,8 +159,8 @@ export function spritesDriver(settings: SandboxSettings, dataDir: string): Sandb
 			({ SpritesClient }) => new SpritesClient(account.token, { ...(account.apiUrl !== undefined && { baseURL: account.apiUrl }) }),
 		));
 	const bridges = bridgeSockets(join(dataDir, "sprites"));
-	/** The layout of each Sprite that `layout` found, and the bridge socket of its coding tools. */
-	const found = new Map<string, { layout: HomeLayout; socket: string }>();
+	/** The layout and fixed variables of each Sprite that `layout` found, and the bridge socket of its coding tools. */
+	const found = new Map<string, Found>();
 
 	/** A handle to the Sprite of Sandbox `id`. It makes no API call. */
 	const sprite = async (id: string): Promise<Sprite> => (await sdk()).sprite(spriteName(id));
@@ -162,31 +169,31 @@ export function spritesDriver(settings: SandboxSettings, dataDir: string): Sandb
 	 * Where things are in the Sprite, from one command that prints its own home folder and PATH. The command runs with
 	 * the Sprite's own variables. The bridge socket of the coding tools starts here too, because `target` cannot wait.
 	 */
-	async function probe(id: string): Promise<{ layout: HomeLayout; socket: string }> {
+	async function probe(id: string): Promise<Found> {
 		const handle = await sprite(id);
 		const r = await command(handle, ["sh", "-c", 'printf "%s\\n%s\\n" "$HOME" "$PATH"'], {});
 		if (r.exitCode !== 0) throw new Error(`The Sprite ${handle.name} did not answer: ${r.stderr.toString("utf8").trim()}`);
 		const [home = "", path = ""] = r.stdout.toString("utf8").split("\n");
 		if (!home.startsWith("/")) throw new Error(`The Sprite ${handle.name} has no home folder`);
-		const layout = homeLayout(home, path);
-		const socket = await bridges.ensure(id, (connection) => serveDaemon(connection, handle, layout));
-		const entry = { layout, socket };
+		const { layout, fixed } = homeLayout(home, path);
+		const socket = await bridges.ensure(id, (connection) => serveDaemon(connection, handle, layout, fixed));
+		const entry = { layout, fixed, socket };
 		found.set(id, entry);
 		return entry;
 	}
 
-	const layoutOf = async (id: string): Promise<HomeLayout> => (found.get(id) ?? (await probe(id))).layout;
+	const known = async (id: string): Promise<Found> => found.get(id) ?? (await probe(id));
 
 	/**
 	 * One pi-env client on `socket`: start the daemon in the Sprite as a command with no terminal, then pass bytes both
 	 * ways. The command's stdin takes bytes only after its WebSocket opens.
 	 */
-	async function serveDaemon(socket: Socket, handle: Sprite, layout: HomeLayout): Promise<void> {
+	async function serveDaemon(socket: Socket, handle: Sprite, layout: SandboxLayout, fixed: Readonly<Record<string, string>>): Promise<void> {
 		socket.on("error", () => socket.destroy());
 		const first = await daemonRequest(socket);
 		const cmd = handle.spawn(layout.daemon, first.line.split(" "), {
 			cwd: layout.workspace,
-			env: { ...layout.env },
+			env: { ...fixed },
 			maxRunAfterDisconnect: DAEMON_RUN_AFTER_DISCONNECT,
 		});
 		cmd.on("error", () => socket.destroy());
@@ -230,13 +237,13 @@ export function spritesDriver(settings: SandboxSettings, dataDir: string): Sandb
 			return deniesAll(await (await sprite(id)).getNetworkPolicy()) ? "off" : "on";
 		},
 		async exec(id, argv, options): Promise<RunResult> {
-			const layout = await layoutOf(id);
-			const assignments = variables(options.env, layout.env);
+			const { fixed } = await known(id);
+			const assignments = variables(options.env, fixed);
 			const [script, input] =
 				options.input === undefined
 					? [WITH_VARIABLES, assignments]
 					: [WITH_VARIABLES_THEN_INPUT, Buffer.concat([Buffer.from(`${assignments.length}\n`), assignments, options.input])];
-			const r = await command(await sprite(id), ["sh", "-c", script, "sh", ...argv], { cwd: options.cwd, env: layout.env, input });
+			const r = await command(await sprite(id), ["sh", "-c", script, "sh", ...argv], { cwd: options.cwd, env: fixed, input });
 			return { exitCode: r.exitCode, stdout: r.stdout.toString("utf8"), stderr: r.stderr.toString("utf8") };
 		},
 		async readFile(id, path) {
@@ -249,10 +256,10 @@ export function spritesDriver(settings: SandboxSettings, dataDir: string): Sandb
 		},
 		/** A stream on the stdin of `cat`, so the 16 MiB limit of a Sprites file write does not apply. */
 		async writeFile(id, path, bytes) {
-			const layout = await layoutOf(id);
+			const { layout, fixed } = await known(id);
 			const r = await command(await sprite(id), ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", path], {
 				cwd: layout.home,
-				env: layout.env,
+				env: fixed,
 				input: bytes,
 			});
 			if (r.exitCode !== 0) throw new Error(`Cannot write ${path} in the Sprite: ${r.stderr.toString("utf8").trim()}`);
@@ -273,7 +280,7 @@ export function spritesDriver(settings: SandboxSettings, dataDir: string): Sandb
 				kind: "daemon",
 				id: `sandbox:sprites:${id}`,
 				cwd: layout.workspace,
-				env: { ...environment.env, ...entry.layout.env },
+				env: { ...environment.env, ...entry.fixed },
 				command: bridgeCommand(entry.socket),
 			};
 		},

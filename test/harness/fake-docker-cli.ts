@@ -5,7 +5,8 @@
 //
 // Usage: node fake-docker-cli.ts <state folder> <docker arguments...>. The state folder holds `docker.log`, one folder
 // per container in `containers`, and the `report-network` file: when it exists, `docker inspect` reports its text
-// as the network mode of every container.
+// as the network mode of every container. When the `daemon-down` file exists, every command fails as the Docker CLI
+// does when it cannot reach the Docker daemon.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -70,6 +71,8 @@ function variables(flags: [string, string][]): Record<string, string> {
 	}
 	return env;
 }
+
+if (existsSync(join(state, "daemon-down"))) fail("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?");
 
 switch (command) {
 	case "run": {

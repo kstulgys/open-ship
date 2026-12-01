@@ -3,8 +3,8 @@
 // Every command runs with a fixed, small environment plus the variables that its Sandbox environment names; the
 // Instance config refuses an environment that names one of the Instance's own secrets (ADR 0005).
 //
-// The factory picks the Sandbox backend. A backend with a Sandbox driver runs through the Sandbox lifecycle
-// (lifecycle.ts); a backend with no driver yet keeps its own implementation.
+// The factory picks the Sandbox driver of the backend and wraps it in the Sandbox lifecycle (lifecycle.ts), so every
+// backend creates, opens, destroys and checks a Sandbox the same way.
 import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
 import type { SandboxSettings } from "../instance-config/instance-config.ts";

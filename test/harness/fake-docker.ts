@@ -57,6 +57,11 @@ export class FakeDocker {
 		writeFileSync(join(this.#folder, "report-network"), mode);
 	}
 
+	/** From now on, every docker command fails because the Docker daemon cannot be reached. */
+	stopDaemon(): void {
+		writeFileSync(join(this.#folder, "daemon-down"), "");
+	}
+
 	/** Stop the container of Sandbox `id`, as a restart of the Docker host does. */
 	async stop(id: string): Promise<void> {
 		const file = join(this.#folder, "containers", `${PREFIX}${id}`, "config.json");
