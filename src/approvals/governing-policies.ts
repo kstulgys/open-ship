@@ -49,7 +49,6 @@ export type GoverningPolicies =
 	| {
 			readonly kind: "unusable";
 			readonly root: PolicyFile;
-			readonly files: readonly PolicyFile[];
 			readonly mode: PolicyMode;
 			readonly path: string;
 			readonly errors: readonly string[];
@@ -67,8 +66,11 @@ export type GoverningPolicies =
 export interface KnownFacts {
 	/** The default branch of the Repo. */
 	readonly defaultBranch?: string;
-	/** The diff of the pull request. With it, the answer is never `unread`. */
-	readonly diff?: string;
+	/**
+	 * The diff of the pull request. With it, the answer is never `unread`. `null`: the caller could not fetch the diff, so
+	 * the answer is `unread` in a Repo with a Policy, and the module does not fetch the diff again.
+	 */
+	readonly diff?: string | null;
 }
 
 /** The Governing Policies module as `createGoverningPolicies` makes it. */
@@ -77,8 +79,8 @@ export type GoverningPoliciesModule = ReturnType<typeof createGoverningPolicies>
 /** The Policy files up to the parse: the diff could not be read, the files do not parse, or the parsed Policies. */
 type ParsedPolicyFiles =
 	| { readonly kind: "unread" }
-	| { readonly kind: "unparsed"; readonly files: PolicyFile[]; readonly mode: PolicyMode; readonly path: string; readonly errors: readonly string[] }
-	| { readonly kind: "parsed"; readonly files: PolicyFile[]; readonly mode: PolicyMode; readonly policies: readonly PlacedPolicy[] };
+	| { readonly kind: "unparsed"; readonly mode: PolicyMode; readonly path: string; readonly errors: readonly string[] }
+	| { readonly kind: "parsed"; readonly mode: PolicyMode; readonly policies: readonly PlacedPolicy[] };
 
 /**
  * The Governing Policies of pull requests as one Forge reads them. `defaultPolicy`: the Default Policy, which takes the
@@ -102,9 +104,10 @@ export function createGoverningPolicies(forge: Forge, defaultPolicy?: PolicyFile
 	/**
 	 * Read and parse the Policy files of a pull request on the default branch: the root Policy and the Nested Policies
 	 * above its changed files. Without `diff`, fetch it once. Parsed Policies give the mode of the Rule reach rule; Policy
-	 * files that do not parse give `enforce` when one of them asks for it.
+	 * files that do not parse give `enforce` when one of them asks for it. A `diff` of `null` gives `unread`.
 	 */
-	async function parsePolicyFiles(ref: PullRequestRef, defaultBranch: string, root: PolicyFile, diff?: string): Promise<ParsedPolicyFiles> {
+	async function parsePolicyFiles(ref: PullRequestRef, defaultBranch: string, root: PolicyFile, diff?: string | null): Promise<ParsedPolicyFiles> {
+		if (diff === null) return { kind: "unread" };
 		let text = diff;
 		if (text === undefined) {
 			try {
@@ -116,8 +119,8 @@ export function createGoverningPolicies(forge: Forge, defaultPolicy?: PolicyFile
 		const changed = diffFiles(text);
 		const files = await readPolicyFiles(forge, ref.repo, defaultBranch, changed, root);
 		const parsed = parsePolicies(files);
-		if (!parsed.ok) return { kind: "unparsed", files, mode: rawMode(files), path: parsed.path, errors: parsed.errors };
-		return { kind: "parsed", files, mode: policiesMode(parsed.policies, changed), policies: parsed.policies };
+		if (!parsed.ok) return { kind: "unparsed", mode: rawMode(files), path: parsed.path, errors: parsed.errors };
+		return { kind: "parsed", mode: policiesMode(parsed.policies, changed), policies: parsed.policies };
 	}
 
 	/**
@@ -131,13 +134,13 @@ export function createGoverningPolicies(forge: Forge, defaultPolicy?: PolicyFile
 		const root = await rootPolicy(ref.repo, defaultBranch);
 		if (root === undefined) return { kind: "none" };
 		const parsed = await parsePolicyFiles(ref, defaultBranch, root, known.diff);
-		if (parsed.kind === "unread") return { kind: "unread", root, mode: rawPolicyMode(root.text) };
-		const { files, mode } = parsed;
-		if (parsed.kind === "unparsed") return { kind: "unusable", root, files, mode, path: parsed.path, errors: parsed.errors };
+		if (parsed.kind === "unread") return { kind: "unread", root, mode: rootMode(root) };
+		const { mode } = parsed;
+		if (parsed.kind === "unparsed") return { kind: "unusable", root, mode, path: parsed.path, errors: parsed.errors };
 		const loaded = await loadClassifiers(ref.repo, parsed.policies.map((p) => p.policy), defaultBranch);
 		// A Classifier that Open Ship cannot read does not change the mode: the parsed Policies give it.
 		const unusable = classifierErrors(parsed.policies, loaded);
-		if (unusable) return { kind: "unusable", root, files, mode, path: unusable.path, errors: unusable.errors };
+		if (unusable) return { kind: "unusable", root, mode, path: unusable.path, errors: unusable.errors };
 		const readsReview = parsed.policies.some((p) => readsCodeReview(p.policy));
 		return { kind: "usable", root, policies: parsed.policies, loaded, mode, readsReview };
 	}
@@ -149,22 +152,23 @@ export function createGoverningPolicies(forge: Forge, defaultPolicy?: PolicyFile
 	 */
 	async function mode(ref: PullRequestRef, defaultBranch: string, root: PolicyFile): Promise<PolicyMode> {
 		const parsed = await parsePolicyFiles(ref, defaultBranch, root);
-		return parsed.kind === "unread" ? rawPolicyMode(root.text) : parsed.mode;
+		return parsed.kind === "unread" ? rootMode(root) : parsed.mode;
 	}
 
 	/**
-	 * The mode of a result after an error ended a Run of the pull requests `numbers`: one for an Approvals Run, the pull
-	 * requests of a merge group for the Merge queue stamp. `enforce` when one of them is in Enforce mode, or when a read
-	 * fails. With no pull request, the root Policy decides; with no root Policy, `enforce`.
+	 * The mode of a result after an error ended a Run of the pull requests that `numbers` lists: one for an Approvals Run,
+	 * the pull requests of a merge group for the Merge queue stamp. `enforce` when one of them is in Enforce mode, or when
+	 * a read fails. With no pull request, the root Policy decides; with no root Policy, `enforce`. The module calls
+	 * `numbers` itself, so a failed read of the list also gives `enforce`, and a Repo with no root Policy reads no list.
 	 */
-	async function modeAfterError(repo: RepoRef, numbers: readonly number[] | (() => Promise<readonly number[]>)): Promise<PolicyMode> {
+	async function modeAfterError(repo: RepoRef, numbers: () => Promise<readonly number[]>): Promise<PolicyMode> {
 		try {
 			const defaultBranch = await forge.getDefaultBranch(repo);
 			const root = await rootPolicy(repo, defaultBranch);
 			if (root === undefined) return "enforce";
-			const listed = typeof numbers === "function" ? await numbers() : numbers;
+			const listed = await numbers();
 			const modes = await Promise.all(listed.map((number) => mode({ repo, number }, defaultBranch, root)));
-			if (modes.length === 0) return rawPolicyMode(root.text);
+			if (modes.length === 0) return rootMode(root);
 			return modes.includes("enforce") ? "enforce" : "observe";
 		} catch {
 			return "enforce";

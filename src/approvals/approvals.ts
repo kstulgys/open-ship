@@ -38,7 +38,7 @@ import { gatherFacts } from "./facts.ts";
 import { createMergeQueueStamp, type MergeGroupRequest } from "./merge-queue.ts";
 import { createPolicyChange, type PolicyChangeRequest } from "./policy-change.ts";
 import { createApprovalsOutput, type KeptApprovals } from "./outcome.ts";
-import { createGoverningPolicies } from "./governing-policies.ts";
+import { createGoverningPolicies, type GoverningPolicies } from "./governing-policies.ts";
 import type { PlacedPolicy, PolicyFile, PolicyMode } from "./policy.ts";
 import { earlierHead, keptApprovals, readHeld, type TrackedHead, trackHead } from "./reuse.ts";
 import { NO_STEWARD_WORK, type StewardWork, stewardWork, wakeAfterResult } from "./wakes.ts";
@@ -134,7 +134,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 
 	/** Write the result of an evaluation that an error ended. */
 	async function failed(ref: PullRequestRef, headSha: string, error: unknown): Promise<void> {
-		const mode = await governingPolicies.modeAfterError(ref.repo, [ref.number]);
+		const mode = await governingPolicies.modeAfterError(ref.repo, async () => [ref.number]);
 		await output.writeCheck(ref, headSha, unfinishedResult(mode, errorText(error)));
 	}
 
@@ -163,15 +163,27 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const defaultBranch = await forge.getDefaultBranch(repo);
 		const reviews = await forge.listSubmittedReviews(ref);
 		const withoutPolicy = () => answerWithoutPolicy(forge, ref, defaultBranch, action);
+		// One approval of a commit would count for every open pull request with that head commit.
+		const withhold = (governing: GoverningPolicies) =>
+			withheld.withhold(ref, pr.headSha, governing.kind === "none" ? undefined : governing.mode, reviews, run);
 		// A change this large is not read at all: its diff is too big to fetch and to judge.
 		if (pr.changedFiles >= MAX_CHANGED_FILES) return evaluateTooLarge(ref, pr, defaultBranch, reviews, run, withoutPolicy);
 		// The rules that apply are the ones on the default branch, never the pull request's own. The root Policy turns
 		// Approvals on; the Nested Policies in the folders above the changed files join it. The Run fetches the diff once
-		// and reads the Governing Policies once, and Withheld gets that answer.
-		const diff = await forge.getPullRequestDiff(ref);
+		// and reads the Governing Policies once, and Withheld gets the mode of that answer.
+		let diff: string;
+		try {
+			diff = await forge.getPullRequestDiff(ref);
+		} catch (error) {
+			// Without the diff, the Governing Policies give the root mode, and Withheld uses it. A pull request that is
+			// alone fails.
+			const shared = await withhold(await governingPolicies.read(ref, { defaultBranch, diff: null }));
+			if (shared === "no-policy") return withoutPolicy();
+			if (shared === "withheld") return;
+			throw error;
+		}
 		const governing = await governingPolicies.read(ref, { defaultBranch, diff });
-		// One approval of a commit would count for every open pull request with that head commit.
-		const shared = await withheld.withhold(ref, pr.headSha, governing, reviews, run);
+		const shared = await withhold(governing);
 		if (shared === "no-policy") return withoutPolicy();
 		if (shared === "withheld") return;
 		const files = diffFiles(diff);
@@ -207,11 +219,12 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		withoutPolicy: () => Promise<void>,
 	): Promise<void> {
 		const root = await governingPolicies.rootPolicy(ref.repo, defaultBranch);
-		const mode = root === undefined ? undefined : await governingPolicies.mode(ref, defaultBranch, root);
-		const shared = await withheld.withhold(ref, pr.headSha, mode === undefined ? { kind: "none" } : { mode }, reviews, run);
+		const governed = root && { root, mode: await governingPolicies.mode(ref, defaultBranch, root) };
+		const shared = await withheld.withhold(ref, pr.headSha, governed?.mode, reviews, run);
 		if (shared === "withheld") return;
-		if (root === undefined || mode === undefined) return withoutPolicy();
-		await output.publish(ref, pr.headSha, resultUnderRoot(root, tooLargeResult(mode, pr.changedFiles)), reviews, { mode });
+		if (governed === undefined) return withoutPolicy();
+		const { mode } = governed;
+		await output.publish(ref, pr.headSha, resultUnderRoot(governed.root, tooLargeResult(mode, pr.changedFiles)), reviews, { mode });
 	}
 
 	/** Evaluate usable Policies: gather the facts, ask the Classifiers, and apply `reuse`. */

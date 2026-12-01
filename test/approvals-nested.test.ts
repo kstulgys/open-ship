@@ -629,6 +629,34 @@ describe("Nested Policies", () => {
 			expect(check.conclusion).toBe("failure");
 		});
 
+		it("gives a Withheld pull request the Withheld result when its diff cannot be read", async () => {
+			const t = (instance = await TestInstance.start());
+			observeRootEnforcingBilling(t);
+			const shared = "shared".padEnd(40, "0");
+			const diff = diffOf("services/billing/src/charge.ts");
+			t.forge.addPullRequest({ repo: REPO, number: 1, headSha: shared, headRef: "one", diff });
+			const second = t.forge.addPullRequest({ repo: REPO, number: 2, headSha: shared, headRef: "two", diff });
+			t.forge.failNext("getPullRequestDiff", forgeHttpError(406, "Not Acceptable"));
+			// This event starts an Approvals Run and no other read of the diff, so the Run gets the failed read.
+			await t.sendPullRequest("ready_for_review", second);
+
+			// Without the diff, the Withheld result is in the root mode, and the Run does not fetch the diff again.
+			const check = await t.approvalsCheck(second, "Withheld: another open pull request has the same head commit");
+			expect(check.status).toBe("completed");
+			expect(t.forge.diffFetches(REPO, 2)).toBe(1);
+		});
+
+		it("fails the Run of a pull request that is alone when its diff cannot be read", async () => {
+			const t = (instance = await TestInstance.start());
+			observeRootEnforcingBilling(t);
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf("services/billing/src/charge.ts") });
+			t.forge.failNext("getPullRequestDiff", forgeHttpError(406, "Not Acceptable"));
+			await t.sendPullRequest("ready_for_review", pr);
+
+			const check = await t.approvalsCheck(pr, "Approvals did not finish: 406 Not Acceptable");
+			expect(check.conclusion).toBe("failure");
+		});
+
 		it("holds the Withheld Check of a pull request under the enforcing Nested Policy when GitHub refuses to dismiss the approval", async () => {
 			const t = (instance = await TestInstance.start());
 			observeRootEnforcingBilling(t);

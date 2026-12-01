@@ -9,12 +9,6 @@ import { approvalsExternalId, createApprovalsOutput } from "./outcome.ts";
 import type { PolicyMode } from "./policy.ts";
 import { pullRequestKey } from "./records.ts";
 
-/**
- * What Withheld needs of the Governing Policies of a pull request: whether the Repo has a Policy, and the mode of the
- * Approvals Check. An answer of the Governing Policies module fits, so Withheld reads no Policy file itself.
- */
-export type WithheldPolicies = { readonly kind: "none" } | { readonly mode: PolicyMode };
-
 /** `evaluate`: start an Approvals Run for another pull request, as an event would. */
 export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsRequest) => Promise<unknown>) {
 	const { publish } = createApprovalsOutput(forge);
@@ -23,12 +17,13 @@ export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsReque
 	 * Withhold the pull request when other open pull requests have its head commit: write the Withheld result, evaluate
 	 * again each other pull request that is not Withheld yet, and return `withheld`. In a Repo with no Policy, write
 	 * nothing and return `no-policy`. Otherwise evaluate again the pull requests that were withheld with this one, and
-	 * return `alone`. `governing`: the Governing Policies of the pull request, which the Run read before.
+	 * return `alone`. `mode`: the mode of the Approvals Check, from the Governing Policies that the Run read before, or
+	 * `undefined` in a Repo with no Policy. Withheld reads no Policy file itself.
 	 */
 	async function withhold(
 		ref: PullRequestRef,
 		headSha: string,
-		governing: WithheldPolicies,
+		mode: PolicyMode | undefined,
 		reviews: readonly SubmittedReview[],
 		run: RunContext,
 	): Promise<"withheld" | "no-policy" | "alone"> {
@@ -38,9 +33,9 @@ export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsReque
 			await release(ref, run);
 			return "alone";
 		}
-		if (!("mode" in governing)) return "no-policy";
+		if (mode === undefined) return "no-policy";
 		// In Enforce mode, a dismissal that GitHub refuses holds the Check, as it does after an evaluation.
-		await publish(ref, headSha, withheldResult(sharing, headSha), reviews, { mode: governing.mode });
+		await publish(ref, headSha, withheldResult(sharing, headSha), reviews, { mode });
 		await run.writeRecord(withheldKey(ref), { sha: headSha, with: sharing });
 		// The other pull requests are withheld too; each one that is not yet is evaluated again.
 		for (const other of sharing) {
