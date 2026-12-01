@@ -107,7 +107,7 @@ export function sandboxLifecycle(driver: SandboxDriver): SandboxBackend {
 		async check(environment) {
 			const id = `check-${randomBytes(6).toString("hex")}`;
 			try {
-				await driver.start(id, environment);
+				await driver.start(id, environment, { check: true });
 				await confirmNetwork(id, environment);
 				const layout = await driver.layout(id);
 				const r = await driver.exec(id, ["git", "--version"], { cwd: layout.home, env: environment.env });
@@ -122,7 +122,7 @@ export function sandboxLifecycle(driver: SandboxDriver): SandboxBackend {
 			if (opened) return opened;
 			await driver.destroy(spec.id);
 			const layout = await destroyOnFailure(spec.id, async () => {
-				await driver.start(spec.id, spec.environment, spec.size);
+				await driver.start(spec.id, spec.environment, { size: spec.size });
 				await confirmNetwork(spec.id, spec.environment);
 				const layout = await driver.layout(spec.id);
 				await fill(spec, layout);

@@ -113,6 +113,17 @@ export interface SandboxExecOptions {
 	readonly input?: Uint8Array;
 }
 
+/** What the lifecycle tells a driver about the Sandbox that `start` makes. */
+export interface SandboxStartOptions {
+	/** The Sandbox size to ask for; `undefined` asks for none. Only the remote driver reads it. */
+	readonly size?: SandboxRequestSize;
+	/**
+	 * True for the Sandbox of the backend check (`check-config`). A driver that waits and tries again when the platform
+	 * is busy throws at once instead, so `check-config` shows the error.
+	 */
+	readonly check?: boolean;
+}
+
 /**
  * What one Sandbox backend can do on its platform. The Sandbox lifecycle (lifecycle.ts) writes `create`, `open`,
  * `destroy` and `check` once over these calls, so a new Sandbox backend is one driver.
@@ -128,7 +139,7 @@ export interface SandboxDriver {
 	 * Make the Sandbox `id`, with the network of `environment` applied before any command runs. Retries and
 	 * keep-alives stay in the driver.
 	 */
-	start(id: string, environment: SandboxEnvironment, size?: SandboxRequestSize): Promise<void>;
+	start(id: string, environment: SandboxEnvironment, options?: SandboxStartOptions): Promise<void>;
 	/** Whether a Sandbox with this id exists, ready or half-made. */
 	find(id: string): Promise<boolean>;
 	/** The network that the platform reports for the Sandbox. */
