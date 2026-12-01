@@ -12,7 +12,7 @@ import { dockerDriver } from "./docker.ts";
 import { sandboxLifecycle } from "./lifecycle.ts";
 import { e2bDriver } from "./e2b.ts";
 import { localDriver } from "./local.ts";
-import { remoteBackend } from "./remote.ts";
+import { remoteDriver } from "./remote.ts";
 import type { SandboxBackend } from "./sandbox-parts.ts";
 import { spritesBackend } from "./sprites.ts";
 
@@ -27,7 +27,7 @@ export function createSandboxBackend(settings: SandboxSettings, dataDir: string,
 		case "sprites":
 			return spritesBackend(settings, dataDir);
 		case "remote":
-			return remoteBackend(settings, dataDir, clock);
+			return sandboxLifecycle(remoteDriver(settings, dataDir, clock));
 		case "local":
 			return sandboxLifecycle(localDriver(join(dataDir, "sandboxes")));
 	}

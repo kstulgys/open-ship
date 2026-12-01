@@ -1,12 +1,14 @@
 // The remote Sandbox backend: the Instance config keys, the refusals of serve and check-config, the backend check and
-// the destroy by id on the fake Sandbox service of test/harness/fake-remote-sandboxes.ts. The opt-in test against a real service is in
+// the calls of the remote Sandbox protocol on the fake Sandbox service of test/harness/fake-remote-sandboxes.ts. The
+// Sandbox lifecycle cases are in test/sandbox-lifecycle.test.ts. The opt-in test against a real service is in
 // test/remote-contract.test.ts.
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SandboxSettings } from "../src/instance-config/instance-config.ts";
 import { createSandboxBackend } from "../src/sandbox/sandbox.ts";
+import { FakeForge } from "./harness/fake-forge.ts";
 import { FakeRemoteSandboxes } from "./harness/fake-remote-sandboxes.ts";
 import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
@@ -139,7 +141,7 @@ describe("remote Sandbox backend check on a fake Sandbox service", () => {
 
 		const output = await instance.checkConfigOutput();
 
-		expect(output.stdout).toContain("environment default: failing: network: off, but the Sandbox service reports network on");
+		expect(output.stdout).toContain("environment default: failing: The Sandbox environment default has network: off, but the remote backend reports network on");
 		expect(output.code).toBe(1);
 		expect(service.created.map((c) => c.environment.network)).toEqual(["off"]);
 		expect(service.execs).toEqual([]);
@@ -155,9 +157,20 @@ describe("remote Sandbox backend check on a fake Sandbox service", () => {
 		expect(output.code).toBe(1);
 		expect(service.created).toEqual([]);
 	});
+
+	it("check-config prints failing with a 429 of the service at once, and does not send the create again", async () => {
+		instance = await TestInstance.start({ ...onFake(), boot: false });
+		service.refuseCreates = 1;
+
+		const output = await instance.checkConfigOutput();
+
+		expect(output.stdout).toContain("environment default: failing: Remote Sandbox API error 429: sandbox limit reached");
+		expect(output.code).toBe(1);
+		expect(service.createRequests.map((r) => r.status)).toEqual([429]);
+	});
 });
 
-describe("remote Sandbox backend destroy by id on a fake Sandbox service", () => {
+describe("remote Sandbox backend calls on a fake Sandbox service", () => {
 	let service: FakeRemoteSandboxes;
 	let dataDir: string;
 	beforeEach(async () => {
@@ -186,16 +199,36 @@ describe("remote Sandbox backend destroy by id on a fake Sandbox service", () =>
 		};
 	}
 
-	it("destroys a Sandbox of an environment that this process does not know, and does nothing when the Sandbox does not exist", async () => {
-		// An earlier Instance process made this Sandbox for a Repo environment.
-		await service.add("steward-repo-environment", { name: "repo.0123456789abcdef", setup: "true", network: "off", env: {} });
-		const backend = createSandboxBackend(settings(), dataDir);
+	it("creates a Sandbox in the order of the protocol: the create request with the whole environment, the home folder, then the checkout and the ready file", async () => {
+		const forge = new FakeForge();
+		try {
+			const pr = await forge.addGitPullRequest({ repo: "acme/app", number: 1 }, { base: { "a.txt": "a\n" }, head: { "a.txt": "b\n" } });
+			const environment = { name: "offline", image: "", template: "", setup: "npm ci\n", env: { ROUND_VALUE: "round-value" }, network: "off" as const };
+			const backend = createSandboxBackend(settings(), dataDir);
 
-		await backend.destroy("steward-repo-environment");
-		expect(service.live()).toEqual([]);
-		expect(service.destroyed).toEqual(["steward-repo-environment"]);
+			const sandbox = await backend.create({
+				id: "steward-protocol",
+				bundle: await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha),
+				branch: pr.headRef,
+				sha: pr.headSha,
+				environment,
+				size: "large",
+			});
 
-		await backend.destroy("steward-repo-environment");
-		expect(service.destroyed).toEqual(["steward-repo-environment"]);
+			const home = dirname(sandbox.target.cwd);
+			expect(service.created).toEqual([
+				{ id: "steward-protocol", environment: { name: "offline", setup: "npm ci\n", network: "off", env: { ROUND_VALUE: "round-value" } }, size: "large" },
+			]);
+			expect(service.execs.slice(0, 4).map((e) => e.argv)).toEqual([
+				["sh", "-c", 'printf "%s\\n%s\\n" "$HOME" "$PATH"'],
+				["mkdir", "-p", `${home}/workspace`, `${home}/.open-ship/tmp`],
+				["uname", "-m"],
+				["chmod", "755", `${home}/.open-ship/pi-env`],
+			]);
+			expect(sandbox.target).toMatchObject({ kind: "daemon", id: "sandbox:remote:steward-protocol", cwd: `${home}/workspace` });
+			expect(await readFile(`${home}/.open-ship/ready`, "utf8")).toBe("offline\n");
+		} finally {
+			await forge.dispose();
+		}
 	});
 });
