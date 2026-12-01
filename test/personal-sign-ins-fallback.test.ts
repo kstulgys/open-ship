@@ -645,3 +645,144 @@ describe("fallback: payer on My sign-in", () => {
 		expect((await bob.page("/me/sign-in")).body).toContain("Until then, the Fallback Payer @alice pays for the Runs that you cause.");
 	});
 });
+
+describe("fallback: payer when the Fallback Payer's sign-in does not pay", () => {
+	const NO_SIGN_IN = `@alice is the Fallback Payer of this Instance and has no working Personal sign-in. @alice, connect your subscription on My sign-in, then start the Run again: ${MY_SIGN_IN}`;
+
+	it("does not start the Command Review of a Member with no sign-in when the Fallback Payer has none: the comment and the Check name the Fallback Payer", async () => {
+		const open = await startPayer();
+
+		const pr = await commandReview(open, 60, "bob");
+
+		expect(open.lens.calls + open.verifier.calls + open.subscription.calls).toBe(0);
+		const comments = signInComments(open, 60);
+		expect(comments).toHaveLength(1);
+		expect(comments[0]).toContain(NO_SIGN_IN);
+		expect(comments[0]).not.toContain("@bob");
+		const check = reviewCheck(open, pr);
+		expect(check).toMatchObject({ status: "completed", conclusion: "neutral" });
+		expect(check.output.title).toBe("Not started: no Personal sign-in pays");
+		expect(check.output.summary).toContain(NO_SIGN_IN);
+		expect(check.output.summary).not.toContain("@bob");
+		expect(check.output.summary).toContain("Not paid: the Fallback Payer @alice has no working Personal sign-in");
+	});
+});
+
+describe("fallback: payer when the Fallback Payer's sign-in has no model for a role", () => {
+	it("does not start the Run, and the comment and the Check name the Fallback Payer, the provider and the role", async () => {
+		const open = await startPayer({ review: { trigger: "manual" } }, (c) => {
+			fallbackPayer(c);
+			c.model_roles.lens.personal = { "scripted-sub": "scripted-pro", "scripted-sub-b": "scripted" };
+		});
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub-b", "alice");
+
+		const pr = await commandReview(open, 61, "bob");
+
+		expect(open.lens.calls + open.verifier.calls + open.subscription.calls + open.subscriptionB.calls).toBe(0);
+		const comments = signInComments(open, 61);
+		expect(comments).toHaveLength(1);
+		expect(comments[0]).toContain("@alice is the Fallback Payer of this Instance, and the Personal sign-in of @alice (scripted-sub-b) has no model for the verifier role.");
+		expect(comments[0]).toContain(MY_SIGN_IN);
+		expect(comments[0]).not.toContain("@bob");
+		const check = reviewCheck(open, pr);
+		expect(check).toMatchObject({ status: "completed", conclusion: "neutral" });
+		expect(check.output.title).toBe("Not started: no Personal sign-in pays");
+		expect(check.output.summary).toContain("has no model for the verifier role");
+		expect(check.output.summary).toContain("Not paid: the Personal sign-in of the Fallback Payer @alice has no model for the verifier role");
+	});
+});
+
+describe("fallback: payer when the provider rejects the Fallback Payer's sign-in", () => {
+	it("ends the Run with one comment that names the Fallback Payer, and later Runs that need the Fallback Payer do not start until they connect again", async () => {
+		const open = await startPayer();
+		const alice = await member(open, "alice");
+		open.subscription.signInLifetimeMs = -1_000;
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		open.subscription.refreshError = "invalid_grant: refresh token revoked";
+
+		const rejected = await commandReview(open, 62, "bob");
+
+		expect(open.subscription.accessTokens).toEqual([]);
+		const comments = signInComments(open, 62);
+		expect(comments).toHaveLength(1);
+		expect(comments[0]).toContain("scripted-sub rejected the Personal sign-in of @alice, so this Run ended. @alice, connect your subscription again on My sign-in");
+		expect(comments[0]).not.toContain("@bob");
+		expect(reviewCheck(open, rejected)).toMatchObject({ conclusion: "neutral", output: { title: "Stopped: Personal sign-in rejected" } });
+		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
+		expect((await alice.page("/me/sign-in")).body).toContain("needs reconnect");
+		const refreshes = open.subscription.refreshes;
+
+		const next = await commandReview(open, 63, "bob");
+
+		expect(open.subscription.refreshes).toBe(refreshes);
+		expect(open.subscription.calls).toBe(0);
+		expect(signInComments(open, 63)[0]).toContain("@alice is the Fallback Payer of this Instance and has no working Personal sign-in.");
+		expect(reviewCheck(open, next).output.title).toBe("Not started: no Personal sign-in pays");
+
+		open.subscription.refreshError = undefined;
+		open.subscription.signInLifetimeMs = 3_600_000;
+		await connectPersonalSignIn(alice, "scripted-sub", "alice-again");
+		const paid = await commandReview(open, 64, "bob");
+
+		expect(new Set(open.subscription.accessTokens)).toEqual(new Set(["access-alice-again"]));
+		expect(reviewCheck(open, paid).output.summary).toContain("Paid by @alice (scripted-sub subscription, Fallback Payer)");
+	});
+});
+
+describe("fallback: payer when the Fallback Payer has no sign-in, for the Steward and the Classifiers", () => {
+	const POLICY = {
+		version: 1,
+		mode: "enforce",
+		rules: [{ purpose: "Code changes", paths: ["**"], verdict: { open_ship: "comments", seats: 2 }, override: [{ if: "repo/change_risk <= medium", verdict: { seats: 1 } }] }],
+	};
+	const CLASSIFIER = {
+		version: 1,
+		description: "How risky is this change to ship?",
+		model: "classifier",
+		prompt: "Rate how risky this change is to ship.",
+		outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
+	};
+	function everyRole(c: ConfigObject): void {
+		fallbackPayer(c);
+		c.model_roles.steward.personal = { "scripted-sub": "scripted" };
+		c.model_roles.classifier.personal = { "scripted-sub": "scripted" };
+	}
+
+	it("does not start a Steward session of a Member with no sign-in: one comment that names the Fallback Payer, and no round", async () => {
+		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, everyRole);
+		const pr = await open.forge.addGitPullRequest(
+			{ repo: "acme/app", number: 65, author: "carol" },
+			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
+		);
+		open.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "FAIL test/sum.test.ts > sum of no values" });
+
+		await open.sendLabel("labeled", pr, "open-ship-steward", { author: "bob" });
+		const comments = await commentLike(open, 65, /Open Ship Steward\*\* did not start/);
+
+		expect(open.steward.calls + open.subscription.calls).toBe(0);
+		const steward = comments.filter((c) => c.includes("Open Ship Steward"));
+		expect(steward).toHaveLength(1);
+		expect(steward[0]).toContain(
+			`**Open Ship Steward** did not start: @alice is the Fallback Payer of this Instance and has no working Personal sign-in. @alice, connect your subscription on My sign-in, then start the Run again: ${MY_SIGN_IN}`,
+		);
+		expect(steward[0]).not.toContain("@bob");
+		expect(open.forge.pushes).toEqual([]);
+	});
+
+	it("does not start a Classifier run on a pull request that a bot opened: one comment that names the Fallback Payer, and the Classifier shows error", async () => {
+		const open = await startPayer({ review: { trigger: "manual" } }, everyRole);
+		open.forge.setPolicy("acme/app", POLICY);
+		open.forge.setClassifier("acme/app", "change_risk", CLASSIFIER);
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 66, author: "renovate[bot]", authorType: "Bot" });
+
+		await open.sendPullRequest("opened", pr);
+		const comments = await commentLike(open, 66, /Classifier run/);
+		const check = await open.approvalsCheck(pr);
+
+		expect(open.classifier.calls + open.subscription.calls).toBe(0);
+		const stopped = comments.filter((c) => c.includes("Classifier run"));
+		expect(stopped).toHaveLength(1);
+		expect(stopped[0]).toContain("**Open Ship** did not start a Classifier run: @alice is the Fallback Payer of this Instance and has no working Personal sign-in.");
+		expect(check.output?.summary).toContain("`repo/change_risk`: no result (error): @alice is the Fallback Payer of this Instance and has no working Personal sign-in.");
+	});
+});
