@@ -19,11 +19,16 @@ import {
 } from "./sandbox-parts.ts";
 
 export function sandboxLifecycle(driver: SandboxDriver): SandboxBackend {
-	/** A Sandbox of an environment with `network: off` must report the network off, on a backend that can turn it off. */
+	/**
+	 * A Sandbox of an environment with `network: off` must report the network off, on a backend that can turn it off.
+	 * When it reports another network, destroy the Sandbox and throw. When the network cannot be read, throw that error
+	 * and keep the Sandbox: the read failed, not the Sandbox.
+	 */
 	async function confirmNetwork(id: string, environment: SandboxEnvironment): Promise<void> {
 		if (environment.network !== "off" || !driver.enforcesNetwork) return;
 		const reported = await driver.network(id);
 		if (reported !== "off") {
+			await driver.destroy(id).catch(() => undefined);
 			throw new Error(
 				`The Sandbox environment ${environment.name} has network: off, but the ${driver.kind} backend reports network ${reported} for Sandbox ${id}`,
 			);
@@ -85,10 +90,10 @@ export function sandboxLifecycle(driver: SandboxDriver): SandboxBackend {
 	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
 		if (!(await driver.find(id))) return undefined;
-		await destroyOnFailure(id, () => confirmNetwork(id, environment));
 		const layout = await driver.layout(id);
-		// With no ready marker, the Sandbox is half-made.
+		// With no ready marker, the Sandbox is half-made, and `create` destroys it. Its network does not matter.
 		if ((await driver.readFile(id, layout.ready)) === undefined) return undefined;
+		await confirmNetwork(id, environment);
 		return sandbox(id, layout, environment);
 	}
 
