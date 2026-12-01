@@ -337,4 +337,32 @@ describe("Withheld", () => {
 		await t.approvalsCheck(pushed, "Passed and approved by Open Ship");
 		await t.approvalsCheck(first, "Passed and approved by Open Ship");
 	});
+
+	it("fetches the diff once in the Approvals Run of a Withheld pull request", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
+		const first = t.forge.addPullRequest({ repo: REPO, number: 1, headSha: SHARED, headRef: "one" });
+		await t.sendPullRequest("opened", first);
+		await t.approvalsCheck(first, "Passed and approved by Open Ship");
+		const second = t.forge.addPullRequest({ repo: REPO, number: 2, headSha: SHARED, headRef: "two" });
+		// This event starts an Approvals Run and no other read of the diff.
+		await t.sendPullRequest("ready_for_review", second);
+		await t.approvalsCheck(second, WITHHELD);
+		await t.approvalsCheck(first, WITHHELD);
+		await t.settle();
+
+		expect(t.forge.diffFetches(REPO, 2)).toBe(1);
+	});
+
+	it("fetches the diff once in the Approvals Run of a pull request that is alone", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
+		// This event starts an Approvals Run and no other read of the diff.
+		await t.sendPullRequest("ready_for_review", pr);
+		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
+		await t.settle();
+
+		expect(t.forge.diffFetches(REPO, 1)).toBe(1);
+	});
 });

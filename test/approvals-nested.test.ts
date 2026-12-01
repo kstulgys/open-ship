@@ -616,6 +616,35 @@ describe("Nested Policies", () => {
 			const check = await t.approvalsCheck(pr, "Approvals did not finish: 422 Unprocessable Entity");
 			expect(check.conclusion).toBe("failure");
 		});
+
+		it("fails an evaluation that did not finish in Enforce mode when Open Ship cannot read the Policies", async () => {
+			const t = (instance = await TestInstance.start());
+			observeRootEnforcingBilling(t);
+			// The docs folder has no Nested Policy: only the failed read makes the result enforce.
+			t.forge.failReads("docs/.open-ship/approvals.yml", "GitHub is down");
+			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf("docs/guide.md") });
+			await t.sendPullRequest("opened", pr);
+
+			const check = await t.approvalsCheck(pr, /^Approvals did not finish/);
+			expect(check.conclusion).toBe("failure");
+		});
+
+		it("holds the Withheld Check of a pull request under the enforcing Nested Policy when GitHub refuses to dismiss the approval", async () => {
+			const t = (instance = await TestInstance.start());
+			observeRootEnforcingBilling(t);
+			const shared = "shared".padEnd(40, "0");
+			const diff = diffOf("services/billing/src/charge.ts");
+			const first = t.forge.addPullRequest({ repo: REPO, number: 1, headSha: shared, headRef: "one", diff });
+			await t.sendPullRequest("opened", first);
+			await t.approvalsCheck(first, "Passed and approved by Open Ship");
+			t.forge.failNext("dismissReview", forgeHttpError(422, "Can not dismiss a review on this pull request"));
+			const second = t.forge.addPullRequest({ repo: REPO, number: 2, headSha: shared, headRef: "two", diff });
+			await t.sendPullRequest("opened", second);
+
+			// In Observe mode, the Withheld result would complete the Check.
+			const check = await t.approvalsCheck(first, "Open Ship's approval still stands; dismiss it");
+			expect(check.status).toBe("in_progress");
+		});
 	});
 
 	describe("Policy files per Repo", () => {

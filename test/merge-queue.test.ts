@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
-import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { diffOf, rule } from "./harness/approvals.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
@@ -104,6 +104,20 @@ describe("Merge queue stamp", () => {
 
 		expect(stamp).toMatchObject({ status: "completed", conclusion: "success", output: { title: "Stamped for merge queue" } });
 		expect(stamp.output?.summary).toContain("#1");
+	});
+
+	it("fails a stamp that did not finish in Enforce mode when an enforcing Nested Policy holds a pull request of the merge group", async () => {
+		const t = await start({ version: 1, mode: "observe", rules: [rule("Every change", ["**"], "approves")] });
+		t.forge.setFile(REPO, "main", BILLING_POLICY, stringify({ version: 1, mode: "enforce", rules: [rule("Billing is routine", ["**"], "approves")] }));
+		const docs = await opened(t, 1, "(observe mode) Passed and approved by Open Ship", { diff: diffOf("docs/guide.md") });
+		const billing = await opened(t, 2, "Passed and approved by Open Ship", { diff: diffOf("services/billing/src/charge.ts") });
+		const group = t.forge.addMergeGroup([docs, billing]);
+		t.forge.failNext("createCheck", forgeHttpError(422, "Unprocessable Entity"));
+
+		await t.sendMergeGroup(group);
+		const stamp = await t.mergeQueueStamp(group, "Approvals did not finish: 422 Unprocessable Entity");
+
+		expect(stamp.conclusion).toBe("failure");
 	});
 
 	it("posts nothing twice when GitHub delivers the same merge_group event again", async () => {

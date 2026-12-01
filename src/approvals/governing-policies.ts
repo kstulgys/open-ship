@@ -321,6 +321,11 @@ async function readPolicyIn(forge: Forge, repo: RepoRef, folder: string, ref: st
 	return undefined;
 }
 
+/** The mode that the root Policy `root` asks for, read from its text also when it does not parse. */
+export function rootMode(root: PolicyFile): PolicyMode {
+	return rawPolicyMode(root.text);
+}
+
 /** The most files and errors that the Policy errors comment lists, so that it stays far below GitHub's comment size. */
 const MAX_LISTED = { items: 50, characters: 40_000 };
 

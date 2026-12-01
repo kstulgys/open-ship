@@ -5,8 +5,7 @@ import type { Forge, MergeGroupRef, PullRequestRef, RepoRef } from "../forge/for
 import { errorText } from "../shared/errors.ts";
 import { mergeQueueStampResult, unfinishedResult } from "./evaluate.ts";
 import { approvalsExternalId, createApprovalsOutput, stampExternalId } from "./outcome.ts";
-import { rawPolicyMode } from "./policy.ts";
-import type { GoverningPoliciesModule } from "./governing-policies.ts";
+import { type GoverningPoliciesModule, rootMode } from "./governing-policies.ts";
 
 /** A `merge_group` event: GitHub asks for the checks of a merge queue commit. */
 export interface MergeGroupRequest {
@@ -60,7 +59,7 @@ export function createMergeQueueStamp(forge: Forge, governingPolicies: Governing
 				return { number, headSha, check, mode: await mode(ref, defaultBranch, found) };
 			}),
 		);
-		await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), mergeQueueStampResult(rawPolicyMode(found.text), pulls));
+		await upsertCheck(repo, input.headSha, stampExternalId(repo, input.headSha), mergeQueueStampResult(rootMode(found), pulls));
 	}
 
 	return {

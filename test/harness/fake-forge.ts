@@ -205,6 +205,8 @@ export class FakeForge implements Forge, ForgeSignIn {
 	readonly #checks: FakeCheck[] = [];
 	/** Each `readFile` call, as `owner/repo@ref:path`. */
 	readonly #fileReads: string[] = [];
+	/** Each `getPullRequestDiff` call, as `owner/repo#number`. */
+	readonly #diffFetches: string[] = [];
 	/** The check suite of the Instance's GitHub App on each commit (`repo@sha`), by suite ID. */
 	readonly #suites = new Map<string, number>();
 	readonly #reviews: FakeReview[] = [];
@@ -321,6 +323,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 	fileReads(repo: string, ref: string): readonly string[] {
 		const prefix = `${repo}@${ref}:`;
 		return this.#fileReads.filter((r) => r.startsWith(prefix)).map((r) => r.slice(prefix.length));
+	}
+
+	/** How many times the Instance asked for the diff of a pull request, failed calls included. */
+	diffFetches(repo: string, number: number): number {
+		return this.#diffFetches.filter((f) => f === `${repo}#${number}`).length;
 	}
 
 	/** Write a file at a ref for `readFile`; `undefined` deletes it. */
@@ -763,6 +770,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	}
 
 	async getPullRequestDiff(pr: PullRequestRef): Promise<string> {
+		this.#diffFetches.push(`${repoFullName(pr.repo)}#${pr.number}`);
 		this.#beforeWrite("getPullRequestDiff");
 		return this.#pull(pr).diff;
 	}
