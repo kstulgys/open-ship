@@ -728,3 +728,61 @@ describe("fallback: payer when the provider rejects the Fallback Payer's sign-in
 		expect(reviewCheck(open, paid).output.summary).toContain("Paid by @alice (scripted-sub subscription, Fallback Payer)");
 	});
 });
+
+describe("fallback: payer when the Fallback Payer has no sign-in, for the Steward and the Classifiers", () => {
+	const POLICY = {
+		version: 1,
+		mode: "enforce",
+		rules: [{ purpose: "Code changes", paths: ["**"], verdict: { open_ship: "comments", seats: 2 }, override: [{ if: "repo/change_risk <= medium", verdict: { seats: 1 } }] }],
+	};
+	const CLASSIFIER = {
+		version: 1,
+		description: "How risky is this change to ship?",
+		model: "classifier",
+		prompt: "Rate how risky this change is to ship.",
+		outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
+	};
+	function everyRole(c: ConfigObject): void {
+		fallbackPayer(c);
+		c.model_roles.steward.personal = { "scripted-sub": "scripted" };
+		c.model_roles.classifier.personal = { "scripted-sub": "scripted" };
+	}
+
+	it("does not start a Steward session of a Member with no sign-in: one comment that names the Fallback Payer, and no round", async () => {
+		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, everyRole);
+		const pr = await open.forge.addGitPullRequest(
+			{ repo: "acme/app", number: 65, author: "carol" },
+			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
+		);
+		open.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "FAIL test/sum.test.ts > sum of no values" });
+
+		await open.sendLabel("labeled", pr, "open-ship-steward", { author: "bob" });
+		const comments = await commentLike(open, 65, /Open Ship Steward\*\* did not start/);
+
+		expect(open.steward.calls + open.subscription.calls).toBe(0);
+		const steward = comments.filter((c) => c.includes("Open Ship Steward"));
+		expect(steward).toHaveLength(1);
+		expect(steward[0]).toContain(
+			`**Open Ship Steward** did not start: @alice is the Fallback Payer of this Instance and has no working Personal sign-in. @alice, connect your subscription on My sign-in, then start the Run again: ${MY_SIGN_IN}`,
+		);
+		expect(steward[0]).not.toContain("@bob");
+		expect(open.forge.pushes).toEqual([]);
+	});
+
+	it("does not start a Classifier run on a pull request that a bot opened: one comment that names the Fallback Payer, and the Classifier shows error", async () => {
+		const open = await startPayer({ review: { trigger: "manual" } }, everyRole);
+		open.forge.setPolicy("acme/app", POLICY);
+		open.forge.setClassifier("acme/app", "change_risk", CLASSIFIER);
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 66, author: "renovate[bot]", authorType: "Bot" });
+
+		await open.sendPullRequest("opened", pr);
+		const comments = await commentLike(open, 66, /Classifier run/);
+		const check = await open.approvalsCheck(pr);
+
+		expect(open.classifier.calls + open.subscription.calls).toBe(0);
+		const stopped = comments.filter((c) => c.includes("Classifier run"));
+		expect(stopped).toHaveLength(1);
+		expect(stopped[0]).toContain("**Open Ship** did not start a Classifier run: @alice is the Fallback Payer of this Instance and has no working Personal sign-in.");
+		expect(check.output?.summary).toContain("`repo/change_risk`: no result (error): @alice is the Fallback Payer of this Instance and has no working Personal sign-in.");
+	});
+});
