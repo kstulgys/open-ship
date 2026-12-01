@@ -101,7 +101,7 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    **Done when:** the details of the `Open Ship Review` Check of the pull request show `Paid by @<login> (anthropic subscription)`, and the Run page on the dashboard shows the same line. On the Spend page, **My Spend** shows the tokens that your Personal sign-in paid for.
 
-8. Stop the Instance Credential from paying. With the default fallback `instance`, the Instance Credential pays for each Run whose Payer has no working Personal sign-in. It also pays for each Run with no Payer, such as on a pull request that a bot opened. With `fallback: none`, these Runs do not start. Set the fallback in `open-ship.yml`.
+8. Stop the Instance Credential from paying. With the default fallback `instance`, the Instance Credential pays for each Run whose Payer has no working Personal sign-in. It also pays for each Run with no Payer, such as on a pull request that a bot opened. With `fallback: none`, these Runs do not start. With `fallback: payer` and `fallback_payer: <login>`, the Personal sign-in of that one Member, the Fallback Payer, pays for these Runs, and the payer line ends with `Fallback Payer` (see [Fallback](../credentials/personal-sign-ins.md#fallback)). This tutorial uses `none`. Set the fallback in `open-ship.yml`.
 
    ```yaml
    # open-ship.yml (part): set the fallback of personal_sign_ins, keep the other lines
