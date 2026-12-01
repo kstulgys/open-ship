@@ -95,8 +95,11 @@ export interface ModelRole {
 
 export const PERSONAL_FALLBACKS = ["instance", "none", "payer"] as const;
 
-/** A GitHub login: letters, digits and single hyphens, at most 39 characters, with no hyphen at the start or the end. */
-const GITHUB_LOGIN = /^(?=.{1,39}$)[a-z0-9]+(?:-[a-z0-9]+)*$/i;
+/**
+ * A GitHub login: 1 to 39 letters, digits and hyphens, with no hyphen at the start. GitHub refuses a double or a
+ * trailing hyphen in a new login, but some old accounts have one, and the Control plane writes the login that GitHub gives.
+ */
+const GITHUB_LOGIN = /^(?=.{1,39}$)[a-z0-9][a-z0-9-]*$/i;
 
 /** The folder on the data volume with one encrypted Personal sign-in file for each Member. */
 export function personalSignInsFolder(dataDir: string): string {

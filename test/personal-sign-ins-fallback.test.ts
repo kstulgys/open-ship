@@ -527,6 +527,8 @@ describe("fallback: payer in the Instance config", () => {
 		["fallback_payer with fallback: none", { fallback: "none", fallback_payer: "alice" }, "personal_sign_ins.fallback_payer: is only for fallback: payer (fallback: none)"],
 		["fallback_payer with the default fallback", { fallback_payer: "alice" }, "personal_sign_ins.fallback_payer: is only for fallback: payer (fallback: instance)"],
 		["a fallback_payer that is no GitHub login", { fallback: "payer", fallback_payer: "@alice" }, "personal_sign_ins.fallback_payer: is not a GitHub login: @alice"],
+		["a fallback_payer that starts with a hyphen", { fallback: "payer", fallback_payer: "-alice" }, "personal_sign_ins.fallback_payer: is not a GitHub login: -alice"],
+		["a fallback_payer longer than 39 characters", { fallback: "payer", fallback_payer: "a".repeat(40) }, "personal_sign_ins.fallback_payer: is not a GitHub login"],
 	] as const) {
 		it(`refuses ${name}: the Instance does not start, and check-config fails`, async () => {
 			const config = (c: ConfigObject) => {
@@ -535,6 +537,27 @@ describe("fallback: payer in the Instance config", () => {
 			};
 			await expect(TestInstance.start({ config, env: ENV })).rejects.toThrow(error);
 			await expect(TestInstance.start({ boot: false, config, env: ENV }).then((i) => (instance = i).checkConfig())).rejects.toThrow(error);
+		});
+	}
+});
+
+describe("fallback: payer with a login that has a double or a trailing hyphen", () => {
+	// Some old GitHub accounts have such a login, and the Control plane writes the login that GitHub gives.
+	for (const login of ["old--account", "old-account-"]) {
+		it(`accepts fallback_payer: ${login}: check-config passes and names the Fallback Payer`, async () => {
+			instance = await TestInstance.start({
+				boot: false,
+				config: (c) => {
+					fallbackPayer(c);
+					c.personal_sign_ins = { fallback: "payer", fallback_payer: login };
+				},
+				env: { ...ENV, SCRIPTED_API_KEY: undefined },
+			});
+
+			const output = await instance.checkConfigOutput({ skipSandbox: true });
+
+			expect(output).toMatchObject({ code: 0, stderr: "" });
+			expect(output.stdout).toContain(`Personal sign-ins: on, fallback: payer, Fallback Payer: @${login}`);
 		});
 	}
 });
