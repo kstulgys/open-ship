@@ -89,7 +89,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	const queues = new Map<string, Promise<void>>();
 	const governingPolicies = createGoverningPolicies(forge, options.defaultPolicy);
 	const output = createApprovalsOutput(forge);
-	const withheld = createWithheld(forge, governingPolicies, options.evaluate);
+	const withheld = createWithheld(forge, options.evaluate);
 	const stamp = createMergeQueueStamp(forge, governingPolicies, { on: options.on });
 
 	/** The key of the queue in which the Runs of one pull request wait for each other. */
@@ -163,26 +163,21 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const defaultBranch = await forge.getDefaultBranch(repo);
 		const reviews = await forge.listSubmittedReviews(ref);
 		const withoutPolicy = () => answerWithoutPolicy(forge, ref, defaultBranch, action);
+		// A change this large is not read at all: its diff is too big to fetch and to judge.
+		if (pr.changedFiles >= MAX_CHANGED_FILES) return evaluateTooLarge(ref, pr, defaultBranch, reviews, run, withoutPolicy);
+		// The rules that apply are the ones on the default branch, never the pull request's own. The root Policy turns
+		// Approvals on; the Nested Policies in the folders above the changed files join it. The Run fetches the diff once
+		// and reads the Governing Policies once, and Withheld gets that answer.
+		const diff = await forge.getPullRequestDiff(ref);
+		const governing = await governingPolicies.read(ref, { defaultBranch, diff });
 		// One approval of a commit would count for every open pull request with that head commit.
-		const shared = await withheld.withhold(ref, pr.headSha, defaultBranch, reviews, run);
+		const shared = await withheld.withhold(ref, pr.headSha, governing, reviews, run);
 		if (shared === "no-policy") return withoutPolicy();
 		if (shared === "withheld") return;
-		// A change this large is not read at all: its diff is too big to fetch and to judge.
-		if (pr.changedFiles >= MAX_CHANGED_FILES) {
-			const root = await governingPolicies.rootPolicy(repo, defaultBranch);
-			if (root === undefined) return withoutPolicy();
-			const tooLargeMode = await governingPolicies.mode(ref, defaultBranch, root);
-			await output.publish(ref, pr.headSha, resultUnderRoot(root, tooLargeResult(tooLargeMode, pr.changedFiles)), reviews, { mode: tooLargeMode });
-			return;
-		}
-		const diff = await forge.getPullRequestDiff(ref);
 		const files = diffFiles(diff);
 
 		const headErrors = await governingPolicies.checkChangedPolicyFiles(ref, pr.headSha, files);
 
-		// The rules that apply are the ones on the default branch, never the pull request's own. The root Policy turns
-		// Approvals on; the Nested Policies in the folders above the changed files join it.
-		const governing = await governingPolicies.read(ref, { defaultBranch, diff });
 		if (governing.kind === "none") return withoutPolicy();
 		const head = await trackHead(run, ref, pr.headSha, diff);
 		const { mode } = governing;
@@ -197,6 +192,26 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		const result = resultUnderRoot(governing.root, evaluation.result);
 		await output.publish(ref, pr.headSha, result, reviews, { mode, ...(evaluation.kept && { kept: evaluation.kept }) });
 		await wakeAfterResult(options, ref, pr.headSha, result, evaluation.work ?? NO_STEWARD_WORK);
+	}
+
+	/**
+	 * Write the result of a change too large to evaluate, after Withheld as for any change. Its mode comes from the mode
+	 * of the Check, which loads no Classifier definition and keeps the root mode when the diff cannot be read.
+	 */
+	async function evaluateTooLarge(
+		ref: PullRequestRef,
+		pr: PullRequest,
+		defaultBranch: string,
+		reviews: readonly SubmittedReview[],
+		run: RunContext,
+		withoutPolicy: () => Promise<void>,
+	): Promise<void> {
+		const root = await governingPolicies.rootPolicy(ref.repo, defaultBranch);
+		const mode = root === undefined ? undefined : await governingPolicies.mode(ref, defaultBranch, root);
+		const shared = await withheld.withhold(ref, pr.headSha, mode === undefined ? { kind: "none" } : { mode }, reviews, run);
+		if (shared === "withheld") return;
+		if (root === undefined || mode === undefined) return withoutPolicy();
+		await output.publish(ref, pr.headSha, resultUnderRoot(root, tooLargeResult(mode, pr.changedFiles)), reviews, { mode });
 	}
 
 	/** Evaluate usable Policies: gather the facts, ask the Classifiers, and apply `reuse`. */
