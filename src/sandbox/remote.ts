@@ -1,42 +1,38 @@
-// The remote Sandbox backend: one Sandbox on a Sandbox service for each Steward round. The Instance talks to the service
+// The remote Sandbox driver: one Sandbox on a Sandbox service for each Steward round. The Instance talks to the service
 // with the small HTTP protocol of docs/steward/remote-sandbox-protocol.md: create a Sandbox with its Sandbox
-// environment, run a command over a WebSocket with streamed output and an exit code, put and get a file (the git
-// bundles and the pi-env daemon), and destroy the Sandbox. The code goes in and the commits come out as git bundles, as
-// on the other backends, so the Instance still pushes with the app token (ADR 0003).
+// environment, read its record, run a command over a WebSocket with streamed output and an exit code, put and get a
+// file (the git bundles and the pi-env daemon), and destroy the Sandbox. The Sandbox lifecycle (lifecycle.ts) calls
+// them in the order of that doc. The code goes in and the commits come out as git bundles, as on the other backends, so
+// the Instance still pushes with the app token (ADR 0003).
 //
 // Only the Instance's own calls to the service carry the bearer token, in the Authorization header. No command and no
 // body gets it, and the Instance config refuses a Sandbox environment that names its variable (ADR 0005).
 //
-// The Sandbox id is the id on the service, so `open` finds the Sandbox of a round after a restart. The coding tools
-// reach a pi-env daemon in the Sandbox: the backend joins the Unix socket of the pi-env client (see daemon-bridge.ts) to
-// the stdin and stdout of an exec WebSocket that runs the daemon.
+// The Sandbox id is the id on the service, so the Sandbox of a round is found again after a restart. The service gives
+// each command the variables of the create request, so a command sends none. The coding tools reach a pi-env daemon in
+// the Sandbox: the driver joins the Unix socket of the pi-env client (see daemon-bridge.ts) to the stdin and stdout of an
+// exec WebSocket that runs the daemon.
 //
-// For `network: off`, the service must enforce it. The backend reads the network setting back from the service, and when
-// the service reports another one, `create`, `open` and `check` throw, so the round stops before the model runs.
-import { randomBytes } from "node:crypto";
+// For `network: off`, the service must enforce it. The driver reports the network of the service's record of the
+// Sandbox, and the lifecycle destroys a Sandbox whose record does not say `off`.
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
-import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
+import type { SandboxEnvironment, SandboxNetwork, SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
-import {
-	checkId,
-	discoverHome,
-	type HomeLayout,
-	type HomeSandboxAccess,
-	homeSandbox,
-	INPUT_CHUNK,
-	provisionHome,
-	type RunResult,
-	type Sandbox,
-	type SandboxBackend,
-	type SandboxRequestSize,
-} from "./sandbox-parts.ts";
+import { INPUT_CHUNK, type RunResult, type SandboxDriver, type SandboxLayout, type SandboxRequestSize } from "./sandbox-parts.ts";
 
 /** How long a round waits in all for a create that the service refuses with 429, before the round fails. */
 export const CREATE_RETRY_LIMIT_MS = 30 * 60_000;
 /** The wait before a retry when a 429 has no `Retry-After` header that the Instance can read. */
 const DEFAULT_RETRY_AFTER_MS = 30_000;
+/**
+ * The start of the id of the Sandbox that `check-config` makes (see lifecycle.ts and the protocol doc). Its create does
+ * not wait after a 429: `check-config` shows the 429 at once.
+ */
+const CHECK_ID_PREFIX = "check-";
+/** The command that finds the home folder and PATH of a Sandbox. The protocol doc names it. */
+const PROBE = ["sh", "-c", 'printf "%s\\n%s\\n" "$HOME" "$PATH"'];
 
 /** The stream ids of the first byte of each binary exec frame. */
 const STDIN = 0;
@@ -73,14 +69,14 @@ function parseRetryAfter(header: string | null, now: number): number | undefined
 	return Number.isNaN(date) ? undefined : Math.max(date - now, 0);
 }
 
-interface Output {
-	readonly exitCode: number;
-	readonly stdout: Buffer;
-	readonly stderr: Buffer;
+/** What the driver keeps for a Sandbox once it has found its layout: the fixed variables and the bridge socket. */
+interface Found {
+	readonly fixed: Readonly<Record<string, string>>;
+	readonly bridge: string;
 }
 
 /** `clock` times the waits after a 429; the default is the system clock. Tests give a clock that they move forward. */
-export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?: Clock): SandboxBackend {
+export function remoteDriver(settings: SandboxSettings, dataDir: string, clock?: Clock): SandboxDriver {
 	const service = settings.remote;
 	if (!service) throw new Error("The remote backend needs sandbox.remote settings");
 	const base = service.url;
@@ -88,7 +84,9 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 	const now = () => clock?.now() ?? Date.now();
 	const authorization = `Bearer ${service.token}`;
 	const bridges = bridgeSockets(join(dataDir, "remote"));
+	const found = new Map<string, Found>();
 	const sandboxUrl = (id: string) => `${base}/v1/sandboxes/${encodeURIComponent(id)}`;
+	const fileUrl = (id: string, path: string) => `${sandboxUrl(id)}/files?path=${encodeURIComponent(path)}`;
 
 	/** One call of the service. A status other than 2xx throws a `RemoteApiError`, except a 404 in `allow404`. */
 	async function call(method: string, url: string, body?: { json: unknown } | { bytes: Uint8Array }, allow404 = false): Promise<Response | undefined> {
@@ -119,19 +117,7 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 		return response && ((await response.json()) as SandboxJson);
 	}
 
-	/** Destroy Sandbox `id`. A Sandbox that is already gone is no error. */
-	async function destroy(id: string): Promise<void> {
-		await call("DELETE", sandboxUrl(id), undefined, true);
-	}
-
-	/** Throw when the service does not report the network of `environment`, so `network: off` never runs with the network on. */
-	function confirmNetwork(sandbox: SandboxJson, environment: SandboxEnvironment): void {
-		if (environment.network === "off" && sandbox.network !== "off") {
-			throw new Error(`network: off, but the Sandbox service reports network ${String(sandbox.network)}`);
-		}
-	}
-
-	/** The body of a create request. `size` is there only when the round asks for one. */
+	/** The body of a create request: the whole Sandbox environment, and `size` only when the round asks for one. */
 	function createBody(id: string, environment: SandboxEnvironment, size: SandboxRequestSize | undefined) {
 		return {
 			id,
@@ -140,28 +126,19 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 		};
 	}
 
-	async function createRemote(id: string, environment: SandboxEnvironment, size?: SandboxRequestSize): Promise<void> {
-		const response = await call("POST", `${base}/v1/sandboxes`, { json: createBody(id, environment, size) });
-		try {
-			confirmNetwork((await response!.json()) as SandboxJson, environment);
-		} catch (error) {
-			await destroy(id).catch(() => undefined);
-			throw error;
-		}
-	}
-
 	/**
-	 * Create the Sandbox of a round. A service at its Sandbox limit answers 429: the create runs again after the
+	 * Create Sandbox `id`. A service at its Sandbox limit answers 429: the create of a round runs again after the
 	 * `Retry-After` time, for at most `CREATE_RETRY_LIMIT_MS` in all. Then the round fails with the last 429. That error has
-	 * no HTTP status, so the Run does not start the 30 minutes again.
+	 * no HTTP status, so the Run does not start the 30 minutes again. The create of `check-config` throws the 429 at once.
 	 */
-	async function createForRound(id: string, environment: SandboxEnvironment, size?: SandboxRequestSize): Promise<void> {
+	async function create(id: string, environment: SandboxEnvironment, size?: SandboxRequestSize): Promise<void> {
 		const deadline = now() + CREATE_RETRY_LIMIT_MS;
 		for (;;) {
 			try {
-				return await createRemote(id, environment, size);
+				await call("POST", `${base}/v1/sandboxes`, { json: createBody(id, environment, size) });
+				return;
 			} catch (error) {
-				if (!(error instanceof RemoteApiError) || error.status !== 429) throw error;
+				if (!(error instanceof RemoteApiError) || error.status !== 429 || id.startsWith(CHECK_ID_PREFIX)) throw error;
 				const wait = Math.max(error.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS, 1_000);
 				if (now() + wait > deadline) {
 					throw new Error(`${error.message}. The Sandbox service refused the create for ${CREATE_RETRY_LIMIT_MS / 60_000} minutes`);
@@ -175,7 +152,7 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 	 * Run a program (no shell) in Sandbox `id` over an exec WebSocket and wait for it. `input` goes to its stdin, then
 	 * stdin ends. Throws when the WebSocket closes before the program ends.
 	 */
-	function command(id: string, argv: readonly string[], options: { cwd?: string; input?: Uint8Array } = {}): Promise<Output> {
+	function command(id: string, argv: readonly string[], options: { cwd?: string; input?: Uint8Array } = {}): Promise<RunResult> {
 		return new Promise((resolve, reject) => {
 			const ws = openExec(id);
 			const stdout: Buffer[] = [];
@@ -199,7 +176,7 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 			};
 			ws.onclose = () => {
 				if (exitCode === undefined) reject(new Error(`The Sandbox service closed the command ${argv[0]} before it ended`));
-				else resolve({ exitCode, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
+				else resolve({ exitCode, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") });
 			};
 		});
 	}
@@ -211,40 +188,8 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 		return ws;
 	}
 
-	/** Where things are in Sandbox `id`. The ready file comes with a file read. */
-	function discover(id: string): Promise<{ layout: HomeLayout; readyFor: string | undefined }> {
-		return discoverHome(
-			`Sandbox ${id}`,
-			(argv) => run(id, argv),
-			async (path) => {
-				const ready = await readBytes(id, path, true);
-				return ready && Buffer.from(ready).toString("utf8");
-			},
-		);
-	}
-
-	async function readBytes(id: string, path: string, allow404 = false): Promise<Uint8Array | undefined> {
-		const response = await call("GET", `${sandboxUrl(id)}/files?path=${encodeURIComponent(path)}`, undefined, allow404);
-		return response && new Uint8Array(await response.arrayBuffer());
-	}
-
-	async function writeBytes(id: string, path: string, bytes: Uint8Array): Promise<void> {
-		await call("PUT", `${sandboxUrl(id)}/files?path=${encodeURIComponent(path)}`, { bytes });
-	}
-
-	async function run(id: string, argv: readonly string[], cwd?: string): Promise<RunResult> {
-		const r = await command(id, argv, { ...(cwd !== undefined && { cwd }) });
-		return { exitCode: r.exitCode, stdout: r.stdout.toString("utf8"), stderr: r.stderr.toString("utf8") };
-	}
-
-	async function runOrThrow(id: string, argv: readonly string[], cwd: string): Promise<string> {
-		const r = await run(id, argv, cwd);
-		if (r.exitCode !== 0) throw new Error(`${argv.join(" ")} failed in the Sandbox: ${(r.stderr || r.stdout).trim()}`);
-		return r.stdout.trim();
-	}
-
 	/** One pi-env client on `socket`: start the daemon in the Sandbox over an exec WebSocket, then pass bytes both ways. */
-	async function serveDaemon(socket: Socket, id: string, layout: HomeLayout): Promise<void> {
+	async function serveDaemon(socket: Socket, id: string, layout: SandboxLayout): Promise<void> {
 		socket.on("error", () => socket.destroy());
 		const first = await daemonRequest(socket);
 		const ws = openExec(id);
@@ -265,81 +210,60 @@ export function remoteBackend(settings: SandboxSettings, dataDir: string, clock?
 		};
 	}
 
-	/** Commands, file reads and file writes in Sandbox `id`. The service gives each command the Sandbox environment. */
-	function access(id: string): HomeSandboxAccess {
-		return {
-			run: (argv, cwd) => run(id, argv, cwd),
-			readBytes: async (path) => (await readBytes(id, path))!,
-			writeBytes: (path, bytes) => writeBytes(id, path, bytes),
-		};
-	}
-
-	async function sandboxFor(id: string, layout: HomeLayout, environment: SandboxEnvironment): Promise<Sandbox> {
-		const bridge = await bridges.ensure(id, (socket) => serveDaemon(socket, id, layout));
-		return homeSandbox({
-			backend: "remote",
-			id,
-			layout,
-			environment,
-			access: access(id),
-			command: bridgeCommand(bridge),
-			async dispose() {
-				bridges.close(id);
-				await destroy(id);
-			},
-		});
-	}
-
-	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
-		checkId(id);
-		const record = await describe(id);
-		if (!record) return undefined;
-		// After a restart, the service must still report the network off. When it does not, the Sandbox is destroyed.
-		try {
-			confirmNetwork(record, environment);
-		} catch (error) {
-			bridges.close(id);
-			await destroy(id).catch(() => undefined);
-			throw error;
-		}
-		const { layout, readyFor } = await discover(id);
-		if (readyFor === undefined) return undefined;
-		return sandboxFor(id, layout, environment);
-	}
-
 	return {
 		kind: "remote",
-		open,
+		enforcesNetwork: true,
+		start: create,
+		find: async (id) => (await describe(id)) !== undefined,
+		async network(id) {
+			const record = await describe(id);
+			if (!record) throw new Error(`The Sandbox service has no Sandbox ${id}`);
+			return record.network as SandboxNetwork;
+		},
+		// The service gives each command the variables of the create request and its own fixed variables.
+		exec: (id, argv, options) => command(id, argv, { cwd: options.cwd, ...(options.input && { input: options.input }) }),
+		async readFile(id, path) {
+			const response = await call("GET", fileUrl(id, path), undefined, true);
+			return response && new Uint8Array(await response.arrayBuffer());
+		},
+		async writeFile(id, path, bytes) {
+			await call("PUT", fileUrl(id, path), { bytes });
+		},
 		async destroy(id) {
-			checkId(id);
 			bridges.close(id);
-			await destroy(id);
+			found.delete(id);
+			await call("DELETE", sandboxUrl(id), undefined, true);
 		},
-		async check(environment) {
-			const id = `check-${randomBytes(6).toString("hex")}`;
-			await createRemote(id, environment);
-			try {
-				const { layout } = await discover(id);
-				return await runOrThrow(id, ["git", "--version"], layout.home);
-			} finally {
-				await destroy(id).catch(() => undefined);
-			}
+		/**
+		 * One command finds the home folder and PATH of the Sandbox. Open Ship keeps its own files in `~/.open-ship`.
+		 * The bridge socket of the coding tools starts here, so `target` can name it.
+		 */
+		async layout(id) {
+			const r = await command(id, PROBE);
+			if (r.exitCode !== 0) throw new Error(`The Sandbox ${id} did not answer: ${r.stderr.trim()}`);
+			const [home = "", path = ""] = r.stdout.split("\n");
+			if (!home.startsWith("/")) throw new Error(`The Sandbox ${id} has no home folder`);
+			const layout: SandboxLayout = {
+				home,
+				workspace: `${home}/workspace`,
+				daemon: `${home}/.open-ship/pi-env`,
+				tmp: `${home}/.open-ship/tmp`,
+				ready: `${home}/.open-ship/ready`,
+			};
+			const bridge = await bridges.ensure(id, (socket) => serveDaemon(socket, id, layout));
+			found.set(id, { fixed: { PATH: path, HOME: home, LANG: "C.UTF-8", GIT_TERMINAL_PROMPT: "0" }, bridge });
+			return layout;
 		},
-		async create(spec) {
-			const opened = await open(spec.id, spec.environment);
-			if (opened) return opened;
-			// A Sandbox that a crash left half-made is destroyed first.
-			bridges.close(spec.id);
-			await destroy(spec.id);
-			await createForRound(spec.id, spec.environment, spec.size);
-			try {
-				const { layout } = await discover(spec.id);
-				await provisionHome(access(spec.id), layout, spec, spec.environment, "Sandbox");
-				return await sandboxFor(spec.id, layout, spec.environment);
-			} catch (error) {
-				await destroy(spec.id).catch(() => undefined);
-				throw error;
-			}
+		target(id, layout, environment) {
+			const sandbox = found.get(id);
+			if (!sandbox) throw new Error(`The layout of Sandbox ${id} is not known yet`);
+			return {
+				kind: "daemon",
+				id: `sandbox:remote:${id}`,
+				cwd: layout.workspace,
+				env: { ...environment.env, ...sandbox.fixed },
+				command: bridgeCommand(sandbox.bridge),
+			};
 		},
 	};
 }
