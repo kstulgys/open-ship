@@ -62,7 +62,7 @@ export async function checkConfigCommand(
 	for (const check of report) {
 		const name = `Credential ${check.credential} (${check.type})`;
 		if (check.status === "unused") lines.push(`${name}: unused, no Model role names it`);
-		else if (check.status === "not-tested") lines.push(`${name}: not tested, fallback: none, so it pays for nothing`);
+		else if (check.status === "not-tested") lines.push(`${name}: not tested, fallback: ${config.personalSignIns?.fallback}, so it pays for nothing`);
 		else if (check.status === "working") lines.push(`${name} on ${check.model}: working`);
 		else lines.push(`${name} on ${check.model}: failing: ${check.error}`);
 	}
