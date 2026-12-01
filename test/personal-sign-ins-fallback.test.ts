@@ -419,10 +419,20 @@ describe("fallback: none for the Runs that the opener pays for, and for the Stew
 	});
 });
 
-/** `personalSignIns("payer")` with `fallback_payer: alice`, and no Instance Credential. */
+/**
+ * Personal sign-ins with `fallback: payer`, and no Instance Credential. `fallback_payer` is `Alice`, not `alice`, on
+ * purpose: the Instance compares it with GitHub logins in lower case, so the Member alice is the Fallback Payer.
+ */
 function fallbackPayer(c: ConfigObject): void {
 	noInstanceCredential("instance")(c);
 	c.personal_sign_ins = { fallback: "payer", fallback_payer: "Alice" };
+}
+
+/** `fallbackPayer` with a model for each Model role on a `scripted-sub` sign-in. */
+function everyRole(c: ConfigObject): void {
+	fallbackPayer(c);
+	c.model_roles.steward.personal = { "scripted-sub": "scripted" };
+	c.model_roles.classifier.personal = { "scripted-sub": "scripted" };
 }
 
 async function startPayer(repoConfig: Record<string, unknown> = { review: { trigger: "manual" } }, config: (c: ConfigObject) => void = fallbackPayer): Promise<TestInstance> {
@@ -566,16 +576,14 @@ describe("fallback: payer, the payer line and the Spend", () => {
 	const BASE = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 	const BROKEN = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 
-	/** `fallbackPayer` with a model for each Model role on a `scripted-sub` sign-in, and each Spend limit at 0. */
-	function everyRole(c: ConfigObject): void {
-		fallbackPayer(c);
-		c.model_roles.steward.personal = { "scripted-sub": "scripted" };
-		c.model_roles.classifier.personal = { "scripted-sub": "scripted" };
+	/** `everyRole` with each Spend limit at 0. */
+	function noSpend(c: ConfigObject): void {
+		everyRole(c);
 		c.spend_limit = 0;
 	}
 
 	it("shows the payer line on the Run page, and counts the tokens in the Fallback Payer's My Spend, not in the Spend limits", async () => {
-		const open = await startPayer({ review: { trigger: "manual" } }, everyRole);
+		const open = await startPayer({ review: { trigger: "manual" } }, noSpend);
 		open.now = new Date("2026-11-20T10:00:00Z");
 		const alice = await member(open, "alice");
 		const bob = await member(open, "bob");
@@ -600,7 +608,7 @@ describe("fallback: payer, the payer line and the Spend", () => {
 	});
 
 	it("is in the Steward comment of a session that a Member with no sign-in starts", async () => {
-		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, everyRole);
+		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, noSpend);
 		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
 		const pr = await open.forge.addGitPullRequest({ repo: "acme/app", number: 41 }, { base: { "src/sum.ts": BASE }, head: { "src/sum.ts": BROKEN } });
 
@@ -612,7 +620,7 @@ describe("fallback: payer, the payer line and the Spend", () => {
 	});
 
 	it("is beside each Classifier answer in the Approvals Check of a pull request that a bot opened", async () => {
-		const open = await startPayer({ review: { trigger: "manual" } }, everyRole);
+		const open = await startPayer({ review: { trigger: "manual" } }, noSpend);
 		open.forge.setPolicy("acme/app", {
 			version: 1,
 			mode: "enforce",
@@ -796,11 +804,6 @@ describe("fallback: payer when the Fallback Payer has no sign-in, for the Stewar
 		prompt: "Rate how risky this change is to ship.",
 		outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
 	};
-	function everyRole(c: ConfigObject): void {
-		fallbackPayer(c);
-		c.model_roles.steward.personal = { "scripted-sub": "scripted" };
-		c.model_roles.classifier.personal = { "scripted-sub": "scripted" };
-	}
 
 	it("does not start a Steward session of a Member with no sign-in: one comment that names the Fallback Payer, and no round", async () => {
 		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, everyRole);
