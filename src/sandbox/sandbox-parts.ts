@@ -135,7 +135,7 @@ export interface SandboxStartOptions {
 
 /**
  * What one Sandbox backend can do on its platform. The Sandbox lifecycle (lifecycle.ts) writes `create`, `open`,
- * `destroy` and `check` once over these calls, so a new Sandbox backend is one driver.
+ * `destroy` and `check` once over these calls, so a new Sandbox backend writes only these calls for its platform.
  */
 export interface SandboxDriver {
 	readonly kind: SandboxSettings["backend"];

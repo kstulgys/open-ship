@@ -177,7 +177,7 @@ Where the Sandboxes of an Instance run: a Docker daemon on the Instance host or 
 _Avoid_: runner, executor, provider
 
 **Sandbox driver**:
-The code of one Sandbox backend that works on its platform: it starts a Sandbox, finds it, reads back its network, runs a command, reads and writes a file, and destroys the Sandbox. The retries and keep-alives of the platform stay in it. The Sandbox lifecycle calls it, so a new Sandbox backend is one Sandbox driver.
+The code of one Sandbox backend that works on its platform: it starts a Sandbox, finds it, reads back its network, runs a command, reads and writes a file, and destroys the Sandbox. The retries and keep-alives of the platform stay in it. The Sandbox lifecycle calls it. A new Sandbox backend is one file, with its Sandbox driver and what the backend knows about the Instance config, and one entry in the list of Sandbox backends.
 _Avoid_: adapter, plugin, provider
 
 **Sandbox lifecycle**:
