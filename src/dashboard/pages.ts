@@ -1,11 +1,10 @@
 // Server-rendered HTML of the dashboard. Every value from a Run, the Forge or a model is escaped. The live Run view is a
 // small inline script that opens the WebSocket and draws each view with textContent.
-import type { RunSummary } from "../durable/durable.ts";
+import type { Json, RunSummary } from "../durable/durable.ts";
 import type { PersonalFallback } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
 import type { FlowView } from "./connect-flows.ts";
 import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../review/findings.ts";
-import type { RecordedFinding } from "../review/result.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { monthOf, type SpendTotal } from "../spend/spend.ts";
 
@@ -100,11 +99,14 @@ export function renderRuns(user: PageUser, runs: readonly RunRow[], next: string
 	return layout(user, "Runs", (sections || `<p class="muted">No Runs on the Repos you can read.</p>`) + more);
 }
 
-function findingsHtml(findings: readonly RecordedFinding[] | null): string {
-	if (findings === null) return `<p class="muted">No Findings recorded for this Run.</p>`;
+function findingsHtml(findings: Json): string {
+	if (!Array.isArray(findings)) return `<p class="muted">No Findings recorded for this Run.</p>`;
 	if (findings.length === 0) return "<p>No Findings.</p>";
 	const rows = findings
-		.map((f) => `<tr><td>${escapeHtml(f.severity)}</td><td>${escapeHtml(`${f.path}:${f.line}`)}</td><td><pre>${escapeHtml(f.text)}</pre></td></tr>`)
+		.map((f) => {
+			const finding = (f ?? {}) as Record<string, Json>;
+			return `<tr><td>${escapeHtml(String(finding.severity ?? ""))}</td><td>${escapeHtml(`${finding.path ?? ""}:${finding.line ?? ""}`)}</td><td><pre>${escapeHtml(String(finding.body ?? ""))}</pre></td></tr>`;
+		})
 		.join("");
 	return `<table><thead><tr><th>Severity</th><th>Where</th><th>Finding</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
@@ -122,7 +124,7 @@ export function renderPull(
 		repo: string;
 		pullRequest: number;
 		runs: readonly RunRow[];
-		findings: readonly { run: string; findings: readonly RecordedFinding[] | null }[];
+		findings: readonly { run: string; findings: Json }[];
 		pushes: readonly { run: string; sha: string; comment: string }[];
 		spend: SpendTotal;
 	},
@@ -136,7 +138,7 @@ export function renderPull(
 	);
 }
 
-export function renderRun(user: PageUser, data: { run: RunRow; findings: readonly RecordedFinding[] | null; pushes: readonly { run: string; sha: string; comment: string }[] }): string {
+export function renderRun(user: PageUser, data: { run: RunRow; findings: Json; pushes: readonly { run: string; sha: string; comment: string }[] }): string {
 	const { run } = data;
 	const pull = run.repo && run.pullRequest !== undefined ? ` · <a href="${pullHref(run.repo, run.pullRequest)}">${escapeHtml(run.repo)}#${run.pullRequest}</a>` : "";
 	const body = `<p>${escapeHtml(agentName(run))}${pull} · Status <span class="status" id="status">${escapeHtml(run.status)}</span> · Spend ${usd(run.spend)} (${run.spend.totalTokens} tokens)${run.paidBy ? ` · <span id="payer">${escapeHtml(payerLine(run.paidBy))}</span>` : ""}</p>

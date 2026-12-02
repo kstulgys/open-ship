@@ -1,6 +1,6 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
-import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { type FakePullRequest, OPEN_SHIP_LOGIN } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
 // The readers of the Review result module, after real Reviews with scripted Lenses. Each test asserts what a reader
@@ -192,6 +192,18 @@ describe("The Findings of a pull request", () => {
 				source: "repo/review_bot",
 				thread: { id: expect.any(String), resolved: false, path: "src/sum.ts", line: 3, text: "Divides by zero when the list is empty.", replies: [] },
 			},
+		]);
+	});
+
+	it("gives the open thread of a Finding when a resolved thread carries the same Finding", async () => {
+		const { t, pr } = await reviewed(13, [IMPORTANT]);
+		const [first] = t.forge.threads(REPO, pr.number);
+		await t.forge.resolveReviewThread({ repo: { owner: "acme", name: "app" }, number: pr.number }, first!.id);
+		// A second thread of this Instance carries the same Finding, and it is open.
+		const second = t.forge.addReviewComment(pr, { author: OPEN_SHIP_LOGIN, authorType: "Bot", path: "src/sum.ts", line: 3, body: first!.comments[0]!.body });
+
+		expect(await t.findingsOf(pr)).toEqual([
+			{ id: ID, severity: "important", source: "review", thread: expect.objectContaining({ id: second.threadId, resolved: false }) },
 		]);
 	});
 

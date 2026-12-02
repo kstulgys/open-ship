@@ -1,7 +1,7 @@
-// The Review result: what a Review writes, as its readers see it. A Review writes its result in three places: the
-// "Open Ship Review" Check of the head commit, the inline Finding threads, and Durable records. This module holds the
-// keys of the records and reads all three, so that a change to the Check text or a record changes one module. Only
-// the Review module folder uses a record key; other modules read through the readers.
+// The Review result: what a Review writes, as its readers see it. A Review writes its result in three places. They
+// are the "Open Ship Review" Check of the head commit, the inline Finding threads, and Durable records. This module
+// holds the keys of the records and reads all three. So a change to the Check text or a record changes one module.
+// Only the Review module folder uses a record key. Other modules read through the readers.
 import type { Json } from "../durable/durable.ts";
 import type { CheckRun, Forge, PullRequestRef, RepoRef } from "../forge/forge.ts";
 import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
@@ -132,22 +132,26 @@ export async function readReviewOfHead(forge: Forge, readRecord: ReadRecord, pr:
 
 /**
  * Read the Findings of a pull request: the Findings of the Finding threads, then the Findings that the Review Check of
- * the head commit lists with no thread. A Finding with an ID comes once, with its thread when it has one.
+ * the head commit lists with no thread. A Finding with an ID comes once, with its thread when it has one. When two
+ * threads carry the same Finding, the open thread wins over a resolved one. So an open Finding still counts.
  */
 export async function readPullRequestFindings(forge: Forge, pr: PullRequestRef, headSha: string): Promise<PullRequestFinding[]> {
 	const found: PullRequestFinding[] = [];
-	const ids = new Set<string>();
+	const indexOfId = new Map<string, number>();
+	const add = (finding: PullRequestFinding): void => {
+		const index = finding.id === undefined ? undefined : indexOfId.get(finding.id);
+		if (index === undefined) {
+			if (finding.id !== undefined) indexOfId.set(finding.id, found.length);
+			found.push(finding);
+		} else if (found[index]!.thread?.resolved === true && finding.thread?.resolved === false) found[index] = finding;
+	};
 	for (const thread of await forge.listReviewThreads(pr)) {
 		const [first, ...replies] = thread.comments;
 		// Another bot or a person can copy the Finding marker, so only a thread that this Instance started counts.
 		if (first?.mine !== true) continue;
 		const parsed = parseFindingComment(first.body);
 		if (!parsed) continue;
-		if (parsed.id !== undefined) {
-			if (ids.has(parsed.id)) continue;
-			ids.add(parsed.id);
-		}
-		found.push({
+		add({
 			...(parsed.id !== undefined && { id: parsed.id }),
 			severity: parsed.severity,
 			source: parsed.classifier === undefined ? "review" : `repo/${parsed.classifier}`,
@@ -162,11 +166,7 @@ export async function readPullRequestFindings(forge: Forge, pr: PullRequestRef, 
 		});
 	}
 	const check = await forge.findCheck(pr.repo, headSha, reviewRunName(pr.repo, pr.number, headSha));
-	for (const listed of (check && readFindingsLine(checkText(check))) ?? []) {
-		if (ids.has(listed.id)) continue;
-		ids.add(listed.id);
-		found.push({ id: listed.id, severity: listed.severity, source: "review" });
-	}
+	for (const listed of (check && readFindingsLine(checkText(check))) ?? []) add({ id: listed.id, severity: listed.severity, source: "review" });
 	return found;
 }
 
@@ -188,6 +188,14 @@ export async function readReviewRunResult(readRecord: ReadRecord, runName: strin
 		findings: recordedFindings(await readRecord(reviewFindingsKey(runName))),
 		resolvedThreads: Array.isArray(resolved) ? resolved.length : 0,
 	};
+}
+
+/**
+ * Read the Findings record of the Review Run `runName` as the Review wrote it. The dashboard shows it as it is. A Run
+ * that recorded no Findings gives `null`.
+ */
+export async function readFindingsRecord(readRecord: ReadRecord, runName: string): Promise<Json | null> {
+	return readRecord(reviewFindingsKey(runName));
 }
 
 /** The Findings of a Findings record; `null` for no record. A recorded Finding with no known Severity is left out. */

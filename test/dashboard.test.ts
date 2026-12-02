@@ -346,6 +346,26 @@ describe("pull request page", () => {
 		expect(run.body).toContain("src/sum.ts:2");
 	});
 
+	it("gives the Findings of each Review Run as the Review recorded them", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 9 });
+		open.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1." },
+			{ path: "src/sum.ts", line: 40, body: "The file has no test.", severity: "nit" },
+		]);
+		await review(open, pr);
+
+		const { browser } = await signIn(open, "alice");
+		const id = expect.stringMatching(/^f-[0-9a-f]{8}$/);
+		const recorded = [
+			{ id, severity: "important", path: "src/sum.ts", line: 2, body: "The total starts at 1.", inline: true },
+			{ id, severity: "nit", path: "src/sum.ts", line: 40, body: "The file has no test.", inline: false },
+		];
+		expect((await browser.json("/pulls/acme/app/9")).findings).toEqual([{ run: runOf(pr), findings: recorded }]);
+		expect((await browser.json(`/run?name=${encodeURIComponent(runOf(pr))}`)).findings).toEqual(recorded);
+	});
+
 	it("lists each Steward push with the commit it pushed", async () => {
 		const open = await startDashboard();
 		open.forge.addOrgMember("acme", "alice");
