@@ -5,6 +5,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Forge } from "../src/forge/forge.ts";
 import type { SandboxEnvironment } from "../src/instance-config/instance-config.ts";
 import { createSandboxBackend, type Sandbox, type SandboxBackend } from "../src/sandbox/sandbox.ts";
 import { createRoundWorkspaces, type RoundWorkspaces } from "../src/steward/round-workspace.ts";
@@ -24,7 +25,7 @@ describe("Round workspace", () => {
 		dataDir = await mkdtemp(join(tmpdir(), "open-ship-round-workspace-"));
 		forge = new FakeForge();
 		backend = createSandboxBackend(sandboxSettings("local"), dataDir);
-		workspaces = createRoundWorkspaces({ sandboxes: backend, forge, dataDir });
+		workspaces = createRoundWorkspaces({ sandboxes: backend, forge: branchExport(forge), dataDir });
 	});
 	afterEach(async () => {
 		await forge.dispose();
@@ -146,7 +147,7 @@ describe("Round workspace", () => {
 
 	it("refuses markers on the host when the Sandbox says that there are none", async () => {
 		const lying = lyingAboutMarkers(backend);
-		workspaces = createRoundWorkspaces({ sandboxes: lying, forge, dataDir });
+		workspaces = createRoundWorkspaces({ sandboxes: lying, forge: branchExport(forge), dataDir });
 		const { head, sandbox } = await made();
 		await sh(sandbox, "printf '<<<<<<< ours\\nb\\n=======\\nc\\n>>>>>>> theirs\\n' > a.txt");
 
@@ -203,7 +204,7 @@ describe("Round workspace", () => {
 	it("creates the Sandbox with the Sandbox size it is given", async () => {
 		const sizes: unknown[] = [];
 		const sizing = wrap(backend, { create: (spec) => (sizes.push(spec.size), backend.create(spec)) });
-		workspaces = createRoundWorkspaces({ sandboxes: sizing, forge, dataDir });
+		workspaces = createRoundWorkspaces({ sandboxes: sizing, forge: branchExport(forge), dataDir });
 		number += 1;
 		const pr = await forge.addGitPullRequest({ repo: "acme/app", number }, { base: { "a.txt": "a\n" }, head: { "a.txt": "b\n" } });
 
@@ -224,7 +225,7 @@ describe("Round workspace", () => {
 	it("removes the host mirror also when the destroy fails", async () => {
 		await made();
 		const failing = wrap(backend, { destroy: () => Promise.reject(new Error("destroy failed")) });
-		workspaces = createRoundWorkspaces({ sandboxes: failing, forge, dataDir });
+		workspaces = createRoundWorkspaces({ sandboxes: failing, forge: branchExport(forge), dataDir });
 
 		await expect(workspaces.remove("steward-round")).rejects.toThrow("destroy failed");
 
@@ -262,4 +263,9 @@ function lyingAboutMarkers(backend: SandboxBackend): SandboxBackend {
 			return sandbox && lie(sandbox);
 		},
 	});
+}
+
+/** Only the branch export of the fake Forge: the round workspace gets no other Forge operation (ADR 0003). */
+function branchExport(forge: FakeForge): Pick<Forge, "exportBranch"> {
+	return { exportBranch: (repo, branch, sha) => forge.exportBranch(repo, branch, sha) };
 }
