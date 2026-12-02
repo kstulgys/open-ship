@@ -18,9 +18,40 @@
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
-import type { SandboxEnvironment, SandboxNetwork, SandboxSettings } from "../instance-config/instance-config.ts";
+import { readRemote, remoteSecretNames } from "../instance-config/hosted-backend-keys.ts";
+import type { RemoteSandboxSettings, SandboxEnvironment, SandboxNetwork } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
-import { INPUT_CHUNK, probeHome, type RunResult, type SandboxDriver, type SandboxLayout, type SandboxRequestSize, type SandboxStartOptions } from "./sandbox-parts.ts";
+import {
+	INPUT_CHUNK,
+	probeHome,
+	type RunResult,
+	type SandboxBackendDefinition,
+	type SandboxDriver,
+	type SandboxLayout,
+	type SandboxRequestSize,
+	type SandboxStartOptions,
+} from "./sandbox-parts.ts";
+
+export const remoteDefinition: SandboxBackendDefinition<"remote"> = {
+	name: "remote",
+	read(v, sandbox) {
+		const remote = readRemote(v, sandbox);
+		return remote && { backend: "remote", remote };
+	},
+	ownedKeys: ["remote"],
+	secretNames: remoteSecretNames,
+	startsFrom: {
+		key: undefined,
+		default: undefined,
+		refusal: "on the remote backend a Sandbox environment has no image, and its setup script prepares the Sandbox",
+		shows: () => "base Sandbox of the service",
+	},
+	sizedBy: "the Sandbox service sets the size of the Sandbox",
+	readsSize: true,
+	where: (settings) => settings.remote.url,
+	warnings: () => [],
+	driver: (settings, dataDir, clock) => remoteDriver(settings.remote, dataDir, clock),
+};
 
 /** How long a round waits in all for a create that the service refuses with 429, before the round fails. */
 export const CREATE_RETRY_LIMIT_MS = 30 * 60_000;
@@ -69,9 +100,7 @@ interface Found {
 }
 
 /** `clock` times the waits after a 429; the default is the system clock. Tests give a clock that they move forward. */
-export function remoteDriver(settings: SandboxSettings, dataDir: string, clock?: Clock): SandboxDriver {
-	const service = settings.remote;
-	if (!service) throw new Error("The remote backend needs sandbox.remote settings");
+export function remoteDriver(service: RemoteSandboxSettings, dataDir: string, clock?: Clock): SandboxDriver {
 	const base = service.url;
 	// The time of the Instance clock. The waits after a 429 and their 30-minute limit both use it.
 	const now = () => clock?.now() ?? Date.now();

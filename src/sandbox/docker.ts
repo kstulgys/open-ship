@@ -2,11 +2,108 @@
 // Sandbox environment turns it off. The container gets no Forge token, and only the Instance variables that its
 // environment names. A container of a `network: off` environment runs with no network, and the Sandbox lifecycle reads
 // the network mode of the container back.
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { DOCKER_SETTING_NAMES, type RemoteDockerHost, type SandboxSettings } from "../instance-config/instance-config.ts";
-import { DAEMON_PATH, READY_FILE, type SandboxDriver, type SandboxLayout, shellQuote, spawnCollect, WORKSPACE } from "./sandbox-parts.ts";
+import { join, resolve } from "node:path";
+import type { DockerSettings, RemoteDockerHost } from "../instance-config/instance-config.ts";
+import type { Raw, Validator } from "../instance-config/validator.ts";
+import {
+	DAEMON_PATH,
+	READY_FILE,
+	type SandboxBackendDefinition,
+	type SandboxDriver,
+	type SandboxLayout,
+	type StartsFrom,
+	shellQuote,
+	spawnCollect,
+	WORKSPACE,
+} from "./sandbox-parts.ts";
+
+/** The variables that the Instance gives its own docker commands to reach the daemon. No Sandbox environment may name them. */
+export const DOCKER_SETTING_NAMES = ["DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONTEXT", "DOCKER_CONFIG"] as const;
+
+/** The image of a Sandbox environment that names none. */
+export const DEFAULT_SANDBOX_IMAGE = "node:22-bookworm";
+
+/** What a Sandbox environment starts from on the docker backend, and on the local backend, which ignores it: an image. */
+export const IMAGE_START: StartsFrom = {
+	key: "image",
+	default: DEFAULT_SANDBOX_IMAGE,
+	refusal: "on the docker backend a Sandbox environment names an image",
+	shows: (from) => `image ${from}`,
+};
+
+export const dockerDefinition: SandboxBackendDefinition<"docker"> = {
+	name: "docker",
+	read: (v, sandbox, baseDir) => ({ backend: "docker", docker: { ...readDockerSize(v, sandbox), host: readDockerHost(v, sandbox, baseDir) } }),
+	ownedKeys: ["memory", "cpus", "docker_host", "docker_cert_dir", "docker_ssh_key_file"],
+	// The docker backend gives these to its own docker commands; a remote Docker host makes them reach the TLS files.
+	secretNames: () => DOCKER_SETTING_NAMES.map((name) => [name, "the Docker daemon settings of the Instance"] as const),
+	startsFrom: IMAGE_START,
+	sizedBy: undefined,
+	readsSize: false,
+	where: (settings) => settings.docker.host?.url,
+	warnings: () => [],
+	driver: (settings, dataDir) => dockerDriver(settings.docker, dataDir),
+};
+
+/** `sandbox.memory` and `sandbox.cpus`: the limits of each container. The local backend checks them too, and ignores them. */
+export function readDockerSize(v: Validator, sandbox: Raw): Pick<DockerSettings, "memory" | "cpus"> {
+	const cpus = sandbox.cpus;
+	if (cpus !== undefined && (typeof cpus !== "number" || !(cpus > 0))) v.fail("sandbox.cpus", "must be a number above 0");
+	return {
+		memory: v.optionalString("sandbox.memory", sandbox.memory),
+		cpus: typeof cpus === "number" && cpus > 0 ? cpus : undefined,
+	};
+}
+
+/**
+ * `sandbox.docker_host` and its keys. A `tcp://` host needs `docker_cert_dir`, because the Instance reaches a remote
+ * daemon only over TLS. An `ssh://` host can name `docker_ssh_key_file`. Paths are relative to the config file.
+ */
+function readDockerHost(v: Validator, sandbox: Raw, baseDir: string): RemoteDockerHost | undefined {
+	if (["docker_host", "docker_cert_dir", "docker_ssh_key_file"].every((key) => sandbox[key] === undefined)) return undefined;
+	const url = v.string("sandbox.docker_host", sandbox.docker_host);
+	if (url === undefined) return undefined;
+	const scheme = /^(ssh|tcp|unix):\/\//.exec(url)?.[1];
+	if (!scheme || !URL.canParse(url)) return v.fail("sandbox.docker_host", "must be an ssh://, tcp:// or unix:// URL");
+	if (scheme !== "tcp" && sandbox.docker_cert_dir !== undefined) v.fail("sandbox.docker_cert_dir", "applies only to a tcp:// docker_host");
+	if (scheme !== "ssh" && sandbox.docker_ssh_key_file !== undefined) {
+		v.fail("sandbox.docker_ssh_key_file", "applies only to an ssh:// docker_host");
+	}
+	let certDir: string | undefined;
+	if (scheme === "tcp") {
+		if (sandbox.docker_cert_dir === undefined) {
+			return v.fail("sandbox.docker_cert_dir", "is required with a tcp:// docker_host; the Instance reaches a remote Docker daemon only over TLS");
+		}
+		const dir = v.string("sandbox.docker_cert_dir", sandbox.docker_cert_dir);
+		if (dir === undefined) return undefined;
+		certDir = resolve(baseDir, dir);
+		const missing = ["ca.pem", "cert.pem", "key.pem"].filter((name) => !readable(join(certDir!, name)));
+		if (missing.length > 0) return v.fail("sandbox.docker_cert_dir", `needs ca.pem, cert.pem and key.pem; cannot read ${missing.join(", ")}`);
+	}
+	let sshKeyFile: string | undefined;
+	if (scheme === "ssh" && sandbox.docker_ssh_key_file !== undefined) {
+		const file = v.string("sandbox.docker_ssh_key_file", sandbox.docker_ssh_key_file);
+		if (file === undefined) return undefined;
+		sshKeyFile = resolve(baseDir, file);
+		try {
+			readFileSync(sshKeyFile);
+		} catch (error) {
+			return v.fail("sandbox.docker_ssh_key_file", `cannot read the file: ${(error as Error).message}`);
+		}
+	}
+	return { url, certDir, sshKeyFile };
+}
+
+function readable(path: string): boolean {
+	try {
+		readFileSync(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 const DOCKER_ENV = {
 	PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -116,9 +213,9 @@ function findOnPath(command: string, path: string): string | undefined {
 
 /** `hostTmp`: where files wait on the Instance host before `docker cp`. It is on the data volume, because the image
  * runs with a read-only root file system. Nothing goes in as a bind mount, so a remote Docker daemon works the same. */
-export function dockerDriver(settings: SandboxSettings, dataDir: string): SandboxDriver {
+export function dockerDriver(settings: DockerSettings, dataDir: string): SandboxDriver {
 	const hostTmp = join(dataDir, "tmp");
-	const { docker, dockerMust, command } = dockerClient(settings.dockerHost, dataDir);
+	const { docker, dockerMust, command } = dockerClient(settings.host, dataDir);
 	const name = (id: string) => `open-ship-${id}`;
 	const envArgs = Object.entries(DOCKER_ENV).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
 	const layout: SandboxLayout = { home: DOCKER_ENV.HOME, workspace: WORKSPACE, daemon: DAEMON_PATH, tmp: "/tmp", ready: READY_FILE };
@@ -145,7 +242,7 @@ export function dockerDriver(settings: SandboxSettings, dataDir: string): Sandbo
 				...envArgs,
 				"--entrypoint",
 				"sleep",
-				environment.image,
+				environment.from ?? DEFAULT_SANDBOX_IMAGE,
 				"infinity",
 			]);
 			await dockerMust(["exec", name(id), "mkdir", "-p", layout.home]);

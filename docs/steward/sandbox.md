@@ -74,7 +74,7 @@ The Instance does not trust the start of the Sandbox alone. Every backend except
 
 When a Sandbox does not report the network off, the Instance destroys it. The round stops before the model runs, and the Steward posts an error comment. `check-config` prints `failing` with the error.
 
-The `local` backend cannot turn the network off. Its commands keep the network of the host, and `serve` logs a warning at each start that names each environment with `network: off`.
+The `local` backend cannot turn the network off. Its commands keep the network of the host. `serve` logs a warning at each start that names each environment with `network: off`, and `check-config` prints the same warning.
 
 ## The ready marker
 

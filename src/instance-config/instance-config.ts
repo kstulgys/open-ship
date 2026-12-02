@@ -1,11 +1,13 @@
 // The Instance config module loads and validates the Instance config file. Secrets never live in the file:
 // it names the environment variables that hold them, and this module reads those variables at load time.
-import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join as joinPath, resolve } from "node:path";
 import { parse, stringify } from "yaml";
 import { defaultPolicyFile, parsePolicy, type PolicyFile, type PolicyMode } from "../approvals/policy.ts";
 import { type RepoConfigOptions, readRepoConfig, type RepoConfig, REVIEW_LEVELS, type ReviewLevel } from "../repo-config/repo-config.ts";
+import { SANDBOX_BACKEND_DEFINITIONS } from "../sandbox/backends.ts";
+import type { SandboxBackendDefinition } from "../sandbox/sandbox-parts.ts";
+import { type Env, isRaw, join, type Raw, readOnOff, readUrl, Validator } from "./validator.ts";
 
 export { REVIEW_LEVELS, type ReviewLevel };
 
@@ -160,9 +162,6 @@ export type GitHubSettings = {
 	| { readonly tokenBroker: TokenBrokerSettings; readonly appId?: undefined; readonly privateKey?: undefined }
 );
 
-export const SANDBOX_BACKENDS = ["docker", "local", "e2b", "sprites", "remote"] as const;
-export type SandboxBackendName = (typeof SANDBOX_BACKENDS)[number];
-
 export const SANDBOX_NETWORKS = ["on", "off"] as const;
 export type SandboxNetwork = (typeof SANDBOX_NETWORKS)[number];
 
@@ -172,10 +171,11 @@ export type SandboxNetwork = (typeof SANDBOX_NETWORKS)[number];
  */
 export interface SandboxEnvironment {
 	readonly name: string;
-	/** Docker image of the Sandbox; it needs git. Only the `docker` backend uses it. */
-	readonly image: string;
-	/** E2B template ID of the Sandbox; it needs git. Only the `e2b` backend uses it. */
-	readonly template: string;
+	/**
+	 * What the Sandbox starts from, as the backend reads it: the Docker image on `docker` (the `local` backend ignores
+	 * it), the E2B template ID on `e2b`. It needs git. `undefined` on a backend that reads none.
+	 */
+	readonly from?: string;
 	/** A shell script that runs in the workspace at the start of each round, before the model's first command. */
 	readonly setup: string | undefined;
 	/** The variables that each command in the Sandbox gets, by name, with values from the Instance environment. */
@@ -191,13 +191,14 @@ export interface SandboxEnvironment {
 export const DEFAULT_SANDBOX_ENVIRONMENT = "default";
 
 /**
- * Where Steward sessions run commands. `local` is for development and tests only: it does not isolate anything, so the
- * Instance config must set `allow_unsafe_local: true` to use it.
+ * Where Steward sessions run commands: the settings that every Sandbox backend shares, and the settings of the chosen
+ * backend. `local` is for development and tests only: it does not isolate anything, so the Instance config must set
+ * `allow_unsafe_local: true` to use it.
  */
-export interface SandboxSettings {
-	readonly backend: SandboxBackendName;
-	/** The Operator accepts that the `local` backend runs model commands on the Instance host with no isolation. */
-	readonly allowUnsafeLocal: boolean;
+export type SandboxSettings = SharedSandboxSettings & SandboxBackendSettings;
+
+/** The settings that every Sandbox backend shares. */
+export interface SharedSandboxSettings {
 	/** The Sandbox environments by name. It always has the default environment. */
 	readonly environments: ReadonlyMap<string, SandboxEnvironment>;
 	/** The environment of a Repo whose Repo config selects none. */
@@ -209,18 +210,33 @@ export interface SandboxSettings {
 	 * Instance environment.
 	 */
 	readonly repoSecrets: Readonly<Record<string, string>>;
+}
+
+/** The settings of each Sandbox backend, by backend. The definition of the backend reads them (sandbox/backends.ts). */
+export interface SandboxBackendSettingsByName {
+	readonly docker: { readonly backend: "docker"; readonly docker: DockerSettings };
+	readonly local: { readonly backend: "local" };
+	readonly e2b: { readonly backend: "e2b"; readonly e2b: E2bSettings };
+	readonly sprites: { readonly backend: "sprites"; readonly sprites: SpritesSettings };
+	readonly remote: { readonly backend: "remote"; readonly remote: RemoteSandboxSettings };
+}
+
+export type SandboxBackendName = keyof SandboxBackendSettingsByName;
+
+/** The settings of one Sandbox backend, with its name in `backend`. */
+export type SandboxBackendSettings = SandboxBackendSettingsByName[SandboxBackendName];
+
+/** The Sandbox settings on the backend `B`. */
+export type SandboxSettingsOf<B extends SandboxBackendName> = SharedSandboxSettings & SandboxBackendSettingsByName[B];
+
+/** The settings of the `docker` backend. */
+export interface DockerSettings {
 	/** Docker memory limit, as `docker run --memory` takes it (for example `4g`). */
 	readonly memory: string | undefined;
 	/** Docker CPU limit, as `docker run --cpus` takes it. */
 	readonly cpus: number | undefined;
-	/** The Docker daemon of the `docker` backend on another host; `undefined` for the daemon that the Instance environment names. */
-	readonly dockerHost: RemoteDockerHost | undefined;
-	/** The E2B account of the `e2b` backend; `undefined` on the other backends. */
-	readonly e2b: E2bSettings | undefined;
-	/** The Fly account of the `sprites` backend; `undefined` on the other backends. */
-	readonly sprites: SpritesSettings | undefined;
-	/** The Sandbox service of the `remote` backend; `undefined` on the other backends. */
-	readonly remote: RemoteSandboxSettings | undefined;
+	/** The Docker daemon on another host; `undefined` for the daemon that the Instance environment names. */
+	readonly host: RemoteDockerHost | undefined;
 }
 
 /**
@@ -253,18 +269,6 @@ export interface SpritesSettings {
  */
 export type RemoteSandboxSettings = ServiceSettings;
 
-/** The variable that holds the bearer token of the Sandbox service when `sandbox.remote.token_env` names none. */
-export const DEFAULT_REMOTE_SANDBOX_TOKEN_ENV = "REMOTE_SANDBOX_TOKEN";
-
-/** The variable that holds the Sprites token when `sandbox.sprites.token_env` names none. */
-export const DEFAULT_SPRITES_TOKEN_ENV = "SPRITES_TOKEN";
-
-/** The variable that holds the E2B API key when `sandbox.e2b.api_key_env` names none. */
-export const DEFAULT_E2B_API_KEY_ENV = "E2B_API_KEY";
-
-/** The E2B template of a Sandbox environment that names none: E2B's own base template, which has git. */
-export const DEFAULT_E2B_TEMPLATE = "base";
-
 /**
  * A Docker daemon on another host (ADR 0006). Only the Instance's own docker commands get these settings: the TLS
  * files and the SSH key never enter a Sandbox.
@@ -277,11 +281,6 @@ export interface RemoteDockerHost {
 	/** For `ssh://`: the absolute path of the private key. `undefined`: the default keys of the ssh client. */
 	readonly sshKeyFile: string | undefined;
 }
-
-/** The variables that the Instance gives its own docker commands to reach the daemon. No Sandbox environment may name them. */
-export const DOCKER_SETTING_NAMES = ["DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONTEXT", "DOCKER_CONFIG"] as const;
-
-export const DEFAULT_SANDBOX_IMAGE = "node:22-bookworm";
 
 export const DASHBOARD_SIGN_INS = ["github", "proxy"] as const;
 
@@ -351,7 +350,7 @@ export type AgentName = (typeof AGENT_NAMES)[number];
 /** `true` when the Agent is on. */
 export type AgentSwitches = Readonly<Record<AgentName, boolean>>;
 
-export type Env = Readonly<Record<string, string | undefined>>;
+export type { Env };
 
 /** The Instance config is invalid. `issues` lists every problem, each with the path of the key it concerns. */
 export class InstanceConfigError extends Error {
@@ -525,99 +524,6 @@ export function parseInstanceConfig(
 	return config;
 }
 
-type Raw = Record<string, unknown>;
-
-class Validator {
-	readonly issues: string[] = [];
-	readonly env: Env;
-
-	constructor(env: Env) {
-		this.env = env;
-	}
-
-	fail(path: string, message: string): undefined {
-		this.issues.push(path ? `${path}: ${message}` : message);
-		return undefined;
-	}
-
-	/** A mapping whose keys are names that the caller checks, such as the Sandbox environments. */
-	mapping(path: string, value: unknown): Raw | undefined {
-		if (typeof value !== "object" || value === null || Array.isArray(value)) return this.fail(path, "must be a mapping");
-		return value as Raw;
-	}
-
-	object(path: string, value: unknown, allowed: readonly string[]): Raw | undefined {
-		if (this.mapping(path, value) === undefined) return undefined;
-		for (const key of Object.keys(value as Raw)) {
-			if (!allowed.includes(key)) this.fail(join(path, key), `unknown key (allowed: ${allowed.join(", ")})`);
-		}
-		return value as Raw;
-	}
-
-	string(path: string, value: unknown): string | undefined {
-		if (typeof value !== "string" || value.trim() === "") return this.fail(path, "must be a non-empty string");
-		return value;
-	}
-
-	optionalString(path: string, value: unknown): string | undefined {
-		return value === undefined ? undefined : this.string(path, value);
-	}
-
-	oneOf<T extends string>(path: string, value: unknown, options: readonly T[]): T | undefined {
-		if (typeof value !== "string" || !options.includes(value as T)) {
-			return this.fail(path, `must be one of: ${options.join(", ")}`);
-		}
-		return value as T;
-	}
-
-	integer(path: string, value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): number | undefined {
-		if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
-			return this.fail(path, `must be an integer from ${min} to ${max}`);
-		}
-		return value;
-	}
-
-	/**
-	 * A secret from `<key>_env` (the environment variable that holds it) or `<key>_file` (a file that holds it, relative to
-	 * the config file). `open-ship setup` writes the GitHub App keys as files.
-	 */
-	secretOf(path: string, raw: Raw, key: string, baseDir: string): string | undefined {
-		const envKey = `${key}_env`;
-		const fileKey = `${key}_file`;
-		if (raw[fileKey] === undefined) return this.secret(join(path, envKey), raw[envKey])?.value;
-		if (raw[envKey] !== undefined) return this.fail(join(path, fileKey), `set ${envKey} or ${fileKey}, not both`);
-		const file = this.string(join(path, fileKey), raw[fileKey]);
-		if (file === undefined) return undefined;
-		let value: string;
-		try {
-			value = readFileSync(resolve(baseDir, file), "utf8");
-		} catch (error) {
-			return this.fail(join(path, fileKey), `cannot read the file: ${(error as Error).message}`);
-		}
-		if (value.trim() === "") return this.fail(join(path, fileKey), "the file is empty");
-		return value;
-	}
-
-	/** The value of the environment variable that `path` names. */
-	secret(path: string, value: unknown): { env: string; value: string } | undefined {
-		const name = this.string(path, value);
-		if (name === undefined) return undefined;
-		const secret = this.env[name];
-		if (secret === undefined || secret === "") {
-			return this.fail(path, `the environment variable ${name} is not set`);
-		}
-		return { env: name, value: secret };
-	}
-}
-
-function isRaw(value: unknown): value is Raw {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function join(path: string, key: string | number): string {
-	return typeof key === "number" ? `${path}[${key}]` : path ? `${path}.${key}` : key;
-}
-
 const TOP_KEYS = [
 	"data_dir",
 	"trigger_phrase",
@@ -665,14 +571,14 @@ function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: Saved
 	const tips = readOnOff(v, "tips", top.tips);
 	const review = readReview(v, top.review ?? {});
 	const sandbox = readSandbox(v, top.sandbox ?? {}, instanceSecretNames(top, credentials, signIns), baseDir);
-	const repoDefaults = readRepoDefaults(v, top.repo_defaults, repoConfigCheckOptions(sandbox));
+	const repoDefaults = readRepoDefaults(v, top.repo_defaults, repoConfigCheckOptions(sandbox.shared));
 	const defaultPolicy = readDefaultPolicy(v, top.default_policy);
 	const spendLimit = readSpendLimit(v, top.spend_limit);
 	const dashboard = readDashboard(v, top.dashboard, baseDir);
 	if (personalSignIns && top.dashboard === undefined) {
 		v.fail("personal_sign_ins", "needs the dashboard block: Members connect their Personal sign-ins on the dashboard");
 	}
-	if (!github) return undefined;
+	if (!github || !sandbox.settings) return undefined;
 	return {
 		dataDir,
 		triggerPhrase,
@@ -688,7 +594,7 @@ function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: Saved
 		agents,
 		tips,
 		review,
-		sandbox,
+		sandbox: sandbox.settings,
 		spendLimit,
 		dashboard,
 		personalSignIns,
@@ -751,44 +657,48 @@ function readSpendLimit(v: Validator, raw: unknown): number | undefined {
 	return raw;
 }
 
-/** `secrets`: the variables that hold the Instance's own secrets, which no Sandbox environment may name. */
-function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, string>, baseDir: string): SandboxSettings {
-	const sandbox =
-		v.object("sandbox", raw, [
-			"backend",
-			"allow_unsafe_local",
-			"image",
-			"memory",
-			"cpus",
-			"environments",
-			"default_environment",
-			"repo_environments",
-			"repo_secrets",
-			"docker_host",
-			"docker_cert_dir",
-			"docker_ssh_key_file",
-			"e2b",
-			"sprites",
-			"remote",
-		]) ?? {};
-	const cpus = sandbox.cpus;
-	if (cpus !== undefined && (typeof cpus !== "number" || !(cpus > 0))) v.fail("sandbox.cpus", "must be a number above 0");
-	const backend = v.oneOf("sandbox.backend", sandbox.backend ?? "docker", SANDBOX_BACKENDS) ?? "docker";
-	const allowUnsafeLocal = sandbox.allow_unsafe_local ?? false;
-	if (typeof allowUnsafeLocal !== "boolean") v.fail("sandbox.allow_unsafe_local", "must be true or false");
-	else if (backend === "local" && !allowUnsafeLocal) {
-		v.fail(
-			"sandbox.backend",
-			"local runs model commands on this host with no isolation; set sandbox.allow_unsafe_local: true to use it (development and tests only)",
-		);
+/** The keys of `sandbox` that every backend shares. The definition of each backend adds the keys that only it reads. */
+const SHARED_SANDBOX_KEYS = ["backend", "allow_unsafe_local", "image", "environments", "default_environment", "repo_environments", "repo_secrets"];
+
+/**
+ * The keys that set the size of a Sandbox on the docker backend. A backend with a `sizedBy` text refuses them with it;
+ * the local backend accepts them and ignores them.
+ */
+const SIZE_KEYS = ["memory", "cpus"];
+
+const DEFINITIONS: readonly SandboxBackendDefinition[] = Object.values(SANDBOX_BACKEND_DEFINITIONS);
+
+/**
+ * The Sandbox settings: the shared keys, then the keys of the chosen backend, which its definition reads. `settings` is
+ * `undefined` when the definition refused its keys. `secrets`: the variables that hold the Instance's own secrets, which
+ * no Sandbox environment may name.
+ */
+function readSandbox(
+	v: Validator,
+	raw: unknown,
+	secrets: ReadonlyMap<string, string>,
+	baseDir: string,
+): { shared: SharedSandboxSettings; settings: SandboxSettings | undefined } {
+	const sandbox = v.object("sandbox", raw, [...SHARED_SANDBOX_KEYS, ...DEFINITIONS.flatMap((d) => d.ownedKeys)]) ?? {};
+	const names = DEFINITIONS.map((d) => d.name);
+	const backend = v.oneOf("sandbox.backend", sandbox.backend ?? "docker", names) ?? "docker";
+	const definition: SandboxBackendDefinition = SANDBOX_BACKEND_DEFINITIONS[backend];
+	if (sandbox.allow_unsafe_local !== undefined && typeof sandbox.allow_unsafe_local !== "boolean") {
+		v.fail("sandbox.allow_unsafe_local", "must be true or false");
 	}
-	const { sizedBy } = BACKEND_KEYS[backend];
-	if (sizedBy !== undefined) {
-		for (const key of ["memory", "cpus"]) {
-			if (sandbox[key] !== undefined) v.fail(`sandbox.${key}`, `applies only to the docker backend; on the ${backend} backend ${sizedBy}`);
+	// A key that only another backend reads would have no effect.
+	for (const other of DEFINITIONS) {
+		if (other === definition) continue;
+		for (const key of other.ownedKeys) {
+			if (sandbox[key] === undefined) continue;
+			if (!SIZE_KEYS.includes(key)) v.fail(`sandbox.${key}`, `applies only to the ${other.name} backend`);
+			else if (definition.sizedBy !== undefined) {
+				v.fail(`sandbox.${key}`, `applies only to the ${other.name} backend; on the ${backend} backend ${definition.sizedBy}`);
+			}
 		}
 	}
-	const environments = readEnvironments(v, sandbox, secrets, backend);
+	const part = definition.read(v, sandbox, baseDir);
+	const environments = readEnvironments(v, sandbox, secrets, definition);
 	const defaultEnvironment =
 		v.string("sandbox.default_environment", sandbox.default_environment ?? DEFAULT_SANDBOX_ENVIRONMENT) ?? DEFAULT_SANDBOX_ENVIRONMENT;
 	if (sandbox.default_environment !== undefined && !environments.has(defaultEnvironment)) {
@@ -800,148 +710,33 @@ function readSandbox(v: Validator, raw: unknown, secrets: ReadonlyMap<string, st
 		v.fail("sandbox.repo_secrets", "applies only with sandbox.repo_environments: true");
 	}
 	const repoSecrets = readEnvironmentVariables(v, "sandbox.repo_secrets", sandbox.repo_secrets, secrets);
-	return {
-		backend,
-		allowUnsafeLocal: allowUnsafeLocal === true,
-		environments,
-		defaultEnvironment,
-		repoEnvironments: repoEnvironments === true,
-		repoSecrets,
-		memory: v.optionalString("sandbox.memory", sandbox.memory),
-		cpus: typeof cpus === "number" && cpus > 0 ? cpus : undefined,
-		dockerHost: readDockerHost(v, sandbox, backend, baseDir),
-		e2b: readE2b(v, sandbox, backend),
-		sprites: readSprites(v, sandbox, backend),
-		remote: readRemote(v, sandbox, backend),
-	};
-}
-
-/** `sandbox.remote`: the URL of the Sandbox service and its bearer token. Both must be set when the backend is `remote`. */
-function readRemote(v: Validator, sandbox: Raw, backend: SandboxBackendName): RemoteSandboxSettings | undefined {
-	const remote = readAccount(v, sandbox, backend, "remote", ["url", "token_env"]);
-	if (!remote) return undefined;
-	const token = v.secret("sandbox.remote.token_env", remote.token_env ?? DEFAULT_REMOTE_SANDBOX_TOKEN_ENV);
-	const url = readUrl(v, "sandbox.remote.url", remote.url, "is required on the remote backend: the base URL of the Sandbox service");
-	return token && url !== undefined ? { url, tokenEnv: token.env, token: token.value } : undefined;
-}
-
-/**
- * An http or https URL with no slash at the end. With `required`, the message for a missing URL, the URL must be set;
- * without it, a missing URL gives `undefined`.
- */
-function readUrl(v: Validator, path: string, raw: unknown, required?: string): string | undefined {
-	if (raw === undefined) return required === undefined ? undefined : v.fail(path, required);
-	const url = v.string(path, raw)?.replace(/\/+$/, "");
-	if (url === undefined) return undefined;
-	return /^https?:\/\/[^/]/.test(url) ? url : v.fail(path, "must be an http or https URL");
-}
-
-/** `sandbox.sprites`: the Sprites token and an optional API URL. The token must be set when the backend is `sprites`. */
-function readSprites(v: Validator, sandbox: Raw, backend: SandboxBackendName): SpritesSettings | undefined {
-	const sprites = readAccount(v, sandbox, backend, "sprites", ["token_env", "api_url"]);
-	if (!sprites) return undefined;
-	const token = v.secret("sandbox.sprites.token_env", sprites.token_env ?? DEFAULT_SPRITES_TOKEN_ENV);
-	const apiUrl = v.optionalString("sandbox.sprites.api_url", sprites.api_url)?.replace(/\/+$/, "");
-	if (apiUrl !== undefined && !/^https?:\/\//.test(apiUrl)) v.fail("sandbox.sprites.api_url", "must be an http or https URL");
-	return token && { tokenEnv: token.env, token: token.value, apiUrl };
-}
-
-/**
- * The account keys of a hosted backend (`sandbox.e2b`, `sandbox.sprites`, `sandbox.remote`). On another backend they would have no
- * effect, so they are refused there, and the result is `undefined`.
- */
-function readAccount(v: Validator, sandbox: Raw, backend: SandboxBackendName, owner: "e2b" | "sprites" | "remote", keys: readonly string[]): Raw | undefined {
-	if (backend !== owner) {
-		if (sandbox[owner] !== undefined) v.fail(`sandbox.${owner}`, `applies only to the ${owner} backend`);
-		return undefined;
-	}
-	return v.object(`sandbox.${owner}`, sandbox[owner] ?? {}, keys) ?? {};
-}
-
-/** `sandbox.e2b`: the E2B API key and an optional domain. The key must be set when the backend is `e2b`. */
-function readE2b(v: Validator, sandbox: Raw, backend: SandboxBackendName): E2bSettings | undefined {
-	const e2b = readAccount(v, sandbox, backend, "e2b", ["api_key_env", "domain"]);
-	if (!e2b) return undefined;
-	const key = v.secret("sandbox.e2b.api_key_env", e2b.api_key_env ?? DEFAULT_E2B_API_KEY_ENV);
-	const domain = v.optionalString("sandbox.e2b.domain", e2b.domain);
-	return key && { apiKeyEnv: key.env, apiKey: key.value, domain };
-}
-
-/**
- * `sandbox.docker_host` and its keys. A `tcp://` host needs `docker_cert_dir`, because the Instance reaches a remote
- * daemon only over TLS. An `ssh://` host can name `docker_ssh_key_file`. Paths are relative to the config file.
- */
-function readDockerHost(v: Validator, sandbox: Raw, backend: SandboxBackendName, baseDir: string): RemoteDockerHost | undefined {
-	const keys = ["docker_host", "docker_cert_dir", "docker_ssh_key_file"].filter((key) => sandbox[key] !== undefined);
-	if (keys.length === 0) return undefined;
-	if (backend !== "docker") {
-		for (const key of keys) v.fail(`sandbox.${key}`, "applies only to the docker backend");
-		return undefined;
-	}
-	const url = v.string("sandbox.docker_host", sandbox.docker_host);
-	if (url === undefined) return undefined;
-	const scheme = /^(ssh|tcp|unix):\/\//.exec(url)?.[1];
-	if (!scheme || !URL.canParse(url)) return v.fail("sandbox.docker_host", "must be an ssh://, tcp:// or unix:// URL");
-	if (scheme !== "tcp" && sandbox.docker_cert_dir !== undefined) v.fail("sandbox.docker_cert_dir", "applies only to a tcp:// docker_host");
-	if (scheme !== "ssh" && sandbox.docker_ssh_key_file !== undefined) {
-		v.fail("sandbox.docker_ssh_key_file", "applies only to an ssh:// docker_host");
-	}
-	let certDir: string | undefined;
-	if (scheme === "tcp") {
-		if (sandbox.docker_cert_dir === undefined) {
-			return v.fail("sandbox.docker_cert_dir", "is required with a tcp:// docker_host; the Instance reaches a remote Docker daemon only over TLS");
-		}
-		const dir = v.string("sandbox.docker_cert_dir", sandbox.docker_cert_dir);
-		if (dir === undefined) return undefined;
-		certDir = resolve(baseDir, dir);
-		const missing = ["ca.pem", "cert.pem", "key.pem"].filter((name) => !readable(joinPath(certDir!, name)));
-		if (missing.length > 0) return v.fail("sandbox.docker_cert_dir", `needs ca.pem, cert.pem and key.pem; cannot read ${missing.join(", ")}`);
-	}
-	let sshKeyFile: string | undefined;
-	if (scheme === "ssh" && sandbox.docker_ssh_key_file !== undefined) {
-		const file = v.string("sandbox.docker_ssh_key_file", sandbox.docker_ssh_key_file);
-		if (file === undefined) return undefined;
-		sshKeyFile = resolve(baseDir, file);
-		try {
-			readFileSync(sshKeyFile);
-		} catch (error) {
-			return v.fail("sandbox.docker_ssh_key_file", `cannot read the file: ${(error as Error).message}`);
-		}
-	}
-	return { url, certDir, sshKeyFile };
-}
-
-function readable(path: string): boolean {
-	try {
-		readFileSync(path);
-		return true;
-	} catch {
-		return false;
-	}
+	const shared = { environments, defaultEnvironment, repoEnvironments: repoEnvironments === true, repoSecrets };
+	return { shared, settings: part && { ...shared, ...part } };
 }
 
 /**
  * The Sandbox environments. The old `sandbox.image` key defines the environment `default`, which always exists: from
- * `sandbox.image`, from `environments.default`, or with the default image and nothing else.
+ * `sandbox.image`, from `environments.default`, or with the default of the backend and nothing else. `from` of each
+ * environment comes from the key that the backend reads, or from its default.
  */
 function readEnvironments(
 	v: Validator,
 	sandbox: Raw,
 	secrets: ReadonlyMap<string, string>,
-	backend: SandboxBackendName,
+	definition: SandboxBackendDefinition,
 ): Map<string, SandboxEnvironment> {
 	const result = new Map<string, SandboxEnvironment>();
+	const { key, default: fallback } = definition.startsFrom;
 	// The keys are the environment names, which have no fixed list: each name is checked below.
 	const all = sandbox.environments === undefined ? {} : (v.mapping("sandbox.environments", sandbox.environments) ?? {});
 	if (sandbox.image !== undefined && all[DEFAULT_SANDBOX_ENVIRONMENT] !== undefined) {
 		v.fail("sandbox.image", `set sandbox.image or sandbox.environments.${DEFAULT_SANDBOX_ENVIRONMENT}, not both`);
 	}
-	if (sandbox.image !== undefined) refuseUnread(v, "sandbox.image", "image", backend);
-	const image = v.string("sandbox.image", sandbox.image ?? DEFAULT_SANDBOX_IMAGE) ?? DEFAULT_SANDBOX_IMAGE;
+	if (sandbox.image !== undefined) refuseUnread(v, "sandbox.image", "image", definition);
+	const from = (path: string, value: unknown) => (key === undefined ? undefined : (v.string(path, value ?? fallback) ?? fallback));
 	result.set(DEFAULT_SANDBOX_ENVIRONMENT, {
 		name: DEFAULT_SANDBOX_ENVIRONMENT,
-		image,
-		template: DEFAULT_E2B_TEMPLATE,
+		from: from("sandbox.image", key === "image" ? sandbox.image : undefined),
 		setup: undefined,
 		env: {},
 		network: "on",
@@ -952,16 +747,15 @@ function readEnvironments(
 			v.fail(path, "the name must use lower-case letters, digits, - and _");
 			continue;
 		}
-		const entry = v.object(path, value ?? {}, ["image", "template", "setup", "env", "network"]);
+		const entry = v.object(path, value ?? {}, [...START_KEYS, "setup", "env", "network"]);
 		if (!entry) continue;
-		// Each backend reads its own key, so a key of the other backend would have no effect.
-		for (const key of ["image", "template"] as const) {
-			if (entry[key] !== undefined) refuseUnread(v, join(path, key), key, backend);
+		// Each backend reads its own key, so a key of another backend would have no effect.
+		for (const other of START_KEYS) {
+			if (other !== key && entry[other] !== undefined) refuseUnread(v, join(path, other), other, definition);
 		}
 		result.set(name, {
 			name,
-			image: v.string(join(path, "image"), entry.image ?? DEFAULT_SANDBOX_IMAGE) ?? DEFAULT_SANDBOX_IMAGE,
-			template: v.string(join(path, "template"), entry.template ?? DEFAULT_E2B_TEMPLATE) ?? DEFAULT_E2B_TEMPLATE,
+			from: key === undefined ? undefined : from(join(path, key), entry[key]),
 			setup: v.optionalString(join(path, "setup"), entry.setup),
 			env: readEnvironmentVariables(v, join(path, "env"), entry.env, secrets),
 			network: readNetwork(v, join(path, "network"), entry.network),
@@ -970,61 +764,14 @@ function readEnvironments(
 	return result;
 }
 
-/** The backend that reads each key of a Sandbox environment that says where the Sandbox starts from. */
-const STARTS_FROM_KEYS = { image: "docker", template: "e2b" } as const;
+/** The keys of a Sandbox environment that say what a Sandbox starts from, one for each backend that reads one. */
+const START_KEYS = [...new Set(DEFINITIONS.flatMap((d) => (d.startsFrom.key === undefined ? [] : [d.startsFrom.key])))];
 
-/** What a Sandbox environment says on each backend in place of the keys of another backend. */
-interface BackendKeys {
-	/** The keys of `STARTS_FROM_KEYS` that the backend reads. `serve` and `check-config` refuse the others. */
-	readonly reads: readonly (keyof typeof STARTS_FROM_KEYS)[];
-	/** What stands in for an image on the backend: the end of the refusal of a key that it does not read. */
-	readonly startsFrom: string;
-	/** What `check-config` shows as the start of a Sandbox environment. */
-	readonly shows: (environment: SandboxEnvironment) => string;
-	/** What sets the size of a Sandbox in place of `sandbox.memory` and `sandbox.cpus`; `undefined` when the backend reads them. */
-	readonly sizedBy: string | undefined;
-}
-
-const DOCKER_KEYS: BackendKeys = {
-	reads: ["image"],
-	startsFrom: "on the docker backend a Sandbox environment names an image",
-	shows: (e) => `image ${e.image}`,
-	sizedBy: undefined,
-};
-
-const BACKEND_KEYS: Readonly<Record<SandboxBackendName, BackendKeys>> = {
-	docker: DOCKER_KEYS,
-	// The local backend takes the keys of the docker backend, so one Instance config works on both.
-	local: DOCKER_KEYS,
-	e2b: {
-		reads: ["template"],
-		startsFrom: "on the e2b backend a Sandbox environment names a template",
-		shows: (e) => `template ${e.template}`,
-		sizedBy: "the E2B template sets it",
-	},
-	sprites: {
-		reads: [],
-		startsFrom: "on the sprites backend a Sandbox environment has no image, and its setup script prepares the Sprite",
-		shows: () => "base Sprite",
-		sizedBy: "Fly sets the size of the Sprite",
-	},
-	remote: {
-		reads: [],
-		startsFrom: "on the remote backend a Sandbox environment has no image, and its setup script prepares the Sandbox",
-		shows: () => "base Sandbox of the service",
-		sizedBy: "the Sandbox service sets the size of the Sandbox",
-	},
-};
-
-/** Refuse `key` at `path` when `backend` does not read it, because it would have no effect. */
-function refuseUnread(v: Validator, path: string, key: keyof typeof STARTS_FROM_KEYS, backend: SandboxBackendName): void {
-	const keys = BACKEND_KEYS[backend];
-	if (!keys.reads.includes(key)) v.fail(path, `applies only to the ${STARTS_FROM_KEYS[key]} backend; ${keys.startsFrom}`);
-}
-
-/** What a Sandbox environment starts from on `backend`, as `check-config` shows it: an image, a template or a base Sprite. */
-export function environmentStart(backend: SandboxBackendName, environment: SandboxEnvironment): string {
-	return BACKEND_KEYS[backend].shows(environment);
+/** Refuse the start-from `key` at `path`, which the backend of `definition` does not read, because it would have no effect. */
+function refuseUnread(v: Validator, path: string, key: string, definition: SandboxBackendDefinition): void {
+	if (definition.startsFrom.key === key) return;
+	const reader = DEFINITIONS.find((d) => d.startsFrom.key === key)?.name;
+	v.fail(path, `applies only to the ${reader} backend; ${definition.startsFrom.refusal}`);
 }
 
 /** The Instance's own secrets never enter a Sandbox (ADR 0003, ADR 0005), so a name in `secrets` is refused. */
@@ -1061,8 +808,8 @@ function readNetwork(v: Validator, path: string, raw: unknown): SandboxNetwork {
 /**
  * The environment variables that hold the Instance's own secrets, with what each one holds: the GitHub App keys, the
  * Instance token of the GitHub token broker, the dashboard client secret, the dashboard proxy secret, the sign-in key,
- * the API key of each Credential, the Docker daemon settings, the E2B API key, the Sprites token and the remote Sandbox
- * token. No Sandbox environment may name them.
+ * the API key of each Credential, and the secrets and daemon settings of each Sandbox backend. No Sandbox environment may
+ * name them.
  */
 function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credential>, signIns: SignInSettings): Map<string, string> {
 	const names = new Map<string, string>();
@@ -1084,18 +831,11 @@ function instanceSecretNames(top: Raw, credentials: ReadonlyMap<string, Credenti
 	for (const credential of credentials.values()) {
 		if (credential.type === "api_key") add(credential.env, `the API key of Credential ${credential.name}`);
 	}
-	// The docker backend gives these to its own docker commands; a remote Docker host makes them reach the TLS files.
-	for (const name of DOCKER_SETTING_NAMES) add(name, "the Docker daemon settings of the Instance");
-	// The E2B API key can start more Sandboxes, so it stays out of each Sandbox on each backend (ADR 0006).
+	// The secrets of every backend, whatever the chosen backend: a key of one can start more Sandboxes on its platform.
 	const sandbox = isRaw(top.sandbox) ? top.sandbox : {};
-	const e2b = isRaw(sandbox.e2b) ? sandbox.e2b : {};
-	add(e2b.api_key_env ?? DEFAULT_E2B_API_KEY_ENV, "the E2B API key");
-	// The Sprites token can start more Sprites on the Fly account, so it also stays out of each Sandbox (ADR 0007).
-	const sprites = isRaw(sandbox.sprites) ? sandbox.sprites : {};
-	add(sprites.token_env ?? DEFAULT_SPRITES_TOKEN_ENV, "the Sprites token");
-	// The token of the Sandbox service can start and read every Sandbox of the Instance, so it stays out of each one.
-	const remote = isRaw(sandbox.remote) ? sandbox.remote : {};
-	add(remote.token_env ?? DEFAULT_REMOTE_SANDBOX_TOKEN_ENV, "the remote Sandbox token");
+	for (const definition of DEFINITIONS) {
+		for (const [name, what] of definition.secretNames(sandbox)) add(name, what);
+	}
 	return names;
 }
 
@@ -1279,16 +1019,6 @@ function readRepos(v: Validator, raw: unknown): string[] {
 		else repos.push(repo.toLowerCase());
 	});
 	return repos;
-}
-
-/**
- * `on` (the default, true) or `off` (false). A YAML 1.1 reader turns those words into booleans, so true and false
- * work too.
- */
-function readOnOff(v: Validator, path: string, raw: unknown): boolean {
-	if (raw === undefined || raw === true) return true;
-	if (raw === false) return false;
-	return (v.oneOf(path, raw, ["on", "off"]) ?? "on") === "on";
 }
 
 /**

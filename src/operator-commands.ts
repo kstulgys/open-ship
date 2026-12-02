@@ -2,7 +2,6 @@
 // tests read it through the TestInstance, so both see the same lines.
 import {
 	CONFIG_YAML_ENV,
-	environmentStart,
 	InstanceConfigError,
 	type InstanceConfig,
 	instanceNeverPays,
@@ -10,6 +9,7 @@ import {
 	type ModelRoleName,
 } from "./instance-config/instance-config.ts";
 import { createTokenBroker } from "./forge/token-broker.ts";
+import { backendDefinition, SANDBOX_BACKEND_DEFINITIONS } from "./sandbox/backends.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import { ForgeAccessError } from "./shared/errors.ts";
 import {
@@ -35,7 +35,7 @@ export interface CheckConfigOptions extends CreateModelsOptions {
 /**
  * `check-config`: one test call for each Credential, then the Personal sign-in settings. It makes no call on a
  * Personal sign-in, and no call on a Credential with `fallback: none`. Then the backend check: one Sandbox of the default
- * Sandbox environment runs `git --version`. Exit code 1 when a Credential or the backend check fails, or when the
+ * Sandbox environment runs `git --version`. Last, the warnings of the Sandbox backend, which `serve` logs at boot. Exit code 1 when a Credential or the backend check fails, or when the
  * Models module refuses the config. `configSource` is what `instanceConfigSource` gives: the config file, or
  * `OPEN_SHIP_CONFIG_YAML`.
  */
@@ -74,6 +74,7 @@ export async function checkConfigCommand(
 	lines.push(...personalSignInLines(config));
 	const backend = skipSandbox ? { line: `${backendName(config)}: not checked (--skip-sandbox)`, ok: true } : await checkBackend(config);
 	lines.push(backend.line);
+	lines.push(...backendDefinition(config.sandbox.backend).warnings(config.sandbox, config.dataDir));
 	const failed = report.some((c) => c.status === "failing") || !backend.ok || broker?.ok === false;
 	return { code: failed ? 1 : 0, stdout: text(lines), stderr: "" };
 }
@@ -125,7 +126,7 @@ function sandboxEnvironmentLines(config: InstanceConfig): string[] {
 		const variables = names.length === 0 ? "no variables" : `variables ${names.join(", ")}`;
 		const setup = e.setup === undefined ? "no setup script" : "a setup script";
 		const name = e.name === defaultEnvironment ? `${e.name} (the default)` : e.name;
-		const from = environmentStart(config.sandbox.backend, e);
+		const from = backendDefinition(config.sandbox.backend).startsFrom.shows(e.from);
 		return `Sandbox environment ${name}: ${from}, network ${e.network}, ${variables}, ${setup}`;
 	});
 }
@@ -139,18 +140,20 @@ function repoEnvironmentsLine(config: InstanceConfig): string {
 	return `${name}: on, image of the default environment, ${names.length === 0 ? "no Sandbox secrets" : `Sandbox secrets ${names.join(", ")}`}`;
 }
 
-/** Whether the Sandbox backend reads `steward.sandbox_size` of a Repo config. Only the `remote` backend does. */
+/** Whether the Sandbox backend reads `steward.sandbox_size` of a Repo config. */
 function sandboxSizeLine(config: InstanceConfig): string {
 	const key = "Repo config key steward.sandbox_size";
 	const { backend } = config.sandbox;
-	return backend === "remote"
-		? `${key}: the remote backend sends it to the Sandbox service as size`
-		: `${key}: only the remote backend reads it; on the ${backend} backend it has no effect`;
+	if (backendDefinition(backend).readsSize) return `${key}: the ${backend} backend sends it to the Sandbox service as size`;
+	const readers = Object.values(SANDBOX_BACKEND_DEFINITIONS)
+		.filter((d) => d.readsSize)
+		.map((d) => d.name);
+	return `${key}: only the ${readers.join(" and ")} backend reads it; on the ${backend} backend it has no effect`;
 }
 
 function backendName(config: InstanceConfig): string {
-	const { backend, dockerHost, e2b, remote } = config.sandbox;
-	const on = dockerHost?.url ?? e2b?.domain ?? remote?.url;
+	const { backend } = config.sandbox;
+	const on = backendDefinition(backend).where(config.sandbox);
 	return on ? `Sandbox backend ${backend} on ${on}` : `Sandbox backend ${backend}`;
 }
 

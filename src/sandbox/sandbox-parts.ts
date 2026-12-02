@@ -1,8 +1,17 @@
-// The parts that every Sandbox backend uses: the Sandbox types, the Sandbox driver interface, the paths in a Sandbox,
-// the git work on a workspace, and shell quoting. The backends import them from here, so no backend imports the
-// Sandbox module that chooses the backend.
+// The parts that every Sandbox backend uses: the Sandbox types, the Sandbox driver interface, the backend definition
+// interface, the paths in a Sandbox, the git work on a workspace, and shell quoting. The backends import them from here,
+// so no backend imports the Sandbox module that chooses the backend.
 import { spawn } from "node:child_process";
-import type { SandboxEnvironment, SandboxNetwork, SandboxSettings } from "../instance-config/instance-config.ts";
+import type { Clock } from "../durable/durable.ts";
+import type {
+	SandboxBackendName,
+	SandboxBackendSettingsByName,
+	SandboxEnvironment,
+	SandboxNetwork,
+	SandboxSettings,
+	SandboxSettingsOf,
+} from "../instance-config/instance-config.ts";
+import type { Raw, Validator } from "../instance-config/validator.ts";
 import type { SandboxSize } from "../repo-config/repo-config.ts";
 
 /** The workspace of a container or E2B Sandbox: the checkout of the pull request branch. */
@@ -163,6 +172,55 @@ export interface SandboxDriver {
 	 * the e2b driver connects in `start` or `find`.
 	 */
 	target(id: string, layout: SandboxLayout, environment: SandboxEnvironment): ExecTarget;
+}
+
+/**
+ * What one Sandbox backend knows about the Instance config. It sits next to the Sandbox driver of the backend. The
+ * Instance config reader, `check-config`, the Instance wiring and the Sandbox factory find a backend only through the
+ * list of definitions (backends.ts), so a new Sandbox backend is one file and one entry in that list.
+ */
+export interface SandboxBackendDefinition<B extends SandboxBackendName = SandboxBackendName> {
+	readonly name: B;
+	/**
+	 * Read the keys of the raw `sandbox` mapping that belong to the backend, with `v`. A path in a key starts at
+	 * `baseDir`, the folder of the config file. `undefined` when a key is refused.
+	 */
+	read(v: Validator, sandbox: Raw, baseDir: string): SandboxBackendSettingsByName[B] | undefined;
+	/** The keys of `sandbox` that only this backend reads. The Instance config reader refuses each one on every other backend. */
+	readonly ownedKeys: readonly string[];
+	/**
+	 * The variables that hold the backend's own secrets or daemon settings, with what each one holds, from the raw
+	 * `sandbox` mapping. The Instance config reader adds them to the Instance secrets on every backend, so no Sandbox
+	 * environment may name them.
+	 */
+	secretNames(sandbox: Raw): readonly (readonly [name: string, what: string])[];
+	/** What a Sandbox environment starts from on the backend. */
+	readonly startsFrom: StartsFrom;
+	/**
+	 * What sets the size of a Sandbox when the backend refuses `sandbox.memory` and `sandbox.cpus`: the end of the
+	 * refusal. `undefined` when the backend accepts them.
+	 */
+	readonly sizedBy: string | undefined;
+	/** Whether the backend sends the Sandbox size that a Repo config asks for (`steward.sandbox_size`). */
+	readonly readsSize: boolean;
+	/** The host or service that the backend line of `check-config` names, when there is one. */
+	where(settings: SandboxSettingsOf<B>): string | undefined;
+	/** The lines that `serve` logs at boot and `check-config` prints. */
+	warnings(settings: SandboxSettingsOf<B>, dataDir: string): string[];
+	/** The Sandbox driver of the backend. The Sandbox factory wraps it in the Sandbox lifecycle. */
+	driver(settings: SandboxSettingsOf<B>, dataDir: string, clock?: Clock): SandboxDriver;
+}
+
+/** What a Sandbox environment starts from on one backend. */
+export interface StartsFrom {
+	/** The key of a Sandbox environment that the backend reads into `from`; `undefined` when it reads none. */
+	readonly key: string | undefined;
+	/** The value of `from` when an environment does not set the key. */
+	readonly default: string | undefined;
+	/** What the backend uses instead of a start-from key that it does not read: the end of the refusal of that key. */
+	readonly refusal: string;
+	/** What `check-config` shows as the start of an environment with this `from`. */
+	shows(from: string | undefined): string;
 }
 
 const GIT_NAME = "Open Ship Steward";

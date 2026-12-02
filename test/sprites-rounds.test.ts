@@ -147,17 +147,11 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id and its network po
 	function settings(network: "on" | "off" = "on"): SandboxSettings {
 		return {
 			backend: "sprites",
-			allowUnsafeLocal: false,
-			environments: new Map([["default", { name: "default", image: "", template: "base", setup: undefined, env: {}, network }]]),
+			environments: new Map([["default", { name: "default", setup: undefined, env: {}, network }]]),
 			defaultEnvironment: "default",
 			repoEnvironments: false,
 			repoSecrets: {},
-			memory: undefined,
-			cpus: undefined,
-			dockerHost: undefined,
-			e2b: undefined,
 			sprites: { tokenEnv: "SPRITES_TOKEN", token: TOKEN, apiUrl: sprites.url },
-			remote: undefined,
 		};
 	}
 

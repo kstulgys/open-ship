@@ -20,12 +20,14 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
-import type { SandboxSettings } from "../instance-config/instance-config.ts";
+import { readSprites, spritesSecretNames } from "../instance-config/hosted-backend-keys.ts";
+import type { SpritesSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
 	INPUT_CHUNK,
 	probeHome,
 	type RunResult,
+	type SandboxBackendDefinition,
 	type SandboxDriver,
 	type SandboxLayout,
 	shellQuote,
@@ -144,15 +146,34 @@ function withStatus(error: unknown): Error {
 }
 
 
+export const spritesDefinition: SandboxBackendDefinition<"sprites"> = {
+	name: "sprites",
+	read(v, sandbox) {
+		const sprites = readSprites(v, sandbox);
+		return sprites && { backend: "sprites", sprites };
+	},
+	ownedKeys: ["sprites"],
+	secretNames: spritesSecretNames,
+	startsFrom: {
+		key: undefined,
+		default: undefined,
+		refusal: "on the sprites backend a Sandbox environment has no image, and its setup script prepares the Sprite",
+		shows: () => "base Sprite",
+	},
+	sizedBy: "Fly sets the size of the Sprite",
+	readsSize: false,
+	where: () => undefined,
+	warnings: () => [],
+	driver: (settings, dataDir) => spritesDriver(settings.sprites, dataDir),
+};
+
 /** What the driver keeps for a Sprite once it has found its layout: the layout, the fixed variables and the bridge socket. */
 interface Found {
 	readonly layout: SandboxLayout;
 	readonly fixed: Readonly<Record<string, string>>;
 	readonly socket: string;
 }
-export function spritesDriver(settings: SandboxSettings, dataDir: string): SandboxDriver {
-	const account = settings.sprites;
-	if (!account) throw new Error("The sprites backend needs sandbox.sprites settings");
+export function spritesDriver(account: SpritesSettings, dataDir: string): SandboxDriver {
 	let client: Promise<SpritesClient> | undefined;
 	const sdk = () =>
 		(client ??= import("@fly/sprites").then(

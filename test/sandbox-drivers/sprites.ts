@@ -16,7 +16,7 @@ export const driverCase: DriverCase = {
 	async setup() {
 		const sprites = await FakeSprites.start(TOKEN);
 		const dataDir = await mkdtemp(join(tmpdir(), "open-ship-sprites-"));
-		const settings = sandboxSettings("sprites", { sprites: { tokenEnv: "SPRITES_TOKEN", token: TOKEN, apiUrl: sprites.url } });
+		const settings = sandboxSettings({ backend: "sprites", sprites: { tokenEnv: "SPRITES_TOKEN", token: TOKEN, apiUrl: sprites.url } });
 		return {
 			backend: () => createSandboxBackend(settings, dataDir),
 			live: async () => sprites.live().map((name) => name.slice(PREFIX.length)).sort(),

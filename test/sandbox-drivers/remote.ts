@@ -15,7 +15,7 @@ export const driverCase: DriverCase = {
 	async setup() {
 		const service = await FakeRemoteSandboxes.start(TOKEN);
 		const dataDir = await mkdtemp(join(tmpdir(), "open-ship-remote-"));
-		const settings = sandboxSettings("remote", { remote: { url: service.url, tokenEnv: "REMOTE_SANDBOX_TOKEN", token: TOKEN } });
+		const settings = sandboxSettings({ backend: "remote", remote: { url: service.url, tokenEnv: "REMOTE_SANDBOX_TOKEN", token: TOKEN } });
 		return {
 			backend: () => createSandboxBackend(settings, dataDir),
 			live: async () => service.live().sort(),

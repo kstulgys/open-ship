@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { SandboxSettings } from "../src/instance-config/instance-config.ts";
+import type { SandboxSettingsOf } from "../src/instance-config/instance-config.ts";
 import { remoteDriver } from "../src/sandbox/remote.ts";
 import { createSandboxBackend } from "../src/sandbox/sandbox.ts";
 import { FakeForge } from "./harness/fake-forge.ts";
@@ -183,19 +183,13 @@ describe("remote Sandbox backend calls on a fake Sandbox service", () => {
 		await rm(dataDir, { recursive: true, force: true });
 	});
 
-	function settings(): SandboxSettings {
+	function settings(): SandboxSettingsOf<"remote"> {
 		return {
 			backend: "remote",
-			allowUnsafeLocal: false,
-			environments: new Map([["default", { name: "default", image: "", template: "", setup: undefined, env: {}, network: "on" }]]),
+			environments: new Map([["default", { name: "default", setup: undefined, env: {}, network: "on" }]]),
 			defaultEnvironment: "default",
 			repoEnvironments: false,
 			repoSecrets: {},
-			memory: undefined,
-			cpus: undefined,
-			dockerHost: undefined,
-			e2b: undefined,
-			sprites: undefined,
 			remote: { url: service.url, tokenEnv: "REMOTE_SANDBOX_TOKEN", token: TOKEN },
 		};
 	}
@@ -203,9 +197,9 @@ describe("remote Sandbox backend calls on a fake Sandbox service", () => {
 	it("waits after a 429 for any create that is not the check, whatever its id", async () => {
 		service.refuseCreates = 1;
 		service.retryAfter = "1";
-		const environment = { name: "default", image: "", template: "", setup: undefined, env: {}, network: "on" as const };
+		const environment = { name: "default", setup: undefined, env: {}, network: "on" as const };
 
-		await remoteDriver(settings(), dataDir).start("check-like-id", environment);
+		await remoteDriver(settings().remote, dataDir).start("check-like-id", environment);
 
 		expect(service.createRequests.map((r) => r.status)).toEqual([429, 201]);
 		expect(service.live()).toEqual(["check-like-id"]);
@@ -215,7 +209,7 @@ describe("remote Sandbox backend calls on a fake Sandbox service", () => {
 		const forge = new FakeForge();
 		try {
 			const pr = await forge.addGitPullRequest({ repo: "acme/app", number: 1 }, { base: { "a.txt": "a\n" }, head: { "a.txt": "b\n" } });
-			const environment = { name: "offline", image: "", template: "", setup: "npm ci\n", env: { ROUND_VALUE: "round-value" }, network: "off" as const };
+			const environment = { name: "offline", setup: "npm ci\n", env: { ROUND_VALUE: "round-value" }, network: "off" as const };
 			const backend = createSandboxBackend(settings(), dataDir);
 
 			const sandbox = await backend.create({
