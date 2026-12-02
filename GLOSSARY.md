@@ -144,6 +144,10 @@ _Avoid_: rules, prompt
 A Run in which the Steward watches one pull request and pushes fixes, from its start until it stops.
 _Avoid_: job, watch, loop
 
+**Steward round**:
+One turn of a Steward session in which the model works. The round works in its own Sandbox, runs the setup script, and gives the model the failing checks, merge conflicts, review comments, Findings and instructions that no round tried yet. The Sandbox is removed when the round ends. The merge that `steward.update_branch: behind` makes has no model call, so it is not a round.
+_Avoid_: iteration, attempt, pass
+
 **Paused**:
 The state of a Steward session that a monthly Spend limit or a model payment refusal (HTTP 402) stopped. It keeps watching the pull request. It works again at the next event when the limit allows.
 _Avoid_: suspended, stopped
