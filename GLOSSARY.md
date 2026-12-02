@@ -114,6 +114,10 @@ _Avoid_: budget, cap, quota
 A Run that reads one head commit of a pull request and reports Findings.
 _Avoid_: code review job, scan
 
+**Review Run**:
+The Run of one Review. One head commit can have more than one Review Run, for example when a Review runs again at a deeper Review level.
+_Avoid_: review job, review pass
+
 **Review level**:
 How deep a Review goes: Quick, Standard or Deep.
 _Avoid_: effort, mode
@@ -129,6 +133,10 @@ _Avoid_: raw finding, suspect
 **Finding**:
 A Candidate finding that verification did not disprove. It has one Severity and points at a file and line. A custom Classifier with the `findings` tool can also post Findings. No other Classifier and no Review can resolve or reopen such a Finding. The Classifier that posted it can, and a person's Finding resolution can also resolve it.
 _Avoid_: issue, comment, bug, defect
+
+**Finding thread**:
+The inline comment thread on a pull request that carries one Finding on its file and line. Only a thread that the Instance started is a Finding thread. A thread that a person or another bot starts is not one, even when its text looks like a Finding.
+_Avoid_: finding comment, review comment
 
 **Severity**:
 How much a Finding matters: Important, Nit or Pre-existing.

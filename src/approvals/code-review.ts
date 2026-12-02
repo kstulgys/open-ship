@@ -41,8 +41,8 @@ export type FindingResolutions = Readonly<Record<string, readonly string[]>>;
 export const MAX_RESOLVE_IDS = 8;
 
 /**
- * The answer of `open-ship/code_review` on the head commit `headSha`. `level`: the Review level that the Policy asks
- * for; none when no call names one.
+ * The answer of `open-ship/code_review` on the head commit `headSha`. `askedLevel`: the Review level that the Policy
+ * asks for; none when no call names one.
  */
 export async function readCodeReview(
 	pr: PullRequestRef,
@@ -50,17 +50,17 @@ export async function readCodeReview(
 	reads: CodeReviewReads,
 	requestReview: RequestReview,
 	resolutions: FindingResolutions = {},
-	level?: ReviewLevel,
+	askedLevel?: ReviewLevel,
 ): Promise<CodeReviewResult> {
 	const review = await reads.review();
 	if (review.state === "none") {
-		const started = await requestReview(pr, headSha, level && { level });
+		const started = await requestReview(pr, headSha, askedLevel && { level: askedLevel });
 		return { value: started ? "pending" : "error" };
 	}
 	if (review.state === "running") return { value: "pending" };
 	// A Review below the level that the Policy asks for does not count: a Review at that level replaces it.
-	if (level && (review.level === "unknown" || REVIEW_LEVELS.indexOf(review.level) < REVIEW_LEVELS.indexOf(level))) {
-		const started = await requestReview(pr, headSha, { level, replaces: review.level });
+	if (askedLevel && (review.level === "unknown" || REVIEW_LEVELS.indexOf(review.level) < REVIEW_LEVELS.indexOf(askedLevel))) {
+		const started = await requestReview(pr, headSha, { level: askedLevel, replaces: review.level });
 		return { value: started ? "pending" : "error" };
 	}
 	// A Review with no result (it did not finish, or a Spend limit stopped it) gives no answer.
