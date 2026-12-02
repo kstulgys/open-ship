@@ -20,8 +20,8 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
-import { readSprites, spritesSecretNames } from "../instance-config/hosted-backend-keys.ts";
 import type { SpritesSettings } from "../instance-config/instance-config.ts";
+import { isRaw, type Raw, type Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
 	INPUT_CHUNK,
@@ -145,6 +145,26 @@ function withStatus(error: unknown): Error {
 	return new Error(`Sprites API error ${status}: ${(error as Error).message}`, { cause: error });
 }
 
+/** The variable that holds the Sprites token when `sandbox.sprites.token_env` names none. */
+const DEFAULT_SPRITES_TOKEN_ENV = "SPRITES_TOKEN";
+
+/** `sandbox.sprites`: the Sprites token and an optional API URL. The token must be set on the `sprites` backend. */
+function readSprites(v: Validator, sandbox: Raw): SpritesSettings | undefined {
+	const sprites = v.object("sandbox.sprites", sandbox.sprites ?? {}, ["token_env", "api_url"]) ?? {};
+	const token = v.secret("sandbox.sprites.token_env", sprites.token_env ?? DEFAULT_SPRITES_TOKEN_ENV);
+	const apiUrl = v.optionalString("sandbox.sprites.api_url", sprites.api_url)?.replace(/\/+$/, "");
+	if (apiUrl !== undefined && !/^https?:\/\//.test(apiUrl)) v.fail("sandbox.sprites.api_url", "must be an http or https URL");
+	return token && { tokenEnv: token.env, token: token.value, apiUrl };
+}
+
+/**
+ * The variable of the Sprites token, from the raw config. It can start more Sprites on the Fly account, so it stays out
+ * of each Sandbox on each backend (ADR 0007). The config can name it on any backend, so it is read with no check.
+ */
+function spritesSecretNames(sandbox: Raw): [name: string, what: string][] {
+	const name = (isRaw(sandbox.sprites) ? sandbox.sprites.token_env : undefined) ?? DEFAULT_SPRITES_TOKEN_ENV;
+	return typeof name === "string" && name !== "" ? [[name, "the Sprites token"]] : [];
+}
 
 export const spritesDefinition: SandboxBackendDefinition<"sprites"> = {
 	name: "sprites",
