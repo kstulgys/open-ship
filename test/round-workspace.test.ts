@@ -73,4 +73,118 @@ describe("Round workspace", () => {
 		});
 		expect(result.kind === "commits" && result.bundle.length > 0).toBe(true);
 	});
+
+	it("lists only the first-parent commits after a merge of the base branch", async () => {
+		const { pr, head, sandbox } = await made();
+		const baseSha = await forge.commitToBranch("acme/app", pr.baseRef, { "m.txt": "m\n" }, "Base moves");
+		await sandbox.fetch(await forge.exportBranch(REPO, pr.baseRef, baseSha));
+		await sh(sandbox, `git merge -q --no-ff -m Merge ${baseSha}`);
+
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Unused", conflictFiles: [] });
+
+		expect(result).toMatchObject({
+			kind: "commits",
+			commits: [{ sha: await sandbox.head(), subject: "Merge", merge: true }],
+			files: [{ path: "m.txt", added: 1, removed: 0 }],
+		});
+	});
+
+	it("gives nothing when nothing changed", async () => {
+		const { head } = await made();
+
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Nothing", conflictFiles: [] });
+
+		expect(result).toEqual({ kind: "nothing" });
+	});
+
+	it("gives nothing when the changes make no new commit", async () => {
+		const { head, sandbox } = await made();
+		await sh(sandbox, "echo c > a.txt && git commit -qam Change && git reset -q --hard HEAD~1");
+
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Nothing", conflictFiles: [] });
+
+		expect(result).toEqual({ kind: "nothing" });
+	});
+
+	it("refuses a rewritten head branch as a force-push", async () => {
+		const { head, sandbox } = await made();
+		await sh(sandbox, "git reset -q --hard HEAD~1 && echo c > a.txt");
+
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Rewrite", conflictFiles: [] });
+
+		expect(result).toEqual({
+			kind: "refused",
+			reason: "force-push",
+			message: `Refused: this push would rewrite the history of \`${head.ref}\` (a force-push). Make new commits on top of ${head.sha} instead.`,
+		});
+	});
+
+	it("refuses a bundle whose base the host mirror does not have", async () => {
+		const { head, sandbox } = await made();
+		await sh(sandbox, "git commit -q --allow-empty -m 'Only in the Sandbox'");
+		const base = await sandbox.head();
+		await sh(sandbox, "echo c > a.txt");
+
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: base, message: "Change", conflictFiles: [] });
+
+		expect(result).toEqual({ kind: "refused", reason: "not-on-top", message: "Refused: the commits are not on top of the pull request head branch." });
+	});
+
+	it("refuses markers that the Sandbox check finds, and makes no commit", async () => {
+		const { head, sandbox } = await made();
+		await sh(sandbox, "printf '<<<<<<< ours\\nb\\n=======\\nc\\n>>>>>>> theirs\\n' > a.txt");
+
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Markers", conflictFiles: ["a.txt"] });
+
+		expect(result).toEqual({
+			kind: "refused",
+			reason: "markers-left",
+			message: "Refused: conflict markers are left in a.txt. Resolve each conflict and remove every marker, then call push again. Nothing was pushed.",
+		});
+		expect(await sandbox.head()).toBe(head.sha);
+	});
+
+	it("refuses markers on the host when the Sandbox says that there are none", async () => {
+		const lying = lyingAboutMarkers(backend);
+		workspaces = createRoundWorkspaces({ sandboxes: lying, forge, dataDir });
+		const { head, sandbox } = await made();
+		await sh(sandbox, "printf '<<<<<<< ours\\nb\\n=======\\nc\\n>>>>>>> theirs\\n' > a.txt");
+
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Markers", conflictFiles: ["a.txt"] });
+
+		expect(result).toEqual({
+			kind: "refused",
+			reason: "markers-left",
+			message: "Refused: conflict markers are left in a.txt. Resolve each conflict and remove every marker, then call push again. Nothing was pushed.",
+		});
+		expect(await sandbox.head()).not.toBe(head.sha);
+	});
+
+	it("throws when the Sandbox is gone", async () => {
+		const { head } = await made();
+		await backend.destroy("steward-round");
+
+		await expect(
+			workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Gone", conflictFiles: [] }),
+		).rejects.toThrow("The Sandbox is gone. Nothing was pushed.");
+	});
 });
+
+/** The Sandbox backend, with Sandboxes whose `git grep` finds nothing: a Sandbox that lies about conflict markers. */
+function lyingAboutMarkers(backend: SandboxBackend): SandboxBackend {
+	const lie = (sandbox: Sandbox): Sandbox => ({
+		...sandbox,
+		run: (argv) => (argv[0] === "git" && argv[1] === "grep" ? Promise.resolve({ exitCode: 1, stdout: "", stderr: "" }) : sandbox.run(argv)),
+	});
+	return {
+		...backend,
+		kind: backend.kind,
+		create: async (spec) => lie(await backend.create(spec)),
+		open: async (id, env) => {
+			const sandbox = await backend.open(id, env);
+			return sandbox && lie(sandbox);
+		},
+		destroy: (id) => backend.destroy(id),
+		check: (env) => backend.check(env),
+	};
+}
