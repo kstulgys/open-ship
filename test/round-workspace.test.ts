@@ -168,7 +168,86 @@ describe("Round workspace", () => {
 			workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Gone", conflictFiles: [] }),
 		).rejects.toThrow("The Sandbox is gone. Nothing was pushed.");
 	});
+
+	it("keeps a full workspace when it is made again", async () => {
+		const { head, sandbox } = await made();
+		await sh(sandbox, "echo kept > kept.txt");
+
+		await workspaces.open("steward-round", environment()).make(REPO, head);
+
+		expect(await sh(sandbox, "cat kept.txt")).toBe("kept");
+		expect(await backend.open("steward-round", environment())).toBeDefined();
+	});
+
+	it("makes a lost Sandbox again at the head commit", async () => {
+		const { head } = await made();
+		await backend.destroy("steward-round");
+
+		await workspaces.open("steward-round", environment()).make(REPO, head);
+
+		const sandbox = await backend.open("steward-round", environment());
+		expect(await sandbox?.head()).toBe(head.sha);
+	});
+
+	it("makes a lost host mirror again, so the checked import works", async () => {
+		const { head, sandbox } = await made();
+		await rm(join(dataDir, "steward"), { recursive: true, force: true });
+
+		await workspaces.open("steward-round", environment()).make(REPO, head);
+		await sh(sandbox, "echo c > a.txt");
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Change a", conflictFiles: [] });
+
+		expect(result).toMatchObject({ kind: "commits", files: [{ path: "a.txt", added: 1, removed: 1 }] });
+	});
+
+	it("creates the Sandbox with the Sandbox size it is given", async () => {
+		const sizes: unknown[] = [];
+		const sizing = wrap(backend, { create: (spec) => (sizes.push(spec.size), backend.create(spec)) });
+		workspaces = createRoundWorkspaces({ sandboxes: sizing, forge, dataDir });
+		number += 1;
+		const pr = await forge.addGitPullRequest({ repo: "acme/app", number }, { base: { "a.txt": "a\n" }, head: { "a.txt": "b\n" } });
+
+		await workspaces.open("steward-small", environment()).make(REPO, { ref: pr.headRef, sha: pr.headSha }, "small");
+
+		expect(sizes).toEqual(["small"]);
+	});
+
+	it("removes the Sandbox and the host mirror", async () => {
+		await made();
+
+		await workspaces.remove("steward-round");
+
+		expect(await backend.open("steward-round", environment())).toBeUndefined();
+		expect(await hostMirrors()).toEqual([]);
+	});
+
+	it("removes the host mirror also when the destroy fails", async () => {
+		await made();
+		const failing = wrap(backend, { destroy: () => Promise.reject(new Error("destroy failed")) });
+		workspaces = createRoundWorkspaces({ sandboxes: failing, forge, dataDir });
+
+		await expect(workspaces.remove("steward-round")).rejects.toThrow("destroy failed");
+
+		expect(await hostMirrors()).toEqual([]);
+	});
+
+	/** The host mirrors in the steward folder of the data folder. */
+	async function hostMirrors(): Promise<string[]> {
+		return readdir(join(dataDir, "steward")).catch(() => []);
+	}
 });
+
+/** The Sandbox backend with some of its operations replaced. */
+function wrap(backend: SandboxBackend, replaced: Partial<Pick<SandboxBackend, "create" | "open" | "destroy">>): SandboxBackend {
+	return {
+		kind: backend.kind,
+		create: (spec) => backend.create(spec),
+		open: (id, env) => backend.open(id, env),
+		destroy: (id) => backend.destroy(id),
+		check: (env) => backend.check(env),
+		...replaced,
+	};
+}
 
 /** The Sandbox backend, with Sandboxes whose `git grep` finds nothing: a Sandbox that lies about conflict markers. */
 function lyingAboutMarkers(backend: SandboxBackend): SandboxBackend {
@@ -176,15 +255,11 @@ function lyingAboutMarkers(backend: SandboxBackend): SandboxBackend {
 		...sandbox,
 		run: (argv) => (argv[0] === "git" && argv[1] === "grep" ? Promise.resolve({ exitCode: 1, stdout: "", stderr: "" }) : sandbox.run(argv)),
 	});
-	return {
-		...backend,
-		kind: backend.kind,
+	return wrap(backend, {
 		create: async (spec) => lie(await backend.create(spec)),
 		open: async (id, env) => {
 			const sandbox = await backend.open(id, env);
 			return sandbox && lie(sandbox);
 		},
-		destroy: (id) => backend.destroy(id),
-		check: (env) => backend.check(env),
-	};
+	});
 }
