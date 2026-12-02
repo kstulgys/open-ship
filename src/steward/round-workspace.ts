@@ -92,10 +92,12 @@ export interface RoundWorkspace {
 }
 
 export interface RoundWorkspaces {
-	open(sandboxId: string, environment: SandboxEnvironment): RoundWorkspace;
+	/** Give the workspace of a Sandbox id. It opens nothing: each operation of the workspace opens the Sandbox. */
+	forSandbox(sandboxId: string, environment: SandboxEnvironment): RoundWorkspace;
 	/**
 	 * Destroy the Sandbox and remove the host mirror, also when the destroy fails. It needs no Sandbox environment, so it
-	 * works after a restart also when the Repo config cannot be read.
+	 * works after a restart also when the Repo config cannot be read. For this reason, remove stays here and not on the
+	 * workspace, because a workspace needs a Sandbox environment.
 	 */
 	remove(sandboxId: string): Promise<void>;
 }
@@ -117,7 +119,7 @@ export function createRoundWorkspaces(options: {
 	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
 
 	return {
-		open(sandboxId, environment) {
+		forSandbox(sandboxId, environment) {
 			const mirror = mirrorOf(sandboxId);
 			const opened = async (gone = `The Sandbox ${sandboxId} is gone`): Promise<Sandbox> => {
 				const sandbox = await sandboxes.open(sandboxId, environment);

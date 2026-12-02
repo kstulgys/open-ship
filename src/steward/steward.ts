@@ -480,7 +480,7 @@ export function createStewardEngine(options: {
 	): Promise<{ newSha: string; commits: number } | undefined> {
 		const repo = { owner: scope.owner, name: scope.repo };
 		const pr = { repo, number: scope.number };
-		const imported = await workspaces.open(scope.sandboxId, environment).checkedImport({
+		const imported = await workspaces.forSandbox(scope.sandboxId, environment).checkedImport({
 			head: { ref: scope.headRef, sha: scope.headSha },
 			message,
 			conflictFiles: scope.conflictFiles ?? [],
@@ -737,7 +737,7 @@ export function createStewardEngine(options: {
 				// config asks for.
 				return withWorkspace(run, sandboxId, async () => {
 					const environment = resolveEnvironment(options.sandbox, chosenEnvironment(state).descriptor);
-					const workspace = workspaces.open(sandboxId, environment);
+					const workspace = workspaces.forSandbox(sandboxId, environment);
 					await workspace.make(repo, head, "small");
 					const conflictFiles = await workspace.merge(repo, head, { ref: update.baseRef, sha: update.baseSha });
 					if (conflictFiles.length > 0) {
@@ -804,7 +804,7 @@ export function createStewardEngine(options: {
 				const environment = resolveEnvironment(options.sandbox, choice.descriptor);
 				// People see that a round runs, so they do not push at the same time. The error end removes it too.
 				await setLabel(input, STEWARD_WORKING_LABEL, true);
-				const workspace = workspaces.open(sandboxId, environment);
+				const workspace = workspaces.forSandbox(sandboxId, environment);
 				await workspace.make(repo, head, choice.size);
 				const setup = await workspace.setup();
 				if (setup.kind === "failed") {
