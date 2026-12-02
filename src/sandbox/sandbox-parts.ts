@@ -1,9 +1,8 @@
-// The parts that every Sandbox backend uses: the Sandbox types, the paths in a Sandbox, the git work on a workspace,
-// and shell quoting. The backends import them from here, so no backend imports the Sandbox module that chooses the
-// backend.
-import { readFile } from "node:fs/promises";
-import { packagedDaemon } from "@earendil-works/pi-env";
-import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
+// The parts that every Sandbox backend uses: the Sandbox types, the Sandbox driver interface, the paths in a Sandbox,
+// the git work on a workspace, and shell quoting. The backends import them from here, so no backend imports the
+// Sandbox module that chooses the backend.
+import { spawn } from "node:child_process";
+import type { SandboxEnvironment, SandboxNetwork, SandboxSettings } from "../instance-config/instance-config.ts";
 import type { SandboxSize } from "../repo-config/repo-config.ts";
 
 /** The workspace of a container or E2B Sandbox: the checkout of the pull request branch. */
@@ -94,6 +93,78 @@ export interface SandboxBackend {
 	check(environment: SandboxEnvironment): Promise<string>;
 }
 
+/** Where things are in one Sandbox. `home` exists once the Sandbox has started; `create` makes the other folders. */
+export interface SandboxLayout {
+	readonly home: string;
+	/** The checkout of the pull request branch. */
+	readonly workspace: string;
+	/** Where the pi-env daemon goes, when the coding tools reach the Sandbox through it. */
+	readonly daemon: string;
+	readonly tmp: string;
+	/** A file that `create` writes last, with the name of the Sandbox environment. Only its presence counts. */
+	readonly ready: string;
+}
+
+export interface SandboxExecOptions {
+	readonly cwd: string;
+	/** The variables of the Sandbox environment. The fixed variables of the driver win over a variable of the same name. */
+	readonly env: Readonly<Record<string, string>>;
+	/** Bytes for the standard input of the program. */
+	readonly input?: Uint8Array;
+}
+
+/** What the lifecycle tells a driver about the Sandbox that `start` makes. */
+export interface SandboxStartOptions {
+	/** The Sandbox size to ask for; `undefined` asks for none. Only the remote driver reads it. */
+	readonly size?: SandboxRequestSize;
+	/**
+	 * True for the Sandbox of the backend check (`check-config`). A driver that waits and tries again when the platform
+	 * is busy throws at once instead, so `check-config` shows the error.
+	 */
+	readonly check?: boolean;
+}
+
+/**
+ * What one Sandbox backend can do on its platform. The Sandbox lifecycle (lifecycle.ts) writes `create`, `open`,
+ * `destroy` and `check` once over these calls, so a new Sandbox backend is one driver.
+ */
+export interface SandboxDriver {
+	readonly kind: SandboxSettings["backend"];
+	/**
+	 * Whether the backend can turn the network off. When it can, the lifecycle reads the network back for each Sandbox
+	 * of an environment with `network: off`. False only for local.
+	 */
+	readonly enforcesNetwork: boolean;
+	/**
+	 * Make the Sandbox `id`, with the network of `environment` applied before any command runs. Retries and
+	 * keep-alives stay in the driver.
+	 */
+	start(id: string, environment: SandboxEnvironment, options?: SandboxStartOptions): Promise<void>;
+	/**
+	 * Whether a Sandbox with this id exists, ready or half-made. It can do more than answer, so that the Sandbox it finds
+	 * is ready for commands: docker starts a stopped container again, and e2b connects to the E2B Sandbox and extends
+	 * its timeout.
+	 */
+	find(id: string): Promise<boolean>;
+	/** The network that the platform reports for the Sandbox. */
+	network(id: string): Promise<SandboxNetwork>;
+	/** Run a program with no shell. */
+	exec(id: string, argv: readonly string[], options: SandboxExecOptions): Promise<RunResult>;
+	/** The bytes of a file in the Sandbox; `undefined` when the file does not exist. */
+	readFile(id: string, path: string): Promise<Uint8Array | undefined>;
+	writeFile(id: string, path: string, bytes: Uint8Array): Promise<void>;
+	/** Remove the Sandbox and close the transport of the coding tools. A Sandbox that does not exist is no error. */
+	destroy(id: string): Promise<void>;
+	layout(id: string): Promise<SandboxLayout>;
+	/**
+	 * How the coding tools reach the Sandbox. Its `env` is the variables of `environment` and the fixed variables, which win.
+	 * It cannot wait, so it reads what an earlier call of this driver kept: call it only after `layout` and after
+	 * `start` or `find` for the same Sandbox. The remote and sprites drivers start the bridge socket in `layout`, and
+	 * the e2b driver connects in `start` or `find`.
+	 */
+	target(id: string, layout: SandboxLayout, environment: SandboxEnvironment): ExecTarget;
+}
+
 const GIT_NAME = "Open Ship Steward";
 const GIT_EMAIL = "open-ship-steward@users.noreply.github.com";
 
@@ -179,6 +250,33 @@ export function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+/** Run a program on the Instance host with exactly `env`, and collect its output. */
+export function spawnCollect(
+	command: string,
+	argv: readonly string[],
+	options: { cwd?: string; env: Record<string, string>; input?: Uint8Array },
+): Promise<{ exitCode: number; stdout: Buffer; stderr: string }> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(command, argv, {
+			cwd: options.cwd,
+			env: options.env,
+			stdio: [options.input ? "pipe" : "ignore", "pipe", "pipe"],
+		});
+		const out: Buffer[] = [];
+		const err: Buffer[] = [];
+		child.stdout!.on("data", (c: Buffer) => out.push(c));
+		child.stderr!.on("data", (c: Buffer) => err.push(c));
+		child.on("error", reject);
+		child.on("close", (code) =>
+			resolve({ exitCode: code ?? 1, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") }),
+		);
+		if (options.input) {
+			child.stdin?.on("error", () => undefined);
+			child.stdin?.end(options.input);
+		}
+	});
+}
+
 /** The pi-env daemon build for a machine, from what `uname -m` prints on it. */
 export function daemonArch(machine: string): "x64" | "arm64" {
 	return machine === "aarch64" || machine === "arm64" ? "arm64" : "x64";
@@ -186,120 +284,26 @@ export function daemonArch(machine: string): "x64" | "arm64" {
 
 // ---------------------------------------------------------------------------------------------------------------
 // Home-folder Sandboxes: the sprites and remote backends. Every command runs as the Sandbox's own user, so Open Ship
-// keeps all its files in that user's home folder. The backends differ only in how they run a command and write a file.
+// keeps all its files in that user's home folder. One probe of the Sandbox's own $HOME and $PATH finds the layout.
 
-/** The folder in the Sandbox's home folder where Open Ship keeps its own files. */
-export const OWN_FOLDER = ".open-ship";
+/** The command that prints the home folder and PATH of a home-folder Sandbox. The remote protocol doc names it. */
+const HOME_PROBE: readonly string[] = ["sh", "-c", 'printf "%s\\n%s\\n" "$HOME" "$PATH"'];
 
-/** Where things are in one home-folder Sandbox. */
-export interface HomeLayout {
-	readonly home: string;
-	/** The fixed variables of each command: the Sandbox's own PATH and home. They win over the variables of the Sandbox environment. */
-	readonly env: Readonly<Record<string, string>>;
-	readonly workspace: string;
-	readonly daemon: string;
-	readonly tmp: string;
-	/** A file that `create` writes last, with the name of the Sandbox environment, so a half-made Sandbox is never taken for a ready one. */
-	readonly ready: string;
-}
-
-export function homeLayout(home: string, path: string): HomeLayout {
-	const own = `${home}/${OWN_FOLDER}`;
+/**
+ * Where things are in a home-folder Sandbox, and the fixed variables of each command: the Sandbox's own PATH and home.
+ * `run` runs `HOME_PROBE` with the Sandbox's own variables. `name` names the Sandbox in an error.
+ */
+export async function probeHome(
+	name: string,
+	run: (argv: readonly string[]) => Promise<RunResult>,
+): Promise<{ layout: SandboxLayout; fixed: Readonly<Record<string, string>> }> {
+	const r = await run(HOME_PROBE);
+	if (r.exitCode !== 0) throw new Error(`${name} did not answer: ${r.stderr.trim()}`);
+	const [home = "", path = ""] = r.stdout.split("\n");
+	if (!home.startsWith("/")) throw new Error(`${name} has no home folder`);
+	const own = `${home}/.open-ship`;
 	return {
-		home,
-		env: { PATH: path, HOME: home, LANG: "C.UTF-8", GIT_TERMINAL_PROMPT: "0" },
-		workspace: `${home}/workspace`,
-		daemon: `${own}/pi-env`,
-		tmp: `${own}/tmp`,
-		ready: `${own}/ready`,
+		layout: { home, workspace: `${home}/workspace`, daemon: `${own}/pi-env`, tmp: `${own}/tmp`, ready: `${own}/ready` },
+		fixed: { PATH: path, HOME: home, LANG: "C.UTF-8", GIT_TERMINAL_PROMPT: "0" },
 	};
-}
-
-/**
- * Where things are in a home-folder Sandbox, from one command that prints the Sandbox's own home folder and PATH, and
- * the Sandbox environment that its ready file names. `readyFor` is `undefined` when the Sandbox has no ready file: it
- * is half-made. `exec` runs a program with no variables of the Sandbox environment. `readReady` reads the ready file;
- * without it, the same command also prints the ready file. `what` names the Sandbox in errors, such as `Sprite x`.
- */
-export async function discoverHome(
-	what: string,
-	exec: (argv: readonly string[]) => Promise<RunResult>,
-	readReady?: (path: string) => Promise<string | undefined>,
-): Promise<{ layout: HomeLayout; readyFor: string | undefined }> {
-	const probe = 'printf "%s\\n%s\\n" "$HOME" "$PATH"';
-	const script = readReady ? probe : `${probe}; f="$HOME/${OWN_FOLDER}/ready"; if [ -f "$f" ]; then echo ready; cat "$f"; fi`;
-	const r = await exec(["sh", "-c", script]);
-	if (r.exitCode !== 0) throw new Error(`The ${what} did not answer: ${r.stderr.trim()}`);
-	const [home = "", path = "", ready, ...environment] = r.stdout.split("\n");
-	if (!home.startsWith("/")) throw new Error(`The ${what} has no home folder`);
-	const layout = homeLayout(home, path);
-	if (readReady) return { layout, readyFor: (await readReady(layout.ready))?.trim() };
-	return { layout, readyFor: ready === "ready" ? environment.join("\n").trim() : undefined };
-}
-
-/** How a backend reaches one home-folder Sandbox. */
-export interface HomeSandboxAccess {
-	/** Run a program (no shell) in `cwd`, with the variables of the Sandbox environment. */
-	run(argv: readonly string[], cwd: string): Promise<RunResult>;
-	readBytes(path: string): Promise<Uint8Array>;
-	writeBytes(path: string, bytes: Uint8Array): Promise<void>;
-}
-
-/**
- * Fill a new home-folder Sandbox: make the folders, put the pi-env daemon in, check out the bundle of `spec`, and write
- * the ready file last. `what` names the Sandbox in errors, such as `Sprite`.
- */
-export async function provisionHome(
-	access: HomeSandboxAccess,
-	layout: HomeLayout,
-	spec: SandboxSpec,
-	environment: SandboxEnvironment,
-	what: string,
-): Promise<void> {
-	const must = async (argv: readonly string[]): Promise<string> => {
-		const r = await access.run(argv, layout.home);
-		if (r.exitCode !== 0) throw new Error(`${argv.join(" ")} failed in the ${what}: ${(r.stderr || r.stdout).trim()}`);
-		return r.stdout.trim();
-	};
-	await must(["mkdir", "-p", layout.workspace, layout.tmp]);
-	const arch = daemonArch(await must(["uname", "-m"]));
-	await access.writeBytes(layout.daemon, await readFile(packagedDaemon({ platform: "linux", arch })));
-	await must(["chmod", "755", layout.daemon]);
-	const bundle = `${layout.tmp}/open-ship-import.bundle`;
-	await access.writeBytes(bundle, spec.bundle);
-	await checkout((argv) => access.run(argv, layout.workspace), bundle, spec);
-	await must(["rm", "-f", bundle]);
-	await access.writeBytes(layout.ready, Buffer.from(`${environment.name}\n`));
-}
-
-/**
- * The Sandbox of a home-folder backend: the coding tools reach a pi-env daemon through `command`, and the git work runs
- * over `access` in the workspace. `backend` goes in the id of the exec target, such as `sandbox:sprites:<id>`.
- */
-export function homeSandbox(parts: {
-	backend: string;
-	id: string;
-	layout: HomeLayout;
-	environment: SandboxEnvironment;
-	access: HomeSandboxAccess;
-	command: readonly string[];
-	dispose(): Promise<void>;
-}): Sandbox {
-	const { layout, access } = parts;
-	return sandboxOf({
-		id: parts.id,
-		target: {
-			kind: "daemon",
-			id: `sandbox:${parts.backend}:${parts.id}`,
-			cwd: layout.workspace,
-			env: { ...parts.environment.env, ...layout.env },
-			command: parts.command,
-		},
-		environment: parts.environment,
-		run: (argv) => access.run(argv, layout.workspace),
-		readBytes: access.readBytes,
-		writeBytes: access.writeBytes,
-		tmp: layout.tmp,
-		dispose: parts.dispose,
-	});
 }

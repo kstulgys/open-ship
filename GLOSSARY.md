@@ -176,6 +176,14 @@ _Avoid_: quota, slots, concurrency cap
 Where the Sandboxes of an Instance run: a Docker daemon on the Instance host or on a remote Docker host, a hosted sandbox service, a Sandbox service, or a folder on the Instance host for development.
 _Avoid_: runner, executor, provider
 
+**Sandbox driver**:
+The code of one Sandbox backend that works on its platform: it starts a Sandbox, finds it, reads back its network, runs a command, reads and writes a file, and destroys the Sandbox. The retries and keep-alives of the platform stay in it. The Sandbox lifecycle calls it, so a new Sandbox backend is one Sandbox driver.
+_Avoid_: adapter, plugin, provider
+
+**Sandbox lifecycle**:
+The steps that create, open, destroy and check a Sandbox, written once over a Sandbox driver. It sets the order of the steps: the network read-back, the ready marker that create writes last, and the destroy of a Sandbox when a step fails or the Sandbox reports the wrong network. A Sandbox with no ready marker is half-made: open does not give it, and create destroys it and starts again.
+_Avoid_: sandbox manager, orchestrator
+
 **Sandbox service**:
 An HTTP service that creates, runs and destroys Sandboxes for the `remote` Sandbox backend. It answers the Remote Sandbox protocol. The Operator chooses the service.
 _Avoid_: sandbox provider, sandbox API, runner

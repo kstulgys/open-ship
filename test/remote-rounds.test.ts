@@ -1,6 +1,8 @@
 // The remote Sandbox backend in Steward rounds, on the fake Sandbox service of test/harness/fake-remote-sandboxes.ts. The
 // fake runs each command on the test host, so the code bundle, the setup script and the pi-env daemon really run. The
-// opt-in test against a real service is in test/remote-contract.test.ts.
+// opt-in test against a real service is in test/remote-contract.test.ts. These cases keep what is special to the remote
+// backend: the create request, the Sandbox size and the 429 wait. The Sandbox lifecycle cases are in
+// test/sandbox-lifecycle.test.ts.
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakeForge, FakePullRequest } from "./harness/fake-forge.ts";
@@ -92,47 +94,6 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 	);
 
 	it(
-		"sends network off to the service when the Sandbox environment turns the network off, and the round runs",
-		async () => {
-			instance = await TestInstance.start(onRemote({ environments: { ci: { network: "off" } }, default_environment: "ci" }));
-			const pr = await failingPullRequest(instance.forge, 82);
-			const seen: ToolResultSeen[] = [];
-			instance.steward.replyWithToolCall("bash", { command: "git log --oneline -1" });
-			instance.steward.replyWithToolCallAfter((s) => seen.push(s), "finish_steward", { summary: "Looked with the network off." });
-
-			await instance.sendComment(pr, "@open-ship steward");
-			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).length > 0 && instance!.steward.pending === 0, 60_000);
-
-			expect(seen[0]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("Change for pull request 82") });
-			expect(stewardSandboxes()).toHaveLength(1);
-			expect(stewardSandboxes()[0]!.environment).toMatchObject({ name: "ci", network: "off" });
-		},
-		120_000,
-	);
-
-	it(
-		"stops the round before the model runs and posts an error comment when the service does not report the network off",
-		async () => {
-			instance = await TestInstance.start(onRemote({ environments: { ci: { network: "off" } }, default_environment: "ci" }));
-			service.reportedNetwork = "on";
-			const pr = await failingPullRequest(instance.forge, 83);
-			instance.steward.replyWithToolCall("bash", { command: "echo the model ran" });
-
-			await instance.sendComment(pr, "@open-ship steward");
-			const failed = (body: string) => body.includes("failed with an error");
-			await instance.forge.waitFor((f) => f.comments(pr.repo, pr.number).some((c) => failed(c.body)), 60_000);
-			await instance.forge.waitFor(() => stewardSandboxes().length > 0 && service.live().length === 0, 30_000);
-
-			expect(instance.steward.calls).toBe(0);
-			const comment = instance.forge.comments(pr.repo, pr.number).find((c) => failed(c.body))!;
-			expect(comment.body).toContain("network: off, but the Sandbox service reports network on");
-			expect(service.execs).toEqual([]);
-			expect(await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha)).toEqual([]);
-		},
-		120_000,
-	);
-
-	it(
 		"sends size large in the create request when the Repo config on the base branch sets steward.sandbox_size: large",
 		async () => {
 			instance = await TestInstance.start(onRemote());
@@ -166,7 +127,6 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 		},
 		120_000,
 	);
-
 
 	it(
 		"sends size small for the merge of update_branch: behind, which runs only git, also when the Repo config asks for large",
@@ -277,30 +237,6 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 			expect(requests.length).toBeGreaterThanOrEqual(3);
 			expect(requests.length).toBeLessThanOrEqual(4);
 			expect(requests.at(-1)!.at - requests[0]!.at).toBeLessThanOrEqual(30 * 60_000);
-		},
-		120_000,
-	);
-
-	it(
-		"continues a round in the same Sandbox after an Instance restart",
-		async () => {
-			instance = await TestInstance.start(onRemote());
-			const pr = await failingPullRequest(instance.forge, 84);
-			instance.steward.replyWithToolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
-			const hung = instance.steward.hang();
-
-			await instance.sendComment(pr, "@open-ship steward");
-			await hung.reached;
-			await instance.stop();
-			instance.steward.replyWithToolCall("push", { message: "Start the sum at 0" });
-			instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed after a restart." });
-			await instance.boot();
-			await instance.forge.waitFor((f) => f.pushes.length === 1 && instance!.steward.pending === 0, 60_000);
-
-			const commits = await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha);
-			expect(commits).toHaveLength(1);
-			expect(await instance.forge.fileAt("acme/app", commits[0]!.sha, "src/sum.ts")).toContain("let total = 0;");
-			expect(stewardSandboxes()).toHaveLength(1);
 		},
 		120_000,
 	);

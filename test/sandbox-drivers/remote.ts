@@ -1,0 +1,34 @@
+// The remote driver on the fake Sandbox service (test/harness/fake-remote-sandboxes.ts). The fake runs each command on
+// the test host and cannot turn the network off, so its network read-back reports the network that a test sets.
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSandboxBackend } from "../../src/sandbox/sandbox.ts";
+import { FakeRemoteSandboxes } from "../harness/fake-remote-sandboxes.ts";
+import { type DriverCase, sandboxSettings } from "./driver-case.ts";
+
+const TOKEN = "remote-sandbox-token-for-the-suite";
+
+export const driverCase: DriverCase = {
+	name: "remote",
+	enforcesNetwork: true,
+	async setup() {
+		const service = await FakeRemoteSandboxes.start(TOKEN);
+		const dataDir = await mkdtemp(join(tmpdir(), "open-ship-remote-"));
+		const settings = sandboxSettings("remote", { remote: { url: service.url, tokenEnv: "REMOTE_SANDBOX_TOKEN", token: TOKEN } });
+		return {
+			backend: () => createSandboxBackend(settings, dataDir),
+			live: async () => service.live().sort(),
+			addHalfMade: async (id) => {
+				await service.add(id, { name: "default", setup: null, network: "on", env: {} });
+			},
+			reportNetworkOn: () => {
+				service.reportedNetwork = "on";
+			},
+			dispose: async () => {
+				await service.close();
+				await rm(dataDir, { recursive: true, force: true });
+			},
+		};
+	},
+};

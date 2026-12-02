@@ -1,4 +1,4 @@
-// The sprites Sandbox backend: one Fly Sprite for each Steward round (ADR 0007). A Sprite is a Firecracker microVM that
+// The sprites Sandbox driver: one Fly Sprite for each Steward round (ADR 0007). A Sprite is a Firecracker microVM that
 // Fly runs, with node and git already installed. It starts from no image: the setup script of the Sandbox environment
 // prepares it. The code goes in and the commits come out as git bundles, as on the other backends, so the Instance
 // still pushes with the app token. Only the Instance's own Sprites calls use the Sprites token: no Sprite command gets it.
@@ -12,27 +12,22 @@
 // The variables of a Sandbox environment go to each command on its stdin, never in the exec URL, which carries only the
 // fixed variables.
 //
-// For `network: off`, the backend sets a network policy that denies every domain before the Sprite runs a command, and
-// reads it back. When the Sprite reports another policy, `create`, `open` and `check` throw, so the round stops
-// before the model runs.
-import { createHash, randomBytes } from "node:crypto";
+// For `network: off`, the driver sets a network policy that denies every domain before the Sprite runs a command. The
+// Sandbox lifecycle (lifecycle.ts) reads the policy back, and stops the round before the model runs when the Sprite
+// reports another policy.
+import { createHash } from "node:crypto";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
-import type { SandboxEnvironment, SandboxSettings } from "../instance-config/instance-config.ts";
+import type { SandboxSettings } from "../instance-config/instance-config.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
-	checkId,
-	discoverHome,
-	type HomeLayout,
-	type HomeSandboxAccess,
-	homeSandbox,
 	INPUT_CHUNK,
-	provisionHome,
+	probeHome,
 	type RunResult,
-	type Sandbox,
-	type SandboxBackend,
+	type SandboxDriver,
+	type SandboxLayout,
 	shellQuote,
 } from "./sandbox-parts.ts";
 
@@ -83,6 +78,11 @@ const DAEMON_RUN_AFTER_DISCONNECT = "30s";
  * opened when stdin is a socket.
  */
 const WITH_VARIABLES = 'set -a; eval "$(cat)"; set +a; exec "$@"';
+/**
+ * The same for a command that gets input on stdin: the first line gives the length of the variables, then the variables
+ * come, then the input. `read` and `dd bs=1` take no byte more than they need, so the input stays for the command.
+ */
+const WITH_VARIABLES_THEN_INPUT = 'IFS= read -r n; set -a; eval "$(dd bs=1 count="$n" 2>/dev/null)"; set +a; exec "$@"';
 
 interface Output {
 	readonly exitCode: number;
@@ -143,7 +143,14 @@ function withStatus(error: unknown): Error {
 	return new Error(`Sprites API error ${status}: ${(error as Error).message}`, { cause: error });
 }
 
-export function spritesBackend(settings: SandboxSettings, dataDir: string): SandboxBackend {
+
+/** What the driver keeps for a Sprite once it has found its layout: the layout, the fixed variables and the bridge socket. */
+interface Found {
+	readonly layout: SandboxLayout;
+	readonly fixed: Readonly<Record<string, string>>;
+	readonly socket: string;
+}
+export function spritesDriver(settings: SandboxSettings, dataDir: string): SandboxDriver {
 	const account = settings.sprites;
 	if (!account) throw new Error("The sprites backend needs sandbox.sprites settings");
 	let client: Promise<SpritesClient> | undefined;
@@ -152,85 +159,40 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 			({ SpritesClient }) => new SpritesClient(account.token, { ...(account.apiUrl !== undefined && { baseURL: account.apiUrl }) }),
 		));
 	const bridges = bridgeSockets(join(dataDir, "sprites"));
+	/** The layout and fixed variables of each Sprite that `layout` found, and the bridge socket of its coding tools. */
+	const found = new Map<string, Found>();
 
-	/** Where things are in a Sprite. One command also prints the ready file. */
-	function discover(sprite: Sprite): Promise<{ layout: HomeLayout; readyFor: string | undefined }> {
-		return discoverHome(`Sprite ${sprite.name}`, async (argv) => {
-			const r = await command(sprite, argv, {});
-			return { exitCode: r.exitCode, stdout: r.stdout.toString("utf8"), stderr: r.stderr.toString("utf8") };
-		});
-	}
-
-	/** Create the Sprite `name`. A Sprites API error gets its HTTP status. */
-	async function createSprite(name: string): Promise<Sprite> {
-		const sprites = await sdk();
-		return sprites.createSprite(name).catch((error: unknown) => {
-			throw withStatus(error);
-		});
-	}
-
-	/** Run a program (no shell) in the Sprite, with the variables of `environment`. */
-	async function run(sprite: Sprite, layout: HomeLayout, argv: readonly string[], environment: SandboxEnvironment, cwd = layout.workspace): Promise<RunResult> {
-		const r = await command(sprite, ["sh", "-c", WITH_VARIABLES, "sh", ...argv], {
-			cwd,
-			env: layout.env,
-			input: variables(environment.env, layout.env),
-		});
-		return { exitCode: r.exitCode, stdout: r.stdout.toString("utf8"), stderr: r.stderr.toString("utf8") };
-	}
-
-	async function runOrThrow(sprite: Sprite, layout: HomeLayout, argv: readonly string[], environment: SandboxEnvironment, cwd?: string): Promise<string> {
-		const r = await run(sprite, layout, argv, environment, cwd);
-		if (r.exitCode !== 0) throw new Error(`${argv.join(" ")} failed in the Sprite: ${(r.stderr || r.stdout).trim()}`);
-		return r.stdout.trim();
-	}
-
-	/** Write `bytes` to `path` in the Sprite as a stream on stdin, so the 16 MiB limit of a Sprites file write does not apply. */
-	async function writeBytes(sprite: Sprite, layout: HomeLayout, path: string, bytes: Uint8Array): Promise<void> {
-		const r = await command(sprite, ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", path], {
-			cwd: layout.home,
-			env: layout.env,
-			input: bytes,
-		});
-		if (r.exitCode !== 0) throw new Error(`Cannot write ${path} in the Sprite: ${r.stderr.toString("utf8").trim()}`);
-	}
+	/** A handle to the Sprite of Sandbox `id`. It makes no API call. */
+	const sprite = async (id: string): Promise<Sprite> => (await sdk()).sprite(spriteName(id));
 
 	/**
-	 * Read the network policy of the Sprite back. When it is not the deny policy, throw: the round stops before the model
-	 * runs, so `network: off` never runs with the network on.
+	 * Where things are in the Sprite, from one command that prints its own home folder and PATH. The command runs with
+	 * the Sprite's own variables. The bridge socket of the coding tools starts here too, because `target` cannot wait.
 	 */
-	async function confirmDeny(sprite: Sprite): Promise<void> {
-		const policy = await sprite.getNetworkPolicy();
-		if (!deniesAll(policy)) {
-			throw new Error(`network: off, but the Sprite did not report the deny policy. It reports ${JSON.stringify(policy)}`);
-		}
-	}
-
-	/** For `network: off`, set the deny policy and read it back. It comes first, so no command runs in the Sprite with the network on. */
-	async function denyIfOff(sprite: Sprite, environment: SandboxEnvironment): Promise<void> {
-		if (environment.network !== "off") return;
-		await sprite.updateNetworkPolicy(DENY_ALL);
-		await confirmDeny(sprite);
-	}
-
-	/** Remove the Sprite `name`. A Sprite that is already gone is no error. */
-	async function remove(name: string): Promise<void> {
-		const sprites = await sdk();
-		await sprites.deleteSprite(name).catch((error: unknown) => {
-			if (statusOf(error) !== 404) throw error;
+	async function probe(id: string): Promise<Found> {
+		const handle = await sprite(id);
+		const { layout, fixed } = await probeHome(`The Sprite ${handle.name}`, async (argv) => {
+			const r = await command(handle, argv, {});
+			return { exitCode: r.exitCode, stdout: r.stdout.toString("utf8"), stderr: r.stderr.toString("utf8") };
 		});
+		const socket = await bridges.ensure(id, (connection) => serveDaemon(connection, handle, layout, fixed));
+		const entry = { layout, fixed, socket };
+		found.set(id, entry);
+		return entry;
 	}
+
+	const known = async (id: string): Promise<Found> => found.get(id) ?? (await probe(id));
 
 	/**
 	 * One pi-env client on `socket`: start the daemon in the Sprite as a command with no terminal, then pass bytes both
 	 * ways. The command's stdin takes bytes only after its WebSocket opens.
 	 */
-	async function serveDaemon(socket: Socket, sprite: Sprite, layout: HomeLayout): Promise<void> {
+	async function serveDaemon(socket: Socket, handle: Sprite, layout: SandboxLayout, fixed: Readonly<Record<string, string>>): Promise<void> {
 		socket.on("error", () => socket.destroy());
 		const first = await daemonRequest(socket);
-		const cmd = sprite.spawn(layout.daemon, first.line.split(" "), {
+		const cmd = handle.spawn(layout.daemon, first.line.split(" "), {
 			cwd: layout.workspace,
-			env: { ...layout.env },
+			env: { ...fixed },
 			maxRunAfterDisconnect: DAEMON_RUN_AFTER_DISCONNECT,
 		});
 		cmd.on("error", () => socket.destroy());
@@ -249,88 +211,77 @@ export function spritesBackend(settings: SandboxSettings, dataDir: string): Sand
 		});
 	}
 
-	/** Commands with the variables of `environment`, file reads and file writes in the Sprite. */
-	function access(sprite: Sprite, layout: HomeLayout, environment: SandboxEnvironment): HomeSandboxAccess {
-		return {
-			run: (argv, cwd) => run(sprite, layout, argv, environment, cwd),
-			readBytes: async (path) => new Uint8Array(await sprite.filesystem().readFile(path, null)),
-			writeBytes: (path, bytes) => writeBytes(sprite, layout, path, bytes),
-		};
-	}
-
-	async function sandboxFor(id: string, sprite: Sprite, layout: HomeLayout, environment: SandboxEnvironment): Promise<Sandbox> {
-		const bridge = await bridges.ensure(id, (socket) => serveDaemon(socket, sprite, layout));
-		return homeSandbox({
-			backend: "sprites",
-			id,
-			layout,
-			environment,
-			access: access(sprite, layout, environment),
-			command: bridgeCommand(bridge),
-			async dispose() {
-				bridges.close(id);
-				await remove(sprite.name);
-			},
-		});
-	}
-
-	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
-		checkId(id);
-		const sprites = await sdk();
-		const sprite = await sprites.getSprite(spriteName(id)).catch((error: unknown) => {
-			if (statusOf(error) === 404) return undefined;
-			throw error;
-		});
-		if (!sprite) return undefined;
-		const { layout, readyFor } = await discover(sprite);
-		if (readyFor === undefined) return undefined;
-		if (environment.network === "off") {
-			// After a restart, the Sprite must still deny the network. When it does not, it is removed.
-			await confirmDeny(sprite).catch(async (error: unknown) => {
-				bridges.close(id);
-				await remove(sprite.name).catch(() => undefined);
-				throw error;
-			});
-		}
-		return sandboxFor(id, sprite, layout, environment);
-	}
-
 	return {
 		kind: "sprites",
-		open,
-		async destroy(id) {
-			checkId(id);
-			bridges.close(id);
-			await remove(spriteName(id));
+		enforcesNetwork: true,
+		async start(id, environment) {
+			const sprites = await sdk();
+			const created = await sprites.createSprite(spriteName(id)).catch((error: unknown) => {
+				throw withStatus(error);
+			});
+			// The deny policy comes first, so no command runs in the Sprite with the network on.
+			if (environment.network === "off") await created.updateNetworkPolicy(DENY_ALL);
 		},
-		async check(environment) {
-			const name = spriteName(`check-${randomBytes(6).toString("hex")}`);
-			const sprite = await createSprite(name);
-			try {
-				await denyIfOff(sprite, environment);
-				const { layout } = await discover(sprite);
-				return await runOrThrow(sprite, layout, ["git", "--version"], environment, layout.home);
-			} finally {
-				await remove(name).catch(() => undefined);
-			}
+		async find(id) {
+			const sprites = await sdk();
+			return sprites.getSprite(spriteName(id)).then(
+				() => true,
+				(error: unknown) => {
+					if (statusOf(error) === 404) return false;
+					throw error;
+				},
+			);
 		},
-		async create(spec) {
-			const opened = await open(spec.id, spec.environment);
-			if (opened) return opened;
-			const name = spriteName(spec.id);
-			// A Sprite that a crash left half-made is removed first.
-			bridges.close(spec.id);
-			await remove(name);
-			const sprite = await createSprite(name);
+		async network(id) {
+			return deniesAll(await (await sprite(id)).getNetworkPolicy()) ? "off" : "on";
+		},
+		async exec(id, argv, options): Promise<RunResult> {
+			const { fixed } = await known(id);
+			const assignments = variables(options.env, fixed);
+			const [script, input] =
+				options.input === undefined
+					? [WITH_VARIABLES, assignments]
+					: [WITH_VARIABLES_THEN_INPUT, Buffer.concat([Buffer.from(`${assignments.length}\n`), assignments, options.input])];
+			const r = await command(await sprite(id), ["sh", "-c", script, "sh", ...argv], { cwd: options.cwd, env: fixed, input });
+			return { exitCode: r.exitCode, stdout: r.stdout.toString("utf8"), stderr: r.stderr.toString("utf8") };
+		},
+		async readFile(id, path) {
 			try {
-				await denyIfOff(sprite, spec.environment);
-				const { layout } = await discover(sprite);
-				await provisionHome(access(sprite, layout, spec.environment), layout, spec, spec.environment, "Sprite");
-				return await sandboxFor(spec.id, sprite, layout, spec.environment);
+				return new Uint8Array(await (await sprite(id)).filesystem().readFile(path, null));
 			} catch (error) {
-				await remove(name).catch(() => undefined);
+				if ((error as { code?: unknown }).code === "ENOENT") return undefined;
 				throw error;
 			}
+		},
+		/** A stream on the stdin of `cat`, so the 16 MiB limit of a Sprites file write does not apply. */
+		async writeFile(id, path, bytes) {
+			const { layout, fixed } = await known(id);
+			const r = await command(await sprite(id), ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", path], {
+				cwd: layout.home,
+				env: fixed,
+				input: bytes,
+			});
+			if (r.exitCode !== 0) throw new Error(`Cannot write ${path} in the Sprite: ${r.stderr.toString("utf8").trim()}`);
+		},
+		async destroy(id) {
+			bridges.close(id);
+			found.delete(id);
+			const sprites = await sdk();
+			await sprites.deleteSprite(spriteName(id)).catch((error: unknown) => {
+				if (statusOf(error) !== 404) throw error;
+			});
+		},
+		layout: async (id) => (await probe(id)).layout,
+		target(id, layout, environment) {
+			const entry = found.get(id);
+			if (!entry) throw new Error(`The sprites driver has no layout of Sandbox ${id}`);
+			return {
+				kind: "daemon",
+				id: `sandbox:sprites:${id}`,
+				cwd: layout.workspace,
+				env: { ...environment.env, ...entry.fixed },
+				command: bridgeCommand(entry.socket),
+			};
 		},
 	};
 }

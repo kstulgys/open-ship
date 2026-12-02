@@ -57,6 +57,31 @@ steward:
 
 **Warning:** model-written code can read every secret of a Sandbox environment and send it out. The network is on by default, and a setup script or a test can also send a value out. Give an environment only scoped, low-risk secrets, such as a read-only package registry token, and never a token that can push code or change settings. The Forge token never enters a Sandbox. It is an installation token that Open Ship makes at run time, and no environment variable holds it. The GitHub App keys, the webhook secret, the dashboard client secret, the sign-in key, the API key of each Credential, the remote Docker host settings, the E2B API key, the Sprites token and the remote Sandbox token also never enter a Sandbox: `serve` and `check-config` refuse an environment that names one of their variables (ADR 0005, ADR 0006, ADR 0007).
 
+## Network off
+
+An environment with `network: off` gets a Sandbox with no network on every backend except `local`. The network is off from the first command on, also while the setup script runs:
+
+- `docker` runs the container with no network (`--network none`).
+- `e2b` turns off the internet access of the E2B Sandbox.
+- `sprites` sets a network policy on the Sprite that denies every domain (see [Sprites](remote-sandboxes.md#sprites)).
+- `remote` sends the setting to the Sandbox service, and the service enforces it (see [Remote Sandbox service](remote-sandboxes.md#remote-sandbox-service)).
+
+The Instance does not trust the start of the Sandbox alone. Every backend except `local` reads the network back from the platform: the network mode of the container from Docker, the internet access of the Sandbox from E2B, the network policy of the Sprite from Fly, and the network setting of the Sandbox from the service. The Instance reads it back at three times:
+
+- When it makes the Sandbox of a round, before any command runs in it.
+- When a round uses its Sandbox again after an Instance restart, before the round runs a command in it.
+- In `check-config`, in the Sandbox that the check starts.
+
+When a Sandbox does not report the network off, the Instance destroys it. The round stops before the model runs, and the Steward posts an error comment. `check-config` prints `failing` with the error.
+
+The `local` backend cannot turn the network off. Its commands keep the network of the host, and `serve` logs a warning at each start that names each environment with `network: off`.
+
+## The ready marker
+
+When the Instance makes a Sandbox, it writes a ready marker last: a file that holds the name of the Sandbox environment. Read it to see which environment made a Sandbox. It is at `/.open-ship-ready` on `docker` and `e2b`, at `~/.open-ship/ready` on `sprites` and `remote`, and at `.ready` in the folder of the Sandbox on `local`.
+
+A Sandbox with no ready marker is half-made, for example after a crash. A round does not use it: the Instance destroys it and makes a new one. When a step fails while the Instance makes a Sandbox, it destroys the Sandbox, on every backend.
+
 ## Sandbox environment in the Repo config
 
 An Instance config can let each Repo config define the Sandbox environment of its own Steward rounds. It is off by default:
