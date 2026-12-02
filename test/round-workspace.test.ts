@@ -232,6 +232,82 @@ describe("Round workspace", () => {
 		expect(await hostMirrors()).toEqual([]);
 	});
 
+	it("gives no setup script when the Sandbox environment has none", async () => {
+		await made();
+
+		expect(await workspaces.open("steward-round", environment()).setup()).toEqual({ kind: "none" });
+	});
+
+	it("runs the setup script and keeps the files that it adds out of the commits", async () => {
+		const env = environment({ setup: "mkdir -p deps && echo tool > deps/tool && echo cache > cache.txt" });
+		const { head, sandbox } = await made("steward-round", env);
+
+		expect(await workspaces.open("steward-round", env).setup()).toEqual({ kind: "ran" });
+
+		await sh(sandbox, "echo c > a.txt");
+		const result = await workspaces.open("steward-round", env).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Change a", conflictFiles: [] });
+		expect(result).toMatchObject({ kind: "commits", files: [{ path: "a.txt", added: 1, removed: 1 }] });
+	});
+
+	it("gives a failed setup with its exit code and its output, with the value of each variable hidden", async () => {
+		const env = environment({ setup: 'echo "token $TOKEN"; echo "name $NAME" >&2; exit 3', env: { TOKEN: "s3cr3t-token", NAME: "plain-name" } });
+		await made("steward-round", env);
+
+		expect(await workspaces.open("steward-round", env).setup()).toEqual({ kind: "failed", exitCode: 3, output: "token ***\nname ***" });
+	});
+
+	it("cuts the output of a failed setup to its last 4000 characters after it hides the values", async () => {
+		const env = environment({ setup: "printf %s \"$TOKEN\"; head -c 3998 /dev/zero | tr '\\0' x; exit 1", env: { TOKEN: "s3cr3t-token" } });
+		await made("steward-round", env);
+
+		expect(await workspaces.open("steward-round", env).setup()).toEqual({ kind: "failed", exitCode: 1, output: `**${"x".repeat(3998)}` });
+	});
+
+	it("starts a merge of the base branch and gives the files with conflicts", async () => {
+		const { pr, head, sandbox } = await made();
+		const baseSha = await forge.commitToBranch("acme/app", pr.baseRef, { "a.txt": "c\n", "m.txt": "m\n" }, "Base moves");
+
+		const files = await workspaces.open("steward-round", environment()).merge(REPO, head, { ref: pr.baseRef, sha: baseSha });
+
+		expect(files).toEqual(["a.txt"]);
+		expect(await sh(sandbox, "git rev-parse MERGE_HEAD")).toBe(baseSha);
+	});
+
+	it("commits a merge with no conflicts", async () => {
+		const { pr, head, sandbox } = await made();
+		const baseSha = await forge.commitToBranch("acme/app", pr.baseRef, { "m.txt": "m\n" }, "Base moves");
+
+		const files = await workspaces.open("steward-round", environment()).merge(REPO, head, { ref: pr.baseRef, sha: baseSha });
+
+		expect(files).toEqual([]);
+		expect(await sh(sandbox, "git log -1 --format=%P")).toBe(`${head.sha} ${baseSha}`);
+		expect(await sh(sandbox, "git log -1 --format=%s")).toBe(`Merge branch '${pr.baseRef}' into ${head.ref}`);
+	});
+
+	it("does not start a merge that is started or done again", async () => {
+		const { pr, head, sandbox } = await made();
+		const conflicting = await forge.commitToBranch("acme/app", pr.baseRef, { "a.txt": "c\n" }, "Base moves");
+		const workspace = workspaces.open("steward-round", environment());
+		await workspace.merge(REPO, head, { ref: pr.baseRef, sha: conflicting });
+
+		expect(await workspace.merge(REPO, head, { ref: pr.baseRef, sha: conflicting })).toEqual(["a.txt"]);
+
+		await sh(sandbox, "echo c > a.txt && git commit -qam Resolved");
+		const done = await sandbox.head();
+		expect(await workspace.merge(REPO, head, { ref: pr.baseRef, sha: conflicting })).toEqual([]);
+		expect(await sandbox.head()).toBe(done);
+	});
+
+	it("throws a merge failure with the output of git", async () => {
+		const { pr, head, sandbox } = await made();
+		const baseSha = await forge.commitToBranch("acme/app", pr.baseRef, { "m.txt": "m\n" }, "Base moves");
+		await sh(sandbox, "touch .git/index.lock");
+
+		await expect(workspaces.open("steward-round", environment()).merge(REPO, head, { ref: pr.baseRef, sha: baseSha })).rejects.toThrow(
+			new RegExp(`^git merge of ${pr.baseRef} failed in the Sandbox with exit code \\d+: \\w+: Unable to `),
+		);
+	});
+
 	/** The host mirrors in the steward folder of the data folder. */
 	async function hostMirrors(): Promise<string[]> {
 		return readdir(join(dataDir, "steward")).catch(() => []);
