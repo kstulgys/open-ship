@@ -24,6 +24,7 @@ export const settingsCase: SettingsCase = {
 			keys: { sprites: { token_env: "TEAM_SPRITES_TOKEN" } },
 			message: "sandbox.sprites.token_env: the environment variable TEAM_SPRITES_TOKEN is not set",
 		},
+		{ keys: { sprites: { api_url: "ftp://sprites.example.com" } }, message: "sandbox.sprites.api_url: must be an http or https URL" },
 	],
 	ownedKeys: { sprites: { token_env: "SPRITES_TOKEN" } },
 	sizedBy: "Fly sets the size of the Sprite",

@@ -11,7 +11,7 @@ import type {
 	SandboxSettings,
 	SandboxSettingsOf,
 } from "../instance-config/instance-config.ts";
-import type { Raw, Validator } from "../instance-config/validator.ts";
+import { isRaw, type Raw, type Validator } from "../instance-config/validator.ts";
 import type { SandboxSize } from "../repo-config/repo-config.ts";
 
 /** The workspace of a container or E2B Sandbox: the checkout of the pull request branch. */
@@ -244,6 +244,17 @@ export interface StartsFrom {
 	readonly refusal: string;
 	/** What `check-config` shows as the start of an environment with this `from`. */
 	shows(from: string | undefined): string;
+}
+
+/**
+ * The variable that `sandbox.<block>.<key>` names, or `fallback` when it names none, with `what` it holds: the secret
+ * name of a backend whose keys are one block. The config can name the variable on any backend, so it comes from the
+ * raw config with no check. The `read` of the backend checks it on its own backend.
+ */
+export function blockSecretName(sandbox: Raw, block: string, key: string, fallback: string, what: string): [name: string, what: string][] {
+	const keys = sandbox[block];
+	const name = (isRaw(keys) ? keys[key] : undefined) ?? fallback;
+	return typeof name === "string" && name !== "" ? [[name, what]] : [];
 }
 
 const GIT_NAME = "Open Ship Steward";

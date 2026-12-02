@@ -18,10 +18,11 @@
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
-import type { SandboxEnvironment, SandboxNetwork, ServiceSettings } from "../instance-config/instance-config.ts";
-import { isRaw, type Raw, readUrl, type Validator } from "../instance-config/validator.ts";
+import type { SandboxBackendSettingsByName, SandboxEnvironment, SandboxNetwork, ServiceSettings } from "../instance-config/instance-config.ts";
+import { type Raw, readUrl, type Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
+	blockSecretName,
 	INPUT_CHUNK,
 	probeHome,
 	type RunResult,
@@ -42,11 +43,11 @@ export type RemoteSandboxSettings = ServiceSettings;
 const DEFAULT_REMOTE_SANDBOX_TOKEN_ENV = "REMOTE_SANDBOX_TOKEN";
 
 /** `sandbox.remote`: the URL of the Sandbox service and its bearer token. Both must be set on the `remote` backend. */
-function readRemote(v: Validator, sandbox: Raw): RemoteSandboxSettings | undefined {
+function readRemote(v: Validator, sandbox: Raw): SandboxBackendSettingsByName["remote"] | undefined {
 	const remote = v.object("sandbox.remote", sandbox.remote ?? {}, ["url", "token_env"]) ?? {};
 	const token = v.secret("sandbox.remote.token_env", remote.token_env ?? DEFAULT_REMOTE_SANDBOX_TOKEN_ENV);
 	const url = readUrl(v, "sandbox.remote.url", remote.url, "is required on the remote backend: the base URL of the Sandbox service");
-	return token && url !== undefined ? { url, tokenEnv: token.env, token: token.value } : undefined;
+	return token && url !== undefined ? { backend: "remote", remote: { url, tokenEnv: token.env, token: token.value } } : undefined;
 }
 
 /**
@@ -54,16 +55,12 @@ function readRemote(v: Validator, sandbox: Raw): RemoteSandboxSettings | undefin
  * read every Sandbox of the Instance, so it stays out of each one.
  */
 function remoteSecretNames(sandbox: Raw): [name: string, what: string][] {
-	const name = (isRaw(sandbox.remote) ? sandbox.remote.token_env : undefined) ?? DEFAULT_REMOTE_SANDBOX_TOKEN_ENV;
-	return typeof name === "string" && name !== "" ? [[name, "the remote Sandbox token"]] : [];
+	return blockSecretName(sandbox, "remote", "token_env", DEFAULT_REMOTE_SANDBOX_TOKEN_ENV, "the remote Sandbox token");
 }
 
 export const remoteDefinition: SandboxBackendDefinition<"remote"> = {
 	name: "remote",
-	read(v, sandbox) {
-		const remote = readRemote(v, sandbox);
-		return remote && { backend: "remote", remote };
-	},
+	read: readRemote,
 	ownedKeys: ["remote"],
 	acceptedKeys: [],
 	refusal: () => undefined,

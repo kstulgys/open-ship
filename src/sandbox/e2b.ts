@@ -9,12 +9,14 @@
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import type { ConnectionOpts, Sandbox as E2bSandbox } from "e2b";
-import { isRaw, type Raw, type Validator } from "../instance-config/validator.ts";
+import type { SandboxBackendSettingsByName } from "../instance-config/instance-config.ts";
+import type { Raw, Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
 	DAEMON_PATH,
 	INPUT_CHUNK,
 	READY_FILE,
+	blockSecretName,
 	type SandboxBackendDefinition,
 	type SandboxDriver,
 	type SandboxLayout,
@@ -42,19 +44,12 @@ export interface E2bSettings {
 
 export const e2bDefinition: SandboxBackendDefinition<"e2b"> = {
 	name: "e2b",
-	read(v, sandbox) {
-		const e2b = readE2b(v, sandbox);
-		return e2b && { backend: "e2b", e2b };
-	},
+	read: readE2b,
 	ownedKeys: ["e2b"],
 	acceptedKeys: [],
 	refusal: () => undefined,
-	// The E2B API key can start more Sandboxes, so it stays out of each Sandbox on each backend (ADR 0006). The config can
-	// name its variable on any backend, so the name is read with no check: `read` checks the keys on the e2b backend.
-	secretNames(sandbox) {
-		const name = (isRaw(sandbox.e2b) ? sandbox.e2b : {}).api_key_env ?? DEFAULT_API_KEY_ENV;
-		return typeof name === "string" && name !== "" ? [[name, "the E2B API key"]] : [];
-	},
+	// The E2B API key can start more Sandboxes, so it stays out of each Sandbox on each backend (ADR 0006).
+	secretNames: (sandbox) => blockSecretName(sandbox, "e2b", "api_key_env", DEFAULT_API_KEY_ENV, "the E2B API key"),
 	startsFrom: {
 		key: "template",
 		default: DEFAULT_E2B_TEMPLATE,
@@ -69,11 +64,11 @@ export const e2bDefinition: SandboxBackendDefinition<"e2b"> = {
 };
 
 /** `sandbox.e2b`: the E2B API key and an optional domain. The key must be set on the e2b backend. */
-function readE2b(v: Validator, sandbox: Raw): E2bSettings | undefined {
+function readE2b(v: Validator, sandbox: Raw): SandboxBackendSettingsByName["e2b"] | undefined {
 	const e2b = v.object("sandbox.e2b", sandbox.e2b ?? {}, ["api_key_env", "domain"]) ?? {};
 	const key = v.secret("sandbox.e2b.api_key_env", e2b.api_key_env ?? DEFAULT_API_KEY_ENV);
 	const domain = v.optionalString("sandbox.e2b.domain", e2b.domain);
-	return key && { apiKeyEnv: key.env, apiKey: key.value, domain };
+	return key && { backend: "e2b", e2b: { apiKeyEnv: key.env, apiKey: key.value, domain } };
 }
 
 /** The fixed variables of each command. The variables of the Sandbox environment come first, so these win. */

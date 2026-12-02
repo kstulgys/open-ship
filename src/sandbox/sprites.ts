@@ -20,9 +20,11 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
-import { isRaw, type Raw, type Validator } from "../instance-config/validator.ts";
+import type { SandboxBackendSettingsByName } from "../instance-config/instance-config.ts";
+import { type Raw, readUrl, type Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
+	blockSecretName,
 	INPUT_CHUNK,
 	probeHome,
 	type RunResult,
@@ -160,12 +162,11 @@ export interface SpritesSettings {
 const DEFAULT_SPRITES_TOKEN_ENV = "SPRITES_TOKEN";
 
 /** `sandbox.sprites`: the Sprites token and an optional API URL. The token must be set on the `sprites` backend. */
-function readSprites(v: Validator, sandbox: Raw): SpritesSettings | undefined {
+function readSprites(v: Validator, sandbox: Raw): SandboxBackendSettingsByName["sprites"] | undefined {
 	const sprites = v.object("sandbox.sprites", sandbox.sprites ?? {}, ["token_env", "api_url"]) ?? {};
 	const token = v.secret("sandbox.sprites.token_env", sprites.token_env ?? DEFAULT_SPRITES_TOKEN_ENV);
-	const apiUrl = v.optionalString("sandbox.sprites.api_url", sprites.api_url)?.replace(/\/+$/, "");
-	if (apiUrl !== undefined && !/^https?:\/\//.test(apiUrl)) v.fail("sandbox.sprites.api_url", "must be an http or https URL");
-	return token && { tokenEnv: token.env, token: token.value, apiUrl };
+	const apiUrl = readUrl(v, "sandbox.sprites.api_url", sprites.api_url);
+	return token && { backend: "sprites", sprites: { tokenEnv: token.env, token: token.value, apiUrl } };
 }
 
 /**
@@ -173,16 +174,12 @@ function readSprites(v: Validator, sandbox: Raw): SpritesSettings | undefined {
  * of each Sandbox on each backend (ADR 0007). The config can name it on any backend, so it is read with no check.
  */
 function spritesSecretNames(sandbox: Raw): [name: string, what: string][] {
-	const name = (isRaw(sandbox.sprites) ? sandbox.sprites.token_env : undefined) ?? DEFAULT_SPRITES_TOKEN_ENV;
-	return typeof name === "string" && name !== "" ? [[name, "the Sprites token"]] : [];
+	return blockSecretName(sandbox, "sprites", "token_env", DEFAULT_SPRITES_TOKEN_ENV, "the Sprites token");
 }
 
 export const spritesDefinition: SandboxBackendDefinition<"sprites"> = {
 	name: "sprites",
-	read(v, sandbox) {
-		const sprites = readSprites(v, sandbox);
-		return sprites && { backend: "sprites", sprites };
-	},
+	read: readSprites,
 	ownedKeys: ["sprites"],
 	acceptedKeys: [],
 	refusal: () => undefined,
