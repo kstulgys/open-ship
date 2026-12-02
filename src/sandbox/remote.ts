@@ -18,8 +18,8 @@
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
-import { readRemote, remoteSecretNames } from "../instance-config/hosted-backend-keys.ts";
 import type { RemoteSandboxSettings, SandboxEnvironment, SandboxNetwork } from "../instance-config/instance-config.ts";
+import { isRaw, type Raw, readUrl, type Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
 	INPUT_CHUNK,
@@ -31,6 +31,26 @@ import {
 	type SandboxRequestSize,
 	type SandboxStartOptions,
 } from "./sandbox-parts.ts";
+
+/** The variable that holds the bearer token of the Sandbox service when `sandbox.remote.token_env` names none. */
+const DEFAULT_REMOTE_SANDBOX_TOKEN_ENV = "REMOTE_SANDBOX_TOKEN";
+
+/** `sandbox.remote`: the URL of the Sandbox service and its bearer token. Both must be set on the `remote` backend. */
+function readRemote(v: Validator, sandbox: Raw): RemoteSandboxSettings | undefined {
+	const remote = v.object("sandbox.remote", sandbox.remote ?? {}, ["url", "token_env"]) ?? {};
+	const token = v.secret("sandbox.remote.token_env", remote.token_env ?? DEFAULT_REMOTE_SANDBOX_TOKEN_ENV);
+	const url = readUrl(v, "sandbox.remote.url", remote.url, "is required on the remote backend: the base URL of the Sandbox service");
+	return token && url !== undefined ? { url, tokenEnv: token.env, token: token.value } : undefined;
+}
+
+/**
+ * The variable of the token of the Sandbox service, as the raw config names it on any backend. The token can start and
+ * read every Sandbox of the Instance, so it stays out of each one.
+ */
+function remoteSecretNames(sandbox: Raw): [name: string, what: string][] {
+	const name = (isRaw(sandbox.remote) ? sandbox.remote.token_env : undefined) ?? DEFAULT_REMOTE_SANDBOX_TOKEN_ENV;
+	return typeof name === "string" && name !== "" ? [[name, "the remote Sandbox token"]] : [];
+}
 
 export const remoteDefinition: SandboxBackendDefinition<"remote"> = {
 	name: "remote",

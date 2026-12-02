@@ -1,7 +1,7 @@
-// The remote Sandbox backend: the Instance config keys, the refusals of serve and check-config, the backend check and
-// the calls of the remote Sandbox protocol on the fake Sandbox service of test/harness/fake-remote-sandboxes.ts. The
-// Sandbox lifecycle cases are in test/sandbox-lifecycle.test.ts. The opt-in test against a real service is in
-// test/remote-contract.test.ts.
+// The remote Sandbox backend: the backend check and the calls of the remote Sandbox protocol on the fake Sandbox service
+// of test/harness/fake-remote-sandboxes.ts. The Instance config keys and their refusals are in
+// test/sandbox-settings.test.ts. The Sandbox lifecycle cases are in test/sandbox-lifecycle.test.ts. The opt-in test
+// against a real service is in test/remote-contract.test.ts.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,88 +22,6 @@ function onRemote(
 ): TestInstanceOptions {
 	return { config: (c) => (c.sandbox = { backend: "remote", ...keys }), env };
 }
-
-/** serve and check-config both refuse the Instance config with `message`. */
-async function expectRefused(options: TestInstanceOptions, message: string): Promise<void> {
-	await expect(TestInstance.start(options)).rejects.toThrow(message);
-	const instance = await TestInstance.start({ ...options, boot: false });
-	try {
-		await expect(instance.checkConfigOutput()).rejects.toThrow(message);
-	} finally {
-		await instance.close();
-	}
-}
-
-const NO_IMAGE = "on the remote backend a Sandbox environment has no image, and its setup script prepares the Sandbox";
-
-describe("remote Sandbox backend settings", () => {
-	let instance: TestInstance | undefined;
-	afterEach(async () => {
-		await instance?.close();
-		instance = undefined;
-	});
-
-	it("refuses the remote backend with no URL, a URL that is not http or https, or an unset token variable", async () => {
-		await expectRefused(onRemote({}), "sandbox.remote.url: is required on the remote backend: the base URL of the Sandbox service");
-		await expectRefused(onRemote({ remote: { url: "ftp://sandboxes.example.com" } }), "sandbox.remote.url: must be an http or https URL");
-		await expectRefused(onRemote({ remote: { url: URL } }, {}), "sandbox.remote.token_env: the environment variable REMOTE_SANDBOX_TOKEN is not set");
-		await expectRefused(
-			onRemote({ remote: { url: URL, token_env: "TEAM_SANDBOX_TOKEN" } }),
-			"sandbox.remote.token_env: the environment variable TEAM_SANDBOX_TOKEN is not set",
-		);
-	});
-
-	it("refuses an image, a template, memory and cpus on the remote backend, and remote keys on another backend", async () => {
-		await expectRefused(onRemote({ remote: { url: URL }, image: "node:22-bookworm" }), `sandbox.image: applies only to the docker backend; ${NO_IMAGE}`);
-		await expectRefused(
-			onRemote({ remote: { url: URL }, environments: { ci: { template: "open-ship-ci" } } }),
-			`sandbox.environments.ci.template: applies only to the e2b backend; ${NO_IMAGE}`,
-		);
-		await expectRefused(
-			onRemote({ remote: { url: URL }, memory: "4g" }),
-			"sandbox.memory: applies only to the docker backend; on the remote backend the Sandbox service sets the size of the Sandbox",
-		);
-		await expectRefused(
-			{ config: (c) => (c.sandbox = { backend: "docker", remote: { url: URL } }) },
-			"sandbox.remote: applies only to the remote backend",
-		);
-	});
-
-	it("refuses a Sandbox environment that names the token variable of the service, on each backend", async () => {
-		const message = (name: string) => `sandbox.environments.ci.env[0]: ${name} holds the remote Sandbox token; an Instance secret never enters a Sandbox`;
-		await expectRefused(onRemote({ remote: { url: URL }, environments: { ci: { env: ["REMOTE_SANDBOX_TOKEN"] } } }), message("REMOTE_SANDBOX_TOKEN"));
-		await expectRefused(
-			onRemote(
-				{ remote: { url: URL, token_env: "TEAM_SANDBOX_TOKEN" }, environments: { ci: { env: ["TEAM_SANDBOX_TOKEN"] } } },
-				{ TEAM_SANDBOX_TOKEN: "remote_not_a_real_token" },
-			),
-			message("TEAM_SANDBOX_TOKEN"),
-		);
-		await expectRefused(
-			{
-				config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: true, environments: { ci: { env: ["REMOTE_SANDBOX_TOKEN"] } } }),
-				env: { REMOTE_SANDBOX_TOKEN: "remote_not_a_real_token" },
-			},
-			message("REMOTE_SANDBOX_TOKEN"),
-		);
-	});
-
-	it("shows the service and each Sandbox environment in check-config, never the token", async () => {
-		instance = await TestInstance.start({
-			...onRemote({ remote: { url: URL }, environments: { ci: { setup: "npm ci\n", network: "off" } } }),
-			boot: false,
-		});
-
-		const output = await instance.checkConfigOutput({ skipSandbox: true });
-
-		expect(output.stdout).toContain("Sandbox environment default (the default): base Sandbox of the service, network on, no variables, no setup script");
-		expect(output.stdout).toContain("Sandbox environment ci: base Sandbox of the service, network off, no variables, a setup script");
-		expect(output.stdout).toContain(`Sandbox backend remote on ${URL}: not checked (--skip-sandbox)`);
-		expect(output.stdout).toContain("Repo config key steward.sandbox_size: the remote backend sends it to the Sandbox service as size");
-		expect(output.stdout).not.toContain("remote_not_a_real_token");
-		expect(output.code).toBe(0);
-	});
-});
 
 const TOKEN = "remote-sandbox-token-for-tests";
 
