@@ -8,7 +8,16 @@ import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
 import { type CommandOutput, checkConfigCommand, listPersonalSignInsCommand, removePersonalSignInCommand } from "../../src/operator-commands.ts";
 import type { SubmittedReviewState } from "../../src/forge/forge.ts";
-import { type PullRequestFinding, readPullRequestFindings, readReviewOfHead, type ReviewOfHead } from "../../src/review/result.ts";
+import {
+	type PullRequestFinding,
+	readPullRequestFindings,
+	readRecordedFindings,
+	readReviewOfHead,
+	readReviewRunResult,
+	type RecordedFinding,
+	type ReviewOfHead,
+	type ReviewRunResult,
+} from "../../src/review/result.ts";
 import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakePush, type FakeReviewComment } from "./fake-forge.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
 import { TestClock } from "./test-clock.ts";
@@ -256,6 +265,18 @@ export class TestInstance {
 	/** The Findings of `pr`, as the Review result module reads them from the Forge. */
 	async findingsOf(pr: FakePullRequest): Promise<PullRequestFinding[]> {
 		return readPullRequestFindings(this.forge, refOf(pr), pr.headSha);
+	}
+
+	/** The recorded Findings of the head commit of `pr`, as the Review result module reads them from the Durable records. */
+	async recordedFindingsOf(pr: FakePullRequest): Promise<RecordedFinding[]> {
+		const instance = this.#running();
+		return readRecordedFindings((key) => instance.readRecord(key), refOf(pr), pr.headSha);
+	}
+
+	/** The recorded result of the Review Run `runName`, as the Review result module reads it from the Durable records. */
+	async reviewRunResult(runName: string): Promise<ReviewRunResult> {
+		const instance = this.#running();
+		return readReviewRunResult((key) => instance.readRecord(key), runName);
 	}
 
 	#running(): Instance {

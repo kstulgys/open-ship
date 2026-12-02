@@ -14,7 +14,7 @@ import type { Forge, ForgeSignIn } from "../forge/forge.ts";
 import { connectsRepo, type DashboardSettings, type PersonalFallback, personalFallback } from "../instance-config/instance-config.ts";
 import type { PersonalSignIns } from "../models/models.ts";
 import { SEVERITIES, type Severity } from "../review/findings.ts";
-import { reviewFindingsKey, reviewResolvedKey } from "../review/review.ts";
+import { readReviewRunResult, type RecordedFinding } from "../review/result.ts";
 import { monthOf, SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { ConnectFlows } from "./connect-flows.ts";
@@ -170,8 +170,12 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		return { ...run, spend: spend.run(run.name) };
 	}
 
-	async function findingsOf(run: RunSummary): Promise<Json> {
-		return run.workflow === "openship.review" ? await runs.readRecord(reviewFindingsKey(run.name)) : null;
+	async function findingsOf(run: RunSummary): Promise<readonly RecordedFinding[] | null> {
+		return run.workflow === "openship.review" ? (await readReviewRunResult(readRecord, run.name)).findings : null;
+	}
+
+	function readRecord(key: string): Promise<Json> {
+		return runs.readRecord(key);
 	}
 
 	/** The Review numbers of one Repo, from its Review Runs. The average cost counts only the Reviews with a cost. */
@@ -181,15 +185,9 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		let cost = 0;
 		let costed = 0;
 		for (const run of reviews) {
-			const recorded = await runs.readRecord(reviewFindingsKey(run.name));
-			if (Array.isArray(recorded)) {
-				for (const finding of recorded) {
-					const severity = (finding as { severity?: Json } | null)?.severity;
-					if (typeof severity === "string" && severity in findings) findings[severity as Severity] += 1;
-				}
-			}
-			const threads = await runs.readRecord(reviewResolvedKey(run.name));
-			if (Array.isArray(threads)) resolved += threads.length;
+			const result = await readReviewRunResult(readRecord, run.name);
+			for (const finding of result.findings ?? []) findings[finding.severity] += 1;
+			resolved += result.resolvedThreads;
 			const spent = spend.run(run.name).cost;
 			if (spent !== null) {
 				cost += spent;

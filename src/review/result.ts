@@ -5,7 +5,7 @@
 import type { Json } from "../durable/durable.ts";
 import type { CheckRun, Forge, PullRequestRef, RepoRef } from "../forge/forge.ts";
 import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
-import { parseFindingComment, readFindingsLine, readSeverityLine, type Severity, type SeverityCounts } from "./findings.ts";
+import { parseFindingComment, readFindingsLine, readSeverityLine, SEVERITIES, type Severity, type SeverityCounts } from "./findings.ts";
 
 /** Reads a Durable record. A record with no value reads as `null`. */
 export type ReadRecord = (key: string) => Promise<Json | null>;
@@ -54,6 +54,25 @@ export interface PullRequestFinding {
 	readonly thread?: FindingThread;
 }
 
+/** A Finding that a Review Run recorded: the Findings of the Review and the open Findings of earlier Reviews. */
+export interface RecordedFinding {
+	/** None for a Finding of a Review from before Finding IDs. */
+	readonly id?: string;
+	readonly severity: Severity;
+	readonly path: string;
+	readonly line: number;
+	readonly text: string;
+	/** Whether a Finding thread carries the Finding: its own inline thread, or the thread of an earlier Review. */
+	readonly threaded: boolean;
+}
+
+/** What one Review Run recorded. `findings` is `null` when the Run recorded no Findings: it has no result yet, or none. */
+export interface ReviewRunResult {
+	readonly findings: readonly RecordedFinding[] | null;
+	/** The number of Finding threads of earlier Reviews that the Run resolved. */
+	readonly resolvedThreads: number;
+}
+
 /** The name of the Review Run of a head commit, and the external ID of its Review Check. */
 export function reviewRunName(repo: RepoRef, number: number, headSha: string): string {
 	return `${repo.owner}/${repo.name}#${number}/review/${headSha}`;
@@ -70,6 +89,24 @@ export function reviewAnsweredKey(externalId: string): string {
 /** The record that holds the Review level of the Review that last wrote the Review Check with this external ID. */
 export function reviewLevelKey(externalId: string): string {
 	return `${externalId}/level`;
+}
+
+/** The record that holds the Findings that a Review Run recorded: its own Findings and the open ones of earlier Reviews. */
+export function reviewFindingsKey(runName: string): string {
+	return `${runName}/findings`;
+}
+
+/** The record that holds the IDs of the Finding threads of earlier Reviews that a Review Run resolved. */
+export function reviewResolvedKey(runName: string): string {
+	return `${runName}/resolved`;
+}
+
+/**
+ * The record that names the newest Review Run of a head commit that recorded its Findings. A second Review of the same
+ * head commit has the Run name `<name>/2`, and so on.
+ */
+export function newestReviewKey(repo: RepoRef, number: number, headSha: string): string {
+	return `${reviewRunName(repo, number, headSha)}/newest`;
 }
 
 /** Read the Review of the head commit `headSha` of a pull request. */
@@ -131,6 +168,46 @@ export async function readPullRequestFindings(forge: Forge, pr: PullRequestRef, 
 		found.push({ id: listed.id, severity: listed.severity, source: "review" });
 	}
 	return found;
+}
+
+/**
+ * Read the recorded Findings of the head commit `headSha` of a pull request: the Findings of the newest Review Run of
+ * the head commit that recorded its Findings. A head commit with no recorded Findings gives none.
+ */
+export async function readRecordedFindings(readRecord: ReadRecord, pr: PullRequestRef, headSha: string): Promise<RecordedFinding[]> {
+	const newest = await readRecord(newestReviewKey(pr.repo, pr.number, headSha));
+	// A Review from before the newest Review record has its Findings only under the first Run name.
+	const runName = typeof newest === "string" ? newest : reviewRunName(pr.repo, pr.number, headSha);
+	return recordedFindings(await readRecord(reviewFindingsKey(runName))) ?? [];
+}
+
+/** Read what the Review Run `runName` recorded: its Findings and the number of threads that it resolved. */
+export async function readReviewRunResult(readRecord: ReadRecord, runName: string): Promise<ReviewRunResult> {
+	const resolved = await readRecord(reviewResolvedKey(runName));
+	return {
+		findings: recordedFindings(await readRecord(reviewFindingsKey(runName))),
+		resolvedThreads: Array.isArray(resolved) ? resolved.length : 0,
+	};
+}
+
+/** The Findings of a Findings record; `null` for no record. A recorded Finding with no known Severity is left out. */
+function recordedFindings(recorded: Json | null): RecordedFinding[] | null {
+	if (!Array.isArray(recorded)) return null;
+	const findings: RecordedFinding[] = [];
+	for (const value of recorded) {
+		const f = (value ?? {}) as Record<string, Json | undefined>;
+		const severity = SEVERITIES.find((s) => s === f.severity);
+		if (severity === undefined) continue;
+		findings.push({
+			...(typeof f.id === "string" && { id: f.id }),
+			severity,
+			path: typeof f.path === "string" ? f.path : "",
+			line: typeof f.line === "number" ? f.line : 0,
+			text: typeof f.body === "string" ? f.body : "",
+			threaded: f.inline === true || f.earlierThread !== undefined,
+		});
+	}
+	return findings;
 }
 
 function checkText(check: CheckRun): string {

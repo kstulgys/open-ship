@@ -49,7 +49,7 @@ import {
 	resolvedNotes,
 } from "./continuity.ts";
 import { instructionsPrompt, readReviewInstructions, type ReviewInstructions } from "./instructions.ts";
-import { reviewAnsweredKey, reviewLevelKey, reviewRunName } from "./result.ts";
+import { newestReviewKey, reviewAnsweredKey, reviewFindingsKey, reviewLevelKey, reviewResolvedKey, reviewRunName } from "./result.ts";
 import { FOLLOW_UP_INSTRUCTIONS, LEVEL_LENSES, lensInstructions, VERIFIER_INSTRUCTIONS } from "./lenses.ts";
 
 export const REVIEW_CHECK_NAME = "Open Ship Review";
@@ -676,24 +676,6 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			}
 		},
 	};
-}
-
-/** The record that holds the Findings a Review posted, for the dashboard. */
-export function reviewFindingsKey(runName: string): string {
-	return `${runName}/findings`;
-}
-
-/** The record that holds the IDs of the Finding threads of earlier Reviews that a Review resolved, for the dashboard. */
-export function reviewResolvedKey(runName: string): string {
-	return `${runName}/resolved`;
-}
-
-/**
- * The record that names the newest Review of a head commit that wrote its Findings. A second Review of the same head
- * commit has the Run name `<name>/2`, and so on.
- */
-export function newestReviewKey(repo: RepoRef, number: number, headSha: string): string {
-	return `${reviewRunName(repo, number, headSha)}/newest`;
 }
 
 /** A Finding thread that a follow-up disproved, with the number of comments the thread had then. */

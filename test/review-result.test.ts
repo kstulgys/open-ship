@@ -12,6 +12,19 @@ const ID = expect.stringMatching(/^f-[0-9a-f]{8}$/);
 
 const IMPORTANT = { path: "src/sum.ts", line: 2, body: "The total starts at 1, so an empty list sums to 1." };
 const NIT = { path: "src/sum.ts", line: 3, body: "Name the total `sum`.", severity: "nit" as const };
+/** A diff that changes the first lines of `src/sum.ts`, so a later Review can find a Finding there fixed. */
+const FIXED_DIFF = `diff --git a/src/sum.ts b/src/sum.ts
+index 1111111..5555555 100644
+--- a/src/sum.ts
++++ b/src/sum.ts
+@@ -1,3 +1,4 @@
+ export function sum(values: number[]): number {
+-	return values.reduce((a, b) => a + b, 0);
++	let total = 0;
++	for (const v of values) total += v;
++	return total;
+ }
+`;
 /** No line of the diff can carry it, so the Review body lists it and no thread does. */
 const OUTSIDE = { path: "src/sum.ts", line: 40, body: "The file has no test.", severity: "nit" as const };
 
@@ -192,5 +205,80 @@ describe("The Findings of a pull request", () => {
 		const findings = await t.findingsOf(pr);
 		expect(findings).toHaveLength(1);
 		expect(findings[0]!.thread?.line).toBe(2);
+	});
+});
+
+describe("The recorded Findings of a head commit", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("gives the Findings of the newest Review of the head commit, each with whether a thread carries it", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
+		t.lens.replyWithFindings([IMPORTANT]);
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 20 });
+		expect(await t.recordedFindingsOf(pr)).toEqual([]);
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(await t.recordedFindingsOf(pr)).toEqual([
+			{ id: ID, severity: "important", path: "src/sum.ts", line: 2, text: IMPORTANT.body, threaded: true },
+		]);
+
+		// `@open-ship review` reviews the same head commit again, in a second Review Run.
+		const outside = { ...OUTSIDE, severity: "important" as const };
+		t.lens.replyWithFindings([outside]);
+		await t.sendComment(pr, "@open-ship review");
+		await t.forge.waitFor(() => t.lens.pending === 0);
+		await t.settle();
+
+		expect(await t.recordedFindingsOf(pr)).toContainEqual({ id: ID, severity: "important", path: "src/sum.ts", line: 40, text: OUTSIDE.body, threaded: false });
+	});
+});
+
+describe("The recorded result of a Review Run", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("gives the Findings that a Review Run recorded and the number of threads that it resolved", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig(REPO, { review: { trigger: "every-push" } });
+		t.lens.replyWithFindings([IMPORTANT, NIT]);
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 30 });
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(await t.reviewRunResult(t.reviewRunName(pr))).toEqual({
+			findings: [
+				{ id: ID, severity: "important", path: "src/sum.ts", line: 2, text: IMPORTANT.body, threaded: true },
+				{ id: ID, severity: "nit", path: "src/sum.ts", line: 3, text: NIT.body, threaded: true },
+			],
+			resolvedThreads: 0,
+		});
+
+		// The next Review finds the Finding on line 2 fixed and resolves its thread.
+		t.verifier.followUps((earlier) => (earlier.line === 2 ? "fixed" : "open"));
+		const pushed = t.forge.push(pr, { headSha: "fixed30".padEnd(40, "0"), diff: FIXED_DIFF });
+		await t.sendPullRequest("synchronize", pushed);
+		await t.reviewCompleted(pushed);
+
+		expect(await t.reviewRunResult(t.reviewRunName(pushed))).toMatchObject({ resolvedThreads: 1 });
+	});
+
+	it("gives no Findings for a Review Run where no Lens gave a result", async () => {
+		const t = (instance = await TestInstance.start());
+		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
+		t.lens.reply(fauxAssistantMessage("", { stopReason: "error", errorMessage: '401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}' }));
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 31 });
+		await t.sendPullRequest("opened", pr);
+		await t.reviewCompleted(pr);
+
+		expect(await t.reviewRunResult(t.reviewRunName(pr))).toEqual({ findings: null, resolvedThreads: 0 });
 	});
 });

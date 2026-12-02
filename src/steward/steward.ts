@@ -34,13 +34,10 @@ import {
 	PushRejected,
 	type RepoRef,
 	repoFullName,
-	type ReviewThread,
 	shortSha,
 } from "../forge/forge.ts";
-import { earlierFinding } from "../review/continuity.ts";
-import { type Finding, isImportantFindingComment } from "../review/findings.ts";
-import { newestReviewKey, reviewFindingsKey } from "../review/review.ts";
-import { reviewRunName } from "../review/result.ts";
+import { followUpReplies } from "../review/continuity.ts";
+import { type PullRequestFinding, readPullRequestFindings, readRecordedFindings, type RecordedFinding } from "../review/result.ts";
 import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
@@ -307,22 +304,25 @@ function findingKey(threadId: string): string {
 }
 
 /**
- * An open thread that Open Ship's Review started for an Important Finding. Neither a person nor another bot can start
- * one: the first comment must come from this Instance's GitHub App.
+ * The open Important Findings of the Review threads. The Review result module gives only a thread that this Instance
+ * started, so neither a person nor another bot can start one.
  */
-function isOpenImportantFinding(thread: ReviewThread): boolean {
-	const first = thread.comments[0];
-	return !thread.resolved && first !== undefined && first.mine && isImportantFindingComment(first.body);
+function threadFindings(findings: readonly PullRequestFinding[]): FindingWork[] {
+	const work: FindingWork[] = [];
+	for (const { source, severity, thread } of findings) {
+		if (source !== "review" || severity !== "important" || thread === undefined || thread.resolved) continue;
+		work.push({ threadId: thread.id, path: thread.path, line: thread.line, body: thread.text, replies: followUpReplies(thread.replies) });
+	}
+	return work;
 }
 
-/** The Important Findings of the Review of `headSha` that are only in the Review body, with no thread. */
-function bodyFindings(findings: Json): FindingWork[] {
-	if (!Array.isArray(findings)) return [];
-	return (findings as unknown as Finding[])
-		.filter((f) => f.severity === "important" && !f.inline && f.earlierThread === undefined)
+/** The Important Findings of the Review of the head commit that are only in the Review body, with no thread. */
+function bodyFindings(findings: readonly RecordedFinding[]): FindingWork[] {
+	return findings
+		.filter((f) => f.severity === "important" && !f.threaded)
 		.map((f) => {
-			const hash = createHash("sha256").update(`${f.path}\n${f.line}\n${f.body}`).digest("hex").slice(0, 16);
-			return { threadId: `body:${hash}`, path: f.path, line: f.line, body: f.body, replies: [] };
+			const hash = createHash("sha256").update(`${f.path}\n${f.line}\n${f.text}`).digest("hex").slice(0, 16);
+			return { threadId: `body:${hash}`, path: f.path, line: f.line, body: f.text, replies: [] };
 		});
 }
 
@@ -687,16 +687,9 @@ export function createStewardEngine(options: {
 				const recheck = pull.mergeable === null && checks < MERGE_CHECKS;
 				const mergeChecks = recheck ? checks + 1 : 0;
 				const comments = state.reviewComments ?? [];
-				const threaded = (await forge.listReviewThreads(prOf(input)))
-					.filter(isOpenImportantFinding)
-					.map((t): FindingWork => {
-						const { path, line, body, replies } = earlierFinding(t);
-						return { threadId: t.id, path, line, body, replies };
-					});
-				// A Review from before the newest-Review record has its Findings only under the first Run name.
-				const newest = await run.readRecord(newestReviewKey(repoOf(input), input.number, pull.headSha));
-				const reviewName = typeof newest === "string" ? newest : reviewRunName(repoOf(input), input.number, pull.headSha);
-				const inBody = bodyFindings(await run.readRecord(reviewFindingsKey(reviewName)));
+				const threaded = threadFindings(await readPullRequestFindings(forge, prOf(input), pull.headSha));
+				// The recorded Findings, not the Check: the Review wakes the Steward before its Check completes.
+				const inBody = bodyFindings(await readRecordedFindings((key) => run.readRecord(key), prOf(input), pull.headSha));
 				const findings = [...threaded, ...inBody].filter((f) => !state.attempted.includes(findingKey(f.threadId)));
 				// An answer for an earlier head commit is out of date: the Approvals Check of the new one sends its own.
 				const classifiers = (state.classifiers ?? []).filter((c) => c.headSha === pull.headSha && !state.attempted.includes(classifierKey(c)));
