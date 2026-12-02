@@ -10,7 +10,8 @@ import { join } from "node:path";
 import type { Forge, RepoRef } from "../forge/forge.ts";
 import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
 import type { SandboxEnvironment } from "../instance-config/instance-config.ts";
-import type { SandboxBackend, SandboxRequestSize } from "../sandbox/sandbox.ts";
+import { hideSecrets } from "../sandbox/hide-secrets.ts";
+import type { Sandbox, SandboxBackend, SandboxRequestSize } from "../sandbox/sandbox.ts";
 
 /** A commit of a checked import, on the first-parent line of the head branch. */
 export interface ImportedCommit {
@@ -43,6 +44,15 @@ export type CheckedImport =
 	  }
 	| { readonly kind: "refused"; readonly reason: RefusalReason; readonly message: string };
 
+/**
+ * The result of the setup script. `none`: the Sandbox environment has no setup script. `failed`: the exit code and
+ * the end of the output, with the value of each variable of the Sandbox environment shown as `***`.
+ */
+export type SetupResult =
+	| { readonly kind: "none" }
+	| { readonly kind: "ran" }
+	| { readonly kind: "failed"; readonly exitCode: number; readonly output: string };
+
 export interface CheckedImportRequest {
 	readonly headRef: string;
 	readonly headSha: string;
@@ -60,6 +70,16 @@ export interface RoundWorkspace {
 	 */
 	make(repo: RepoRef, head: { readonly ref: string; readonly sha: string }, size?: SandboxRequestSize): Promise<void>;
 	/**
+	 * Run the setup script of the Sandbox environment in the Sandbox checkout. The files that it adds stay out of the
+	 * commits.
+	 */
+	setup(): Promise<SetupResult>;
+	/**
+	 * Start a merge of the base branch into the head branch in the Sandbox, and return the files with conflicts. A merge
+	 * that is started or done is not started again. Any other failure of the merge throws.
+	 */
+	merge(repo: RepoRef, head: { readonly ref: string }, base: { readonly ref: string; readonly sha: string }): Promise<string[]>;
+	/**
 	 * Commit the changes in the Sandbox, take the new commits out and check them on the host. Throws when the Sandbox is
 	 * gone.
 	 */
@@ -74,6 +94,9 @@ export interface RoundWorkspaces {
 	 */
 	remove(sandboxId: string): Promise<void>;
 }
+
+/** The end of the output of a failed setup script that the result keeps. */
+const SETUP_OUTPUT_CHARS = 4_000;
 
 /** A line that starts or ends a conflict, as `git grep -E` reads it. */
 const CONFLICT_MARKER = "^(<{7}|>{7})( |$)";
@@ -91,6 +114,11 @@ export function createRoundWorkspaces(options: {
 	return {
 		open(sandboxId, environment) {
 			const mirror = mirrorOf(sandboxId);
+			const opened = async (): Promise<Sandbox> => {
+				const sandbox = await sandboxes.open(sandboxId, environment);
+				if (!sandbox) throw new Error(`The Sandbox ${sandboxId} is gone`);
+				return sandbox;
+			};
 			return {
 				async make(repo, head, size) {
 					const sandbox = await sandboxes.open(sandboxId, environment);
@@ -104,6 +132,49 @@ export function createRoundWorkspaces(options: {
 						git(["fetch", "-q", "--no-tags", file, "+refs/open-ship/*:refs/open-ship/*"], { cwd: mirror }),
 					);
 					await sandboxes.create({ id: sandboxId, bundle, branch: head.ref, sha: head.sha, environment, ...(size !== undefined && { size }) });
+				},
+
+				async setup() {
+					const sandbox = await opened();
+					const script = sandbox.environment.setup;
+					if (script === undefined) return { kind: "none" };
+					const result = await sandbox.run(["sh", "-c", `exec 2>&1\n${script}`]);
+					if (result.exitCode !== 0) {
+						// The output can go into a public comment: hide the values before it is cut, so no part of a value stays.
+						const output = hideSecrets(`${result.stdout}${result.stderr}`, Object.values(sandbox.environment.env)).trimEnd();
+						return { kind: "failed", exitCode: result.exitCode, output: output.length > SETUP_OUTPUT_CHARS ? output.slice(-SETUP_OUTPUT_CHARS) : output };
+					}
+					const added = await sandbox.run(["git", "ls-files", "--others", "--exclude-standard", "--directory"]);
+					const paths = added.stdout.split("\n").filter(Boolean);
+					if (paths.length > 0) {
+						await sandbox.run(["sh", "-c", 'mkdir -p .git/info && printf "%s\\n" "$@" >> .git/info/exclude', "sh", ...paths.map((p) => `/${p}`)]);
+					}
+					return { kind: "ran" };
+				},
+
+				async merge(repo, head, base) {
+					const sandbox = await opened();
+					const merging = (await sandbox.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0;
+					const merged = (await sandbox.run(["git", "merge-base", "--is-ancestor", base.sha, "HEAD"])).exitCode === 0;
+					if (!merging && !merged) {
+						await sandbox.fetch(await options.forge.exportBranch(repo, base.ref, base.sha));
+						const message = `Merge branch '${base.ref}' into ${head.ref}`;
+						// A conflict ends the merge with exit code 1 and leaves it started, with the files with conflicts unmerged in
+						// the index; they are listed below. git 2.39 also ends with exit code 1 and writes MERGE_HEAD when it cannot
+						// write the index, but then no file is unmerged: that merge did not start.
+						const merge = await sandbox.run(["git", "merge", "--no-ff", "--no-edit", "-m", message, base.sha]);
+						const started =
+							merge.exitCode === 1 &&
+							(await sandbox.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0 &&
+							(await sandbox.run(["git", "diff", "--name-only", "--diff-filter=U"])).stdout.trim() !== "";
+						// Any other failure leaves no merge, and a push without the merge would not resolve the conflict.
+						if (merge.exitCode !== 0 && !started) {
+							const output = (merge.stderr.trim() || merge.stdout.trim()).slice(-2000);
+							throw new Error(`git merge of ${base.ref} failed in the Sandbox with exit code ${merge.exitCode}: ${output}`);
+						}
+					}
+					const unmerged = await sandbox.run(["git", "diff", "--name-only", "--diff-filter=U"]);
+					return unmerged.stdout.split("\n").filter(Boolean);
 				},
 
 				async checkedImport({ headRef, headSha, message, conflictFiles }) {
