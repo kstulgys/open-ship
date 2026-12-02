@@ -8,10 +8,9 @@
 // the session is Paused. It says so once, sleeps, and goes on at the next event when Spend allows.
 //
 // The Sandbox never holds the Forge token (ADR 0003). The push tool runs on the Instance: it takes the Sandbox commits
-// as a git bundle, checks them in a host mirror, and pushes them to the head branch only, as a fast-forward.
+// as a git bundle, checks them in a host mirror (the round workspace), and pushes them to the head branch only, as a
+// fast-forward.
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import {
 	defineAgentOutput,
@@ -43,8 +42,7 @@ import { type Finding, isImportantFindingComment } from "../review/findings.ts";
 import { newestReviewKey, reviewFindingsKey, reviewRunName } from "../review/review.ts";
 import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
-import { git, GitError, isAncestor, isFullSha } from "../git/git.ts";
-import type { SandboxBackend, SandboxRequestSize } from "../sandbox/sandbox.ts";
+import type { SandboxBackend } from "../sandbox/sandbox.ts";
 import { hideSecrets } from "../sandbox/hide-secrets.ts";
 import { chooseEnvironment, type EnvironmentChoice, resolveEnvironment, resolveWorkspaceEnvironment } from "../sandbox/environment.ts";
 import {
@@ -54,6 +52,7 @@ import {
 	type SandboxSettings,
 } from "../instance-config/instance-config.ts";
 import type { RepoConfigLoader, UpdateBranchMode } from "../repo-config/repo-config.ts";
+import { type ChangedFile, createRoundWorkspaces, type ImportedCommit } from "./round-workspace.ts";
 
 /**
  * The label that starts a Steward session when a person adds it and ends it when a person removes it. Open Ship adds it
@@ -375,30 +374,13 @@ export function createStewardEngine(options: {
 	const { forge, sandboxes, triggerPhrase } = options;
 	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
 	const role = mappedRole(options.roles, "steward");
-	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
 	const { repoConfigOf } = options;
-
-	/** The Sandbox and the host mirror for a round, made again when a restart or a crash lost them. */
-	async function ensureWorkspace(
-		repo: RepoRef,
-		head: { ref: string; sha: string },
-		sandboxId: string,
-		environment: SandboxEnvironment,
-		size?: SandboxRequestSize,
-	): Promise<void> {
-		const mirror = mirrorOf(sandboxId);
-		const sandbox = await sandboxes.open(sandboxId, environment);
-		if (sandbox && (await git(["rev-parse", "--verify", "-q", `${head.sha}^{commit}`], { cwd: mirror }).catch(() => ""))) {
-			return;
-		}
-		const bundle = await forge.exportBranch(repo, head.ref, head.sha);
-		await mkdir(mirror, { recursive: true });
-		await git(["init", "-q", "--bare"], { cwd: mirror });
-		await withFile(mirror, bundle, (file) =>
-			git(["fetch", "-q", "--no-tags", file, "+refs/open-ship/*:refs/open-ship/*"], { cwd: mirror }),
-		);
-		await sandboxes.create({ id: sandboxId, bundle, branch: head.ref, sha: head.sha, environment, ...(size !== undefined && { size }) });
-	}
+	// The round workspace gets only the branch export of the Forge (ADR 0003). The Steward pushes what it checked.
+	const workspaces = createRoundWorkspaces({
+		sandboxes,
+		forge: { exportBranch: (repo, branch, sha) => forge.exportBranch(repo, branch, sha) },
+		dataDir: options.dataDir,
+	});
 
 	/**
 	 * Remove the Sandbox and the host mirror of a round. The Sandbox is destroyed by its id alone, so this reads no Repo
@@ -407,11 +389,7 @@ export function createStewardEngine(options: {
 	 */
 	async function disposeWorkspace(run: RunContext, sandboxId: string): Promise<void> {
 		run.releaseWorkspace(sandboxId);
-		try {
-			await sandboxes.destroy(sandboxId);
-		} finally {
-			await rm(mirrorOf(sandboxId), { recursive: true, force: true });
-		}
+		await workspaces.remove(sandboxId);
 	}
 
 	/**
@@ -505,42 +483,15 @@ export function createStewardEngine(options: {
 	): Promise<{ newSha: string; commits: number } | undefined> {
 		const repo = { owner: scope.owner, name: scope.repo };
 		const pr = { repo, number: scope.number };
-		const sandbox = await sandboxes.open(scope.sandboxId, environment);
-		if (!sandbox) throw new Error("The Sandbox is gone. Nothing was pushed.");
-		const conflictFiles = scope.conflictFiles ?? [];
-		if (conflictFiles.length > 0) {
-			const found = await sandbox.run(["git", "grep", "-l", "-E", CONFLICT_MARKER, "--", ...conflictFiles]);
-			if (found.exitCode === 0) throw markersLeft(found.stdout.split("\n").filter(Boolean));
-		}
-		await sandbox.commitAll(message);
-		const bundle = await sandbox.exportCommits(scope.headSha);
-		if (!bundle) return undefined;
-
-		// Check the commits on the host. The Sandbox's own answers are not trusted.
-		const mirror = mirrorOf(scope.sandboxId);
-		const newSha = await importBundle(mirror, bundle);
-		if (newSha === scope.headSha) return undefined;
-		if (!(await isAncestor(scope.headSha, newSha, { cwd: mirror }))) {
-			throw new Error(
-				`Refused: this push would rewrite the history of \`${scope.headRef}\` (a force-push). Make new commits on top of ${scope.headSha} instead.`,
-			);
-		}
-		// Checked again on the host, because the Sandbox's own answers are not trusted.
-		if (conflictFiles.length > 0) {
-			const left = await markersIn(mirror, newSha, conflictFiles);
-			if (left.length > 0) throw markersLeft(left);
-		}
-		// A merge commit brings the base branch commits; the push comment lists only the commits on the head branch.
-		const commits = (
-			await git(["log", "--first-parent", "--format=%H%x09%P%x09%s", `${scope.headSha}..${newSha}`], { cwd: mirror })
-		)
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => {
-				const [sha, parents = "", subject = ""] = line.split("\t") as [string, string?, string?];
-				return { sha, subject, merge: parents.split(" ").filter(Boolean).length > 1 };
-			});
-		const files = (await git(["diff", "--numstat", scope.headSha, newSha], { cwd: mirror })).split("\n").filter(Boolean);
+		const imported = await workspaces.open(scope.sandboxId, environment).checkedImport({
+			headRef: scope.headRef,
+			headSha: scope.headSha,
+			message,
+			conflictFiles: scope.conflictFiles ?? [],
+		});
+		if (imported.kind === "nothing") return undefined;
+		if (imported.kind === "refused") throw new Error(imported.message);
+		const { newSha, bundle, commits, files } = imported;
 
 		// A call that a restart cut off may have pushed already.
 		if ((await forge.getPullRequest(pr)).headSha !== newSha) {
@@ -790,7 +741,7 @@ export function createStewardEngine(options: {
 				// config asks for.
 				return withWorkspace(run, sandboxId, async () => {
 					const environment = resolveEnvironment(options.sandbox, chosenEnvironment(state).descriptor);
-					await ensureWorkspace(repo, head, sandboxId, environment, "small");
+					await workspaces.open(sandboxId, environment).make(repo, head, "small");
 					const conflictFiles = await startMerge(repo, head, sandboxId, environment, update);
 					if (conflictFiles.length > 0) {
 						return startRound(input, run, pull, { ...next, conflict: update, failures: [], findings: [], classifiers: [], announced: true });
@@ -856,7 +807,7 @@ export function createStewardEngine(options: {
 				const environment = resolveEnvironment(options.sandbox, choice.descriptor);
 				// People see that a round runs, so they do not push at the same time. The error end removes it too.
 				await setLabel(input, STEWARD_WORKING_LABEL, true);
-				await ensureWorkspace(repo, head, sandboxId, environment, choice.size);
+				await workspaces.open(sandboxId, environment).make(repo, head, choice.size);
 				const setup = await runSetup(sandboxId, environment);
 				const setupFailure = setup.failure;
 				if (setupFailure !== undefined) {
@@ -1349,75 +1300,20 @@ function quoteLines(text: string): string {
 		.join("\n");
 }
 
-/** A line that starts or ends a conflict, as `git grep -E` reads it. */
-const CONFLICT_MARKER = "^(<{7}|>{7})( |$)";
-
-function markersLeft(files: readonly string[]): Error {
-	return new Error(
-		`Refused: conflict markers are left in ${files.join(", ")}. Resolve each conflict and remove every marker, then call push again. Nothing was pushed.`,
-	);
-}
-
-/** The files among `paths` that still hold a conflict marker at `sha`. */
-async function markersIn(mirror: string, sha: string, paths: readonly string[]): Promise<string[]> {
-	try {
-		const out = await git(["grep", "-l", "-E", CONFLICT_MARKER, sha, "--", ...paths], { cwd: mirror });
-		return out
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => line.slice(sha.length + 1));
-	} catch (error) {
-		if (error instanceof GitError && error.exitCode === 1) return [];
-		throw error;
-	}
-}
-
-/** Fetch a bundle into the host mirror and return the commit it brings as HEAD. Throws when it is not a valid push. */
-async function importBundle(mirror: string, bundle: Uint8Array): Promise<string> {
-	return withFile(mirror, bundle, async (file) => {
-		let heads: string;
-		try {
-			heads = await git(["bundle", "list-heads", file], { cwd: mirror });
-			await git(["bundle", "unbundle", file], { cwd: mirror });
-		} catch {
-			throw new Error("Refused: the commits are not on top of the pull request head branch.");
-		}
-		const head = heads
-			.split("\n")
-			.map((line) => line.split(" "))
-			.find(([, ref]) => ref === "HEAD")?.[0];
-		if (!head || !isFullSha(head)) throw new Error("Refused: the Sandbox gave no commit to push.");
-		return head;
-	});
-}
-
-async function withFile<T>(dir: string, bytes: Uint8Array, use: (file: string) => Promise<T>): Promise<T> {
-	const folder = await mkdtemp(join(dir, "tmp-"));
-	const file = join(folder, "data.bundle");
-	try {
-		await writeFile(file, bytes);
-		return await use(file);
-	} finally {
-		await rm(folder, { recursive: true, force: true });
-	}
-}
-
 function pushComment(
 	scope: StewardScope,
-	commits: readonly { sha: string; subject: string; merge: boolean }[],
-	numstat: readonly string[],
+	commits: readonly ImportedCommit[],
+	files: readonly ChangedFile[],
 	newSha: string,
 	note: string | undefined,
 ): string {
 	const count = commits.length === 1 ? "1 commit" : `${commits.length} commits`;
 	const lines = [`**Open Ship Steward** pushed ${count} to \`${scope.headRef}\`:`, ""];
 	for (const c of [...commits].reverse()) lines.push(`- ${shortSha(c.sha)} ${c.subject}`);
-	if (numstat.length > 0) {
+	if (files.length > 0) {
 		lines.push("", "Files changed:");
-		for (const row of numstat) {
-			const [added, removed, path] = row.split("\t");
-			lines.push(`- \`${path}\` (+${added} -${removed})`);
-		}
+		// A binary file has no line counts: git shows `-`.
+		for (const f of files) lines.push(`- \`${f.path}\` (+${f.added ?? "-"} -${f.removed ?? "-"})`);
 	}
 	// A merge commit is reverted against its first parent, the head branch before the push.
 	const revert = !commits.some((c) => c.merge)
