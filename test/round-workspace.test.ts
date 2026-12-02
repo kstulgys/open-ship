@@ -1,6 +1,6 @@
-// The round workspace of a Steward round, on the local Sandbox backend with real git and the standalone fake Forge. No
-// TestInstance and no model script: each case does what a round does and reads what a caller sees, such as the result
-// of the checked import and the Sandboxes left on the backend.
+// These tests run the round workspace of a Steward round on the local Sandbox backend. They use real git and the
+// standalone fake Forge. They boot no TestInstance and script no model. Each case does what a round does. It reads what
+// a caller sees, such as the checked import result and the Sandboxes left on the backend.
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

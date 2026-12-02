@@ -1,10 +1,10 @@
-// The round workspace: the Sandbox and the host mirror of one Steward round, or of the merge that
+// The round workspace holds the Sandbox and the host mirror of one Steward round. It also serves the merge that
 // `steward.update_branch: behind` makes with no model call. The host mirror is a bare git repository on the Instance
-// host for each Sandbox id.
+// host, one for each Sandbox id.
 //
-// The module holds the checks of ADR 0003. It takes the commits out of the Sandbox as a git bundle and checks them in
+// The module holds the checks of ADR 0003. It takes the commits out of the Sandbox as a git bundle. It checks them in
 // the host mirror, because the Instance does not trust what the Sandbox says. It gets only the branch export of the
-// Forge: it cannot push, comment or change labels. The Steward pushes only what the checked import gives.
+// Forge. It cannot push, comment or change labels. The Steward pushes only what the checked import gives.
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Forge, RepoRef } from "../forge/forge.ts";
@@ -96,8 +96,8 @@ export interface RoundWorkspaces {
 	forSandbox(sandboxId: string, environment: SandboxEnvironment): RoundWorkspace;
 	/**
 	 * Destroy the Sandbox and remove the host mirror, also when the destroy fails. It needs no Sandbox environment, so it
-	 * works after a restart also when the Repo config cannot be read. For this reason, remove stays here and not on the
-	 * workspace, because a workspace needs a Sandbox environment.
+	 * works after a restart also when the Repo config cannot be read. A workspace needs a Sandbox environment, so
+	 * remove stays here and not on the workspace.
 	 */
 	remove(sandboxId: string): Promise<void>;
 }
@@ -171,9 +171,9 @@ export function createRoundWorkspaces(options: {
 					if (!merging && !merged) {
 						await sandbox.fetch(await options.forge.exportBranch(repo, base.ref, base.sha));
 						const message = `Merge branch '${base.ref}' into ${head.ref}`;
-						// A conflict ends the merge with exit code 1 and leaves it started, with the files with conflicts unmerged in
-						// the index; they are listed below. git 2.39 also ends with exit code 1 and writes MERGE_HEAD when it cannot
-						// write the index, but then no file is unmerged: that merge did not start.
+						// A conflict ends the merge with exit code 1. The merge stays started, and the files with conflicts stay
+						// unmerged in the index. The code below lists them. When git 2.39 cannot write the index, it also ends with
+						// exit code 1 and writes MERGE_HEAD. But then no file is unmerged, so that merge did not start.
 						const merge = await sandbox.run(["git", "merge", "--no-ff", "--no-edit", "-m", message, base.sha]);
 						const started =
 							merge.exitCode === 1 &&
