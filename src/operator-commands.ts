@@ -144,11 +144,10 @@ function repoEnvironmentsLine(config: InstanceConfig): string {
 function sandboxSizeLine(config: InstanceConfig): string {
 	const key = "Repo config key steward.sandbox_size";
 	const { backend } = config.sandbox;
-	if (backendDefinition(backend).readsSize) return `${key}: the ${backend} backend sends it to the Sandbox service as size`;
-	const readers = Object.values(SANDBOX_BACKEND_DEFINITIONS)
-		.filter((d) => d.readsSize)
-		.map((d) => d.name);
-	return `${key}: only the ${readers.join(" and ")} backend reads it; on the ${backend} backend it has no effect`;
+	const reads = backendDefinition(backend).readsSize;
+	if (reads !== undefined) return `${key}: the ${backend} backend ${reads}`;
+	const reader = Object.values(SANDBOX_BACKEND_DEFINITIONS).find((d) => d.readsSize !== undefined)?.name;
+	return `${key}: only the ${reader} backend reads it; on the ${backend} backend it has no effect`;
 }
 
 function backendName(config: InstanceConfig): string {

@@ -62,7 +62,7 @@ export const e2bDefinition: SandboxBackendDefinition<"e2b"> = {
 		shows: (from) => `template ${from}`,
 	},
 	sizedBy: "the E2B template sets it",
-	readsSize: false,
+	readsSize: undefined,
 	where: (settings) => settings.e2b.domain,
 	warnings: () => [],
 	driver: (settings, dataDir) => e2bDriver(settings.e2b, dataDir),

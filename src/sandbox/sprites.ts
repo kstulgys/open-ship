@@ -194,7 +194,7 @@ export const spritesDefinition: SandboxBackendDefinition<"sprites"> = {
 		shows: () => "base Sprite",
 	},
 	sizedBy: "Fly sets the size of the Sprite",
-	readsSize: false,
+	readsSize: undefined,
 	where: () => undefined,
 	warnings: () => [],
 	driver: (settings, dataDir) => spritesDriver(settings.sprites, dataDir),

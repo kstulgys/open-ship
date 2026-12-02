@@ -75,7 +75,7 @@ export const remoteDefinition: SandboxBackendDefinition<"remote"> = {
 		shows: () => "base Sandbox of the service",
 	},
 	sizedBy: "the Sandbox service sets the size of the Sandbox",
-	readsSize: true,
+	readsSize: "sends it to the Sandbox service as size",
 	where: (settings) => settings.remote.url,
 	warnings: () => [],
 	driver: (settings, dataDir, clock) => remoteDriver(settings.remote, dataDir, clock),

@@ -29,7 +29,7 @@ export const localDefinition: SandboxBackendDefinition<"local"> = {
 	secretNames: () => [],
 	startsFrom: IMAGE_START,
 	sizedBy: undefined,
-	readsSize: false,
+	readsSize: undefined,
 	where: () => undefined,
 	warnings(settings, dataDir) {
 		const warnings = [

@@ -73,7 +73,7 @@ export const dockerDefinition: SandboxBackendDefinition<"docker"> = {
 	secretNames: () => DOCKER_SETTING_NAMES.map((name) => [name, "the Docker daemon settings of the Instance"] as const),
 	startsFrom: IMAGE_START,
 	sizedBy: undefined,
-	readsSize: false,
+	readsSize: undefined,
 	where: (settings) => settings.docker.host?.url,
 	warnings: () => [],
 	driver: (settings, dataDir) => dockerDriver(settings.docker, dataDir),

@@ -211,8 +211,11 @@ export interface SandboxBackendDefinition<B extends SandboxBackendName> {
 	 * refusal. `undefined` when the backend reads them or accepts them.
 	 */
 	readonly sizedBy: string | undefined;
-	/** Whether the backend sends the Sandbox size that a Repo config asks for (`steward.sandbox_size`). */
-	readonly readsSize: boolean;
+	/**
+	 * What the backend does with the Sandbox size that a Repo config asks for (`steward.sandbox_size`), as the size line
+	 * of `check-config` says it after "the <name> backend". `undefined` when the backend does not read the size.
+	 */
+	readonly readsSize: string | undefined;
 	/** The host or service that the backend line of `check-config` names, when there is one. */
 	readonly where: (settings: SandboxSettingsOf<B>) => string | undefined;
 	/** The lines that `serve` logs at boot and `check-config` prints. */
