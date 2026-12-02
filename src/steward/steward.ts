@@ -481,8 +481,7 @@ export function createStewardEngine(options: {
 		const repo = { owner: scope.owner, name: scope.repo };
 		const pr = { repo, number: scope.number };
 		const imported = await workspaces.open(scope.sandboxId, environment).checkedImport({
-			headRef: scope.headRef,
-			headSha: scope.headSha,
+			head: { ref: scope.headRef, sha: scope.headSha },
 			message,
 			conflictFiles: scope.conflictFiles ?? [],
 		});

@@ -56,7 +56,7 @@ describe("Round workspace", () => {
 		await sh(sandbox, "git commit -q --allow-empty -m First");
 		await sh(sandbox, "printf 'c\\nd\\n' > a.txt && echo new > n.txt");
 
-		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Change a", conflictFiles: [] });
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ head, message: "Change a", conflictFiles: [] });
 
 		const newSha = await sandbox.head();
 		const first = await sh(sandbox, "git rev-parse HEAD~1");
@@ -81,7 +81,7 @@ describe("Round workspace", () => {
 		await sandbox.fetch(await forge.exportBranch(REPO, pr.baseRef, baseSha));
 		await sh(sandbox, `git merge -q --no-ff -m Merge ${baseSha}`);
 
-		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Unused", conflictFiles: [] });
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ head, message: "Unused", conflictFiles: [] });
 
 		expect(result).toMatchObject({
 			kind: "commits",
@@ -93,7 +93,7 @@ describe("Round workspace", () => {
 	it("gives nothing when nothing changed", async () => {
 		const { head } = await made();
 
-		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Nothing", conflictFiles: [] });
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ head, message: "Nothing", conflictFiles: [] });
 
 		expect(result).toEqual({ kind: "nothing" });
 	});
@@ -102,7 +102,7 @@ describe("Round workspace", () => {
 		const { head, sandbox } = await made();
 		await sh(sandbox, "echo c > a.txt && git commit -qam Change && git reset -q --hard HEAD~1");
 
-		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Nothing", conflictFiles: [] });
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ head, message: "Nothing", conflictFiles: [] });
 
 		expect(result).toEqual({ kind: "nothing" });
 	});
@@ -111,7 +111,7 @@ describe("Round workspace", () => {
 		const { head, sandbox } = await made();
 		await sh(sandbox, "git reset -q --hard HEAD~1 && echo c > a.txt");
 
-		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Rewrite", conflictFiles: [] });
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ head, message: "Rewrite", conflictFiles: [] });
 
 		expect(result).toEqual({
 			kind: "refused",
@@ -126,7 +126,7 @@ describe("Round workspace", () => {
 		const base = await sandbox.head();
 		await sh(sandbox, "echo c > a.txt");
 
-		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: base, message: "Change", conflictFiles: [] });
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ head: { ref: head.ref, sha: base }, message: "Change", conflictFiles: [] });
 
 		expect(result).toEqual({ kind: "refused", reason: "not-on-top", message: "Refused: the commits are not on top of the pull request head branch." });
 	});
@@ -135,7 +135,7 @@ describe("Round workspace", () => {
 		const { head, sandbox } = await made();
 		await sh(sandbox, "printf '<<<<<<< ours\\nb\\n=======\\nc\\n>>>>>>> theirs\\n' > a.txt");
 
-		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Markers", conflictFiles: ["a.txt"] });
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ head, message: "Markers", conflictFiles: ["a.txt"] });
 
 		expect(result).toEqual({
 			kind: "refused",
@@ -151,7 +151,7 @@ describe("Round workspace", () => {
 		const { head, sandbox } = await made();
 		await sh(sandbox, "printf '<<<<<<< ours\\nb\\n=======\\nc\\n>>>>>>> theirs\\n' > a.txt");
 
-		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Markers", conflictFiles: ["a.txt"] });
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ head, message: "Markers", conflictFiles: ["a.txt"] });
 
 		expect(result).toEqual({
 			kind: "refused",
@@ -166,7 +166,7 @@ describe("Round workspace", () => {
 		await backend.destroy("steward-round");
 
 		await expect(
-			workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Gone", conflictFiles: [] }),
+			workspaces.open("steward-round", environment()).checkedImport({ head, message: "Gone", conflictFiles: [] }),
 		).rejects.toThrow("The Sandbox is gone. Nothing was pushed.");
 	});
 
@@ -196,7 +196,7 @@ describe("Round workspace", () => {
 
 		await workspaces.open("steward-round", environment()).make(REPO, head);
 		await sh(sandbox, "echo c > a.txt");
-		const result = await workspaces.open("steward-round", environment()).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Change a", conflictFiles: [] });
+		const result = await workspaces.open("steward-round", environment()).checkedImport({ head, message: "Change a", conflictFiles: [] });
 
 		expect(result).toMatchObject({ kind: "commits", files: [{ path: "a.txt", added: 1, removed: 1 }] });
 	});
@@ -245,7 +245,7 @@ describe("Round workspace", () => {
 		expect(await workspaces.open("steward-round", env).setup()).toEqual({ kind: "ran" });
 
 		await sh(sandbox, "echo c > a.txt");
-		const result = await workspaces.open("steward-round", env).checkedImport({ headRef: head.ref, headSha: head.sha, message: "Change a", conflictFiles: [] });
+		const result = await workspaces.open("steward-round", env).checkedImport({ head, message: "Change a", conflictFiles: [] });
 		expect(result).toMatchObject({ kind: "commits", files: [{ path: "a.txt", added: 1, removed: 1 }] });
 	});
 

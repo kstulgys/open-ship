@@ -53,9 +53,14 @@ export type SetupResult =
 	| { readonly kind: "ran" }
 	| { readonly kind: "failed"; readonly exitCode: number; readonly output: string };
 
+/** A branch and the commit that it is at. */
+export interface BranchAt {
+	readonly ref: string;
+	readonly sha: string;
+}
+
 export interface CheckedImportRequest {
-	readonly headRef: string;
-	readonly headSha: string;
+	readonly head: BranchAt;
 	/** The commit message of the changes that are not committed. */
 	readonly message: string;
 	/** The files with merge conflicts when the round started. Empty when the round has no conflict. */
@@ -68,7 +73,7 @@ export interface RoundWorkspace {
 	 * Open the Sandbox. When the Sandbox is gone or the host mirror does not have the head commit, export the head branch,
 	 * fill a new host mirror from it and create the Sandbox.
 	 */
-	make(repo: RepoRef, head: { readonly ref: string; readonly sha: string }, size?: SandboxRequestSize): Promise<void>;
+	make(repo: RepoRef, head: BranchAt, size?: SandboxRequestSize): Promise<void>;
 	/**
 	 * Run the setup script of the Sandbox environment in the Sandbox checkout. The files that it adds stay out of the
 	 * commits.
@@ -78,7 +83,7 @@ export interface RoundWorkspace {
 	 * Start a merge of the base branch into the head branch in the Sandbox, and return the files with conflicts. A merge
 	 * that is started or done is not started again. Any other failure of the merge throws.
 	 */
-	merge(repo: RepoRef, head: { readonly ref: string }, base: { readonly ref: string; readonly sha: string }): Promise<string[]>;
+	merge(repo: RepoRef, head: Pick<BranchAt, "ref">, base: BranchAt): Promise<string[]>;
 	/**
 	 * Commit the changes in the Sandbox, take the new commits out and check them on the host. Throws when the Sandbox is
 	 * gone.
@@ -177,7 +182,8 @@ export function createRoundWorkspaces(options: {
 					return unmerged.stdout.split("\n").filter(Boolean);
 				},
 
-				async checkedImport({ headRef, headSha, message, conflictFiles }) {
+				async checkedImport({ head, message, conflictFiles }) {
+					const { ref: headRef, sha: headSha } = head;
 					const sandbox = await sandboxes.open(sandboxId, environment);
 					if (!sandbox) throw new Error("The Sandbox is gone. Nothing was pushed.");
 					// This check in the Sandbox is not trusted. It gives the model the refusal before a commit is made.
