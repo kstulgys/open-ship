@@ -39,7 +39,8 @@ import {
 } from "../forge/forge.ts";
 import { earlierFinding } from "../review/continuity.ts";
 import { type Finding, isImportantFindingComment } from "../review/findings.ts";
-import { newestReviewKey, reviewFindingsKey, reviewRunName } from "../review/review.ts";
+import { newestReviewKey, reviewFindingsKey } from "../review/review.ts";
+import { reviewRunName } from "../review/result.ts";
 import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";

@@ -3,7 +3,8 @@
 // `@open-ship approvals resolve` (a Finding resolution). Each record can be written again after a restart.
 import type { Json, RunContext } from "../durable/durable.ts";
 import type { Forge, PullRequestRef } from "../forge/forge.ts";
-import { type FindingResolutions, listFindings } from "./code-review.ts";
+import { readPullRequestFindings } from "../review/result.ts";
+import type { FindingResolutions } from "./code-review.ts";
 import { POLICY_PATH } from "./policy.ts";
 import { pullRequestKey } from "./records.ts";
 
@@ -39,9 +40,9 @@ export async function applyAction(forge: Forge, ref: PullRequestRef, headSha: st
 			}
 			return resolutions as Json;
 		});
-		for (const finding of await listFindings(forge, ref, headSha)) {
-			if (!action.ids.includes(finding.id) || finding.threadId === undefined || finding.threadResolved) continue;
-			await forge.resolveReviewThread(ref, finding.threadId);
+		for (const finding of await readPullRequestFindings(forge, ref, headSha)) {
+			if (finding.id === undefined || !action.ids.includes(finding.id) || finding.thread === undefined || finding.thread.resolved) continue;
+			await forge.resolveReviewThread(ref, finding.thread.id);
 		}
 		return;
 	}

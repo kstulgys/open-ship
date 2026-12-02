@@ -24,6 +24,7 @@ import {
 	resolveCall,
 	type RunInputs,
 } from "./classifiers.ts";
+import { readPullRequestFindings, readReviewOfHead } from "../review/result.ts";
 import { type CodeReviewResult, readCodeReview, type RequestReview } from "./code-review.ts";
 import { classifierRound, isVouched, readResolutions } from "./commands.ts";
 import {
@@ -175,13 +176,15 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 		if (name === CODE_REVIEW) {
 			const resolutions = await readResolutions(run, ref);
 			codeReview ??= readCodeReview(
-				forge,
 				ref,
 				pr.headSha,
+				{
+					review: () => readReviewOfHead(forge, (key) => run.readRecord(key), ref, pr.headSha),
+					findings: () => readPullRequestFindings(forge, ref, pr.headSha),
+				},
 				requestReview,
 				resolutions,
-				reviewLevel && { level: reviewLevel, readRecord: (key) => run.readRecord(key) },
-				(key) => run.readRecord(key),
+				reviewLevel,
 			);
 			return (await codeReview).value;
 		}

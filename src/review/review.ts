@@ -49,6 +49,7 @@ import {
 	resolvedNotes,
 } from "./continuity.ts";
 import { instructionsPrompt, readReviewInstructions, type ReviewInstructions } from "./instructions.ts";
+import { reviewAnsweredKey, reviewLevelKey, reviewRunName } from "./result.ts";
 import { FOLLOW_UP_INSTRUCTIONS, LEVEL_LENSES, lensInstructions, VERIFIER_INSTRUCTIONS } from "./lenses.ts";
 
 export const REVIEW_CHECK_NAME = "Open Ship Review";
@@ -228,23 +229,6 @@ export interface ReviewEngine {
 	 * no result. It has its own external ID, so it never replaces the Check of a Review that ran.
 	 */
 	skip(request: ReviewRequest, stop: SpendStop): Promise<void>;
-}
-
-export function reviewRunName(repo: RepoRef, number: number, headSha: string): string {
-	return `${repo.owner}/${repo.name}#${number}/review/${headSha}`;
-}
-
-/**
- * The record that holds when the Review that last wrote the Review Check with this external ID completed with a result,
- * in epoch milliseconds: the time of the `open-ship/code_review` answer, for `max_age`.
- */
-export function reviewAnsweredKey(externalId: string): string {
-	return `${externalId}/answered-at`;
-}
-
-/** The record that holds the Review level of the Review that last wrote the Review Check with this external ID. */
-export function reviewLevelKey(externalId: string): string {
-	return `${externalId}/level`;
 }
 
 export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): ReviewEngine {

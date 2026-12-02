@@ -10,8 +10,9 @@ import type { MergeGroupRequest } from "../approvals/merge-queue.ts";
 import { changesPolicy, type PolicyChangeRequest } from "../approvals/policy-change.ts";
 import { APPROVALS_CHECK_NAME } from "../approvals/outcome.ts";
 import { resolveReplyMarker } from "../approvals/commands.ts";
-import { listFindings, MAX_RESOLVE_IDS } from "../approvals/code-review.ts";
+import { MAX_RESOLVE_IDS } from "../approvals/code-review.ts";
 import { FINDING_ID } from "../review/findings.ts";
+import { readPullRequestFindings } from "../review/result.ts";
 import type { ReviewLevel } from "../instance-config/instance-config.ts";
 import type {
 	CheckRerunEvent,
@@ -496,7 +497,7 @@ export function createDispatcher(options: {
 			if (malformed !== undefined) {
 				why = `\`${malformed}\` is not a Finding ID. A Finding ID is \`f-\` and 8 hex characters, as each Finding shows.`;
 			} else {
-				const known = new Set((await listFindings(forge, ref, headSha)).map((f) => f.id));
+				const known = new Set((await readPullRequestFindings(forge, ref, headSha)).map((f) => f.id));
 				const unknown = ids.filter((id) => !known.has(id));
 				if (unknown.length > 0) {
 					const list = unknown.map((id) => `\`${id}\``).join(", ");

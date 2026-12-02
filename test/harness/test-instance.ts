@@ -8,6 +8,7 @@ import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
 import { type CommandOutput, checkConfigCommand, listPersonalSignInsCommand, removePersonalSignInCommand } from "../../src/operator-commands.ts";
 import type { SubmittedReviewState } from "../../src/forge/forge.ts";
+import { type PullRequestFinding, readPullRequestFindings, readReviewOfHead, type ReviewOfHead } from "../../src/review/result.ts";
 import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakePush, type FakeReviewComment } from "./fake-forge.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
 import { TestClock } from "./test-clock.ts";
@@ -244,6 +245,22 @@ export class TestInstance {
 		const check = this.forge.checks(pr.repo).find((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
 		if (!check?.externalId) throw new Error(`No Open Ship Review Check on ${pr.repo}#${pr.number} at ${pr.headSha}`);
 		return check.externalId;
+	}
+
+	/** The Review of the head commit of `pr`, as the Review result module reads it from the Forge and the Durable records. */
+	async reviewOfHead(pr: FakePullRequest): Promise<ReviewOfHead> {
+		const instance = this.#running();
+		return readReviewOfHead(this.forge, (key) => instance.readRecord(key), refOf(pr), pr.headSha);
+	}
+
+	/** The Findings of `pr`, as the Review result module reads them from the Forge. */
+	async findingsOf(pr: FakePullRequest): Promise<PullRequestFinding[]> {
+		return readPullRequestFindings(this.forge, refOf(pr), pr.headSha);
+	}
+
+	#running(): Instance {
+		if (!this.#instance) throw new Error("The Instance is stopped");
+		return this.#instance;
 	}
 
 	/** Run `check-config`: one small test call per Credential. */
@@ -487,4 +504,10 @@ export class TestInstance {
 				.some((c) => c.headSha === pr.headSha && c.name === "Open Ship Review" && c.status === "completed" && c.externalId?.startsWith(ownCheck)),
 		);
 	}
+}
+
+/** The Forge reference of a pull request of the fake Forge. */
+function refOf(pr: FakePullRequest): { repo: { owner: string; name: string }; number: number } {
+	const [owner, name] = pr.repo.split("/") as [string, string];
+	return { repo: { owner, name }, number: pr.number };
 }

@@ -6,7 +6,7 @@ import { createApprovalsEngine } from "./approvals/approvals.ts";
 import { createClassifierEngine } from "./approvals/classifiers.ts";
 import { createDashboard, type Dashboard } from "./dashboard/dashboard.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
-import { type Clock, type DurableRuntime, openDurableRuntime, storageAnswers } from "./durable/durable.ts";
+import { type Clock, type DurableRuntime, type Json, openDurableRuntime, storageAnswers } from "./durable/durable.ts";
 import { type Forge, type ForgeSignIn, openerOf, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readSetupState, SETUP_PATH, startSetupState } from "./forge/setup-page.ts";
@@ -25,7 +25,8 @@ import {
 } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
-import { createReviewEngine, type ReviewRequest, reviewRunName } from "./review/review.ts";
+import { createReviewEngine, type ReviewRequest } from "./review/review.ts";
+import { reviewRunName } from "./review/result.ts";
 import { resolveWorkspaceEnvironment } from "./sandbox/environment.ts";
 import { backendDefinition } from "./sandbox/backends.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
@@ -44,6 +45,8 @@ export interface Instance {
 	close(): Promise<void>;
 	/** The Spend ledger, read-only. */
 	readonly spend: Pick<SpendLedger, "run" | "total" | "month">;
+	/** Read a Durable record, such as one that a Review wrote. A record with no value reads as `null`. */
+	readRecord(key: string): Promise<Json>;
 }
 
 export interface StartInstanceOptions {
@@ -85,6 +88,9 @@ export async function bootInstance(options: {
 			close: () => server.close(),
 			get spend(): Instance["spend"] {
 				throw new Error("The Instance waits for setup and has no Spend ledger");
+			},
+			readRecord() {
+				throw new Error("The Instance waits for setup and has no Durable records");
 			},
 		};
 	}
@@ -387,6 +393,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			ledger.close();
 		},
 		spend: ledger,
+		readRecord: (key) => runtime.readRecord(key),
 	};
 }
 
