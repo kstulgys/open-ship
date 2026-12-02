@@ -13,10 +13,10 @@ import type { SandboxBackendSettingsByName } from "../instance-config/instance-c
 import type { Raw, Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
+	blockSecretName,
 	DAEMON_PATH,
 	INPUT_CHUNK,
 	READY_FILE,
-	blockSecretName,
 	type SandboxBackendDefinition,
 	type SandboxDriver,
 	type SandboxLayout,
