@@ -6,6 +6,7 @@ import { parse, stringify } from "yaml";
 import { defaultPolicyFile, parsePolicy, type PolicyFile, type PolicyMode } from "../approvals/policy.ts";
 import { type RepoConfigOptions, readRepoConfig, type RepoConfig, REVIEW_LEVELS, type ReviewLevel } from "../repo-config/repo-config.ts";
 import { SANDBOX_BACKEND_DEFINITIONS } from "../sandbox/backends.ts";
+import type { E2bSettings } from "../sandbox/e2b.ts";
 import type { SandboxBackendDefinition } from "../sandbox/sandbox-parts.ts";
 import { type Env, isRaw, join, type Raw, readOnOff, readUrl, Validator } from "./validator.ts";
 
@@ -237,18 +238,6 @@ export interface DockerSettings {
 	readonly cpus: number | undefined;
 	/** The Docker daemon on another host; `undefined` for the daemon that the Instance environment names. */
 	readonly host: RemoteDockerHost | undefined;
-}
-
-/**
- * The E2B account of the `e2b` backend (ADR 0006). Only the Instance's own E2B calls use the key: it never enters a
- * Sandbox.
- */
-export interface E2bSettings {
-	/** The environment variable that holds the E2B API key. */
-	readonly apiKeyEnv: string;
-	readonly apiKey: string;
-	/** The domain of a self-hosted E2B; `undefined` for E2B's own service. */
-	readonly domain: string | undefined;
 }
 
 /**
