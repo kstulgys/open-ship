@@ -119,9 +119,9 @@ export function createRoundWorkspaces(options: {
 	return {
 		open(sandboxId, environment) {
 			const mirror = mirrorOf(sandboxId);
-			const opened = async (): Promise<Sandbox> => {
+			const opened = async (gone = `The Sandbox ${sandboxId} is gone`): Promise<Sandbox> => {
 				const sandbox = await sandboxes.open(sandboxId, environment);
-				if (!sandbox) throw new Error(`The Sandbox ${sandboxId} is gone`);
+				if (!sandbox) throw new Error(gone);
 				return sandbox;
 			};
 			return {
@@ -184,8 +184,7 @@ export function createRoundWorkspaces(options: {
 
 				async checkedImport({ head, message, conflictFiles }) {
 					const { ref: headRef, sha: headSha } = head;
-					const sandbox = await sandboxes.open(sandboxId, environment);
-					if (!sandbox) throw new Error("The Sandbox is gone. Nothing was pushed.");
+					const sandbox = await opened("The Sandbox is gone. Nothing was pushed.");
 					// This check in the Sandbox is not trusted. It gives the model the refusal before a commit is made.
 					if (conflictFiles.length > 0) {
 						const found = await sandbox.run(["git", "grep", "-l", "-E", CONFLICT_MARKER, "--", ...conflictFiles]);
