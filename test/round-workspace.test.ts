@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Forge } from "../src/forge/forge.ts";
 import type { SandboxEnvironment } from "../src/instance-config/instance-config.ts";
 import { createSandboxBackend, type Sandbox, type SandboxBackend } from "../src/sandbox/sandbox.ts";
-import { createRoundWorkspaces, type RoundWorkspaces } from "../src/steward/round-workspace.ts";
+import { createRoundWorkspaces, type RoundWorkspace, type RoundWorkspaces } from "../src/steward/round-workspace.ts";
 import { FakeForge, type FakePullRequest } from "./harness/fake-forge.ts";
 import { environment, sandboxSettings } from "./sandbox-drivers/driver-case.ts";
 
@@ -32,6 +32,11 @@ describe("Round workspace", () => {
 		await rm(dataDir, { recursive: true, force: true });
 	});
 
+	/** The round workspace of a Sandbox id. */
+	function workspace(id = "steward-round", env: SandboxEnvironment = environment()): RoundWorkspace {
+		return workspaces.forSandbox(id, env);
+	}
+
 	/** A pull request that changes `a.txt` to `b`, and its round workspace, made. */
 	async function made(
 		id = "steward-round",
@@ -40,7 +45,7 @@ describe("Round workspace", () => {
 		number += 1;
 		const pr = await forge.addGitPullRequest({ repo: "acme/app", number }, { base: { "a.txt": "a\n" }, head: { "a.txt": "b\n" } });
 		const head = { ref: pr.headRef, sha: pr.headSha };
-		await workspaces.forSandbox(id, env).make(REPO, head);
+		await workspace(id, env).make(REPO, head);
 		const sandbox = (await backend.open(id, env))!;
 		return { pr, head, sandbox };
 	}
@@ -56,7 +61,7 @@ describe("Round workspace", () => {
 		await sh(sandbox, "git commit -q --allow-empty -m First");
 		await sh(sandbox, "printf 'c\\nd\\n' > a.txt && echo new > n.txt");
 
-		const result = await workspaces.forSandbox("steward-round", environment()).checkedImport({ head, message: "Change a", conflictFiles: [] });
+		const result = await workspace().checkedImport({ head, message: "Change a", conflictFiles: [] });
 
 		const newSha = await sandbox.head();
 		const first = await sh(sandbox, "git rev-parse HEAD~1");
@@ -81,7 +86,7 @@ describe("Round workspace", () => {
 		await sandbox.fetch(await forge.exportBranch(REPO, pr.baseRef, baseSha));
 		await sh(sandbox, `git merge -q --no-ff -m Merge ${baseSha}`);
 
-		const result = await workspaces.forSandbox("steward-round", environment()).checkedImport({ head, message: "Unused", conflictFiles: [] });
+		const result = await workspace().checkedImport({ head, message: "Unused", conflictFiles: [] });
 
 		expect(result).toMatchObject({
 			kind: "commits",
@@ -93,7 +98,7 @@ describe("Round workspace", () => {
 	it("gives nothing when nothing changed", async () => {
 		const { head } = await made();
 
-		const result = await workspaces.forSandbox("steward-round", environment()).checkedImport({ head, message: "Nothing", conflictFiles: [] });
+		const result = await workspace().checkedImport({ head, message: "Nothing", conflictFiles: [] });
 
 		expect(result).toEqual({ kind: "nothing" });
 	});
@@ -102,7 +107,7 @@ describe("Round workspace", () => {
 		const { head, sandbox } = await made();
 		await sh(sandbox, "echo c > a.txt && git commit -qam Change && git reset -q --hard HEAD~1");
 
-		const result = await workspaces.forSandbox("steward-round", environment()).checkedImport({ head, message: "Nothing", conflictFiles: [] });
+		const result = await workspace().checkedImport({ head, message: "Nothing", conflictFiles: [] });
 
 		expect(result).toEqual({ kind: "nothing" });
 	});
@@ -111,7 +116,7 @@ describe("Round workspace", () => {
 		const { head, sandbox } = await made();
 		await sh(sandbox, "git reset -q --hard HEAD~1 && echo c > a.txt");
 
-		const result = await workspaces.forSandbox("steward-round", environment()).checkedImport({ head, message: "Rewrite", conflictFiles: [] });
+		const result = await workspace().checkedImport({ head, message: "Rewrite", conflictFiles: [] });
 
 		expect(result).toEqual({
 			kind: "refused",
@@ -126,7 +131,7 @@ describe("Round workspace", () => {
 		const base = await sandbox.head();
 		await sh(sandbox, "echo c > a.txt");
 
-		const result = await workspaces.forSandbox("steward-round", environment()).checkedImport({ head: { ref: head.ref, sha: base }, message: "Change", conflictFiles: [] });
+		const result = await workspace().checkedImport({ head: { ref: head.ref, sha: base }, message: "Change", conflictFiles: [] });
 
 		expect(result).toEqual({ kind: "refused", reason: "not-on-top", message: "Refused: the commits are not on top of the pull request head branch." });
 	});
@@ -135,7 +140,7 @@ describe("Round workspace", () => {
 		const { head, sandbox } = await made();
 		await sh(sandbox, "printf '<<<<<<< ours\\nb\\n=======\\nc\\n>>>>>>> theirs\\n' > a.txt");
 
-		const result = await workspaces.forSandbox("steward-round", environment()).checkedImport({ head, message: "Markers", conflictFiles: ["a.txt"] });
+		const result = await workspace().checkedImport({ head, message: "Markers", conflictFiles: ["a.txt"] });
 
 		expect(result).toEqual({
 			kind: "refused",
@@ -151,7 +156,7 @@ describe("Round workspace", () => {
 		const { head, sandbox } = await made();
 		await sh(sandbox, "printf '<<<<<<< ours\\nb\\n=======\\nc\\n>>>>>>> theirs\\n' > a.txt");
 
-		const result = await workspaces.forSandbox("steward-round", environment()).checkedImport({ head, message: "Markers", conflictFiles: ["a.txt"] });
+		const result = await workspace().checkedImport({ head, message: "Markers", conflictFiles: ["a.txt"] });
 
 		expect(result).toEqual({
 			kind: "refused",
@@ -166,7 +171,7 @@ describe("Round workspace", () => {
 		await backend.destroy("steward-round");
 
 		await expect(
-			workspaces.forSandbox("steward-round", environment()).checkedImport({ head, message: "Gone", conflictFiles: [] }),
+			workspace().checkedImport({ head, message: "Gone", conflictFiles: [] }),
 		).rejects.toThrow("The Sandbox is gone. Nothing was pushed.");
 	});
 
@@ -174,7 +179,7 @@ describe("Round workspace", () => {
 		const { head, sandbox } = await made();
 		await sh(sandbox, "echo kept > kept.txt");
 
-		await workspaces.forSandbox("steward-round", environment()).make(REPO, head);
+		await workspace().make(REPO, head);
 
 		expect(await sh(sandbox, "cat kept.txt")).toBe("kept");
 		expect(await backend.open("steward-round", environment())).toBeDefined();
@@ -184,7 +189,7 @@ describe("Round workspace", () => {
 		const { head } = await made();
 		await backend.destroy("steward-round");
 
-		await workspaces.forSandbox("steward-round", environment()).make(REPO, head);
+		await workspace().make(REPO, head);
 
 		const sandbox = await backend.open("steward-round", environment());
 		expect(await sandbox?.head()).toBe(head.sha);
@@ -194,9 +199,9 @@ describe("Round workspace", () => {
 		const { head, sandbox } = await made();
 		await rm(join(dataDir, "steward"), { recursive: true, force: true });
 
-		await workspaces.forSandbox("steward-round", environment()).make(REPO, head);
+		await workspace().make(REPO, head);
 		await sh(sandbox, "echo c > a.txt");
-		const result = await workspaces.forSandbox("steward-round", environment()).checkedImport({ head, message: "Change a", conflictFiles: [] });
+		const result = await workspace().checkedImport({ head, message: "Change a", conflictFiles: [] });
 
 		expect(result).toMatchObject({ kind: "commits", files: [{ path: "a.txt", added: 1, removed: 1 }] });
 	});
@@ -208,7 +213,7 @@ describe("Round workspace", () => {
 		number += 1;
 		const pr = await forge.addGitPullRequest({ repo: "acme/app", number }, { base: { "a.txt": "a\n" }, head: { "a.txt": "b\n" } });
 
-		await workspaces.forSandbox("steward-small", environment()).make(REPO, { ref: pr.headRef, sha: pr.headSha }, "small");
+		await workspace("steward-small").make(REPO, { ref: pr.headRef, sha: pr.headSha }, "small");
 
 		expect(sizes).toEqual(["small"]);
 	});
@@ -235,17 +240,17 @@ describe("Round workspace", () => {
 	it("gives no setup script when the Sandbox environment has none", async () => {
 		await made();
 
-		expect(await workspaces.forSandbox("steward-round", environment()).setup()).toEqual({ kind: "none" });
+		expect(await workspace().setup()).toEqual({ kind: "none" });
 	});
 
 	it("runs the setup script and keeps the files that it adds out of the commits", async () => {
 		const env = environment({ setup: "mkdir -p deps && echo tool > deps/tool && echo cache > cache.txt" });
 		const { head, sandbox } = await made("steward-round", env);
 
-		expect(await workspaces.forSandbox("steward-round", env).setup()).toEqual({ kind: "ran" });
+		expect(await workspace("steward-round", env).setup()).toEqual({ kind: "ran" });
 
 		await sh(sandbox, "echo c > a.txt");
-		const result = await workspaces.forSandbox("steward-round", env).checkedImport({ head, message: "Change a", conflictFiles: [] });
+		const result = await workspace("steward-round", env).checkedImport({ head, message: "Change a", conflictFiles: [] });
 		expect(result).toMatchObject({ kind: "commits", files: [{ path: "a.txt", added: 1, removed: 1 }] });
 	});
 
@@ -253,21 +258,21 @@ describe("Round workspace", () => {
 		const env = environment({ setup: 'echo "token $TOKEN"; echo "name $NAME" >&2; exit 3', env: { TOKEN: "s3cr3t-token", NAME: "plain-name" } });
 		await made("steward-round", env);
 
-		expect(await workspaces.forSandbox("steward-round", env).setup()).toEqual({ kind: "failed", exitCode: 3, output: "token ***\nname ***" });
+		expect(await workspace("steward-round", env).setup()).toEqual({ kind: "failed", exitCode: 3, output: "token ***\nname ***" });
 	});
 
 	it("cuts the output of a failed setup to its last 4000 characters after it hides the values", async () => {
 		const env = environment({ setup: "printf %s \"$TOKEN\"; head -c 3998 /dev/zero | tr '\\0' x; exit 1", env: { TOKEN: "s3cr3t-token" } });
 		await made("steward-round", env);
 
-		expect(await workspaces.forSandbox("steward-round", env).setup()).toEqual({ kind: "failed", exitCode: 1, output: `**${"x".repeat(3998)}` });
+		expect(await workspace("steward-round", env).setup()).toEqual({ kind: "failed", exitCode: 1, output: `**${"x".repeat(3998)}` });
 	});
 
 	it("starts a merge of the base branch and gives the files with conflicts", async () => {
 		const { pr, head, sandbox } = await made();
 		const baseSha = await forge.commitToBranch("acme/app", pr.baseRef, { "a.txt": "c\n", "m.txt": "m\n" }, "Base moves");
 
-		const files = await workspaces.forSandbox("steward-round", environment()).merge(REPO, head, { ref: pr.baseRef, sha: baseSha });
+		const files = await workspace().merge(REPO, head, { ref: pr.baseRef, sha: baseSha });
 
 		expect(files).toEqual(["a.txt"]);
 		expect(await sh(sandbox, "git rev-parse MERGE_HEAD")).toBe(baseSha);
@@ -277,7 +282,7 @@ describe("Round workspace", () => {
 		const { pr, head, sandbox } = await made();
 		const baseSha = await forge.commitToBranch("acme/app", pr.baseRef, { "m.txt": "m\n" }, "Base moves");
 
-		const files = await workspaces.forSandbox("steward-round", environment()).merge(REPO, head, { ref: pr.baseRef, sha: baseSha });
+		const files = await workspace().merge(REPO, head, { ref: pr.baseRef, sha: baseSha });
 
 		expect(files).toEqual([]);
 		expect(await sh(sandbox, "git log -1 --format=%P")).toBe(`${head.sha} ${baseSha}`);
@@ -287,14 +292,14 @@ describe("Round workspace", () => {
 	it("does not start a merge that is started or done again", async () => {
 		const { pr, head, sandbox } = await made();
 		const conflicting = await forge.commitToBranch("acme/app", pr.baseRef, { "a.txt": "c\n" }, "Base moves");
-		const workspace = workspaces.forSandbox("steward-round", environment());
-		await workspace.merge(REPO, head, { ref: pr.baseRef, sha: conflicting });
+		const round = workspace();
+		await round.merge(REPO, head, { ref: pr.baseRef, sha: conflicting });
 
-		expect(await workspace.merge(REPO, head, { ref: pr.baseRef, sha: conflicting })).toEqual(["a.txt"]);
+		expect(await round.merge(REPO, head, { ref: pr.baseRef, sha: conflicting })).toEqual(["a.txt"]);
 
 		await sh(sandbox, "echo c > a.txt && git commit -qam Resolved");
 		const done = await sandbox.head();
-		expect(await workspace.merge(REPO, head, { ref: pr.baseRef, sha: conflicting })).toEqual([]);
+		expect(await round.merge(REPO, head, { ref: pr.baseRef, sha: conflicting })).toEqual([]);
 		expect(await sandbox.head()).toBe(done);
 	});
 
@@ -303,7 +308,7 @@ describe("Round workspace", () => {
 		const baseSha = await forge.commitToBranch("acme/app", pr.baseRef, { "m.txt": "m\n" }, "Base moves");
 		await sh(sandbox, "touch .git/index.lock");
 
-		await expect(workspaces.forSandbox("steward-round", environment()).merge(REPO, head, { ref: pr.baseRef, sha: baseSha })).rejects.toThrow(
+		await expect(workspace().merge(REPO, head, { ref: pr.baseRef, sha: baseSha })).rejects.toThrow(
 			new RegExp(`^git merge of ${pr.baseRef} failed in the Sandbox with exit code \\d+: \\w+: Unable to `),
 		);
 	});
