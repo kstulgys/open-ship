@@ -154,6 +154,20 @@ describe.each(cases)("Sandbox lifecycle on the $name driver", (driverCase) => {
 			expect(await fixture.live()).toEqual([]);
 		});
 
+		it("fails each open of a Sandbox that reports the network on with the network error, when the opens run at the same time", async () => {
+			await fixture.backend().create(await spec("steward-net", off));
+			fixture.reportNetworkOn();
+			const backend = fixture.backend();
+
+			const opens = await Promise.allSettled([backend.open("steward-net", off), backend.open("steward-net", off)]);
+
+			for (const open of opens) {
+				expect(open.status).toBe("rejected");
+				expect(String((open as PromiseRejectedResult).reason)).toMatch(/network: off/);
+			}
+			expect(await fixture.live()).toEqual([]);
+		});
+
 		it("fails the check when the Sandbox reports the network on, and leaves no Sandbox", async () => {
 			fixture.reportNetworkOn();
 
