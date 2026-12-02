@@ -43,7 +43,6 @@ import { newestReviewKey, reviewFindingsKey, reviewRunName } from "../review/rev
 import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
-import { hideSecrets } from "../sandbox/hide-secrets.ts";
 import { chooseEnvironment, type EnvironmentChoice, resolveEnvironment, resolveWorkspaceEnvironment } from "../sandbox/environment.ts";
 import {
 	mappedRole,
@@ -128,8 +127,6 @@ export interface StewardEngine {
 
 /** Each comment the Steward posts ends with a marker, so a Run that resumes edits nothing twice. */
 const MARKER = "open-ship-steward";
-/** The end of the output of a failed setup script that the Steward's comment shows. */
-const SETUP_OUTPUT_CHARS = 4_000;
 /** The end of each failing check log that the Steward reads. */
 const LOG_TAIL_CHARS = 20_000;
 /** A session with no activity for this long ends. */
@@ -741,8 +738,9 @@ export function createStewardEngine(options: {
 				// config asks for.
 				return withWorkspace(run, sandboxId, async () => {
 					const environment = resolveEnvironment(options.sandbox, chosenEnvironment(state).descriptor);
-					await workspaces.open(sandboxId, environment).make(repo, head, "small");
-					const conflictFiles = await startMerge(repo, head, sandboxId, environment, update);
+					const workspace = workspaces.open(sandboxId, environment);
+					await workspace.make(repo, head, "small");
+					const conflictFiles = await workspace.merge(repo, head, { ref: update.baseRef, sha: update.baseSha });
 					if (conflictFiles.length > 0) {
 						return startRound(input, run, pull, { ...next, conflict: update, failures: [], findings: [], classifiers: [], announced: true });
 					}
@@ -807,22 +805,22 @@ export function createStewardEngine(options: {
 				const environment = resolveEnvironment(options.sandbox, choice.descriptor);
 				// People see that a round runs, so they do not push at the same time. The error end removes it too.
 				await setLabel(input, STEWARD_WORKING_LABEL, true);
-				await workspaces.open(sandboxId, environment).make(repo, head, choice.size);
-				const setup = await runSetup(sandboxId, environment);
-				const setupFailure = setup.failure;
-				if (setupFailure !== undefined) {
+				const workspace = workspaces.open(sandboxId, environment);
+				await workspace.make(repo, head, choice.size);
+				const setup = await workspace.setup();
+				if (setup.kind === "failed") {
 					await postOnce(
 						run,
 						input,
 						`round ${state.round} setup`,
-						`**Open Ship Steward** stopped round ${state.round}: ${choice.descriptor.kind === "repo" ? `the setup script in \`steward.sandbox\` of the Repo config on \`${pull.baseRef}\`` : `the setup script of the Sandbox environment \`${environment.name}\``} failed with exit code ${setupFailure.exitCode}, so the model did not run. End of its output:\n\n\`\`\`\n${setupFailure.output.replaceAll("\`\`\`", "'''")}\n\`\`\`\n\n${payerLine(run.paidBy)}`,
+						`**Open Ship Steward** stopped round ${state.round}: ${choice.descriptor.kind === "repo" ? `the setup script in \`steward.sandbox\` of the Repo config on \`${pull.baseRef}\`` : `the setup script of the Sandbox environment \`${environment.name}\``} failed with exit code ${setup.exitCode}, so the model did not run. End of its output:\n\n\`\`\`\n${setup.output.replaceAll("\`\`\`", "'''")}\n\`\`\`\n\n${payerLine(run.paidBy)}`,
 					);
 					await disposeWorkspace(run, sandboxId);
 					await setLabel(input, STEWARD_WORKING_LABEL, false);
 					return { next: "look", state: afterRound(state, skippedFailures(state, head), state.conflict ?? null) };
 				}
 				const conflict = state.conflict ?? null;
-				const conflictFiles = conflict ? await startMerge(repo, head, sandboxId, environment, conflict) : [];
+				const conflictFiles = conflict ? await workspace.merge(repo, head, { ref: conflict.baseRef, sha: conflict.baseSha }) : [];
 				const scope: StewardScope = {
 					owner: input.owner,
 					repo: input.repo,
@@ -842,7 +840,7 @@ export function createStewardEngine(options: {
 					role,
 					instructions: STEWARD_INSTRUCTIONS + (await projectInstructions(repo, pull.baseRef)),
 					prompt: roundPrompt(pull, head, state.failures, state.instructions, triggerPhrase, {
-						prepared: setup.ran,
+						prepared: setup.kind === "ran",
 						conflict: conflict && { ...conflict, files: conflictFiles },
 						reviewComments: state.reviewComments ?? [],
 						findings: state.findings ?? [],
@@ -896,42 +894,6 @@ export function createStewardEngine(options: {
 			},
 		},
 	});
-
-	/**
-	 * Start a merge of the base branch into the head branch in the Sandbox of a round, and return the files with
-	 * conflicts. A step that a restart repeats finds the merge started or done, and does not start it again.
-	 */
-	async function startMerge(
-		repo: RepoRef,
-		head: { ref: string; sha: string },
-		sandboxId: string,
-		environment: SandboxEnvironment,
-		conflict: Conflict,
-	): Promise<string[]> {
-		const sandbox = await sandboxes.open(sandboxId, environment);
-		if (!sandbox) throw new Error(`The Sandbox ${sandboxId} is gone`);
-		const merging = (await sandbox.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0;
-		const merged = (await sandbox.run(["git", "merge-base", "--is-ancestor", conflict.baseSha, "HEAD"])).exitCode === 0;
-		if (!merging && !merged) {
-			await sandbox.fetch(await forge.exportBranch(repo, conflict.baseRef, conflict.baseSha));
-			const message = `Merge branch '${conflict.baseRef}' into ${head.ref}`;
-			// A conflict ends the merge with exit code 1 and leaves it started, with the files with conflicts unmerged in the
-			// index; they are listed below. git 2.39 also ends with exit code 1 and writes MERGE_HEAD when it cannot write
-			// the index, but then no file is unmerged: that merge did not start.
-			const merge = await sandbox.run(["git", "merge", "--no-ff", "--no-edit", "-m", message, conflict.baseSha]);
-			const started =
-				merge.exitCode === 1 &&
-				(await sandbox.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0 &&
-				(await sandbox.run(["git", "diff", "--name-only", "--diff-filter=U"])).stdout.trim() !== "";
-			// Any other failure leaves no merge, and a push without the merge would not resolve the conflict.
-			if (merge.exitCode !== 0 && !started) {
-				const output = (merge.stderr.trim() || merge.stdout.trim()).slice(-2000);
-				throw new Error(`git merge of ${conflict.baseRef} failed in the Sandbox with exit code ${merge.exitCode}: ${output}`);
-			}
-		}
-		const unmerged = await sandbox.run(["git", "diff", "--name-only", "--diff-filter=U"]);
-		return unmerged.stdout.split("\n").filter(Boolean);
-	}
 
 	/**
 	 * The session has ended: free the disk space that the exports of the head branch keep on the host. Only disk space
@@ -1016,33 +978,6 @@ export function createStewardEngine(options: {
 
 	function environmentNames(): string {
 		return [...options.sandbox.environments.keys()].map((n) => `\`${n}\``).join(", ");
-	}
-
-	/**
-	 * Run the setup script of the Sandbox environment in the workspace, before the model's first command. The files that
-	 * it adds stay out of the Steward's commits. `ran`: a setup script ran. `failure`: its exit code and the end of its
-	 * output when it failed, with the value of each variable of the Sandbox environment shown as `***`.
-	 */
-	async function runSetup(sandboxId: string, environment: SandboxEnvironment): Promise<{ ran: boolean; failure?: { exitCode: number; output: string } }> {
-		const sandbox = await sandboxes.open(sandboxId, environment);
-		if (!sandbox) throw new Error(`The Sandbox ${sandboxId} is gone`);
-		const script = sandbox.environment.setup;
-		if (script === undefined) return { ran: false };
-		const result = await sandbox.run(["sh", "-c", `exec 2>&1\n${script}`]);
-		if (result.exitCode !== 0) {
-			// The comment can be public: hide the values of the Sandbox secrets before the Steward cuts or keeps the output.
-			const output = hideSecrets(`${result.stdout}${result.stderr}`, Object.values(sandbox.environment.env)).trimEnd();
-			return {
-				ran: true,
-				failure: { exitCode: result.exitCode, output: output.length > SETUP_OUTPUT_CHARS ? output.slice(-SETUP_OUTPUT_CHARS) : output },
-			};
-		}
-		const added = await sandbox.run(["git", "ls-files", "--others", "--exclude-standard", "--directory"]);
-		const paths = added.stdout.split("\n").filter(Boolean);
-		if (paths.length > 0) {
-			await sandbox.run(["sh", "-c", 'mkdir -p .git/info && printf "%s\\n" "$@" >> .git/info/exclude', "sh", ...paths.map((p) => `/${p}`)]);
-		}
-		return { ran: true };
 	}
 
 	/** The project instruction files of the base branch. A pull request cannot change how the Steward works on it. */
