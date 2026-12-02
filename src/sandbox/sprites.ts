@@ -20,7 +20,6 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
-import type { SpritesSettings } from "../instance-config/instance-config.ts";
 import { isRaw, type Raw, type Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
@@ -143,6 +142,18 @@ function withStatus(error: unknown): Error {
 	const status = statusOf(error);
 	if (status === undefined) return error as Error;
 	return new Error(`Sprites API error ${status}: ${(error as Error).message}`, { cause: error });
+}
+
+/**
+ * The Fly account of the `sprites` backend (ADR 0007). Only the Instance's own Sprites calls use the token: it never
+ * enters a Sprite.
+ */
+export interface SpritesSettings {
+	/** The environment variable that holds the Sprites token. */
+	readonly tokenEnv: string;
+	readonly token: string;
+	/** The Sprites API, such as a proxy or a test server; `undefined` for Fly's own service. */
+	readonly apiUrl: string | undefined;
 }
 
 /** The variable that holds the Sprites token when `sandbox.sprites.token_env` names none. */

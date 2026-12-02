@@ -18,7 +18,7 @@
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
-import type { RemoteSandboxSettings, SandboxEnvironment, SandboxNetwork } from "../instance-config/instance-config.ts";
+import type { SandboxEnvironment, SandboxNetwork, ServiceSettings } from "../instance-config/instance-config.ts";
 import { isRaw, type Raw, readUrl, type Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
@@ -31,6 +31,12 @@ import {
 	type SandboxRequestSize,
 	type SandboxStartOptions,
 } from "./sandbox-parts.ts";
+
+/**
+ * The Sandbox service of the `remote` backend, which talks the protocol of docs/steward/remote-sandbox-protocol.md. Only
+ * the Instance's own calls to the service use the token: it never enters a Sandbox.
+ */
+export type RemoteSandboxSettings = ServiceSettings;
 
 /** The variable that holds the bearer token of the Sandbox service when `sandbox.remote.token_env` names none. */
 const DEFAULT_REMOTE_SANDBOX_TOKEN_ENV = "REMOTE_SANDBOX_TOKEN";

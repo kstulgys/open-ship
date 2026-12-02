@@ -5,7 +5,6 @@
 import { accessSync, constants, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { DockerSettings, RemoteDockerHost } from "../instance-config/instance-config.ts";
 import type { Raw, Validator } from "../instance-config/validator.ts";
 import {
 	DAEMON_PATH,
@@ -18,6 +17,29 @@ import {
 	spawnCollect,
 	WORKSPACE,
 } from "./sandbox-parts.ts";
+
+/** The settings of the `docker` backend. */
+export interface DockerSettings {
+	/** Docker memory limit, as `docker run --memory` takes it (for example `4g`). */
+	readonly memory: string | undefined;
+	/** Docker CPU limit, as `docker run --cpus` takes it. */
+	readonly cpus: number | undefined;
+	/** The Docker daemon on another host; `undefined` for the daemon that the Instance environment names. */
+	readonly host: RemoteDockerHost | undefined;
+}
+
+/**
+ * A Docker daemon on another host (ADR 0006). Only the Instance's own docker commands get these settings: the TLS
+ * files and the SSH key never enter a Sandbox.
+ */
+export interface RemoteDockerHost {
+	/** An `ssh://`, `tcp://` or `unix://` URL, as `DOCKER_HOST` takes it. */
+	readonly url: string;
+	/** For `tcp://`: the absolute path of the folder with ca.pem, cert.pem and key.pem. TLS is required. */
+	readonly certDir: string | undefined;
+	/** For `ssh://`: the absolute path of the private key. `undefined`: the default keys of the ssh client. */
+	readonly sshKeyFile: string | undefined;
+}
 
 /** The variables that the Instance gives its own docker commands to reach the daemon. No Sandbox environment may name them. */
 export const DOCKER_SETTING_NAMES = ["DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONTEXT", "DOCKER_CONFIG"] as const;

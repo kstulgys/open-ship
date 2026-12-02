@@ -5,6 +5,8 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { SandboxSettingsOf } from "../src/instance-config/instance-config.ts";
+import { backendDefinition } from "../src/sandbox/backends.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 import { expectRefused, on, type SettingsCase } from "./sandbox-settings/settings-case.ts";
 
@@ -119,3 +121,15 @@ describe("the sandbox mapping", () => {
 	});
 });
 
+
+/**
+ * The compiler matches each backend definition with the settings of its own backend. `npm run typecheck` checks this
+ * function, and no test calls it.
+ */
+export function definitionTypes(e2b: SandboxSettingsOf<"e2b">): void {
+	backendDefinition("e2b").driver(e2b, "/data");
+	// @ts-expect-error The docker definition does not take the settings of the e2b backend.
+	backendDefinition("docker").driver(e2b, "/data");
+	// @ts-expect-error The docker definition does not take the settings of the e2b backend.
+	backendDefinition("docker").where(e2b);
+}

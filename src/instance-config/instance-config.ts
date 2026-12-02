@@ -6,8 +6,11 @@ import { parse, stringify } from "yaml";
 import { defaultPolicyFile, parsePolicy, type PolicyFile, type PolicyMode } from "../approvals/policy.ts";
 import { type RepoConfigOptions, readRepoConfig, type RepoConfig, REVIEW_LEVELS, type ReviewLevel } from "../repo-config/repo-config.ts";
 import { SANDBOX_BACKEND_DEFINITIONS } from "../sandbox/backends.ts";
+import type { DockerSettings } from "../sandbox/docker.ts";
 import type { E2bSettings } from "../sandbox/e2b.ts";
-import type { SandboxBackendDefinition } from "../sandbox/sandbox-parts.ts";
+import type { RemoteSandboxSettings } from "../sandbox/remote.ts";
+import type { AnySandboxBackendDefinition } from "../sandbox/sandbox-parts.ts";
+import type { SpritesSettings } from "../sandbox/sprites.ts";
 import { type Env, isRaw, join, type Raw, readOnOff, readUrl, Validator } from "./validator.ts";
 
 export { REVIEW_LEVELS, type ReviewLevel };
@@ -229,47 +232,6 @@ export type SandboxBackendSettings = SandboxBackendSettingsByName[SandboxBackend
 
 /** The Sandbox settings on the backend `B`. */
 export type SandboxSettingsOf<B extends SandboxBackendName> = SharedSandboxSettings & SandboxBackendSettingsByName[B];
-
-/** The settings of the `docker` backend. */
-export interface DockerSettings {
-	/** Docker memory limit, as `docker run --memory` takes it (for example `4g`). */
-	readonly memory: string | undefined;
-	/** Docker CPU limit, as `docker run --cpus` takes it. */
-	readonly cpus: number | undefined;
-	/** The Docker daemon on another host; `undefined` for the daemon that the Instance environment names. */
-	readonly host: RemoteDockerHost | undefined;
-}
-
-/**
- * The Fly account of the `sprites` backend (ADR 0007). Only the Instance's own Sprites calls use the token: it never
- * enters a Sprite.
- */
-export interface SpritesSettings {
-	/** The environment variable that holds the Sprites token. */
-	readonly tokenEnv: string;
-	readonly token: string;
-	/** The Sprites API, such as a proxy or a test server; `undefined` for Fly's own service. */
-	readonly apiUrl: string | undefined;
-}
-
-/**
- * The Sandbox service of the `remote` backend, which talks the protocol of docs/steward/remote-sandbox-protocol.md. Only
- * the Instance's own calls to the service use the token: it never enters a Sandbox.
- */
-export type RemoteSandboxSettings = ServiceSettings;
-
-/**
- * A Docker daemon on another host (ADR 0006). Only the Instance's own docker commands get these settings: the TLS
- * files and the SSH key never enter a Sandbox.
- */
-export interface RemoteDockerHost {
-	/** An `ssh://`, `tcp://` or `unix://` URL, as `DOCKER_HOST` takes it. */
-	readonly url: string;
-	/** For `tcp://`: the absolute path of the folder with ca.pem, cert.pem and key.pem. TLS is required. */
-	readonly certDir: string | undefined;
-	/** For `ssh://`: the absolute path of the private key. `undefined`: the default keys of the ssh client. */
-	readonly sshKeyFile: string | undefined;
-}
 
 export const DASHBOARD_SIGN_INS = ["github", "proxy"] as const;
 
@@ -646,7 +608,7 @@ function readSpendLimit(v: Validator, raw: unknown): number | undefined {
 	return raw;
 }
 
-const DEFINITIONS: readonly SandboxBackendDefinition[] = Object.values(SANDBOX_BACKEND_DEFINITIONS);
+const DEFINITIONS: readonly AnySandboxBackendDefinition[] = Object.values(SANDBOX_BACKEND_DEFINITIONS);
 
 /**
  * The keys of `sandbox`: the keys that every backend shares, and the keys that the definition of each backend owns. The
@@ -680,7 +642,7 @@ function readSandbox(
 	const sandbox = v.object("sandbox", raw, SANDBOX_KEYS) ?? {};
 	const names = DEFINITIONS.map((d) => d.name);
 	const backend = v.oneOf("sandbox.backend", sandbox.backend ?? "docker", names) ?? "docker";
-	const definition: SandboxBackendDefinition = SANDBOX_BACKEND_DEFINITIONS[backend];
+	const definition: AnySandboxBackendDefinition = SANDBOX_BACKEND_DEFINITIONS[backend];
 	if (sandbox.allow_unsafe_local !== undefined && typeof sandbox.allow_unsafe_local !== "boolean") {
 		v.fail("sandbox.allow_unsafe_local", "must be true or false");
 	}
@@ -719,7 +681,7 @@ function readEnvironments(
 	v: Validator,
 	sandbox: Raw,
 	secrets: ReadonlyMap<string, string>,
-	definition: SandboxBackendDefinition,
+	definition: AnySandboxBackendDefinition,
 ): Map<string, SandboxEnvironment> {
 	const result = new Map<string, SandboxEnvironment>();
 	const { key, default: fallback } = definition.startsFrom;
@@ -773,7 +735,7 @@ const START_KEYS = [...new Set(DEFINITIONS.flatMap((d) => (d.startsFrom.key === 
 const TOP_START_KEYS = START_KEYS.filter((key) => DEFINITIONS.some((d) => d.ownedKeys.includes(key)));
 
 /** Refuse the start-from `key` at `path`, which the backend of `definition` does not read, because it would have no effect. */
-function refuseUnread(v: Validator, path: string, key: string, definition: SandboxBackendDefinition): void {
+function refuseUnread(v: Validator, path: string, key: string, definition: AnySandboxBackendDefinition): void {
 	if (definition.startsFrom.key === key) return;
 	const reader = DEFINITIONS.find((d) => d.startsFrom.key === key)?.name;
 	v.fail(path, `applies only to the ${reader} backend; ${definition.startsFrom.refusal}`);

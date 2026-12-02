@@ -179,13 +179,13 @@ export interface SandboxDriver {
  * Instance config reader, `check-config`, the Instance wiring and the Sandbox factory find a backend only through the
  * list of definitions (backends.ts), so a new Sandbox backend is one file and one entry in that list.
  */
-export interface SandboxBackendDefinition<B extends SandboxBackendName = SandboxBackendName> {
+export interface SandboxBackendDefinition<B extends SandboxBackendName> {
 	readonly name: B;
 	/**
 	 * Read the keys of the raw `sandbox` mapping that belong to the backend, with `v`. A path in a key starts at
 	 * `baseDir`, the folder of the config file. `undefined` when a key is refused.
 	 */
-	read(v: Validator, sandbox: Raw, baseDir: string): SandboxBackendSettingsByName[B] | undefined;
+	readonly read: (v: Validator, sandbox: Raw, baseDir: string) => SandboxBackendSettingsByName[B] | undefined;
 	/**
 	 * The keys of `sandbox` that only this backend reads. The Instance config reader refuses each one on every other
 	 * backend that does not accept it, with "applies only to the <name> backend" and the end that `refusal` gives.
@@ -197,29 +197,39 @@ export interface SandboxBackendDefinition<B extends SandboxBackendName = Sandbox
 	 * The end of the refusal of the owned `key` on the backend `other`, after "applies only to the <name> backend; ".
 	 * `undefined` when the refusal has no end.
 	 */
-	refusal(key: string, other: Pick<SandboxBackendDefinition, "name" | "startsFrom" | "sizedBy">): string | undefined;
+	readonly refusal: (key: string, other: Pick<AnySandboxBackendDefinition, "name" | "startsFrom" | "sizedBy">) => string | undefined;
 	/**
 	 * The variables that hold the backend's own secrets or daemon settings, with what each one holds, from the raw
 	 * `sandbox` mapping. The Instance config reader adds them to the Instance secrets on every backend, so no Sandbox
 	 * environment may name them.
 	 */
-	secretNames(sandbox: Raw): readonly (readonly [name: string, what: string])[];
+	readonly secretNames: (sandbox: Raw) => readonly (readonly [name: string, what: string])[];
 	/** What a Sandbox environment starts from on the backend. */
 	readonly startsFrom: StartsFrom;
 	/**
 	 * What sets the size of a Sandbox when the backend refuses `sandbox.memory` and `sandbox.cpus`: the end of the
-	 * refusal. `undefined` when the backend accepts them.
+	 * refusal. `undefined` when the backend reads them or accepts them.
 	 */
 	readonly sizedBy: string | undefined;
 	/** Whether the backend sends the Sandbox size that a Repo config asks for (`steward.sandbox_size`). */
 	readonly readsSize: boolean;
 	/** The host or service that the backend line of `check-config` names, when there is one. */
-	where(settings: SandboxSettingsOf<B>): string | undefined;
+	readonly where: (settings: SandboxSettingsOf<B>) => string | undefined;
 	/** The lines that `serve` logs at boot and `check-config` prints. */
-	warnings(settings: SandboxSettingsOf<B>, dataDir: string): string[];
-	/** The Sandbox driver of the backend. The Sandbox factory wraps it in the Sandbox lifecycle. */
-	driver(settings: SandboxSettingsOf<B>, dataDir: string, clock?: Clock): SandboxDriver;
+	readonly warnings: (settings: SandboxSettingsOf<B>, dataDir: string) => string[];
+	/**
+	 * The Sandbox driver of the backend. The Sandbox factory wraps it in the Sandbox lifecycle. The function types of
+	 * this interface are properties, not methods, so the compiler refuses a definition in a place that gives it the
+	 * settings of another backend.
+	 */
+	readonly driver: (settings: SandboxSettingsOf<B>, dataDir: string, clock?: Clock) => SandboxDriver;
 }
+
+/** The definition of each Sandbox backend, by name, each with the settings of its own backend. */
+export type SandboxBackendDefinitions = { readonly [B in SandboxBackendName]: SandboxBackendDefinition<B> };
+
+/** The definition of one Sandbox backend, not known until run time. */
+export type AnySandboxBackendDefinition = SandboxBackendDefinitions[SandboxBackendName];
 
 /** What a Sandbox environment starts from on one backend. */
 export interface StartsFrom {
