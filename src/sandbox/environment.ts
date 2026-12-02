@@ -54,8 +54,8 @@ export function chooseEnvironment(
 }
 
 /**
- * The Sandbox environment of a descriptor, with the values of now. A Repo-defined environment gets the image and the
- * template of the default environment, and the values of its secrets from `sandbox.repo_secrets`. Throws a clear error
+ * The Sandbox environment of a descriptor, with the values of now. A Repo-defined environment gets what the default
+ * environment starts from (`from`), and the values of its secrets from `sandbox.repo_secrets`. Throws a clear error
  * when the Instance config no longer has the environment, or no longer allows a Sandbox secret.
  */
 export function resolveEnvironment(settings: Settings, descriptor: EnvironmentDescriptor): SandboxEnvironment {
@@ -78,7 +78,7 @@ export function resolveEnvironment(settings: Settings, descriptor: EnvironmentDe
 		}
 		env[name] = value;
 	}
-	return { name: descriptor.name, image: base.image, template: base.template, setup: descriptor.setup, env, network: descriptor.network };
+	return { name: descriptor.name, from: base.from, setup: descriptor.setup, env, network: descriptor.network };
 }
 
 /**

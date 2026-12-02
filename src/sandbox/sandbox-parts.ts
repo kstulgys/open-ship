@@ -1,8 +1,17 @@
-// The parts that every Sandbox backend uses: the Sandbox types, the Sandbox driver interface, the paths in a Sandbox,
-// the git work on a workspace, and shell quoting. The backends import them from here, so no backend imports the
-// Sandbox module that chooses the backend.
+// The parts that every Sandbox backend uses: the Sandbox types, the Sandbox driver interface, the backend definition
+// interface, the paths in a Sandbox, the git work on a workspace, and shell quoting. The backends import them from here,
+// so no backend imports the Sandbox module that chooses the backend.
 import { spawn } from "node:child_process";
-import type { SandboxEnvironment, SandboxNetwork, SandboxSettings } from "../instance-config/instance-config.ts";
+import type { Clock } from "../durable/durable.ts";
+import type {
+	SandboxBackendName,
+	SandboxBackendSettingsByName,
+	SandboxEnvironment,
+	SandboxNetwork,
+	SandboxSettings,
+	SandboxSettingsOf,
+} from "../instance-config/instance-config.ts";
+import { isRaw, type Raw, type Validator } from "../instance-config/validator.ts";
 import type { SandboxSize } from "../repo-config/repo-config.ts";
 
 /** The workspace of a container or E2B Sandbox: the checkout of the pull request branch. */
@@ -126,7 +135,7 @@ export interface SandboxStartOptions {
 
 /**
  * What one Sandbox backend can do on its platform. The Sandbox lifecycle (lifecycle.ts) writes `create`, `open`,
- * `destroy` and `check` once over these calls, so a new Sandbox backend is one driver.
+ * `destroy` and `check` once over these calls, so a new Sandbox backend writes only these calls for its platform.
  */
 export interface SandboxDriver {
 	readonly kind: SandboxSettings["backend"];
@@ -163,6 +172,89 @@ export interface SandboxDriver {
 	 * the e2b driver connects in `start` or `find`.
 	 */
 	target(id: string, layout: SandboxLayout, environment: SandboxEnvironment): ExecTarget;
+}
+
+/**
+ * What one Sandbox backend knows about the Instance config. It sits next to the Sandbox driver of the backend. The
+ * Instance config reader, `check-config`, the Instance wiring and the Sandbox factory find a backend only through the
+ * list of definitions (backends.ts), so a new Sandbox backend is one file and one entry in that list.
+ */
+export interface SandboxBackendDefinition<B extends SandboxBackendName> {
+	readonly name: B;
+	/**
+	 * Read the keys of the raw `sandbox` mapping that belong to the backend, with `v`. A path in a key starts at
+	 * `baseDir`, the folder of the config file. `undefined` when a key is refused.
+	 */
+	readonly read: (v: Validator, sandbox: Raw, baseDir: string) => SandboxBackendSettingsByName[B] | undefined;
+	/**
+	 * The keys of `sandbox` that only this backend reads. The Instance config reader refuses each one on every other
+	 * backend that does not accept it, with "applies only to the <name> backend" and the end that `refusal` gives.
+	 */
+	readonly ownedKeys: readonly string[];
+	/** The owned keys of other backends that this backend accepts. */
+	readonly acceptedKeys: readonly string[];
+	/**
+	 * The end of the refusal of the owned `key` on the backend `other`, after "applies only to the <name> backend; ".
+	 * `undefined` when the refusal has no end.
+	 */
+	readonly refusal: (key: string, other: Pick<AnySandboxBackendDefinition, "name" | "startsFrom" | "sizedBy">) => string | undefined;
+	/**
+	 * The variables that hold the backend's own secrets or daemon settings, with what each one holds, from the raw
+	 * `sandbox` mapping. The Instance config reader adds them to the Instance secrets on every backend, so no Sandbox
+	 * environment may name them.
+	 */
+	readonly secretNames: (sandbox: Raw) => readonly (readonly [name: string, what: string])[];
+	/** What a Sandbox environment starts from on the backend. */
+	readonly startsFrom: StartsFrom;
+	/**
+	 * What sets the size of a Sandbox when the backend refuses `sandbox.memory` and `sandbox.cpus`: the end of the
+	 * refusal. `undefined` when the backend reads them or accepts them.
+	 */
+	readonly sizedBy: string | undefined;
+	/**
+	 * What the backend does with the Sandbox size that a Repo config asks for (`steward.sandbox_size`), as the size line
+	 * of `check-config` says it after "the <name> backend". `undefined` when the backend does not read the size.
+	 */
+	readonly readsSize: string | undefined;
+	/** The host or service that the backend line of `check-config` names, when there is one. */
+	readonly where: (settings: SandboxSettingsOf<B>) => string | undefined;
+	/** The lines that `serve` logs at boot and `check-config` prints. */
+	readonly warnings: (settings: SandboxSettingsOf<B>, dataDir: string) => string[];
+	/**
+	 * The Sandbox driver of the backend. The Sandbox factory wraps it in the Sandbox lifecycle. The function types of
+	 * this interface are properties, not methods, so the compiler refuses a definition in a place that gives it the
+	 * settings of another backend.
+	 */
+	readonly driver: (settings: SandboxSettingsOf<B>, dataDir: string, clock?: Clock) => SandboxDriver;
+}
+
+/** The definition of each Sandbox backend, by name, each with the settings of its own backend. */
+export type SandboxBackendDefinitions = { readonly [B in SandboxBackendName]: SandboxBackendDefinition<B> };
+
+/** The definition of one Sandbox backend, not known until run time. */
+export type AnySandboxBackendDefinition = SandboxBackendDefinitions[SandboxBackendName];
+
+/** What a Sandbox environment starts from on one backend. */
+export interface StartsFrom {
+	/** The key of a Sandbox environment that the backend reads into `from`; `undefined` when it reads none. */
+	readonly key: string | undefined;
+	/** The value of `from` when an environment does not set the key. */
+	readonly default: string | undefined;
+	/** What the backend uses instead of a start-from key that it does not read: the end of the refusal of that key. */
+	readonly refusal: string;
+	/** What `check-config` shows as the start of an environment with this `from`. */
+	shows(from: string | undefined): string;
+}
+
+/**
+ * The variable that `sandbox.<block>.<key>` names, or `fallback` when it names none, with `what` it holds: the secret
+ * name of a backend whose keys are one block. The config can name the variable on any backend, so it comes from the
+ * raw config with no check. The `read` of the backend checks it on its own backend.
+ */
+export function blockSecretName(sandbox: Raw, block: string, key: string, fallback: string, what: string): [name: string, what: string][] {
+	const keys = sandbox[block];
+	const name = (isRaw(keys) ? keys[key] : undefined) ?? fallback;
+	return typeof name === "string" && name !== "" ? [[name, what]] : [];
 }
 
 const GIT_NAME = "Open Ship Steward";

@@ -20,12 +20,15 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import type { NetworkPolicy, Sprite, SpritesClient } from "@fly/sprites";
-import type { SandboxSettings } from "../instance-config/instance-config.ts";
+import type { SandboxBackendSettingsByName } from "../instance-config/instance-config.ts";
+import { type Raw, readUrl, type Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
+	blockSecretName,
 	INPUT_CHUNK,
 	probeHome,
 	type RunResult,
+	type SandboxBackendDefinition,
 	type SandboxDriver,
 	type SandboxLayout,
 	shellQuote,
@@ -143,6 +146,56 @@ function withStatus(error: unknown): Error {
 	return new Error(`Sprites API error ${status}: ${(error as Error).message}`, { cause: error });
 }
 
+/**
+ * The Fly account of the `sprites` backend (ADR 0007). Only the Instance's own Sprites calls use the token: it never
+ * enters a Sprite.
+ */
+export interface SpritesSettings {
+	/** The environment variable that holds the Sprites token. */
+	readonly tokenEnv: string;
+	readonly token: string;
+	/** The Sprites API, such as a proxy or a test server; `undefined` for Fly's own service. */
+	readonly apiUrl: string | undefined;
+}
+
+/** The variable that holds the Sprites token when `sandbox.sprites.token_env` names none. */
+const DEFAULT_SPRITES_TOKEN_ENV = "SPRITES_TOKEN";
+
+/** `sandbox.sprites`: the Sprites token and an optional API URL. The token must be set on the `sprites` backend. */
+function readSprites(v: Validator, sandbox: Raw): SandboxBackendSettingsByName["sprites"] | undefined {
+	const sprites = v.object("sandbox.sprites", sandbox.sprites ?? {}, ["token_env", "api_url"]) ?? {};
+	const token = v.secret("sandbox.sprites.token_env", sprites.token_env ?? DEFAULT_SPRITES_TOKEN_ENV);
+	const apiUrl = readUrl(v, "sandbox.sprites.api_url", sprites.api_url);
+	return token && { backend: "sprites", sprites: { tokenEnv: token.env, token: token.value, apiUrl } };
+}
+
+/**
+ * The variable of the Sprites token, from the raw config. It can start more Sprites on the Fly account, so it stays out
+ * of each Sandbox on each backend (ADR 0007). The config can name it on any backend, so it is read with no check.
+ */
+function spritesSecretNames(sandbox: Raw): [name: string, what: string][] {
+	return blockSecretName(sandbox, "sprites", "token_env", DEFAULT_SPRITES_TOKEN_ENV, "the Sprites token");
+}
+
+export const spritesDefinition: SandboxBackendDefinition<"sprites"> = {
+	name: "sprites",
+	read: readSprites,
+	ownedKeys: ["sprites"],
+	acceptedKeys: [],
+	refusal: () => undefined,
+	secretNames: spritesSecretNames,
+	startsFrom: {
+		key: undefined,
+		default: undefined,
+		refusal: "on the sprites backend a Sandbox environment has no image, and its setup script prepares the Sprite",
+		shows: () => "base Sprite",
+	},
+	sizedBy: "Fly sets the size of the Sprite",
+	readsSize: undefined,
+	where: () => undefined,
+	warnings: () => [],
+	driver: (settings, dataDir) => spritesDriver(settings.sprites, dataDir),
+};
 
 /** What the driver keeps for a Sprite once it has found its layout: the layout, the fixed variables and the bridge socket. */
 interface Found {
@@ -150,9 +203,7 @@ interface Found {
 	readonly fixed: Readonly<Record<string, string>>;
 	readonly socket: string;
 }
-export function spritesDriver(settings: SandboxSettings, dataDir: string): SandboxDriver {
-	const account = settings.sprites;
-	if (!account) throw new Error("The sprites backend needs sandbox.sprites settings");
+export function spritesDriver(account: SpritesSettings, dataDir: string): SandboxDriver {
 	let client: Promise<SpritesClient> | undefined;
 	const sdk = () =>
 		(client ??= import("@fly/sprites").then(

@@ -86,21 +86,15 @@ const e2b = vi.hoisted(() => {
 vi.mock("e2b", () => ({ Sandbox: e2b.Sandbox, CommandExitError: e2b.CommandExitError, FileNotFoundError: e2b.FileNotFoundError }));
 
 const HOUR = 60 * 60 * 1000;
-const ENVIRONMENT: SandboxEnvironment = { name: "default", image: "", template: "base", setup: undefined, env: {}, network: "on" };
+const ENVIRONMENT: SandboxEnvironment = { name: "default", from: "base", setup: undefined, env: {}, network: "on" };
 const OFFLINE: SandboxEnvironment = { ...ENVIRONMENT, name: "offline", network: "off" };
 const SETTINGS: SandboxSettings = {
 	backend: "e2b",
-	allowUnsafeLocal: false,
 	environments: new Map([["default", ENVIRONMENT]]),
 	defaultEnvironment: "default",
 	repoEnvironments: false,
 	repoSecrets: {},
-	memory: undefined,
-	cpus: undefined,
-	dockerHost: undefined,
 	e2b: { apiKeyEnv: "E2B_API_KEY", apiKey: "e2b_not_a_real_key", domain: undefined },
-	sprites: undefined,
-	remote: undefined,
 };
 
 let dataDir: string;

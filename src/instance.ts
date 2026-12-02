@@ -27,6 +27,7 @@ import { createInstanceModels, type CreateModelsOptions } from "./models/models.
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine, type ReviewRequest, reviewRunName } from "./review/review.ts";
 import { resolveWorkspaceEnvironment } from "./sandbox/environment.ts";
+import { backendDefinition } from "./sandbox/backends.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
 import { repoConfigLoader } from "./repo-config/repo-config.ts";
 import { errorText, ForgeAccessError } from "./shared/errors.ts";
@@ -198,17 +199,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			return started !== "spend-stopped";
 		},
 	});
-	if (config.sandbox.backend === "local") {
-		log(
-			`WARNING: sandbox.backend is local. Steward sessions run model commands on this host as the Instance user, with no isolation. ` +
-				`That code can read the data folder (${config.dataDir}) and the Instance environment, including the GitHub App private key. ` +
-				"Use the docker backend outside development and tests.",
-		);
-		const offline = [...config.sandbox.environments.values()].filter((e) => e.network === "off").map((e) => e.name);
-		if (offline.length > 0) {
-			log(`WARNING: The local backend cannot turn the network off (Sandbox environment ${offline.join(", ")}). Its commands keep the network of the host.`);
-		}
-	}
+	for (const warning of backendDefinition(config.sandbox.backend).warnings(config.sandbox, config.dataDir)) log(warning);
 	const sandboxes = createSandboxBackend(config.sandbox, config.dataDir, options.clock);
 	const steward = createStewardEngine({
 		forge,

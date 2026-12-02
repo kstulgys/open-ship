@@ -9,17 +9,67 @@
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import type { ConnectionOpts, Sandbox as E2bSandbox } from "e2b";
-import type { SandboxSettings } from "../instance-config/instance-config.ts";
+import type { SandboxBackendSettingsByName } from "../instance-config/instance-config.ts";
+import type { Raw, Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
 import {
+	blockSecretName,
 	DAEMON_PATH,
 	INPUT_CHUNK,
 	READY_FILE,
+	type SandboxBackendDefinition,
 	type SandboxDriver,
 	type SandboxLayout,
 	shellQuote,
 	WORKSPACE,
 } from "./sandbox-parts.ts";
+
+/** The E2B template of a Sandbox environment that names none: E2B's own base template, which has git. */
+export const DEFAULT_E2B_TEMPLATE = "base";
+
+/** The variable that holds the E2B API key when `sandbox.e2b.api_key_env` names none. */
+const DEFAULT_API_KEY_ENV = "E2B_API_KEY";
+
+/**
+ * The E2B account of the `e2b` backend (ADR 0006). Only the Instance's own E2B calls use the key: it never enters a
+ * Sandbox.
+ */
+export interface E2bSettings {
+	/** The environment variable that holds the E2B API key. */
+	readonly apiKeyEnv: string;
+	readonly apiKey: string;
+	/** The domain of a self-hosted E2B; `undefined` for E2B's own service. */
+	readonly domain: string | undefined;
+}
+
+export const e2bDefinition: SandboxBackendDefinition<"e2b"> = {
+	name: "e2b",
+	read: readE2b,
+	ownedKeys: ["e2b"],
+	acceptedKeys: [],
+	refusal: () => undefined,
+	// The E2B API key can start more Sandboxes, so it stays out of each Sandbox on each backend (ADR 0006).
+	secretNames: (sandbox) => blockSecretName(sandbox, "e2b", "api_key_env", DEFAULT_API_KEY_ENV, "the E2B API key"),
+	startsFrom: {
+		key: "template",
+		default: DEFAULT_E2B_TEMPLATE,
+		refusal: "on the e2b backend a Sandbox environment names a template",
+		shows: (from) => `template ${from}`,
+	},
+	sizedBy: "the E2B template sets it",
+	readsSize: undefined,
+	where: (settings) => settings.e2b.domain,
+	warnings: () => [],
+	driver: (settings, dataDir) => e2bDriver(settings.e2b, dataDir),
+};
+
+/** `sandbox.e2b`: the E2B API key and an optional domain. The key must be set on the e2b backend. */
+function readE2b(v: Validator, sandbox: Raw): SandboxBackendSettingsByName["e2b"] | undefined {
+	const e2b = v.object("sandbox.e2b", sandbox.e2b ?? {}, ["api_key_env", "domain"]) ?? {};
+	const key = v.secret("sandbox.e2b.api_key_env", e2b.api_key_env ?? DEFAULT_API_KEY_ENV);
+	const domain = v.optionalString("sandbox.e2b.domain", e2b.domain);
+	return key && { backend: "e2b", e2b: { apiKeyEnv: key.env, apiKey: key.value, domain } };
+}
 
 /** The fixed variables of each command. The variables of the Sandbox environment come first, so these win. */
 const E2B_ENV = {
@@ -44,9 +94,7 @@ const LIFETIME_MS = 60 * 60 * 1000;
 /** How often Open Ship extends the E2B timeout of a Sandbox that a round uses, at most. */
 const KEEP_ALIVE_MS = 10 * 60 * 1000;
 
-export function e2bDriver(settings: SandboxSettings, dataDir: string): SandboxDriver {
-	const e2b = settings.e2b;
-	if (!e2b) throw new Error("The e2b backend needs sandbox.e2b settings");
+export function e2bDriver(e2b: E2bSettings, dataDir: string): SandboxDriver {
 	const connection: ConnectionOpts = { apiKey: e2b.apiKey, ...(e2b.domain !== undefined && { domain: e2b.domain }) };
 	const sdk = () => import("e2b");
 	const bridges = bridgeSockets(join(dataDir, "e2b"));
@@ -161,7 +209,7 @@ export function e2bDriver(settings: SandboxSettings, dataDir: string): SandboxDr
 		enforcesNetwork: true,
 		async start(id, environment) {
 			const { Sandbox } = await sdk();
-			const sandbox = await Sandbox.create(environment.template, {
+			const sandbox = await Sandbox.create(environment.from ?? DEFAULT_E2B_TEMPLATE, {
 				...connection,
 				timeoutMs: LIFETIME_MS,
 				allowInternetAccess: environment.network === "on",

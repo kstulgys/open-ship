@@ -18,9 +18,65 @@
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import type { Clock } from "../durable/durable.ts";
-import type { SandboxEnvironment, SandboxNetwork, SandboxSettings } from "../instance-config/instance-config.ts";
+import type { SandboxBackendSettingsByName, SandboxEnvironment, SandboxNetwork, ServiceSettings } from "../instance-config/instance-config.ts";
+import { type Raw, readUrl, type Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";
-import { INPUT_CHUNK, probeHome, type RunResult, type SandboxDriver, type SandboxLayout, type SandboxRequestSize, type SandboxStartOptions } from "./sandbox-parts.ts";
+import {
+	blockSecretName,
+	INPUT_CHUNK,
+	probeHome,
+	type RunResult,
+	type SandboxBackendDefinition,
+	type SandboxDriver,
+	type SandboxLayout,
+	type SandboxRequestSize,
+	type SandboxStartOptions,
+} from "./sandbox-parts.ts";
+
+/**
+ * The Sandbox service of the `remote` backend, which talks the protocol of docs/steward/remote-sandbox-protocol.md. Only
+ * the Instance's own calls to the service use the token: it never enters a Sandbox.
+ */
+export type RemoteSandboxSettings = ServiceSettings;
+
+/** The variable that holds the bearer token of the Sandbox service when `sandbox.remote.token_env` names none. */
+const DEFAULT_REMOTE_SANDBOX_TOKEN_ENV = "REMOTE_SANDBOX_TOKEN";
+
+/** `sandbox.remote`: the URL of the Sandbox service and its bearer token. Both must be set on the `remote` backend. */
+function readRemote(v: Validator, sandbox: Raw): SandboxBackendSettingsByName["remote"] | undefined {
+	const remote = v.object("sandbox.remote", sandbox.remote ?? {}, ["url", "token_env"]) ?? {};
+	const token = v.secret("sandbox.remote.token_env", remote.token_env ?? DEFAULT_REMOTE_SANDBOX_TOKEN_ENV);
+	const url = readUrl(v, "sandbox.remote.url", remote.url, "is required on the remote backend: the base URL of the Sandbox service");
+	return token && url !== undefined ? { backend: "remote", remote: { url, tokenEnv: token.env, token: token.value } } : undefined;
+}
+
+/**
+ * The variable of the token of the Sandbox service, as the raw config names it on any backend. The token can start and
+ * read every Sandbox of the Instance, so it stays out of each one.
+ */
+function remoteSecretNames(sandbox: Raw): [name: string, what: string][] {
+	return blockSecretName(sandbox, "remote", "token_env", DEFAULT_REMOTE_SANDBOX_TOKEN_ENV, "the remote Sandbox token");
+}
+
+export const remoteDefinition: SandboxBackendDefinition<"remote"> = {
+	name: "remote",
+	read: readRemote,
+	ownedKeys: ["remote"],
+	acceptedKeys: [],
+	refusal: () => undefined,
+	secretNames: remoteSecretNames,
+	startsFrom: {
+		key: undefined,
+		default: undefined,
+		refusal: "on the remote backend a Sandbox environment has no image, and its setup script prepares the Sandbox",
+		shows: () => "base Sandbox of the service",
+	},
+	sizedBy: "the Sandbox service sets the size of the Sandbox",
+	readsSize: "sends it to the Sandbox service as size",
+	where: (settings) => settings.remote.url,
+	warnings: () => [],
+	driver: (settings, dataDir, clock) => remoteDriver(settings.remote, dataDir, clock),
+};
 
 /** How long a round waits in all for a create that the service refuses with 429, before the round fails. */
 export const CREATE_RETRY_LIMIT_MS = 30 * 60_000;
@@ -69,9 +125,7 @@ interface Found {
 }
 
 /** `clock` times the waits after a 429; the default is the system clock. Tests give a clock that they move forward. */
-export function remoteDriver(settings: SandboxSettings, dataDir: string, clock?: Clock): SandboxDriver {
-	const service = settings.remote;
-	if (!service) throw new Error("The remote backend needs sandbox.remote settings");
+export function remoteDriver(service: RemoteSandboxSettings, dataDir: string, clock?: Clock): SandboxDriver {
 	const base = service.url;
 	// The time of the Instance clock. The waits after a 429 and their 30-minute limit both use it.
 	const now = () => clock?.now() ?? Date.now();

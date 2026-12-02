@@ -1,10 +1,52 @@
 // The local Sandbox driver: a folder on the host. For development and tests only: commands run as the Instance user
 // and can read anything that user can read. It keeps the Instance environment out of commands, and nothing more. It
-// cannot turn the network off; the Instance warns about that at boot.
+// cannot turn the network off; `serve` and `check-config` warn about that.
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { exists } from "../shared/files.ts";
-import { type SandboxDriver, type SandboxLayout, spawnCollect } from "./sandbox-parts.ts";
+import { IMAGE_START, readDockerSize } from "./docker.ts";
+import { type SandboxBackendDefinition, type SandboxDriver, type SandboxLayout, spawnCollect } from "./sandbox-parts.ts";
+
+/**
+ * The local backend owns no keys. It accepts the image and the size keys of the docker backend and ignores them, so one
+ * Instance config works on both.
+ */
+export const localDefinition: SandboxBackendDefinition<"local"> = {
+	name: "local",
+	read(v, sandbox) {
+		readDockerSize(v, sandbox);
+		if (sandbox.allow_unsafe_local === undefined || sandbox.allow_unsafe_local === false) {
+			v.fail(
+				"sandbox.backend",
+				"local runs model commands on this host with no isolation; set sandbox.allow_unsafe_local: true to use it (development and tests only)",
+			);
+		}
+		return { backend: "local" };
+	},
+	ownedKeys: [],
+	acceptedKeys: ["image", "memory", "cpus"],
+	refusal: () => undefined,
+	secretNames: () => [],
+	startsFrom: IMAGE_START,
+	sizedBy: undefined,
+	readsSize: undefined,
+	where: () => undefined,
+	warnings(settings, dataDir) {
+		const warnings = [
+			`WARNING: sandbox.backend is local. Steward sessions run model commands on this host as the Instance user, with no isolation. ` +
+				`That code can read the data folder (${dataDir}) and the Instance environment, including the GitHub App private key. ` +
+				"Use the docker backend outside development and tests.",
+		];
+		const offline = [...settings.environments.values()].filter((e) => e.network === "off").map((e) => e.name);
+		if (offline.length > 0) {
+			warnings.push(
+				`WARNING: The local backend cannot turn the network off (Sandbox environment ${offline.join(", ")}). Its commands keep the network of the host.`,
+			);
+		}
+		return warnings;
+	},
+	driver: (_settings, dataDir) => localDriver(join(dataDir, "sandboxes")),
+};
 
 /** `root`: the folder that holds one folder per Sandbox, `<data folder>/sandboxes`. */
 export function localDriver(root: string): SandboxDriver {

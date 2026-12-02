@@ -38,7 +38,7 @@ describe("local Sandbox backend destroy by id", () => {
 	it("opens a Sandbox after a restart with the environment that the caller gives, also when the Instance config has no environment of that name", async () => {
 		const pr = await forge.addGitPullRequest({ repo: "acme/app", number: 2 }, { base: { "a.txt": "a\n" }, head: { "a.txt": "b\n" } });
 		const bundle = await forge.exportBranch({ owner: "acme", name: "app" }, pr.headRef, pr.headSha);
-		const repoDefined = { name: "repo.0123456789abcdef", image: "", template: "", setup: undefined, env: { ROUND_SECRET: "canary-round-2" }, network: "on" as const };
+		const repoDefined = { name: "repo.0123456789abcdef", setup: undefined, env: { ROUND_SECRET: "canary-round-2" }, network: "on" as const };
 		await createSandboxBackend(sandboxSettings("local"), dataDir).create({ id: "steward-given", bundle, branch: pr.headRef, sha: pr.headSha, environment: repoDefined });
 
 		// After a restart: the Instance config has only `default`.
