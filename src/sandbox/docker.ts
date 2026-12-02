@@ -33,10 +33,20 @@ export const IMAGE_START: StartsFrom = {
 	shows: (from) => `image ${from}`,
 };
 
+/** The keys of `sandbox` that set the size of each container. */
+const SIZE_KEYS = ["memory", "cpus"];
+
 export const dockerDefinition: SandboxBackendDefinition<"docker"> = {
 	name: "docker",
 	read: (v, sandbox, baseDir) => ({ backend: "docker", docker: { ...readDockerSize(v, sandbox), host: readDockerHost(v, sandbox, baseDir) } }),
-	ownedKeys: ["memory", "cpus", "docker_host", "docker_cert_dir", "docker_ssh_key_file"],
+	// `sandbox.image` is the image of the default Sandbox environment.
+	ownedKeys: ["image", ...SIZE_KEYS, "docker_host", "docker_cert_dir", "docker_ssh_key_file"],
+	acceptedKeys: [],
+	refusal(key, other) {
+		if (key === IMAGE_START.key) return other.startsFrom.refusal;
+		if (SIZE_KEYS.includes(key) && other.sizedBy !== undefined) return `on the ${other.name} backend ${other.sizedBy}`;
+		return undefined;
+	},
 	// The docker backend gives these to its own docker commands; a remote Docker host makes them reach the TLS files.
 	secretNames: () => DOCKER_SETTING_NAMES.map((name) => [name, "the Docker daemon settings of the Instance"] as const),
 	startsFrom: IMAGE_START,

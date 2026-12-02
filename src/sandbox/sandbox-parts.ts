@@ -186,8 +186,18 @@ export interface SandboxBackendDefinition<B extends SandboxBackendName = Sandbox
 	 * `baseDir`, the folder of the config file. `undefined` when a key is refused.
 	 */
 	read(v: Validator, sandbox: Raw, baseDir: string): SandboxBackendSettingsByName[B] | undefined;
-	/** The keys of `sandbox` that only this backend reads. The Instance config reader refuses each one on every other backend. */
+	/**
+	 * The keys of `sandbox` that only this backend reads. The Instance config reader refuses each one on every other
+	 * backend that does not accept it, with "applies only to the <name> backend" and the end that `refusal` gives.
+	 */
 	readonly ownedKeys: readonly string[];
+	/** The owned keys of other backends that this backend accepts. */
+	readonly acceptedKeys: readonly string[];
+	/**
+	 * The end of the refusal of the owned `key` on the backend `other`, after "applies only to the <name> backend; ".
+	 * `undefined` when the refusal has no end.
+	 */
+	refusal(key: string, other: Pick<SandboxBackendDefinition, "name" | "startsFrom" | "sizedBy">): string | undefined;
 	/**
 	 * The variables that hold the backend's own secrets or daemon settings, with what each one holds, from the raw
 	 * `sandbox` mapping. The Instance config reader adds them to the Instance secrets on every backend, so no Sandbox

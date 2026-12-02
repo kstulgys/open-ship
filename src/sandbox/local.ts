@@ -8,7 +8,7 @@ import { IMAGE_START, readDockerSize } from "./docker.ts";
 import { type SandboxBackendDefinition, type SandboxDriver, type SandboxLayout, spawnCollect } from "./sandbox-parts.ts";
 
 /**
- * The local backend owns no keys. It takes the image and the size keys of the docker backend and ignores them, so one
+ * The local backend owns no keys. It accepts the image and the size keys of the docker backend and ignores them, so one
  * Instance config works on both.
  */
 export const localDefinition: SandboxBackendDefinition<"local"> = {
@@ -24,6 +24,8 @@ export const localDefinition: SandboxBackendDefinition<"local"> = {
 		return { backend: "local" };
 	},
 	ownedKeys: [],
+	acceptedKeys: ["image", "memory", "cpus"],
+	refusal: () => undefined,
 	secretNames: () => [],
 	startsFrom: IMAGE_START,
 	sizedBy: undefined,

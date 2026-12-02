@@ -59,6 +59,8 @@ export const remoteDefinition: SandboxBackendDefinition<"remote"> = {
 		return remote && { backend: "remote", remote };
 	},
 	ownedKeys: ["remote"],
+	acceptedKeys: [],
+	refusal: () => undefined,
 	secretNames: remoteSecretNames,
 	startsFrom: {
 		key: undefined,

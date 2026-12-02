@@ -646,16 +646,25 @@ function readSpendLimit(v: Validator, raw: unknown): number | undefined {
 	return raw;
 }
 
-/** The keys of `sandbox` that every backend shares. The definition of each backend adds the keys that only it reads. */
-const SHARED_SANDBOX_KEYS = ["backend", "allow_unsafe_local", "image", "environments", "default_environment", "repo_environments", "repo_secrets"];
+const DEFINITIONS: readonly SandboxBackendDefinition[] = Object.values(SANDBOX_BACKEND_DEFINITIONS);
 
 /**
- * The keys that set the size of a Sandbox on the docker backend. A backend with a `sizedBy` text refuses them with it;
- * the local backend accepts them and ignores them.
+ * The keys of `sandbox`: the keys that every backend shares, and the keys that the definition of each backend owns. The
+ * order is the order of the error text for an unknown key from before the backend definitions: the keys that a backend
+ * accepts from another backend come after `allow_unsafe_local`.
  */
-const SIZE_KEYS = ["memory", "cpus"];
-
-const DEFINITIONS: readonly SandboxBackendDefinition[] = Object.values(SANDBOX_BACKEND_DEFINITIONS);
+const SANDBOX_KEYS = [
+	...new Set([
+		"backend",
+		"allow_unsafe_local",
+		...DEFINITIONS.flatMap((d) => d.acceptedKeys),
+		"environments",
+		"default_environment",
+		"repo_environments",
+		"repo_secrets",
+		...DEFINITIONS.flatMap((d) => d.ownedKeys),
+	]),
+];
 
 /**
  * The Sandbox settings: the shared keys, then the keys of the chosen backend, which its definition reads. `settings` is
@@ -668,25 +677,23 @@ function readSandbox(
 	secrets: ReadonlyMap<string, string>,
 	baseDir: string,
 ): { shared: SharedSandboxSettings; settings: SandboxSettings | undefined } {
-	const sandbox = v.object("sandbox", raw, [...SHARED_SANDBOX_KEYS, ...DEFINITIONS.flatMap((d) => d.ownedKeys)]) ?? {};
+	const sandbox = v.object("sandbox", raw, SANDBOX_KEYS) ?? {};
 	const names = DEFINITIONS.map((d) => d.name);
 	const backend = v.oneOf("sandbox.backend", sandbox.backend ?? "docker", names) ?? "docker";
 	const definition: SandboxBackendDefinition = SANDBOX_BACKEND_DEFINITIONS[backend];
 	if (sandbox.allow_unsafe_local !== undefined && typeof sandbox.allow_unsafe_local !== "boolean") {
 		v.fail("sandbox.allow_unsafe_local", "must be true or false");
 	}
-	// A key that only another backend reads would have no effect.
+	// A key that only another backend reads would have no effect, unless the chosen backend accepts it.
 	for (const other of DEFINITIONS) {
 		if (other === definition) continue;
 		for (const key of other.ownedKeys) {
-			if (sandbox[key] === undefined) continue;
-			if (!SIZE_KEYS.includes(key)) v.fail(`sandbox.${key}`, `applies only to the ${other.name} backend`);
-			else if (definition.sizedBy !== undefined) {
-				v.fail(`sandbox.${key}`, `applies only to the ${other.name} backend; on the ${backend} backend ${definition.sizedBy}`);
-			}
+			if (sandbox[key] === undefined || definition.acceptedKeys.includes(key)) continue;
+			const end = other.refusal(key, definition);
+			v.fail(`sandbox.${key}`, `applies only to the ${other.name} backend${end === undefined ? "" : `; ${end}`}`);
 		}
 	}
-	const part = definition.read(v, sandbox, baseDir);
+	const backendSettings = definition.read(v, sandbox, baseDir);
 	const environments = readEnvironments(v, sandbox, secrets, definition);
 	const defaultEnvironment =
 		v.string("sandbox.default_environment", sandbox.default_environment ?? DEFAULT_SANDBOX_ENVIRONMENT) ?? DEFAULT_SANDBOX_ENVIRONMENT;
@@ -700,7 +707,7 @@ function readSandbox(
 	}
 	const repoSecrets = readEnvironmentVariables(v, "sandbox.repo_secrets", sandbox.repo_secrets, secrets);
 	const shared = { environments, defaultEnvironment, repoEnvironments: repoEnvironments === true, repoSecrets };
-	return { shared, settings: part && { ...shared, ...part } };
+	return { shared, settings: backendSettings && { ...shared, ...backendSettings } };
 }
 
 /**
@@ -718,14 +725,17 @@ function readEnvironments(
 	const { key, default: fallback } = definition.startsFrom;
 	// The keys are the environment names, which have no fixed list: each name is checked below.
 	const all = sandbox.environments === undefined ? {} : (v.mapping("sandbox.environments", sandbox.environments) ?? {});
-	if (sandbox.image !== undefined && all[DEFAULT_SANDBOX_ENVIRONMENT] !== undefined) {
-		v.fail("sandbox.image", `set sandbox.image or sandbox.environments.${DEFAULT_SANDBOX_ENVIRONMENT}, not both`);
+	for (const top of TOP_START_KEYS) {
+		if (sandbox[top] !== undefined && all[DEFAULT_SANDBOX_ENVIRONMENT] !== undefined) {
+			v.fail(`sandbox.${top}`, `set sandbox.${top} or sandbox.environments.${DEFAULT_SANDBOX_ENVIRONMENT}, not both`);
+		}
 	}
-	if (sandbox.image !== undefined) refuseUnread(v, "sandbox.image", "image", definition);
 	const from = (path: string, value: unknown) => (key === undefined ? undefined : (v.string(path, value ?? fallback) ?? fallback));
+	// The loop over the owned keys in readSandbox refuses a top key of another backend.
+	const top = TOP_START_KEYS.find((k) => k === key);
 	result.set(DEFAULT_SANDBOX_ENVIRONMENT, {
 		name: DEFAULT_SANDBOX_ENVIRONMENT,
-		from: from("sandbox.image", key === "image" ? sandbox.image : undefined),
+		from: top === undefined ? from("sandbox", undefined) : from(join("sandbox", top), sandbox[top]),
 		setup: undefined,
 		env: {},
 		network: "on",
@@ -755,6 +765,12 @@ function readEnvironments(
 
 /** The keys of a Sandbox environment that say what a Sandbox starts from, one for each backend that reads one. */
 const START_KEYS = [...new Set(DEFINITIONS.flatMap((d) => (d.startsFrom.key === undefined ? [] : [d.startsFrom.key])))];
+
+/**
+ * The start-from keys that a backend also owns at the top of `sandbox`, for the default environment: `sandbox.image`,
+ * which is older than the Sandbox environments.
+ */
+const TOP_START_KEYS = START_KEYS.filter((key) => DEFINITIONS.some((d) => d.ownedKeys.includes(key)));
 
 /** Refuse the start-from `key` at `path`, which the backend of `definition` does not read, because it would have no effect. */
 function refuseUnread(v: Validator, path: string, key: string, definition: SandboxBackendDefinition): void {

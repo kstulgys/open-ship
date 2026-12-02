@@ -107,3 +107,15 @@ describe.each(cases)("Sandbox settings of the $backend backend", (settings) => {
 		}
 	});
 });
+
+describe("the sandbox mapping", () => {
+	it("names every allowed key of sandbox, in the order of the text before backend definitions", async () => {
+		const docker = cases.find((c) => c.backend === "docker")!;
+		await expectRefused(
+			on(docker, { imgae: "acme/ci:2" }),
+			"sandbox.imgae: unknown key (allowed: backend, allow_unsafe_local, image, memory, cpus, environments, default_environment, " +
+				"repo_environments, repo_secrets, docker_host, docker_cert_dir, docker_ssh_key_file, e2b, sprites, remote)",
+		);
+	});
+});
+

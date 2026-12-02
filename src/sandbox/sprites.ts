@@ -173,6 +173,8 @@ export const spritesDefinition: SandboxBackendDefinition<"sprites"> = {
 		return sprites && { backend: "sprites", sprites };
 	},
 	ownedKeys: ["sprites"],
+	acceptedKeys: [],
+	refusal: () => undefined,
 	secretNames: spritesSecretNames,
 	startsFrom: {
 		key: undefined,

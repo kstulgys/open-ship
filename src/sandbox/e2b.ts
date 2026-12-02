@@ -47,6 +47,8 @@ export const e2bDefinition: SandboxBackendDefinition<"e2b"> = {
 		return e2b && { backend: "e2b", e2b };
 	},
 	ownedKeys: ["e2b"],
+	acceptedKeys: [],
+	refusal: () => undefined,
 	// The E2B API key can start more Sandboxes, so it stays out of each Sandbox on each backend (ADR 0006). The config can
 	// name its variable on any backend, so the name is read with no check: `read` checks the keys on the e2b backend.
 	secretNames(sandbox) {
