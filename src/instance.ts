@@ -45,8 +45,6 @@ export interface Instance {
 	close(): Promise<void>;
 	/** The Spend ledger, read-only. */
 	readonly spend: Pick<SpendLedger, "run" | "total" | "month">;
-	/** Read a Durable record, such as one that a Review wrote. A record with no value reads as `null`. */
-	readRecord(key: string): Promise<Json>;
 }
 
 export interface StartInstanceOptions {
@@ -61,6 +59,11 @@ export interface StartInstanceOptions {
 	readonly signIn?: ForgeSignIn;
 	/** The clock that sleeping Runs wake on; default the system clock. Tests move a clock forward. */
 	readonly clock?: Clock;
+	/**
+	 * Gets a reader of the Durable records when the Durable runtime opens. Only tests pass it: they read what a Review
+	 * wrote. A record with no value reads as `null`.
+	 */
+	readonly onRecords?: (readRecord: (key: string) => Promise<Json>) => void;
 }
 
 /**
@@ -76,6 +79,7 @@ export async function bootInstance(options: {
 	readonly now?: StartInstanceOptions["now"];
 	readonly signIn?: ForgeSignIn;
 	readonly clock?: Clock;
+	readonly onRecords?: StartInstanceOptions["onRecords"];
 	/** Where an Instance in setup state listens when its config has no `server` block. Tests use port 0. */
 	readonly defaultServer?: { readonly host?: string; readonly port?: number };
 }): Promise<Instance> {
@@ -88,9 +92,6 @@ export async function bootInstance(options: {
 			close: () => server.close(),
 			get spend(): Instance["spend"] {
 				throw new Error("The Instance waits for setup and has no Spend ledger");
-			},
-			readRecord() {
-				throw new Error("The Instance waits for setup and has no Durable records");
 			},
 		};
 	}
@@ -105,6 +106,7 @@ export async function bootInstance(options: {
 		now: options.now,
 		signIn: options.signIn,
 		clock: options.clock,
+		onRecords: options.onRecords,
 	});
 }
 
@@ -255,6 +257,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		mySignInUrl: `${config.dashboard?.publicUrl ?? ""}/me/sign-in`,
 	});
 	runtimeReady(runtime);
+	options.onRecords?.((key) => runtime.readRecord(key));
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
 		repos: config.repos,
@@ -393,7 +396,6 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			ledger.close();
 		},
 		spend: ledger,
-		readRecord: (key) => runtime.readRecord(key),
 	};
 }
 

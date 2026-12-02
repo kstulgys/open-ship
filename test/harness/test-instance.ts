@@ -11,6 +11,7 @@ import type { SubmittedReviewState } from "../../src/forge/forge.ts";
 import {
 	type PullRequestFinding,
 	readPullRequestFindings,
+	type ReadRecord,
 	readRecordedFindings,
 	readReviewOfHead,
 	readReviewRunResult,
@@ -104,6 +105,8 @@ export class TestInstance {
 	/** Messages the Instance logged, oldest first. A message with an error is also printed. */
 	readonly logs: string[] = [];
 	#instance: Instance | undefined;
+	/** Reads the Durable records of the running Instance. */
+	#readRecord: ReadRecord | undefined;
 
 	private constructor(
 		folder: string,
@@ -226,6 +229,9 @@ export class TestInstance {
 			signIn: this.forge,
 			clock: this.clock,
 			defaultServer: { host: "127.0.0.1", port: 0 },
+			onRecords: (readRecord) => {
+				this.#readRecord = readRecord;
+			},
 		});
 	}
 
@@ -258,8 +264,7 @@ export class TestInstance {
 
 	/** The Review of the head commit of `pr`, as the Review result module reads it from the Forge and the Durable records. */
 	async reviewOfHead(pr: FakePullRequest): Promise<ReviewOfHead> {
-		const instance = this.#running();
-		return readReviewOfHead(this.forge, (key) => instance.readRecord(key), refOf(pr), pr.headSha);
+		return readReviewOfHead(this.forge, this.#records(), refOf(pr), pr.headSha);
 	}
 
 	/** The Findings of `pr`, as the Review result module reads them from the Forge. */
@@ -269,19 +274,17 @@ export class TestInstance {
 
 	/** The recorded Findings of the head commit of `pr`, as the Review result module reads them from the Durable records. */
 	async recordedFindingsOf(pr: FakePullRequest): Promise<RecordedFinding[]> {
-		const instance = this.#running();
-		return readRecordedFindings((key) => instance.readRecord(key), refOf(pr), pr.headSha);
+		return readRecordedFindings(this.#records(), refOf(pr), pr.headSha);
 	}
 
 	/** The recorded result of the Review Run `runName`, as the Review result module reads it from the Durable records. */
 	async reviewRunResult(runName: string): Promise<ReviewRunResult> {
-		const instance = this.#running();
-		return readReviewRunResult((key) => instance.readRecord(key), runName);
+		return readReviewRunResult(this.#records(), runName);
 	}
 
-	#running(): Instance {
-		if (!this.#instance) throw new Error("The Instance is stopped");
-		return this.#instance;
+	#records(): ReadRecord {
+		if (!this.#readRecord) throw new Error("The Instance is stopped or waits for setup");
+		return this.#readRecord;
 	}
 
 	/** Run `check-config`: one small test call per Credential. */
@@ -310,6 +313,7 @@ export class TestInstance {
 	async stop(): Promise<void> {
 		const instance = this.#instance;
 		this.#instance = undefined;
+		this.#readRecord = undefined;
 		await instance?.close();
 	}
 
