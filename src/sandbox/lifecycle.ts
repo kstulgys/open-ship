@@ -87,8 +87,24 @@ export function sandboxLifecycle(driver: SandboxDriver): SandboxBackend {
 		await driver.writeFile(id, layout.ready, Buffer.from(`${environment.name}\n`));
 	}
 
+	/**
+	 * The opens that run now, by Sandbox id and environment name. Two opens of one Sandbox at the same time share one
+	 * result. Otherwise one open can destroy the Sandbox for its network while the other open reads that network, and
+	 * the other open fails with an error about a missing Sandbox.
+	 */
+	const opening = new Map<string, Promise<Sandbox | undefined>>();
+
 	async function open(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		checkId(id);
+		const key = `${id}\n${environment.name}`;
+		const running = opening.get(key);
+		if (running) return running;
+		const result = openNow(id, environment).finally(() => opening.delete(key));
+		opening.set(key, result);
+		return result;
+	}
+
+	async function openNow(id: string, environment: SandboxEnvironment): Promise<Sandbox | undefined> {
 		if (!(await driver.find(id))) return undefined;
 		const layout = await driver.layout(id);
 		// With no ready marker, the Sandbox is half-made, and `create` destroys it. Its network does not matter.
