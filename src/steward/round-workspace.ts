@@ -108,6 +108,12 @@ const SETUP_OUTPUT_CHARS = 4_000;
 /** A line that starts or ends a conflict, as `git grep -E` reads it. */
 const CONFLICT_MARKER = "^(<{7}|>{7})( |$)";
 
+/** The path of the host mirror of a Sandbox id, in the data folder. */
+export function hostMirrorPath(dataDir: string, sandboxId: string): string {
+	// Keep this path: a session that runs during an upgrade finds its host mirror.
+	return join(dataDir, "steward", `${sandboxId}.git`);
+}
+
 export function createRoundWorkspaces(options: {
 	readonly sandboxes: SandboxBackend;
 	/** Only the branch export: the module never pushes, comments or changes labels. */
@@ -115,8 +121,7 @@ export function createRoundWorkspaces(options: {
 	readonly dataDir: string;
 }): RoundWorkspaces {
 	const { sandboxes } = options;
-	// Keep this path: a session that runs during an upgrade finds its host mirror.
-	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
+	const mirrorOf = (sandboxId: string) => hostMirrorPath(options.dataDir, sandboxId);
 
 	return {
 		forSandbox(sandboxId, environment) {

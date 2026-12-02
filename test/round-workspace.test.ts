@@ -1,14 +1,14 @@
 // The round workspace of a Steward round, on the local Sandbox backend with real git and the standalone fake Forge. No
 // TestInstance and no model script: each case does what a round does and reads what a caller sees, such as the result
 // of the checked import and the Sandboxes left on the backend.
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Forge } from "../src/forge/forge.ts";
 import type { SandboxEnvironment } from "../src/instance-config/instance-config.ts";
 import { createSandboxBackend, type Sandbox, type SandboxBackend } from "../src/sandbox/sandbox.ts";
-import { createRoundWorkspaces, type RoundWorkspace, type RoundWorkspaces } from "../src/steward/round-workspace.ts";
+import { createRoundWorkspaces, hostMirrorPath, type RoundWorkspace, type RoundWorkspaces } from "../src/steward/round-workspace.ts";
 import { FakeForge, type FakePullRequest } from "./harness/fake-forge.ts";
 import { environment, sandboxSettings } from "./sandbox-drivers/driver-case.ts";
 
@@ -197,7 +197,7 @@ describe("Round workspace", () => {
 
 	it("makes a lost host mirror again, so the checked import works", async () => {
 		const { head, sandbox } = await made();
-		await rm(join(dataDir, "steward"), { recursive: true, force: true });
+		await rm(hostMirrorPath(dataDir, "steward-round"), { recursive: true, force: true });
 
 		await workspace().make(REPO, head);
 		await sh(sandbox, "echo c > a.txt");
@@ -220,21 +220,23 @@ describe("Round workspace", () => {
 
 	it("removes the Sandbox and the host mirror", async () => {
 		await made();
+		expect(await hostMirrorExists()).toBe(true);
 
 		await workspaces.remove("steward-round");
 
 		expect(await backend.open("steward-round", environment())).toBeUndefined();
-		expect(await hostMirrors()).toEqual([]);
+		expect(await hostMirrorExists()).toBe(false);
 	});
 
 	it("removes the host mirror also when the destroy fails", async () => {
 		await made();
+		expect(await hostMirrorExists()).toBe(true);
 		const failing = wrap(backend, { destroy: () => Promise.reject(new Error("destroy failed")) });
 		workspaces = createRoundWorkspaces({ sandboxes: failing, forge: branchExport(forge), dataDir });
 
 		await expect(workspaces.remove("steward-round")).rejects.toThrow("destroy failed");
 
-		expect(await hostMirrors()).toEqual([]);
+		expect(await hostMirrorExists()).toBe(false);
 	});
 
 	it("gives no setup script when the Sandbox environment has none", async () => {
@@ -313,9 +315,12 @@ describe("Round workspace", () => {
 		);
 	});
 
-	/** The host mirrors in the steward folder of the data folder. */
-	async function hostMirrors(): Promise<string[]> {
-		return readdir(join(dataDir, "steward")).catch(() => []);
+	/** Whether the host mirror of the Sandbox id exists. */
+	async function hostMirrorExists(id = "steward-round"): Promise<boolean> {
+		return stat(hostMirrorPath(dataDir, id)).then(
+			() => true,
+			() => false,
+		);
 	}
 });
 
