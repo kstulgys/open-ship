@@ -1,10 +1,10 @@
-// The round workspace: the Sandbox and the host mirror of one Steward round, or of the merge that
+// The round workspace holds the Sandbox and the host mirror of one Steward round. It also serves the merge that
 // `steward.update_branch: behind` makes with no model call. The host mirror is a bare git repository on the Instance
-// host for each Sandbox id.
+// host, one for each Sandbox id.
 //
-// The module holds the checks of ADR 0003. It takes the commits out of the Sandbox as a git bundle and checks them in
+// The module holds the checks of ADR 0003. It takes the commits out of the Sandbox as a git bundle. It checks them in
 // the host mirror, because the Instance does not trust what the Sandbox says. It gets only the branch export of the
-// Forge: it cannot push, comment or change labels. The Steward pushes only what the checked import gives.
+// Forge. It cannot push, comment or change labels. The Steward pushes only what the checked import gives.
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Forge, RepoRef } from "../forge/forge.ts";
@@ -53,9 +53,14 @@ export type SetupResult =
 	| { readonly kind: "ran" }
 	| { readonly kind: "failed"; readonly exitCode: number; readonly output: string };
 
+/** A branch and the commit that it is at. */
+export interface BranchAt {
+	readonly ref: string;
+	readonly sha: string;
+}
+
 export interface CheckedImportRequest {
-	readonly headRef: string;
-	readonly headSha: string;
+	readonly head: BranchAt;
 	/** The commit message of the changes that are not committed. */
 	readonly message: string;
 	/** The files with merge conflicts when the round started. Empty when the round has no conflict. */
@@ -68,7 +73,7 @@ export interface RoundWorkspace {
 	 * Open the Sandbox. When the Sandbox is gone or the host mirror does not have the head commit, export the head branch,
 	 * fill a new host mirror from it and create the Sandbox.
 	 */
-	make(repo: RepoRef, head: { readonly ref: string; readonly sha: string }, size?: SandboxRequestSize): Promise<void>;
+	make(repo: RepoRef, head: BranchAt, size?: SandboxRequestSize): Promise<void>;
 	/**
 	 * Run the setup script of the Sandbox environment in the Sandbox checkout. The files that it adds stay out of the
 	 * commits.
@@ -78,7 +83,7 @@ export interface RoundWorkspace {
 	 * Start a merge of the base branch into the head branch in the Sandbox, and return the files with conflicts. A merge
 	 * that is started or done is not started again. Any other failure of the merge throws.
 	 */
-	merge(repo: RepoRef, head: { readonly ref: string }, base: { readonly ref: string; readonly sha: string }): Promise<string[]>;
+	merge(repo: RepoRef, head: Pick<BranchAt, "ref">, base: BranchAt): Promise<string[]>;
 	/**
 	 * Commit the changes in the Sandbox, take the new commits out and check them on the host. Throws when the Sandbox is
 	 * gone.
@@ -87,10 +92,12 @@ export interface RoundWorkspace {
 }
 
 export interface RoundWorkspaces {
-	open(sandboxId: string, environment: SandboxEnvironment): RoundWorkspace;
+	/** Give the workspace of a Sandbox id. It opens nothing: each operation of the workspace opens the Sandbox. */
+	forSandbox(sandboxId: string, environment: SandboxEnvironment): RoundWorkspace;
 	/**
 	 * Destroy the Sandbox and remove the host mirror, also when the destroy fails. It needs no Sandbox environment, so it
-	 * works after a restart also when the Repo config cannot be read.
+	 * works after a restart also when the Repo config cannot be read. A workspace needs a Sandbox environment, so
+	 * remove stays here and not on the workspace.
 	 */
 	remove(sandboxId: string): Promise<void>;
 }
@@ -101,6 +108,12 @@ const SETUP_OUTPUT_CHARS = 4_000;
 /** A line that starts or ends a conflict, as `git grep -E` reads it. */
 const CONFLICT_MARKER = "^(<{7}|>{7})( |$)";
 
+/** The path of the host mirror of a Sandbox id, in the data folder. */
+export function hostMirrorPath(dataDir: string, sandboxId: string): string {
+	// Keep this path: a session that runs during an upgrade finds its host mirror.
+	return join(dataDir, "steward", `${sandboxId}.git`);
+}
+
 export function createRoundWorkspaces(options: {
 	readonly sandboxes: SandboxBackend;
 	/** Only the branch export: the module never pushes, comments or changes labels. */
@@ -108,15 +121,14 @@ export function createRoundWorkspaces(options: {
 	readonly dataDir: string;
 }): RoundWorkspaces {
 	const { sandboxes } = options;
-	// Keep this path: a session that runs during an upgrade finds its host mirror.
-	const mirrorOf = (sandboxId: string) => join(options.dataDir, "steward", `${sandboxId}.git`);
+	const mirrorOf = (sandboxId: string) => hostMirrorPath(options.dataDir, sandboxId);
 
 	return {
-		open(sandboxId, environment) {
+		forSandbox(sandboxId, environment) {
 			const mirror = mirrorOf(sandboxId);
-			const opened = async (): Promise<Sandbox> => {
+			const opened = async (gone = `The Sandbox ${sandboxId} is gone`): Promise<Sandbox> => {
 				const sandbox = await sandboxes.open(sandboxId, environment);
-				if (!sandbox) throw new Error(`The Sandbox ${sandboxId} is gone`);
+				if (!sandbox) throw new Error(gone);
 				return sandbox;
 			};
 			return {
@@ -159,9 +171,9 @@ export function createRoundWorkspaces(options: {
 					if (!merging && !merged) {
 						await sandbox.fetch(await options.forge.exportBranch(repo, base.ref, base.sha));
 						const message = `Merge branch '${base.ref}' into ${head.ref}`;
-						// A conflict ends the merge with exit code 1 and leaves it started, with the files with conflicts unmerged in
-						// the index; they are listed below. git 2.39 also ends with exit code 1 and writes MERGE_HEAD when it cannot
-						// write the index, but then no file is unmerged: that merge did not start.
+						// A conflict ends the merge with exit code 1. The merge stays started, and the files with conflicts stay
+						// unmerged in the index. The code below lists them. When git 2.39 cannot write the index, it also ends with
+						// exit code 1 and writes MERGE_HEAD. But then no file is unmerged, so that merge did not start.
 						const merge = await sandbox.run(["git", "merge", "--no-ff", "--no-edit", "-m", message, base.sha]);
 						const started =
 							merge.exitCode === 1 &&
@@ -177,9 +189,9 @@ export function createRoundWorkspaces(options: {
 					return unmerged.stdout.split("\n").filter(Boolean);
 				},
 
-				async checkedImport({ headRef, headSha, message, conflictFiles }) {
-					const sandbox = await sandboxes.open(sandboxId, environment);
-					if (!sandbox) throw new Error("The Sandbox is gone. Nothing was pushed.");
+				async checkedImport({ head, message, conflictFiles }) {
+					const { ref: headRef, sha: headSha } = head;
+					const sandbox = await opened("The Sandbox is gone. Nothing was pushed.");
 					// This check in the Sandbox is not trusted. It gives the model the refusal before a commit is made.
 					if (conflictFiles.length > 0) {
 						const found = await sandbox.run(["git", "grep", "-l", "-E", CONFLICT_MARKER, "--", ...conflictFiles]);
