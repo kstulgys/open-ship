@@ -504,6 +504,7 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				body: data.body ?? "",
 				draft: data.draft === true,
 				open: data.state === "open",
+				merged: data.merged === true,
 				author: data.user?.login ?? "",
 				authorIsBot: data.user?.type === "Bot",
 				headRef: data.head.ref,

@@ -133,6 +133,27 @@ describe("A Steward session ends", () => {
 		expect(await instance.forge.branchHead("acme/app", pr.headRef)).toBe(pr.headSha);
 	});
 
+	it("at a merge during a round: the push is refused, and the comment says that the change is on no branch", async () => {
+		instance = await TestInstance.start();
+		const pr = await gitPullRequest(instance, 116);
+		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
+		instance.steward.reply(async () => {
+			await instance!.sendPullRequest("closed", instance!.forge.merge(pr));
+			return toolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
+		});
+		instance.steward.replyWithToolCall("push", { message: "Start the sum at 0" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "I fixed it, but the push was refused. The change needs to be pushed." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /pushed no change/) === 1);
+
+		const [comment] = instance.forge.comments(pr.repo, pr.number).filter((c) => /pushed no change/.test(c.body));
+		expect(comment!.body).toMatch(/^\*\*Open Ship Steward\*\* pushed no change: the pull request was merged while the round ran\./);
+		expect(comment!.body).toContain("make it again in a new pull request");
+		expect(instance.forge.pushes).toEqual([]);
+		expect(await instance.forge.branchHead("acme/app", pr.headRef)).toBe(pr.headSha);
+	});
+
 	it("after 7 days with no activity, on a durable sleep with a controlled clock", async () => {
 		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 113);

@@ -131,6 +131,8 @@ export interface PullRequest {
 	readonly body: string;
 	readonly draft: boolean;
 	readonly open: boolean;
+	/** The pull request was merged. A merged pull request is not open. `undefined` when the Forge did not say. */
+	readonly merged?: boolean;
 	readonly author: string;
 	/** The account that opened the pull request is a bot (a GitHub App or a bot user). */
 	readonly authorIsBot: boolean;

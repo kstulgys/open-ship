@@ -74,6 +74,8 @@ A later pause, after a round ran, posts a new comment.
 
 A session also ends when the pull request closes, after 7 days with no activity, at the Steward Spend limit of the pull request (`spend_limits.steward_per_pull_request`, see [Spend limits](credentials.md#spend-limits)), and when a round fails with an error. It posts a comment that says why, except on a closed pull request. After an error, the comment gives the error message, and the session removes its Sandbox. Comment `@open-ship steward` to start a new session.
 
+A session can end while a round runs, for example when a person merges the pull request before the Steward pushes its fix. The push of that round is then refused, and its change is lost with the working folder. The "pushed no change" comment says why the session ended and that the change is on no branch. After a merge, it asks for the fix in a new pull request.
+
 ### Disk space of the Steward
 
 The Steward keeps git data on the data volume of the Instance:

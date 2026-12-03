@@ -420,15 +420,36 @@ export function createStewardEngine(options: {
 	}
 
 	/**
+	 * Why the session of a round ended while the round ran: the pull request was merged or closed, or a person stopped
+	 * the session (a stop or a removed label). `ended` is `undefined` while the session runs on. Also returns the pull
+	 * request as the Forge reports it now.
+	 */
+	async function endDuringRound(
+		scope: Pick<StewardScope, "owner" | "repo" | "number" | "stopsAtStart">,
+		readRecord: (key: string) => Promise<Json>,
+	): Promise<{ pull: PullRequest; ended?: string; merged?: boolean }> {
+		const repo = { owner: scope.owner, name: scope.repo };
+		const pull = await forge.getPullRequest({ repo, number: scope.number });
+		if (!pull.open) {
+			return pull.merged ? { pull, ended: "the pull request was merged", merged: true } : { pull, ended: "the pull request was closed" };
+		}
+		const stops = Number((await readRecord(stopsKey(repo, scope.number))) ?? 0);
+		if (stops > (scope.stopsAtStart ?? 0)) return { pull, ended: "a person stopped the session" };
+		return { pull };
+	}
+
+	/**
 	 * Refuse a tool call after the session ended: a stop, a removed label or a closed pull request ends the session at
-	 * once, so nothing is pushed, posted or run again after it. `nothing` says what the tool did not do. Returns the
-	 * pull request as the Forge reports it now.
+	 * once, so nothing is pushed, posted or run again after it. `nothing` says what the tool did not do. The error names
+	 * why the session ended, so the summary of the round can say it. Returns the pull request as the Forge reports it now.
 	 */
 	async function refuseAfterEnd(scope: StewardScope, call: HostToolCall, nothing: string): Promise<PullRequest> {
-		const repo = { owner: scope.owner, name: scope.repo };
-		const stops = Number((await call.readRecord(stopsKey(repo, scope.number))) ?? 0);
-		const pull = stops > (scope.stopsAtStart ?? 0) ? undefined : await forge.getPullRequest({ repo, number: scope.number });
-		if (!pull?.open) throw new Error(`Refused: the Steward session has ended. ${nothing} Call finish_steward.`);
+		const { pull, ended } = await endDuringRound(scope, (key) => call.readRecord(key));
+		if (ended !== undefined) {
+			throw new Error(
+				`Refused: the Steward session has ended, because ${ended} while this round ran. ${nothing} No change of this round can reach a branch: the working folder is deleted after the round. Call finish_steward, and say in the summary that the change is not on the pull request.`,
+			);
+		}
 		return pull;
 	}
 
@@ -860,7 +881,14 @@ export function createStewardEngine(options: {
 					const error = result === undefined ? await run.agentError(key) : undefined;
 					const why =
 						result?.summary ?? (error === undefined ? "The Steward ended without a summary." : `The model call failed: ${error}`);
-					await postOnce(run, input, `round ${state.round} done`, `**Open Ship Steward** pushed no change.\n\n${why}\n\n${payerLine(run.paidBy)}`);
+					// The summary of the model can ask people to push the change. When the session ended during the round, the
+					// headline says that the change is gone, so nobody waits for it.
+					const { ended, merged } = await endDuringRound(scope, (key) => run.readRecord(key));
+					const headline =
+						ended === undefined
+							? "**Open Ship Steward** pushed no change."
+							: `**Open Ship Steward** pushed no change: ${ended} while the round ran. The change of the round is on no branch, and its working folder is deleted.${merged ? " To keep the fix, make it again in a new pull request." : ""}`;
+					await postOnce(run, input, `round ${state.round} done`, `${headline}\n\n${why}\n\n${payerLine(run.paidBy)}`);
 				}
 				await disposeWorkspace(run, sandboxId);
 				await setLabel(input, STEWARD_WORKING_LABEL, false);
