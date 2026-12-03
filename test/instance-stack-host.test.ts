@@ -1,0 +1,46 @@
+// What an Instance stack reads from the deploy environment: which stages are protected, and which variables of the
+// Instance config hold secrets that the stack copies to the server and the nodes.
+import { readFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+import { isProtectedStage, secretNames } from "../src/stack/host.ts";
+
+describe("Protected stages", () => {
+	it("protects prod and production when OPEN_SHIP_PROTECTED_STAGES is not set", () => {
+		expect(["prod", "production", "dev", "smoke"].filter((stage) => isProtectedStage(stage, undefined))).toEqual(["prod", "production"]);
+	});
+
+	it("protects the stages that OPEN_SHIP_PROTECTED_STAGES lists, and only those", () => {
+		expect(["prod", "live", "acme"].filter((stage) => isProtectedStage(stage, "live, acme"))).toEqual(["live", "acme"]);
+		expect(isProtectedStage("prod", "none")).toBe(false);
+	});
+});
+
+describe("Secrets of the Instance config", () => {
+	it("names each variable of the example Instance config, and the default variables of the Sandbox backends", async () => {
+		const yaml = await readFile(new URL("../open-ship.example.yml", import.meta.url), "utf8");
+		expect(secretNames(yaml)).toEqual([
+			"ANTHROPIC_API_KEY",
+			"E2B_API_KEY",
+			"GITHUB_APP_PRIVATE_KEY",
+			"GITHUB_WEBHOOK_SECRET",
+			"REMOTE_SANDBOX_TOKEN",
+			"SPRITES_TOKEN",
+		]);
+	});
+
+	it("names the variables of credentials, sign-in keys, Sandbox tokens and Sandbox secrets", () => {
+		const yaml = [
+			"credentials:",
+			"  openai: { type: api_key, env: OPENAI_KEY }",
+			"sign_in_key_env: SIGN_IN_KEY",
+			"dashboard:",
+			"  proxy_secret_env: PROXY_SECRET",
+			"sandbox:",
+			"  sprites: { token_env: MY_SPRITES }",
+			"  repo_secrets: [NPM_TOKEN]",
+			"  environments:",
+			"    default: { secrets: [PYPI_TOKEN] }",
+		].join("\n");
+		expect(secretNames(yaml)).toEqual(expect.arrayContaining(["OPENAI_KEY", "SIGN_IN_KEY", "PROXY_SECRET", "MY_SPRITES", "NPM_TOKEN", "PYPI_TOKEN"]));
+	});
+});
