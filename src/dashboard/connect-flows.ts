@@ -1,11 +1,11 @@
 // Connect flows of Personal sign-ins. A flow runs the pi-ai sign-in of one provider for one Member in the Instance
-// process. The "My sign-in" page reads the state of the flow and posts what the Member types. Each Member has at most
+// process. The "My AI subscription" page reads the state of the flow and posts what the Member types. Each Member has at most
 // one flow. A flow that waits more than 15 minutes is cancelled. Flows are held in memory only: a restart drops an open
 // flow, and the Member starts again.
 import type { Clock } from "../durable/durable.ts";
 import type { AuthInteraction, PersonalSignIns } from "../models/models.ts";
 
-/** What the "My sign-in" page shows of a flow. */
+/** What the "My AI subscription" page shows of a flow. */
 export interface FlowView {
 	readonly provider: string;
 	/** `waiting`: the flow needs nothing from the Member now. `prompt`: it waits for the Member's answer. */

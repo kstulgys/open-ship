@@ -89,13 +89,13 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
    fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml
    ```
 
-   > When an automated service uses a consumer subscription, this can break the terms of the provider. This is also true when each person pays only for their own work. Read [Sign in to a model subscription](../credentials/subscription-sign-in.md) before you turn Personal sign-ins on. The "My sign-in" page tells each Member this before they connect.
+   > When an automated service uses a consumer subscription, this can break the terms of the provider. This is also true when each person pays only for their own work. Read [Sign in to a model subscription](../credentials/subscription-sign-in.md) before you turn Personal sign-ins on. The "My AI subscription" page tells each Member this before they connect.
 
-   **Done when:** the top of the dashboard shows **My sign-in**. The page **My sign-in** says `You have no Personal sign-in. Runs that you cause use the Instance Credential.` When the Fly secret `OPEN_SHIP_SIGN_IN_KEY` is not set, the Instance does not start, and `fly logs --no-tail` shows `sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set; it holds the key of the Personal sign-ins`.
+   **Done when:** the top of the dashboard shows **My AI subscription**. The page **My AI subscription** shows **Not connected** and says `You have not connected an AI subscription. Until you do, the AI account of this Open Ship pays for the Runs that you cause.` When the Fly secret `OPEN_SHIP_SIGN_IN_KEY` is not set, the Instance does not start, and `fly logs --no-tail` shows `sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set; it holds the key of the Personal sign-ins`.
 
-6. Connect your Personal sign-in. On **My sign-in**, select **Connect Anthropic (Claude Pro/Max)**. Select **Open the sign-in page of the provider**, and sign in to Anthropic. Copy the code that Anthropic shows, paste it into the field `Paste the code Anthropic shows after you sign in:`, and select **Send**.
+6. Connect your Personal sign-in. On **My AI subscription**, select **Connect Anthropic (Claude Pro/Max)**. Select **Open the sign-in page**, and sign in to Anthropic. Copy the code that Anthropic shows, paste it into the field `Paste the code Anthropic shows after you sign in:`, and select **Send**.
 
-   **Done when:** under **Your sign-in**, the table shows the provider `anthropic` and the state `working`.
+   **Done when:** the card **Your AI subscription** shows **Connected** and the provider `Anthropic (Claude Pro/Max)`.
 
 7. See who pays. Open a new pull request in `acme/app`. You opened it, so you are the Payer of its automatic Review, and your Personal sign-in pays for it. [Personal sign-ins](../credentials/personal-sign-ins.md) gives the Payer of each kind of Run. The Spend limits do not count the Spend that a Personal sign-in pays for.
 
@@ -115,9 +115,9 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
    fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml
    ```
 
-   To see the result, select **Disconnect** on **My sign-in**, and open a new pull request in `acme/app`.
+   To see the result, select **Disconnect** on **My AI subscription**, and open a new pull request in `acme/app`.
 
-   **Done when:** the `Open Ship Review` Check has the title `Not started: no Personal sign-in pays`, and the pull request has the comment `**Open Ship** did not start this Review: @<login> has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @<login>, connect your subscription on My sign-in, then start the Run again: https://<app>.fly.dev/me/sign-in`. Then connect your sign-in again as in step 6, and comment `@open-ship review` on the pull request. The new Review shows `Paid by @<login> (anthropic subscription)`.
+   **Done when:** the `Open Ship Review` Check has the title `Not started: no Personal sign-in pays`, and the pull request has the comment `**Open Ship** did not start this Review: @<login> has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @<login>, connect your subscription on My AI subscription, then start the Run again: https://<app>.fly.dev/me/sign-in`. Then connect your sign-in again as in step 6, and comment `@open-ship review` on the pull request. The new Review shows `Paid by @<login> (anthropic subscription)`.
 
 ## What you have now
 

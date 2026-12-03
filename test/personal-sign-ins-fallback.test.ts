@@ -63,7 +63,7 @@ async function botPullRequest(open: TestInstance, number: number): Promise<FakeP
 	return pr;
 }
 
-/** The comments of Open Ship that link to "My sign-in". */
+/** The comments of Open Ship that link to "My AI subscription". */
 function signInComments(open: TestInstance, number: number): string[] {
 	return open.forge
 		.comments("acme/app", number)
@@ -78,6 +78,24 @@ function reviewCheck(open: TestInstance, pr: FakePullRequest) {
 }
 
 describe("fallback: none", () => {
+	it("tells a Member with no sign-in, and a Member whose sign-in the provider rejected, that their Runs do not start", async () => {
+		const open = await start("none");
+		const alice = await member(open, "alice");
+
+		expect((await alice.page("/me/sign-in")).body).toContain(
+			"You have not connected an AI subscription. Until you do, the Runs that you cause do not start.",
+		);
+		open.subscription.signInLifetimeMs = -1_000;
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		open.subscription.refreshError = "invalid_grant: refresh token revoked";
+		await commandReview(open, 60, "alice");
+
+		const page = (await alice.page("/me/sign-in")).body;
+		expect(page).toContain("Needs reconnect");
+		expect(page).toContain("The provider rejected your sign-in. Connect your subscription again. Until you do, the Runs that you cause do not start.");
+		expect(page).toContain("Connect again</button>");
+	});
+
 	it("does not start a Command Review of a Member with no sign-in: one comment with the link, and a neutral Check", async () => {
 		const open = await start("none");
 
@@ -243,7 +261,7 @@ describe("fallback: instance (the default)", () => {
 });
 
 describe("A Personal sign-in that the provider rejects", () => {
-	it("ends the Run, posts one comment that names the Member, and My sign-in shows needs reconnect", async () => {
+	it("ends the Run, posts one comment that names the Member, and My AI subscription shows Needs reconnect", async () => {
 		const open = await start(undefined);
 		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
@@ -262,7 +280,7 @@ describe("A Personal sign-in that the provider rejects", () => {
 		expect(check).toMatchObject({ status: "completed", conclusion: "neutral" });
 		expect(check.output.title).toBe("Stopped: Personal sign-in rejected");
 		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
-		expect((await alice.page("/me/sign-in")).body).toContain("needs reconnect");
+		expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
 	});
 
 	it("makes the next Run of that Member use the fallback, until the Member connects again", async () => {
@@ -646,7 +664,7 @@ describe("fallback: payer, the payer line and the Spend", () => {
 	});
 });
 
-describe("fallback: payer on My sign-in", () => {
+describe("fallback: payer on My AI subscription", () => {
 	it("tells a Member with no sign-in that the Fallback Payer pays, and tells the Fallback Payer what their sign-in pays for", async () => {
 		const open = await startPayer();
 		const alice = await member(open, "alice");
@@ -654,13 +672,15 @@ describe("fallback: payer on My sign-in", () => {
 		await connectPersonalSignIn(alice, "scripted-sub", "alice");
 
 		const bobPage = (await bob.page("/me/sign-in")).body;
-		expect(bobPage).toContain("You have no Personal sign-in. The Fallback Payer @alice pays for the Runs that you cause.");
-		expect(bobPage).not.toContain("You are the Fallback Payer");
+		expect(bobPage).toContain("You have not connected an AI subscription. Until you do, the backup subscription of @alice pays for the Runs that you cause.");
+		expect(bobPage).not.toContain("You are the backup subscription");
 		expect(await bob.json<{ fallback: string; fallbackPayer: string }>("/me/sign-in")).toMatchObject({ fallback: "payer", fallbackPayer: "alice" });
 
 		const alicePage = (await alice.page("/me/sign-in")).body;
-		expect(alicePage).toContain("You are the Fallback Payer of this Instance: your Personal sign-in pays for each Run that no other Personal sign-in pays for.");
-		expect(alicePage).toContain("Open Ship deletes your sign-in. You are the Fallback Payer, so after this the Runs that no other Personal sign-in pays for do not start.");
+		expect(alicePage).toContain("You are the backup subscription of this Open Ship. Your subscription also pays for each Run that the subscription of no other Member pays for.");
+		expect(alicePage).toContain(
+			"Open Ship deletes your sign-in. After that, the Runs that you cause, and each Run that the subscription of no other Member pays for, do not start.",
+		);
 	});
 
 	it("tells a Member whose sign-in the provider rejected that the Fallback Payer pays until they connect again", async () => {
@@ -673,7 +693,7 @@ describe("fallback: payer on My sign-in", () => {
 		open.subscription.refreshError = "invalid_grant: refresh token revoked";
 		await commandReview(open, 50, "bob");
 
-		expect((await bob.page("/me/sign-in")).body).toContain("Until then, the Fallback Payer @alice pays for the Runs that you cause.");
+		expect((await bob.page("/me/sign-in")).body).toContain("Until you do, the backup subscription of @alice pays for the Runs that you cause.");
 	});
 
 	it("tells the Fallback Payer with no sign-in that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
@@ -682,12 +702,12 @@ describe("fallback: payer on My sign-in", () => {
 
 		const page = (await alice.page("/me/sign-in")).body;
 
-		expect(page).toContain("You are the Fallback Payer of this Instance: your Personal sign-in pays for each Run that no other Personal sign-in pays for.");
+		expect(page).toContain("You are the backup subscription of this Open Ship. Your subscription also pays for each Run that the subscription of no other Member pays for.");
 		expect(page).toContain(
-			"You have no Personal sign-in. The Runs that you cause, and each Run that no other Personal sign-in pays for, do not start until you connect one.",
+			"You have not connected an AI subscription. Until you do, the Runs that you cause, and each Run that the subscription of no other Member pays for, do not start.",
 		);
-		expect(page).not.toContain("Instance Credential");
-		expect(page).not.toContain("The Fallback Payer @alice");
+		expect(page).not.toContain("AI account of this Open Ship");
+		expect(page).not.toContain("backup subscription of @alice");
 	});
 
 	it("tells the Fallback Payer whose sign-in the provider rejected that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
@@ -700,16 +720,16 @@ describe("fallback: payer on My sign-in", () => {
 
 		const page = (await alice.page("/me/sign-in")).body;
 
-		expect(page).toContain("You are the Fallback Payer of this Instance");
+		expect(page).toContain("You are the backup subscription of this Open Ship.");
 		expect(page).toContain(
-			"The provider rejected this sign-in. Connect your subscription again below. Until then, the Runs that you cause, and each Run that no other Personal sign-in pays for, do not start.",
+			"The provider rejected your sign-in. Connect your subscription again. Until you do, the Runs that you cause, and each Run that the subscription of no other Member pays for, do not start.",
 		);
-		expect(page).not.toContain("The Fallback Payer @alice");
+		expect(page).not.toContain("backup subscription of @alice");
 	});
 });
 
 describe("fallback: payer when the Fallback Payer's sign-in does not pay", () => {
-	const NO_SIGN_IN = `@alice is the Fallback Payer of this Instance and has no working Personal sign-in. @alice, connect your subscription on My sign-in, then start the Run again: ${MY_SIGN_IN}`;
+	const NO_SIGN_IN = `@alice is the Fallback Payer of this Instance and has no working Personal sign-in. @alice, connect your subscription on My AI subscription, then start the Run again: ${MY_SIGN_IN}`;
 
 	it("does not start the Command Review of a Member with no sign-in when the Fallback Payer has none: the comment and the Check name the Fallback Payer", async () => {
 		const open = await startPayer();
@@ -767,11 +787,11 @@ describe("fallback: payer when the provider rejects the Fallback Payer's sign-in
 		expect(open.subscription.accessTokens).toEqual([]);
 		const comments = signInComments(open, 62);
 		expect(comments).toHaveLength(1);
-		expect(comments[0]).toContain("scripted-sub rejected the Personal sign-in of @alice, so this Run ended. @alice, connect your subscription again on My sign-in");
+		expect(comments[0]).toContain("scripted-sub rejected the Personal sign-in of @alice, so this Run ended. @alice, connect your subscription again on My AI subscription");
 		expect(comments[0]).not.toContain("@bob");
 		expect(reviewCheck(open, rejected)).toMatchObject({ conclusion: "neutral", output: { title: "Stopped: Personal sign-in rejected" } });
 		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
-		expect((await alice.page("/me/sign-in")).body).toContain("needs reconnect");
+		expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
 		const refreshes = open.subscription.refreshes;
 
 		const next = await commandReview(open, 63, "bob");
@@ -820,7 +840,7 @@ describe("fallback: payer when the Fallback Payer has no sign-in, for the Stewar
 		const steward = comments.filter((c) => c.includes("Open Ship Steward"));
 		expect(steward).toHaveLength(1);
 		expect(steward[0]).toContain(
-			`**Open Ship Steward** did not start: @alice is the Fallback Payer of this Instance and has no working Personal sign-in. @alice, connect your subscription on My sign-in, then start the Run again: ${MY_SIGN_IN}`,
+			`**Open Ship Steward** did not start: @alice is the Fallback Payer of this Instance and has no working Personal sign-in. @alice, connect your subscription on My AI subscription, then start the Run again: ${MY_SIGN_IN}`,
 		);
 		expect(steward[0]).not.toContain("@bob");
 		expect(open.forge.pushes).toEqual([]);

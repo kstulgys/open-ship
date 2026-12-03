@@ -3,7 +3,7 @@
 // signed header. With GitHub sign-in, only members of the organization that the Instance config names can sign in.
 // A Member sees the Runs of the Repos they can read, a live view of each Run, Findings, Steward pushes, Spend and
 // Review numbers. No route changes Instance state (ADR 0002), with one exception (ADR 0004). With Personal sign-ins on,
-// a Member connects and disconnects their own Personal sign-in on "My sign-in". Each of those writes needs a CSRF
+// a Member connects and disconnects their own Personal sign-in on "My AI subscription". Each of those writes needs a CSRF
 // token. With GitHub sign-in, the token belongs to the session cookie. With proxy sign-in, it belongs to the login and
 // stops working after one hour.
 import { randomBytes } from "node:crypto";
@@ -56,7 +56,7 @@ export interface DashboardOptions {
 	readonly runs: DashboardRuns;
 	readonly spend: Pick<SpendLedger, "run" | "total" | "month">;
 	readonly log: (message: string, error?: unknown) => void;
-	/** Personal sign-ins, with the fallback of the Instance config; without it, there is no "My sign-in" page. */
+	/** Personal sign-ins, with the fallback of the Instance config; without it, there is no "My AI subscription" page. */
 	readonly personal?: { readonly signIns: PersonalSignIns } & PersonalFallback;
 	/** The Instance clock: the time of connection and the time limit of a connect flow. Default: the system clock. */
 	readonly clock?: Clock;
@@ -404,7 +404,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	}
 
 	/**
-	 * A write of "My sign-in": the signed-in Member starts their connect flow, answers its prompt or cancels it, or
+	 * A write of "My AI subscription": the signed-in Member starts their connect flow, answers its prompt or cancels it, or
 	 * disconnects their Personal sign-in.
 	 */
 	async function write(req: IncomingMessage, res: ServerResponse, path: string, connectFlows: ConnectFlows): Promise<void> {
@@ -415,7 +415,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		if (body === undefined) return text(413, "The form is too large.");
 		const user = userOf(req);
 		if (!user || !checkCsrf(req, user, body.get("csrf"))) {
-			return text(403, "The request has no valid session or CSRF token. Open My sign-in again and send the form from there.");
+			return text(403, "The request has no valid session or CSRF token. Open My AI subscription again and send the form from there.");
 		}
 		if (path === "/me/sign-in/connect") {
 			const provider = body.get("provider") ?? "";
