@@ -77,6 +77,12 @@ export function statusWord(status: string): string {
 	return STATUS_WORDS[status]?.word ?? status;
 }
 
+/** The status of a Run as its badge shows it: the word, the badge variant and the dot of a state that still changes. */
+export function statusLook(status: string): { word: string; variant: BadgeVariant; dot: boolean } {
+	const known = STATUS_WORDS[status];
+	return known ? { word: known.word, variant: known.variant, dot: known.dot === true } : { word: status, variant: "outline", dot: false };
+}
+
 /** The status of a Run as a badge. */
 export function statusBadge(status: string): string {
 	const known = STATUS_WORDS[status];

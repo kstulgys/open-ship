@@ -601,7 +601,8 @@ describe("fallback: payer, the payer line and the Spend", () => {
 			provider: "scripted-sub",
 			fallbackPayer: true,
 		});
-		expect((await bob.page(`/run?name=${name}`)).body).toContain("Paid by @alice (scripted-sub subscription, Fallback Payer)");
+		// The Run page says it in page words: "backup subscription" for the Fallback Payer.
+		expect((await bob.page(`/run?name=${name}`)).body).toContain("Paid by the scripted-sub subscription of @alice, the backup subscription.");
 		type MySpend = { mine: { total: { totalTokens: number } } };
 		expect((await alice.json<MySpend>("/spend?month=2026-11")).mine.total.totalTokens).toBe(tokens);
 		expect((await bob.json<MySpend>("/spend?month=2026-11")).mine.total.totalTokens).toBe(0);

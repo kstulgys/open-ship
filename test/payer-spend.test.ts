@@ -189,7 +189,8 @@ describe("The payer line", () => {
 		const name = open.reviewRunName(pr);
 		const run = await alice.json<{ run: { paidBy: unknown } }>(`/run?name=${encodeURIComponent(name)}`);
 		expect(run.run.paidBy).toEqual({ type: "personal", login: "alice", provider: "scripted-sub" });
-		expect((await alice.page(`/run?name=${encodeURIComponent(name)}`)).body).toContain("Paid by @alice (scripted-sub subscription)");
+		// The Run page says it in page words: "subscription" for a Personal sign-in.
+		expect((await alice.page(`/run?name=${encodeURIComponent(name)}`)).body).toContain("Paid by the scripted-sub subscription of @alice.");
 	});
 
 	it("says Instance Credential in the Review Check details and on the Run page when the Instance pays", async () => {
@@ -204,8 +205,9 @@ describe("The payer line", () => {
 		const name = open.reviewRunName(pr);
 		expect((await bob.json<{ run: { paidBy: unknown } }>(`/run?name=${encodeURIComponent(name)}`)).run.paidBy).toEqual({ type: "instance" });
 		const page = (await bob.page(`/run?name=${encodeURIComponent(name)}`)).body;
-		expect(page).toContain("Instance Credential");
-		expect(page).not.toContain("Paid by");
+		// The Run page says it in page words: "the AI account of this Open Ship" for the Instance Credential.
+		expect(page).toContain("Paid by the AI account of this Open Ship.");
+		expect(page).not.toContain("subscription of @");
 	});
 });
 
