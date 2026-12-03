@@ -1,6 +1,6 @@
 # Dashboard
 
-The dashboard is a web page on the same port as the webhooks. It only reads, except for "My sign-in" (see [Personal sign-ins](credentials/personal-sign-ins.md)). It shows:
+The dashboard is a web page on the same port as the webhooks. It only reads, except for "My AI subscription" (see [Personal sign-ins](credentials/personal-sign-ins.md)). It shows:
 
 - the pull requests (`/`): one row for each pull request, newest activity first, with a badge for each Agent that ran (the status of its newest Review, Steward session or Approvals evaluation), the Spend and a link to the pull request on GitHub. A Run with no pull request, such as a Policy change Run, is a row of its own. Each page groups the newest 50 Runs, with a link to the older Runs, so a pull request can show on two pages. The JSON answer lists the Runs of the page and gives the path of the next page in `next`;
 - the Findings that each Review posted, and the Steward pushes with their commits;
@@ -64,7 +64,7 @@ The Instance accepts a header only when the signature is correct and `<time>` is
 
 The proxy must remove each `X-Open-Ship-Sign-In` header that comes from the browser, and the Instance port must be reachable only through the proxy. A person who can send a request to the Instance directly with a valid header can sign in as any login. Keep the proxy secret out of every Sandbox environment: the Instance does not start when a Sandbox environment names its variable.
 
-Each person still sees only the Runs of connected Repos where they have read access. With Personal sign-ins on, "My sign-in" works as with GitHub sign-in. Each write needs the CSRF token from the page. With proxy sign-in there is no session cookie. The token then belongs to the login, and it stops working one hour after the page made it.
+Each person still sees only the Runs of connected Repos where they have read access. With Personal sign-ins on, "My AI subscription" works as with GitHub sign-in. Each write needs the CSRF token from the page. With proxy sign-in there is no session cookie. The token then belongs to the login, and it stops working one hour after the page made it.
 
 ## The top bar and the assets
 
@@ -83,4 +83,4 @@ The pages load their stylesheet, the Geist font (SIL Open Font License 1.1) and 
 
 ## Writes and the live view
 
-The dashboard cannot change settings or start Runs: it answers only GET and HEAD requests (ADR 0002). The one exception: with Personal sign-ins on, "My sign-in" takes POST requests to connect or disconnect the Member's own Personal sign-in (ADR 0004). The live view uses a WebSocket at `/live`. After a reconnect or a restart of the Instance, the page connects again and shows the current state of the Run. Streamed text reaches storage within about 1 second, so a crash can lose the last second of streamed text from the view.
+The dashboard cannot change settings or start Runs: it answers only GET and HEAD requests (ADR 0002). The one exception: with Personal sign-ins on, "My AI subscription" takes POST requests to connect or disconnect the Member's own Personal sign-in (ADR 0004). The live view uses a WebSocket at `/live`. After a reconnect or a restart of the Instance, the page connects again and shows the current state of the Run. Streamed text reaches storage within about 1 second, so a crash can lose the last second of streamed text from the view.
