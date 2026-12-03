@@ -71,7 +71,7 @@ A Subscription sign-in that one Member connects for themselves on the dashboard.
 _Avoid_: user credential, my subscription, account link
 
 **Payer**:
-The Member whose Personal sign-in pays for a Run. A Command can start a Run, or turn on Runs that start later. The person who commented the Command pays for those Runs. The person who started a Steward session pays for that session. The person who re-runs the Review Check pays for the Review that it starts. For other automatic Runs, the person who opened the pull request pays. For example, the person who commented the Command `review always` pays for the Reviews on later pushes. A Run that no Member pays for uses a Credential from the Instance config, or does not start when the Personal sign-in fallback is `none`. When the fallback is `payer` and the fallback applies, the Fallback Payer is the Payer of the Run.
+The Member whose Personal sign-in pays for a Run. A Command can start a Run, or turn on Runs that start later. The person who commented the Command pays for those Runs. The person who started a Steward session pays for that session. The person who re-runs the Review Check pays for the Review that it starts. For an Automatic Review, the person who opened the pull request pays, except after the Command `review always`. Then the person who commented that Command pays for the Reviews on later pushes. For other automatic Runs, the person who opened the pull request pays. A Run that no Member pays for uses a Credential from the Instance config, or does not start when the Personal sign-in fallback is `none`. When the fallback is `payer` and the fallback applies, the Fallback Payer is the Payer of the Run.
 _Avoid_: owner, billed user, sponsor
 
 **Fallback Payer**:
@@ -117,6 +117,10 @@ _Avoid_: code review job, scan
 **Review Run**:
 The Run of one Review. One head commit can have more than one Review Run, for example when a Review runs again at a deeper Review level.
 _Avoid_: review job, review pass
+
+**Automatic Review**:
+A Review that starts with no person asking for it. The Repo config, the Command `review always` or a Policy that reads `open-ship/code_review` starts it. The person who opened the pull request pays for it. After `review always`, the person who commented that Command pays for it.
+_Avoid_: auto review, scheduled review
 
 **Review level**:
 How deep a Review goes: Quick, Standard or Deep.

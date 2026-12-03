@@ -4,7 +4,7 @@
 // person asks (`@open-ship steward` or the `open-ship-steward` label), and sends later events and Commands
 // (`@open-ship stop`, `@open-ship <instruction>`) to the session.
 import { changedPaths } from "../forge/diff.ts";
-import { type CheckRun, canWrite, type CommentReaction, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
+import { type CheckRun, canWrite, type CommentReaction, type Forge, openerOf, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
 import type { ApprovalsRequest } from "../approvals/approvals.ts";
 import type { MergeGroupRequest } from "../approvals/merge-queue.ts";
 import { changesPolicy, type PolicyChangeRequest } from "../approvals/policy-change.ts";
@@ -13,18 +13,19 @@ import { resolveReplyMarker } from "../approvals/commands.ts";
 import { MAX_RESOLVE_IDS } from "../approvals/code-review.ts";
 import { FINDING_ID } from "../review/findings.ts";
 import { readPullRequestFindings } from "../review/result.ts";
-import type {
-	CheckRerunEvent,
-	CheckRunEvent,
-	CheckSuiteRerunEvent,
-	CommentChangeEvent,
-	ForgeEvent,
-	LabelEvent,
-	PullRequestEvent,
-	PullRequestInfo,
-	PushEvent,
-	ReviewCommentEvent,
-	ReviewEvent,
+import {
+	type CheckRerunEvent,
+	type CheckRunEvent,
+	type CheckSuiteRerunEvent,
+	type CommentChangeEvent,
+	type ForgeEvent,
+	type LabelEvent,
+	type PullRequestEvent,
+	type PullRequestInfo,
+	pullRequestInfo,
+	type PushEvent,
+	type ReviewCommentEvent,
+	type ReviewEvent,
 } from "../forge/webhooks.ts";
 import type { SignalRunResult } from "../durable/durable.ts";
 import { type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
@@ -595,20 +596,4 @@ function stewardStartsOn(config: RepoConfig, pr: PullRequestInfo): boolean {
 	const author = pr.author.toLowerCase();
 	if (authors.include.length > 0 && !authors.include.includes(author)) return false;
 	return !authors.exclude.includes(author);
-}
-
-function pullRequestInfo(pr: PullRequest): PullRequestInfo {
-	return {
-		number: pr.number,
-		title: pr.title,
-		body: pr.body,
-		draft: pr.draft,
-		fork: pr.fork,
-		author: pr.author,
-		authorIsBot: pr.authorIsBot,
-		headRef: pr.headRef,
-		headSha: pr.headSha,
-		baseRef: pr.baseRef,
-		baseSha: pr.baseSha,
-	};
 }

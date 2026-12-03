@@ -1,6 +1,6 @@
 // Inbound side of the Forge module: verify a GitHub webhook delivery and turn it into a Forge event.
 import { verify } from "@octokit/webhooks-methods";
-import type { MergeGroupRef, RepoRef } from "./forge.ts";
+import type { MergeGroupRef, PullRequest, RepoRef } from "./forge.ts";
 
 export interface PullRequestInfo {
 	readonly number: number;
@@ -16,6 +16,23 @@ export interface PullRequestInfo {
 	readonly headSha: string;
 	readonly baseRef: string;
 	readonly baseSha: string;
+}
+
+/** The pull request info of a pull request that the Forge read. */
+export function pullRequestInfo(pr: PullRequest): PullRequestInfo {
+	return {
+		number: pr.number,
+		title: pr.title,
+		body: pr.body,
+		draft: pr.draft,
+		fork: pr.fork,
+		author: pr.author,
+		authorIsBot: pr.authorIsBot,
+		headRef: pr.headRef,
+		headSha: pr.headSha,
+		baseRef: pr.baseRef,
+		baseSha: pr.baseSha,
+	};
 }
 
 /** The `pull_request` actions that Open Ship reads. */
