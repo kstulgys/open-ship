@@ -1,10 +1,11 @@
 // The Steward: it keeps one pull request green. A Steward session is one long-lived Run for each pull request. It
 // sleeps between events with no model calls; Forge events and Commands wake it. Each time it has work (a failing check
-// it has not tried, a merge conflict with the base branch, or an instruction from `@open-ship <instruction>`), it runs one round: a model fixes the pull
+// it has not tried, a merge conflict with the base branch, a review comment, an Important Finding, a Classifier answer
+// that holds the Approvals Check, or an instruction from `@open-ship <instruction>`), it runs one round: a model fixes the pull
 // request in a fresh Sandbox and asks the Instance to push. `steward.update_branch` in the Repo config sets whether it
 // merges the base branch in only for a conflict, also when the head branch is behind (with no model call), or never.
 // The session ends at `@open-ship stop`, when the label is removed, when the pull request closes, at the Steward Spend
-// limit of the pull request, or after 7 days with no activity. An Instance or Repo monthly Spend limit does not end it:
+// limit of the pull request, when a round fails with an error, or after 7 days with no activity. An Instance or Repo monthly Spend limit, or a model call refused with HTTP 402, does not end it:
 // the session is Paused. It says so once, sleeps, and goes on at the next event when Spend allows.
 //
 // The Sandbox never holds the Forge token (ADR 0003). The push tool runs on the Instance: it takes the Sandbox commits
@@ -226,7 +227,7 @@ type StewardState = {
 	classifiers?: ClassifierWork[];
 	/** The base branch commit that the `update` step merges into a head branch that is behind it (`update_branch: behind`). */
 	update?: Conflict | null;
-	/** A monthly Spend limit stopped the last round or the start of it, and the session said so. A round that runs clears it. */
+	/** A monthly Spend limit or an HTTP 402 stopped the last round or the start of it, and the session said so. A round that runs clears it. */
 	paused?: boolean;
 	/** How many times the session said that it paused, so each pause comment has its own marker. */
 	pauses?: number;
@@ -623,7 +624,7 @@ export function createStewardEngine(options: {
 				await releaseHead(input, state);
 			},
 			/**
-			 * A monthly Spend limit stopped a round or the start of one: the session is Paused. It keeps its watching label
+			 * A monthly Spend limit or an HTTP 402 stopped a round or the start of one: the session is Paused. It keeps its watching label
 			 * and the work it holds, says once why it waits, and sleeps until an event wakes it.
 			 */
 			async pause(input, state, run, stop) {
@@ -670,7 +671,7 @@ export function createStewardEngine(options: {
 
 			/**
 			 * Decide whether a round has work: a failing check no round tried yet, a merge conflict with the base branch,
-			 * or an instruction.
+			 * a review comment, an Important Finding, a Classifier answer that holds the Approvals Check, or an instruction.
 			 */
 			async look(input, state, run) {
 				const pull = await forge.getPullRequest(prOf(input));

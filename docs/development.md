@@ -29,7 +29,7 @@ node scripts/dashboard-fixtures.ts --serve 4400    # also serves the folder on 1
 node scripts/dashboard-fixtures.ts --serve 4400 --host 0.0.0.0   # serves it to the network too, for a browser on another machine
 ```
 
-The states of each page are in `scripts/dashboard-fixtures/<page>.ts`, one file for each module in `src/dashboard/pages/`. To add a state, add a fixture to the file of its page. The shared fixture data (the clock, the top bar of each sign-in mode, Runs and Spend totals) is in `scripts/dashboard-fixtures/data.ts`.
+The states of each page are in `scripts/dashboard-fixtures/<page>.ts`, one file for each module in `src/dashboard/pages/` except `parts.ts`, which holds the shared parts of the pages. To add a state, add a fixture to the file of its page. The shared fixture data (the clock, the top bar of each sign-in mode, Runs and Spend totals) is in `scripts/dashboard-fixtures/data.ts`.
 
 Take the screenshots at 390px and 1280px wide, with the folder served on port 4400. For example, with [agent-browser](https://github.com/vercel-labs/agent-browser):
 

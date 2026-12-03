@@ -61,7 +61,7 @@ This tutorial continues on the Instance of tutorial 01, on Fly. The Operator tur
    - Run `npm test` before each push. Push only when all tests pass.
    ```
 
-   The Steward reads this file from the default branch, before `AGENTS.md` and `CLAUDE.md`. The Review does not read it (see [Steward instructions](../steward.md#steward-instructions)).
+   The Steward reads this file from the base branch of the pull request, before `AGENTS.md` and `CLAUDE.md`. The Review does not read it (see [Steward instructions](../steward.md#steward-instructions)).
 
    **Done when:** the `Open Ship Review` Check of the pull request shows a result, and the pull request has no comment that starts with `` **Open Ship**: `.open-ship/config.yml` in this pull request has ``. When it has such a comment, fix each error that the comment lists, and push. The comment then says `` **Open Ship**: `.open-ship/config.yml` in this pull request is valid (at <sha>). `` The default branch of `acme/app` has the `steward` lines and `.open-ship/steward.md`.
 

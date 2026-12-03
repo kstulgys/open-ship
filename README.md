@@ -38,7 +38,7 @@ For Kubernetes and the other hosts, see [Host an Instance](docs/hosting.md).
 - [Approvals](docs/approvals.md): Policies, Rules, Classifiers, Commands, merge queues.
 - [Steward](docs/steward.md): when a Steward session starts, Steward instructions, Sandbox backends.
 - [Dashboard](docs/dashboard.md): pull requests, AI spend, Reviews and live views, and GitHub sign-in.
-- [Development](docs/development.md): run the tests and CI on your machine, and the contract tests.
+- [Development](docs/development.md): run the tests and CI on your machine, the dashboard fixture pages, and the contract tests.
 
 [GLOSSARY.md](GLOSSARY.md) defines the terms. [docs/adr/](docs/adr/) records the design decisions.
 

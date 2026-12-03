@@ -6,6 +6,8 @@ Amended 2026-11-30 by [ADR 0009](0009-repo-config-can-set-its-sandbox-setup.md):
 
 Superseded in part by ADR 0007 and commit be38f7e (`remote` backend): a Sandbox environment on the `sprites` or `remote` backend has no image, and its setup script prepares the Sandbox.
 
+Superseded in part by commit 6aab140 (`e2b` backend): a Sandbox environment on the `e2b` backend names an E2B template in place of an image.
+
 ## Considered Options
 
 - No secrets in the Sandbox, only a per-Repo image and setup script. This is safer, but the Steward then cannot fix pull requests in Repos that need a private registry or a service token to build.

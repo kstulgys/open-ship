@@ -81,7 +81,7 @@ export async function bootInstance(options: {
 	/** Where an Instance in setup state listens when its config has no `server` block. Tests use port 0. */
 	readonly defaultServer?: { readonly host?: string; readonly port?: number };
 }): Promise<Instance> {
-	// With no GitHub App in the Instance config, the Instance serves only the setup page and the health check.
+	// With no GitHub App and no token broker in the Instance config, the Instance serves only the setup page and the health check.
 	const setup = await readSetupState(options.configPath, options.env, options.defaultServer);
 	if (setup) {
 		const server = await startSetupState(setup, { log: options.log ?? defaultLog, healthPath: HEALTH_PATH });

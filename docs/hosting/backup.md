@@ -1,6 +1,6 @@
 # Back up and restore the data volume
 
-The data volume holds all state of the Instance: the Runs, the Spend ledger, the GitHub App keys that `setup` wrote, the encrypted Subscription sign-ins, the encrypted Personal sign-ins and, until setup ends, the Setup token. A copy of the volume moves the Instance to a new host. On the new host, the Runs that were in progress when the Instance stopped continue from where they stopped.
+The data volume holds all state of the Instance: the Runs, the Spend ledger, the GitHub App keys that `setup` wrote, the encrypted Subscription sign-ins, the encrypted Personal sign-ins, the signing key of dashboard sessions, the device ID that some sign-in flows send and, until setup ends, the Setup token. A copy of the volume moves the Instance to a new host. On the new host, the Runs that were in progress when the Instance stopped continue from where they stopped.
 
 Stop the Instance before you copy the volume. A copy of a running SQLite file can be inconsistent. On the new host, mount the copy at any path and set `data_dir` to it. A Run keeps the paths of its files relative to the data folder, so a Review in progress continues.
 

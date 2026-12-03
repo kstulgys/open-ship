@@ -1,4 +1,4 @@
-// Setup state: an Instance whose config sets no GitHub App. `serve` then answers only the setup page and the health
+// Setup state: an Instance whose config sets no GitHub App and no token broker. `serve` then answers only the setup page and the health
 // check. The setup page creates the GitHub App from the deployed Instance, so the Operator needs no Docker on their own
 // computer. A one-time Setup token from the Instance log guards the page.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";

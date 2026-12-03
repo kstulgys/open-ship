@@ -180,9 +180,10 @@ sandbox:
   # Named Sandbox environments. A Repo config selects one with
   # steward.environment. Model-written code can read every variable of an
   # environment and send it out, so name only scoped, low-risk secrets. An
-  # environment cannot name the GitHub App keys, the sign-in key, the
-  # variable of a Credential, the E2B API key or the Sprites token. See
-  # "Sandbox environments" in docs/steward/sandbox.md.
+  # environment cannot name the variable of an Instance secret, such as the
+  # GitHub App keys, the sign-in key, the variable of a Credential, the E2B
+  # API key or the Sprites token. See "Sandbox environments" in
+  # docs/steward/sandbox.md.
   # environments:
   #   node-private:
   #     image: node:22-bookworm

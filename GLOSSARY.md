@@ -37,7 +37,7 @@ A person who signs in to the dashboard of an Instance. With GitHub sign-in, only
 _Avoid_: user, account, developer
 
 **Instance config**:
-The settings file of an Instance: the GitHub App or a Token broker, Credentials, custom model providers, Model roles, connected Repos, the Default Repo config, the Default Policy, the Agents that are on, the trigger phrase, the Sandbox backend and Sandbox environments, the default Review level, the Instance Spend limit, the dashboard and Personal sign-ins.
+The settings file of an Instance: the GitHub App or a Token broker, Credentials, custom model providers, Model roles, connected Repos, the Default Repo config, the Default Policy, the Agents that are on, the trigger phrase, the tip comments, the Sandbox backend and Sandbox environments, the default Review level, the Instance Spend limit, the dashboard and Personal sign-ins.
 _Avoid_: server settings, env
 
 **Forge**:
@@ -71,7 +71,7 @@ A Subscription sign-in that one Member connects for themselves on the dashboard.
 _Avoid_: user credential, my subscription, account link
 
 **Payer**:
-The Member whose Personal sign-in pays for a Run. A Command can start a Run, or turn on Runs that start later. The person who commented the Command pays for those Runs. The person who started a Steward session pays for that session. The person who re-runs the Review Check pays for the Review that it starts. The entry Automatic Review gives the Payer of an Automatic Review. For other automatic Runs, the person who opened the pull request pays. A Run that no Member pays for uses a Credential from the Instance config, or does not start when the Personal sign-in fallback is `none`. When the fallback is `payer` and the fallback applies, the Fallback Payer is the Payer of the Run.
+The Member whose Personal sign-in pays for a Run. A Command can start a Review or a Steward session, or turn on Reviews that start later. The person who commented the Command pays for those Runs. The person who started a Steward session pays for that session. The person who re-runs the Review Check pays for the Review that it starts. The entry Automatic Review gives the Payer of an Automatic Review. For other Runs, such as each Classifier run, the person who opened the pull request pays. A Run that no Member pays for uses a Credential from the Instance config, or does not start when the Personal sign-in fallback is `none`. When the fallback is `payer` and the fallback applies, the Fallback Payer is the Payer of the Run.
 _Avoid_: owner, billed user, sponsor
 
 **Fallback Payer**:

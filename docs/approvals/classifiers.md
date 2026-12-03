@@ -17,7 +17,7 @@ budget: { time: 300, cost: 2 }   # seconds and US dollars; default 600 and 10
 tools: [code]                    # optional: code, findings and comment (see below)
 ```
 
-- `description`: the question, at most 1000 characters. Write it in one line where you can; Open Ship checks only the length. The model receives the question with its instructions. In Enforce mode, when the Approvals Check does not pass and another answer would change the Check result, a running Steward session also receives the question.
+- `description`: the question, at most 1000 characters. Write it in one line where you can; Open Ship checks only the length. The model receives the question with its instructions. In Enforce mode, when the Approvals Check does not pass and another answer would bring the Check nearer to a pass, a running Steward session also receives the question (see [Conditions and overrides](conditions.md)).
 - `prompt`: the instructions that tell the model how to answer. Write it in `def.yml` or in `prompt.md` beside it, not in both.
 - `outputs`: one or more typed answers. `criteria` is one word of `values` with no order (compare with `=` and `!=`). `ordinal` is one word of `values`, least first (all six operators compare the places on the scale). `numeric` is a whole number from `min` to `max`. An output can also have a `description` for the model. The words `true`, `false`, `error`, `incomplete` and `complete` cannot name an output or be an answer. The word `severity` cannot name an output.
 - `budget`: a run that takes longer than `time` stops with the result `error`. A run that costs more than `cost` stops with the result `incomplete`, and so does a run that ends with no valid answer.

@@ -59,9 +59,9 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    Open `https://<app>.fly.dev/`, and sign in with GitHub.
 
-   **Done when:** the page **Runs** lists the Review from tutorial 01, and the top of the page shows `Signed in as <login>`. The page **Membership not confirmed** means that the GitHub App is not installed on the organization `acme`.
+   **Done when:** the page **Pull requests** lists the Review from tutorial 01, and the avatar menu at the top of the page shows `Signed in with GitHub as <login>`. The page **Membership not confirmed** means that the GitHub App is not installed on the organization `acme`.
 
-4. Select **AI spend** at the top of the dashboard, then **Reviews**. The AI spend page gives the Spend of one month as a total, then the Spend of each Agent in each Repo. The Reviews page gives the Reviews of each Repo for one month, their Findings by Severity and the average cost of one Review. The arrows beside the month name select the earlier and the later month.
+4. Select **AI spend** at the top of the dashboard, then **Reviews**. The AI spend page gives the Spend of one month as a total, then the Spend of each Agent in each Repo. The Reviews page gives the Reviews of each Repo for one month, their Findings by Severity and the average cost of one Review. The arrows beside the month name select the earlier and the later month. The current month has no arrow to a later month.
 
    **Done when:** the page **AI spend** has a row for `acme/app` with a cost in the `Review` column. The page **Reviews** has a row for `acme/app` with 1 or more in the `Reviews` column.
 
@@ -99,7 +99,7 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
 7. See who pays. Open a new pull request in `acme/app`. You opened it, so you are the Payer of its automatic Review, and your Personal sign-in pays for it. [Personal sign-ins](../credentials/personal-sign-ins.md) gives the Payer of each kind of Run. The Spend limits do not count the Spend that a Personal sign-in pays for.
 
-   **Done when:** the details of the `Open Ship Review` Check of the pull request show `Paid by @<login> (anthropic subscription)`, and the Run page on the dashboard shows `Paid by the anthropic subscription of @<login>`. On the AI spend page, **Paid by your AI subscription** shows the tokens that your Personal sign-in paid for.
+   **Done when:** the details of the `Open Ship Review` Check of the pull request show `Paid by @<login> (anthropic subscription)`, and the Run page on the dashboard shows `Paid by the Anthropic (Claude Pro/Max) subscription of @<login>.` On the AI spend page, **Paid by your AI subscription** shows the tokens that your Personal sign-in paid for.
 
 8. Stop the Instance Credential from paying. With the default fallback `instance`, the Instance Credential pays for each Run whose Payer has no working Personal sign-in. It also pays for each Run with no Payer, such as on a pull request that a bot opened. With `fallback: none`, these Runs do not start. With `fallback: payer` and `fallback_payer: <login>`, the Personal sign-in of that one Member, the Fallback Payer, pays for these Runs, and the payer line ends with `Fallback Payer` (see [Fallback](../credentials/personal-sign-ins.md#fallback)). This tutorial uses `none`. Set the fallback in `open-ship.yml`.
 

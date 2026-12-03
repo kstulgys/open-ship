@@ -2,7 +2,7 @@
 
 With Personal sign-ins, each Member connects their own model subscription on the dashboard. The Member who causes a Run is its Payer, and the Payer's subscription pays for the Run:
 
-- A Review that a Member asks for with `@open-ship review`: the commenter. After `@open-ship review always`, the commenter also pays for the Reviews on later pushes.
+- A Review that a Member asks for with `@open-ship review`: the commenter. With the re-run button of the Review Check: the person who selected it. After `@open-ship review always`, the commenter also pays for the Reviews on later pushes.
 - A Steward session: the person who added the `open-ship-steward` label or commented `@open-ship steward`, for every round of the session. An instruction from another person does not change the Payer.
 - An automatic Review, a Review that a Policy starts for `open-ship/code_review`, a custom Classifier run, and a Steward session that the Repo config starts: the person who opened the pull request.
 
