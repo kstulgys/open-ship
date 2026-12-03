@@ -1,8 +1,15 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { findingsMessage, type ScriptedContext, toolNames, toolResults } from "./harness/scripted-models.ts";
-import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const SEVERITY_LINE = /<!-- open-ship-severity: (\{.*\}) -->$/;
 
@@ -15,7 +22,10 @@ function level(name: string, edit?: (config: ConfigObject) => void) {
 	};
 }
 
-describe("Review pipeline", () => {
+describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -39,7 +49,7 @@ describe("Review pipeline", () => {
 
 	describe("Review levels", () => {
 		it("Quick runs one general Lens and verifies only Important Candidate findings", async () => {
-			instance = await TestInstance.start(level("quick"));
+			instance = await startOn(level("quick"));
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 1 });
 			const lenses = instance.lens.findingsByLens({
@@ -58,7 +68,7 @@ describe("Review pipeline", () => {
 		});
 
 		it("Standard runs the general, correctness and security Lenses and verifies every Candidate finding", async () => {
-			instance = await TestInstance.start(level("standard"));
+			instance = await startOn(level("standard"));
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 2 });
 			const lenses = instance.lens.findingsByLens({
@@ -75,7 +85,7 @@ describe("Review pipeline", () => {
 		});
 
 		it("uses Standard when the Instance config sets no Review level", async () => {
-			instance = await TestInstance.start({ config: (c) => delete c.review });
+			instance = await startOn({ config: (c) => delete c.review });
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 3 });
 			const lenses = instance.lens.findingsByLens({});
@@ -86,7 +96,7 @@ describe("Review pipeline", () => {
 		});
 
 		it("Deep adds the performance, concurrency and tests Lenses and verifies with the deep_verifier role", async () => {
-			instance = await TestInstance.start(
+			instance = await startOn(
 				level("deep", (c) => {
 					c.model_roles.deep_verifier = { provider: "scripted-deep_verifier", model: "scripted", credential: "scripted" };
 				}),
@@ -107,7 +117,7 @@ describe("Review pipeline", () => {
 		});
 
 		it("Deep verifies with the verifier role when the Instance config maps no deep_verifier", async () => {
-			instance = await TestInstance.start(level("deep"));
+			instance = await startOn(level("deep"));
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 5 });
 			instance.lens.findingsByLens({
@@ -122,7 +132,7 @@ describe("Review pipeline", () => {
 	});
 
 	it("does not post a Candidate finding that the verifier disproves", async () => {
-		instance = await TestInstance.start(level("standard"));
+		instance = await startOn(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 10 });
 		instance.lens.findingsByLens({
@@ -142,7 +152,7 @@ describe("Review pipeline", () => {
 	});
 
 	it("merges the same problem from two Lenses into one Finding", async () => {
-		instance = await TestInstance.start(level("standard"));
+		instance = await startOn(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 11 });
 		instance.lens.findingsByLens({
@@ -160,7 +170,7 @@ describe("Review pipeline", () => {
 	});
 
 	it("merges one problem that two Lenses report on nearby lines into one Finding", async () => {
-		instance = await TestInstance.start(level("standard"));
+		instance = await startOn(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 17 });
 		instance.lens.findingsByLens({
@@ -180,7 +190,7 @@ describe("Review pipeline", () => {
 	});
 
 	it("keeps two problems that two Lenses report on nearby lines as two Findings", async () => {
-		instance = await TestInstance.start(level("standard"));
+		instance = await startOn(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 18 });
 		instance.lens.findingsByLens({
@@ -201,7 +211,7 @@ describe("Review pipeline", () => {
 	});
 
 	it("marks each inline comment with its Severity, and the verifier can change the Severity", async () => {
-		instance = await TestInstance.start(level("standard"));
+		instance = await startOn(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 12 });
 		instance.lens.findingsByLens({
@@ -222,7 +232,7 @@ describe("Review pipeline", () => {
 	});
 
 	it("lists Findings by Severity in a neutral Check, with the Severity counts on the last line", async () => {
-		instance = await TestInstance.start(level("standard"));
+		instance = await startOn(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 13 });
 		instance.lens.findingsByLens({
@@ -248,7 +258,7 @@ describe("Review pipeline", () => {
 	});
 
 	it("ends the Check neutral with zero counts when there are no Findings", async () => {
-		instance = await TestInstance.start(level("quick"));
+		instance = await startOn(level("quick"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 14 });
 
@@ -259,7 +269,7 @@ describe("Review pipeline", () => {
 	});
 
 	it("leaves out the Severity line when no Lens gave a result", async () => {
-		instance = await TestInstance.start(level("quick"));
+		instance = await startOn(level("quick"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 15 });
 		instance.lens.reply(fauxAssistantMessage("I could not finish the review."));
@@ -273,7 +283,7 @@ describe("Review pipeline", () => {
 	});
 
 	it("puts a Finding with no line that GitHub can comment on into the summary", async () => {
-		instance = await TestInstance.start(level("standard"));
+		instance = await startOn(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 16 });
 		instance.lens.findingsByLens({
@@ -296,7 +306,7 @@ describe("Review pipeline", () => {
 
 	describe("read-only checkout", () => {
 		it("lets a Lens read a file outside the diff, with read, grep, find and ls and no shell", async () => {
-			instance = await TestInstance.start(level("quick"));
+			instance = await startOn(level("quick"));
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({
 				repo: "acme/app",
@@ -326,7 +336,7 @@ describe("Review pipeline", () => {
 		});
 
 		it("answers grep, find and ls inside the checkout and refuses paths outside it", async () => {
-			instance = await TestInstance.start(level("quick"));
+			instance = await startOn(level("quick"));
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({
 				repo: "acme/app",
@@ -372,8 +382,9 @@ describe("Review pipeline", () => {
 		});
 	});
 
-	it("finishes a Review cut off during verification, with one Check and one review", async () => {
-		instance = await TestInstance.start(level("standard"));
+	// The in-memory hosts keep nothing across a restart. test/rivet-restart.test.ts runs this case on the local Rivet host.
+	it.skipIf(runtime === "alchemy")("finishes a Review cut off during verification, with one Check and one review", async () => {
+		instance = await startOn(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 30 });
 		instance.lens.findingsByLens({
@@ -393,3 +404,4 @@ describe("Review pipeline", () => {
 		expect(reviews[0]!.comments).toMatchObject([{ path: "src/sum.ts", line: 2 }]);
 	});
 });
+
