@@ -46,7 +46,7 @@ describe("Draft and fork pull requests", () => {
 	it("skips an automatic Review of a fork pull request and posts a tip comment", async () => {
 		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
-		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 3, headRepo: "contributor/app", author: "contributor" });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 3, fork: true, author: "contributor" });
 
 		await instance.sendPullRequest("opened", pr);
 		await instance.settle();
@@ -70,7 +70,7 @@ describe("Draft and fork pull requests", () => {
 
 	it.each([
 		["draft", { draft: true }],
-		["fork", { headRepo: "contributor/app", author: "contributor" }],
+		["fork", { fork: true, author: "contributor" }],
 	])("reviews a %s pull request on a Command", async (_kind, fields) => {
 		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });

@@ -1098,7 +1098,7 @@ function repoOf(input: StewardInput): RepoRef {
  */
 async function refusalOf(forge: Forge, ref: PullRequestRef, pull: PullRequest): Promise<string | undefined> {
 	const lead = "**Open Ship Steward** will not work on this pull request:";
-	if (pull.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase()) {
+	if (pull.fork) {
 		return `${lead} it comes from a fork. The Steward pushes only to branches in this repository. Push the fix by hand, or open the pull request from a branch here.`;
 	}
 	if (pull.authorIsBot) {

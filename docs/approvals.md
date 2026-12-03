@@ -49,7 +49,7 @@ default_policy:
           verdict: { open_ship: comments }
 ```
 
-`seats: 0` asks for no Seat. `open-ship/code_review` starts the Review that it needs only where the Repo config, or the Default Repo config, has a Review trigger other than `manual`. Protected files still need one person with write access (see [Protected files](#protected-files)).
+`seats: 0` asks for no Seat. `open-ship/code_review` starts the Review that it needs only where the Repo config, or the Default Repo config, has a Review trigger other than `manual`, or after `@open-ship review always`. Protected files still need one person with write access (see [Protected files](#protected-files)).
 
 `serve` does not start, and `check-config` fails with each error, when the Default Policy breaks the rules or the limits of a Policy file. `check-config` prints whether a Default Policy is set, and its mode.
 

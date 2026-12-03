@@ -17,6 +17,7 @@
 import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../durable/durable.ts";
 import { diffFiles } from "../forge/diff.ts";
 import type { Forge, PullRequest, PullRequestRef, RepoRef, SubmittedReview } from "../forge/forge.ts";
+import type { ReviewStart } from "../review/start.ts";
 import type { StewardEvent } from "../steward/steward.ts";
 import { errorText } from "../shared/errors.ts";
 import { evaluationClassifiers } from "./classifier-calls.ts";
@@ -60,8 +61,8 @@ export interface ApprovalsRequest {
 }
 
 export interface ApprovalsEngineOptions {
-	/** Start a Review of a head commit, for a Policy that reads `open-ship/code_review`. */
-	readonly requestReview?: RequestReview;
+	/** The Review start, which starts the Review of a head commit for a Policy that reads `open-ship/code_review`. */
+	readonly reviewStart?: ReviewStart;
 	/** Send an event to the running Steward session of a pull request, if one runs. */
 	readonly wakeSteward?: (pr: PullRequestRef, requestId: string, event: StewardEvent) => Promise<unknown>;
 	/** Start an Approvals Run, as an event would: for another pull request, or for this one at a later time. */
@@ -85,7 +86,11 @@ interface Evaluation {
 }
 
 export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOptions = {}) {
-	const requestReview: RequestReview = options.requestReview ?? (async () => false);
+	// A Review that starts, or a Review of the head commit that started before, makes `open-ship/code_review` pending.
+	const requestReview: RequestReview = async (pr, headSha, asked) => {
+		const result = await options.reviewStart?.start(pr, { kind: "policy", headSha, ...(asked && { asked }) });
+		return result === "started" || result === "duplicate";
+	};
 	const queues = new Map<string, Promise<void>>();
 	const governingPolicies = createGoverningPolicies(forge, options.defaultPolicy);
 	const output = createApprovalsOutput(forge);

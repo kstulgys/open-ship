@@ -212,7 +212,7 @@ describe("Classifier tools findings and comment", () => {
 	it("posts no comment and no thread on a fork pull request or for an author without write access", async () => {
 		const t = await start(relaxOn("repo/review_bot = yes"));
 		const explain = () => toolCalls(finding(3, "important", "Divides by zero when the list is empty."), ["post_comment", { text: "Not ready." }]);
-		const fork = await open(t, 5, { headRepo: "outsider/app", headSha: "f00d".padEnd(40, "5") });
+		const fork = await open(t, 5, { fork: true, headSha: "f00d".padEnd(40, "5") });
 		await t.approvalsCheck(fork, "Waiting on a maintainer to vouch for this commit");
 		t.classifier.reply(explain());
 		t.classifier.replyWithToolCall("submit_classification", ANSWER);

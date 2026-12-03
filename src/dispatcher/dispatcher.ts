@@ -1,10 +1,11 @@
-// The Dispatcher turns Forge events and Commands into Runs. It reads the Repo config from the base branch of each
-// pull request, applies the rules for drafts, forks, bots and permissions, and posts a short tip comment when it
-// does not start a Review that a person may expect. It starts Steward sessions as the Repo config's Steward mode
-// says, or when a person asks (`@open-ship steward` or the `open-ship-steward` label), and sends later events and
-// Commands (`@open-ship stop`, `@open-ship <instruction>`) to the session.
+// The Dispatcher turns Forge events and Commands into Runs. It applies the rules for bots and permissions, and asks
+// the Review start module for each Review: that module applies the Repo config and the rules for drafts and forks,
+// and posts the tips. It starts Steward sessions as the Repo config's Steward mode on the base branch says, or when a
+// person asks (`@open-ship steward` or the `open-ship-steward` label), and sends later events and Commands
+// (`@open-ship stop`, `@open-ship <instruction>`) to the session.
 import { changedPaths } from "../forge/diff.ts";
-import { type CheckRun, canWrite, type CommentReaction, type Forge, openerOf, type PullRequest, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
+import { postCommentOnce } from "../forge/marked-comment.ts";
+import { type CheckRun, canWrite, type CommentReaction, type Forge, openerOf, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
 import type { ApprovalsRequest } from "../approvals/approvals.ts";
 import type { MergeGroupRequest } from "../approvals/merge-queue.ts";
 import { changesPolicy, type PolicyChangeRequest } from "../approvals/policy-change.ts";
@@ -13,27 +14,28 @@ import { resolveReplyMarker } from "../approvals/commands.ts";
 import { MAX_RESOLVE_IDS } from "../approvals/code-review.ts";
 import { FINDING_ID } from "../review/findings.ts";
 import { readPullRequestFindings } from "../review/result.ts";
-import type { ReviewLevel } from "../instance-config/instance-config.ts";
-import type {
-	CheckRerunEvent,
-	CheckRunEvent,
-	CheckSuiteRerunEvent,
-	CommentChangeEvent,
-	ForgeEvent,
-	LabelEvent,
-	PullRequestEvent,
-	PullRequestInfo,
-	PushEvent,
-	ReviewCommentEvent,
-	ReviewEvent,
+import {
+	type CheckRerunEvent,
+	type CheckRunEvent,
+	type CheckSuiteRerunEvent,
+	type CommentChangeEvent,
+	type ForgeEvent,
+	type LabelEvent,
+	type PullRequestEvent,
+	type PullRequestInfo,
+	pullRequestInfo,
+	type PushEvent,
+	type ReviewCommentEvent,
+	type ReviewEvent,
 } from "../forge/webhooks.ts";
 import type { SignalRunResult } from "../durable/durable.ts";
 import { type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
 import { createAgentGate } from "./agent-gate.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
 import { botLogin, type LoadedRepoConfig, REPO_CONFIG_PATH, type RepoConfig, type RepoConfigLoader } from "../repo-config/repo-config.ts";
-import { REVIEW_CHECK_NAME, type ReviewRequest, SKIPPED_SUFFIX } from "../review/review.ts";
-import { type RepoSpendLimits, type SpendAccount, type SpendGuard, type SpendStop, spendMarker } from "../spend/spend.ts";
+import { REVIEW_CHECK_NAME, SKIPPED_SUFFIX } from "../review/review.ts";
+import type { ReviewStart } from "../review/start.ts";
+import { postSpendNotice, type RepoSpendLimits, type SpendAccount, type SpendGuard } from "../spend/spend.ts";
 import { STEWARD_LABEL, type StewardEvent, stewardOptedOut, type StewardRequest, type StewardRequestResult } from "../steward/steward.ts";
 
 export type CommentEvent = Extract<ForgeEvent, { kind: "issue_comment.created" }>;
@@ -42,18 +44,8 @@ export type CommentEvent = Extract<ForgeEvent, { kind: "issue_comment.created" }
 export type SpendStopped = () => Promise<boolean>;
 
 export interface DispatchTargets {
-	/** Start a Review. The Durable runtime calls `spendStopped` only when the Instance Credential may pay for it. */
-	startReview(request: ReviewRequest, spendStopped: SpendStopped): Promise<unknown>;
-	/** Skip a Review that the Spend left cannot pay for: a neutral Review Check and one comment that names the limit. */
-	skipReview(request: ReviewRequest, stop: SpendStop): Promise<unknown>;
 	/** Validate the Repo config that a pull request changes, and comment on the errors. */
 	checkRepoConfig(request: RepoConfigCheckRequest): Promise<unknown>;
-	/**
-	 * The `@open-ship review always` subscription of the pull request to Reviews on push; `undefined` when there is
-	 * none. `payer` is the commenter, who pays for those Reviews; a subscription from before the Payer existed has no
-	 * `payer`, and the opener pays.
-	 */
-	reviewSubscription(pr: PullRequestRef): Promise<{ readonly payer?: string } | undefined>;
 	/** Subscribe the pull request to Reviews on push, paid by `payer`; `null` ends the subscription. */
 	setReviewSubscription(pr: PullRequestRef, payer: string | null): Promise<void>;
 	/**
@@ -140,18 +132,16 @@ export function createDispatcher(options: {
 	readonly triggerPhrase: string;
 	/** The Agents that are on. Default: all of them. */
 	readonly agents?: AgentSwitches;
-	/** Whether to post tip comments. Default: true. */
-	readonly tips?: boolean;
 	readonly forge: Forge;
 	readonly targets: DispatchTargets;
-	/** Checks the Spend limits before a Run starts. Without it, nothing is checked. */
+	/** Starts each Review: it applies the Review rules, picks the Payer and checks the Spend. */
+	readonly reviewStart: ReviewStart;
+	/** Checks the Spend limits before a Steward session starts. Without it, nothing is checked. */
 	readonly spend?: SpendGuard;
-	/** The Review level of a Review whose request names none, for the expected cost of one Review. */
-	readonly reviewLevel: ReviewLevel;
 	/** Where the Dispatcher writes a log line. Default: `console.error`. */
 	readonly log?: (message: string) => void;
 }): Dispatcher {
-	const { forge, targets } = options;
+	const { forge, targets, reviewStart } = options;
 	const log = options.log ?? ((message: string) => console.error(message));
 	const repoConfig = options.repoConfigOf;
 	// Every Agent switch check goes through this gate.
@@ -194,38 +184,18 @@ export function createDispatcher(options: {
 				await targets.checkRepoConfig({ repo, number: pr.number, headSha: pr.headSha, deliveryId: event.deliveryId });
 			}
 		}
-		const config = await repoConfig(repo, pr.baseRef);
-		const level = config.kind === "ok" ? config.config.review.level : undefined;
-		const limits = config.kind === "ok" ? config.config.spendLimits : {};
 		const signalled = push ? await targets.signalSteward(ref, event.deliveryId, { type: "push" }) : undefined;
 		// A push to a pull request with no session starts one, so a pull request that was open before the Steward mode
 		// became `on` gets a session too. The Steward starts it once for each pull request.
-		if ((!push || signalled === "no-run") && agents.on("steward") && config.kind === "ok" && stewardStartsOn(config.config, pr)) {
-			// The Repo config starts the session, so the opener pays, as for an automatic Review.
-			const request = { pr: ref, deliveryId: event.deliveryId, automatic: true, payer: openerOf(pr), ...(push && { onPush: true }) };
-			await startSteward(request, pr.baseRef, pr.headSha, limits);
+		if ((!push || signalled === "no-run") && agents.on("steward")) {
+			const config = await repoConfig(repo, pr.baseRef);
+			if (config.kind === "ok" && stewardStartsOn(config.config, pr)) {
+				// The Repo config starts the session, so the opener pays, as for an Automatic Review.
+				const request = { pr: ref, deliveryId: event.deliveryId, automatic: true, payer: openerOf(pr), ...(push && { onPush: true }) };
+				await startSteward(request, pr.baseRef, pr.headSha, config.config.spendLimits);
+			}
 		}
-
-		if (!agents.on("review")) return;
-		// The opener of the pull request pays for an automatic Review.
-		const payer = openerOf(pr);
-		// A subscription is a person's request, so it also covers drafts, forks and Repos without a Repo config. The
-		// person who subscribed pays for its Reviews.
-		const subscription = push ? await targets.reviewSubscription(ref) : undefined;
-		if (subscription) {
-			const request = { repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic", payer: subscription.payer ?? payer } as const;
-			await startReview(request, limits);
-			return;
-		}
-		if (config.kind !== "ok") return;
-		const trigger = config.config.review.trigger;
-		const wanted = push ? trigger === "every-push" : trigger !== "manual";
-		if (!wanted) return;
-		if (pr.draft || pr.fork) {
-			await postTip(ref, pr);
-			return;
-		}
-		await startReview({ repo, pullRequest: pr, deliveryId: event.deliveryId, level, trigger: "automatic", payer }, limits);
+		await reviewStart.start(ref, { kind: "event", event });
 	}
 
 	/**
@@ -298,23 +268,7 @@ export function createDispatcher(options: {
 			await targets.evaluateApprovals({ repo, number, headSha: pr.headSha, deliveryId, action: { type: "rerun" } });
 			return;
 		}
-		const config = await repoConfig(repo, pr.baseRef);
-		const level = config.kind === "ok" ? config.config.review.level : undefined;
-		await startReview(
-			{
-				repo,
-				pullRequest: pullRequestInfo(repo, pr),
-				deliveryId,
-				level,
-				trigger: "command",
-				// The person who clicked pays for the Review they asked for.
-				payer: clicker,
-				// A re-run of the Skipped Check starts the Review that was skipped, on the Review Check of the head commit,
-				// which `open-ship/code_review` reads. The expected cost is checked again.
-				check: reviewCheckOf(check.externalId),
-			},
-			config.kind === "ok" ? config.config.spendLimits : {},
-		);
+		await reviewStart.start(ref, { kind: "rerun", clicker, check: reviewCheckOf(check.externalId), pullRequest: pullRequestInfo(pr), deliveryId });
 	}
 
 	async function dispatchLabel(event: LabelEvent): Promise<void> {
@@ -424,20 +378,7 @@ export function createDispatcher(options: {
 			return "taken";
 		}
 		if (mode === "always") await targets.setReviewSubscription(ref, event.comment.author);
-		const config = await repoConfig(event.repo, pr.baseRef);
-		const level = config.kind === "ok" ? config.config.review.level : undefined;
-		await startReview(
-			{
-				repo: event.repo,
-				pullRequest: pullRequestInfo(event.repo, pr),
-				deliveryId: event.deliveryId,
-				level,
-				trigger: "command",
-				// The commenter pays for the Review they asked for.
-				payer: event.comment.author,
-			},
-			config.kind === "ok" ? config.config.spendLimits : {},
-		);
+		await reviewStart.start(ref, { kind: "command", commenter: event.comment.author, pullRequest: pullRequestInfo(pr), deliveryId: event.deliveryId });
 		return "taken";
 	}
 
@@ -569,19 +510,6 @@ export function createDispatcher(options: {
 		});
 	}
 
-	/** Start a Review unless a Spend limit is reached, or the Spend left under a limit cannot pay for one Review. */
-	async function startReview(request: ReviewRequest, limits: RepoSpendLimits): Promise<void> {
-		const { repo, pullRequest: pr } = request;
-		const account: SpendAccount = { agent: "review", repo: repoFullName(repo), pullRequest: pr.number, baseRef: pr.baseRef };
-		const reviewLevel = request.level ?? options.reviewLevel;
-		await targets.startReview(request, async () => {
-			const stop = await options.spend?.check(account, limits, { reviewLevel });
-			if (!stop?.skip) return announceStop(account, stop, pr.headSha, "a Review");
-			await targets.skipReview(request, stop);
-			return true;
-		});
-	}
-
 	/** Start a Steward session unless a Spend limit is reached. A session that runs looks at the pull request again. */
 	async function startSteward(
 		request: StewardRequest,
@@ -591,7 +519,7 @@ export function createDispatcher(options: {
 	): Promise<StewardRequestResult> {
 		const { pr } = request;
 		const account: SpendAccount = { agent: "steward", repo: repoFullName(pr.repo), pullRequest: pr.number, baseRef };
-		return targets.startSteward(request, () => spendStopped(account, limits, headSha, "the Steward"));
+		return targets.startSteward(request, () => spendStopped(account, limits, headSha));
 	}
 
 	/**
@@ -601,18 +529,11 @@ export function createDispatcher(options: {
 		account: SpendAccount,
 		limits: RepoSpendLimits | undefined,
 		headSha: string,
-		what: string,
 	): Promise<boolean> {
-		return announceStop(account, await options.spend?.check(account, limits), headSha, what);
-	}
-
-	/** When there is a Spend stop, say so once per head commit and Agent on the pull request, and return true. */
-	async function announceStop(account: SpendAccount, stop: SpendStop | undefined, headSha: string, what: string): Promise<boolean> {
+		const stop = await options.spend?.check(account, limits);
 		if (!stop || account.pullRequest === undefined) return false;
 		const ref: PullRequestRef = { repo: repoRef(account.repo), number: account.pullRequest };
-		const marker = spendMarker(account.agent, headSha);
-		if ((await forge.listComments(ref)).some((c) => c.body.includes(marker))) return true;
-		await forge.postComment(ref, `**Open Ship** did not start ${what}: ${stop.message}\n\n${marker}`);
+		await postSpendNotice(forge, ref, account.agent, headSha, stop);
 		return true;
 	}
 
@@ -622,29 +543,11 @@ export function createDispatcher(options: {
 	 */
 	async function stewardOff(ref: PullRequestRef, config: LoadedRepoConfig, baseRef: string): Promise<boolean> {
 		if (config.kind !== "ok" || config.config.steward.mode !== "off") return false;
-		const marker = "<!-- open-ship-tip: steward-off -->";
-		if (!(await forge.listComments(ref)).some((c) => c.body.includes(marker))) {
-			const text = config.fromDefaults
-				? `The Open Ship Steward is off in this repository: it has no \`${REPO_CONFIG_PATH}\` on \`${baseRef}\`, and \`steward.mode\` is \`off\` in the Default Repo config of this Open Ship. A maintainer can add the file with \`steward.mode: manual\` to allow sessions on request.`
-				: `The Open Ship Steward is off in this repository: \`steward.mode\` is \`off\` in \`${REPO_CONFIG_PATH}\` on \`${baseRef}\`. A maintainer can set it to \`manual\` to allow sessions on request.`;
-			await forge.postComment(ref, `${text}\n\n${marker}`);
-		}
+		const text = config.fromDefaults
+			? `The Open Ship Steward is off in this repository: it has no \`${REPO_CONFIG_PATH}\` on \`${baseRef}\`, and \`steward.mode\` is \`off\` in the Default Repo config of this Open Ship. A maintainer can add the file with \`steward.mode: manual\` to allow sessions on request.`
+			: `The Open Ship Steward is off in this repository: \`steward.mode\` is \`off\` in \`${REPO_CONFIG_PATH}\` on \`${baseRef}\`. A maintainer can set it to \`manual\` to allow sessions on request.`;
+		await postCommentOnce(forge, ref, "<!-- open-ship-tip: steward-off -->", text);
 		return true;
-	}
-
-	/** Say once per pull request and reason why no automatic Review started, unless the Instance config turns tips off. */
-	async function postTip(ref: PullRequestRef, pr: PullRequestInfo): Promise<void> {
-		if (options.tips === false) return;
-		const reason = pr.fork ? "fork" : "draft";
-		const marker = `<!-- open-ship-tip: review-${reason} -->`;
-		const comments = await forge.listComments(ref);
-		if (comments.some((c) => c.body.includes(marker))) return;
-		const phrase = options.triggerPhrase;
-		const text =
-			reason === "fork"
-				? `Open Ship does not review pull requests from forks automatically. A maintainer with write access can comment \`${phrase} review\` to request a Review.`
-				: `Open Ship does not review draft pull requests automatically. It reviews this pull request when it is marked ready for review, or when you comment \`${phrase} review\`.`;
-		await forge.postComment(ref, `${text}\n\n${marker}`);
 	}
 }
 
@@ -690,20 +593,4 @@ function stewardStartsOn(config: RepoConfig, pr: PullRequestInfo): boolean {
 	const author = pr.author.toLowerCase();
 	if (authors.include.length > 0 && !authors.include.includes(author)) return false;
 	return !authors.exclude.includes(author);
-}
-
-function pullRequestInfo(repo: RepoRef, pr: PullRequest): PullRequestInfo {
-	return {
-		number: pr.number,
-		title: pr.title,
-		body: pr.body,
-		draft: pr.draft,
-		fork: pr.headRepo.toLowerCase() !== repoFullName(repo).toLowerCase(),
-		author: pr.author,
-		authorIsBot: pr.authorIsBot,
-		headRef: pr.headRef,
-		headSha: pr.headSha,
-		baseRef: pr.baseRef,
-		baseSha: pr.baseSha,
-	};
 }

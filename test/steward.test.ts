@@ -104,7 +104,7 @@ describe("Steward refuses pull requests that outside text could steer", () => {
 	});
 
 	const cases = [
-		{ name: "a fork pull request", pr: { headRepo: "stranger/app" }, tip: /fork/i },
+		{ name: "a fork pull request", pr: { fork: true }, tip: /fork/i },
 		{ name: "a pull request that a bot opened", pr: { author: "dependabot[bot]", authorType: "Bot" as const }, tip: /bot/i },
 		{ name: "a pull request whose author has no write access", pr: { author: "newcomer" }, tip: /write access/i },
 	];
@@ -130,7 +130,7 @@ describe("Steward refuses pull requests that outside text could steer", () => {
 
 	it("posts the tip once when GitHub delivers the same comment twice", async () => {
 		instance = await TestInstance.start();
-		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 22, headRepo: "stranger/app" });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 22, fork: true });
 		await instance.sendComment(pr, "@open-ship steward", { author: "maintainer", deliveryId: "same-delivery" });
 		await instance.sendComment(pr, "@open-ship steward", { author: "maintainer", deliveryId: "same-delivery" });
 		expect(instance.forge.comments("acme/app", 22)).toHaveLength(1);
@@ -139,7 +139,7 @@ describe("Steward refuses pull requests that outside text could steer", () => {
 	it("ignores a Steward Command from a user without write access", async () => {
 		instance = await TestInstance.start();
 		instance.forge.setPermission("acme/app", "drive-by", "read");
-		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 23, headRepo: "stranger/app" });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 23, fork: true });
 		await instance.sendComment(pr, "@open-ship steward", { author: "drive-by" });
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		expect(instance.forge.comments("acme/app", 23)).toHaveLength(0);

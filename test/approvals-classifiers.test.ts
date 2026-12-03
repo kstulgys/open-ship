@@ -297,7 +297,7 @@ describe("Custom Classifiers", () => {
 
 	it("counts no Classifier answer on a fork pull request until a maintainer vouches for the commit", async () => {
 		const t = await start(relaxOn("repo/change_risk <= medium"));
-		const pr = await open(t, 11, { headRepo: "outsider/app", headSha: "f00d".padEnd(40, "2") });
+		const pr = await open(t, 11, { fork: true, headSha: "f00d".padEnd(40, "2") });
 
 		const check = await t.approvalsCheck(pr, "Waiting on a maintainer to vouch for this commit");
 		expect(check.output?.summary).toContain("vouches for the commit");

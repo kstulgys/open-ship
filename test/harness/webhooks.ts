@@ -5,11 +5,10 @@ import type { FakeCheck, FakeMergeGroup, FakePullRequest, FakeReviewComment } fr
 export function pullRequestPayload(action: string, pr: FakePullRequest): Record<string, unknown> {
 	const [owner, name] = pr.repo.split("/") as [string, string];
 	const repository = { id: 1000, name, full_name: pr.repo, owner: { login: owner, type: "Organization" }, private: true };
-	const [headOwner, headName] = pr.headRepo.split("/") as [string, string];
-	const headRepository =
-		pr.headRepo === pr.repo
-			? repository
-			: { id: 2000, name: headName, full_name: pr.headRepo, owner: { login: headOwner, type: "User" }, fork: true };
+	// A fork belongs to the author and has the name of the Repo.
+	const headRepository = pr.fork
+		? { id: 2000, name, full_name: `${pr.author}/${name}`, owner: { login: pr.author, type: "User" }, fork: true }
+		: repository;
 	return {
 		action,
 		number: pr.number,
@@ -84,7 +83,7 @@ export function checkRunPayload(
 			status: "completed",
 			conclusion: check.conclusion,
 			pull_requests:
-				pr.headRepo === pr.repo
+				!pr.fork
 					? [{ number: pr.number, head: { ref: pr.headRef, sha: pr.headSha }, base: { ref: pr.baseRef, sha: pr.baseSha } }]
 					: [],
 		},

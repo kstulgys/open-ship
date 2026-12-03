@@ -235,3 +235,59 @@ describe("the GitHub Forge log", () => {
 		expect(errors).toEqual([expect.stringMatching(/ - 404 /)]);
 	});
 });
+
+/** The pulls API of three pull requests: one from a branch of the Repo, one from a fork, and one from a deleted fork. */
+async function startPullsApi(): Promise<{ server: Server; url: string }> {
+	const heads: Record<string, unknown> = {
+		"1": { full_name: "Acme/App" },
+		"2": { full_name: "outsider/app" },
+		"3": null,
+	};
+	const server = createServer((req, res) => {
+		const send = (status: number, body: unknown) =>
+			res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+		const url = new URL(req.url ?? "/", "http://localhost");
+		if (req.method === "GET" && url.pathname === "/repos/acme/app/installation") return send(200, { id: 7 });
+		if (req.method === "POST" && url.pathname === "/app/installations/7/access_tokens") {
+			return send(201, { token: "installation-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+		}
+		const pull = /^\/repos\/acme\/app\/pulls\/(\d+)$/.exec(url.pathname);
+		if (req.method === "GET" && pull && pull[1]! in heads) {
+			return send(200, {
+				number: Number(pull[1]),
+				title: "A change",
+				body: null,
+				draft: false,
+				state: "open",
+				user: { login: "octocat", type: "User" },
+				head: { ref: "feature", sha: "abc123", repo: heads[pull[1]!] },
+				base: { ref: "main", sha: "def456", repo: { full_name: "acme/app" } },
+				mergeable: true,
+				changed_files: 1,
+				commits: 1,
+			});
+		}
+		send(404, { message: "Not Found" });
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+describe("the GitHub Forge pull request", () => {
+	let api: { server: Server; url: string };
+	let forge: Forge;
+	beforeEach(async () => {
+		api = await startPullsApi();
+		forge = createGitHubForge({ appId: "1", privateKey, webhookSecret: "unused", baseUrl: api.url }, { log: () => {} });
+	});
+	afterEach(async () => {
+		await new Promise<void>((resolve) => api.server.close(() => resolve()));
+	});
+
+	it("is a fork when its head repository is not the Repo or is gone, and not when its head branch is in the Repo", async () => {
+		const fork = async (number: number) => (await forge.getPullRequest({ repo: REPO, number })).fork;
+		expect(await fork(1)).toBe(false);
+		expect(await fork(2)).toBe(true);
+		expect(await fork(3)).toBe(true);
+	});
+});

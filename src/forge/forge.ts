@@ -136,8 +136,8 @@ export interface PullRequest {
 	readonly authorIsBot: boolean;
 	readonly headRef: string;
 	readonly headSha: string;
-	/** `owner/name` of the repository that holds the head branch. It differs from the Repo for a fork. */
-	readonly headRepo: string;
+	/** The head branch is not in the Repo: it is in another repository, or in a fork that is gone. */
+	readonly fork: boolean;
 	readonly baseRef: string;
 	readonly baseSha: string;
 	/**
