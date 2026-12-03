@@ -27,6 +27,7 @@ import { createInstanceModels, type CreateModelsOptions } from "./models/models.
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
 import { createReviewEngine, type ReviewRequest } from "./review/review.ts";
 import { reviewRunName } from "./review/result.ts";
+import { createReviewStart } from "./review/start.ts";
 import { resolveWorkspaceEnvironment } from "./sandbox/environment.ts";
 import { backendDefinition } from "./sandbox/backends.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
@@ -228,6 +229,24 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 		},
 	});
+	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
+	const reviewStart = createReviewStart({
+		forge,
+		repoConfigOf,
+		review,
+		runtime: () => opened,
+		spend: spendGuard,
+		on: config.agents.review,
+		tips: config.tips,
+		triggerPhrase: config.triggerPhrase,
+		reviewLevel: config.review.level,
+		async reviewSubscription(pr) {
+			// The record holds the login of the commenter; `true` is a subscription from before the Payer existed.
+			const value = await (await opened).readRecord(subscriptionKey(pr));
+			if (typeof value === "string") return { payer: value };
+			return value === true ? {} : undefined;
+		},
+	});
 	const runtime = await openDurableRuntime({
 		dataDir: config.dataDir,
 		models,
@@ -257,30 +276,20 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 	});
 	runtimeReady(runtime);
 	options.onRecords?.((key) => runtime.readRecord(key));
-	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
 		repos: config.repos,
 		repoConfigOf,
 		agents: config.agents,
-		tips: config.tips,
 		triggerPhrase: config.triggerPhrase,
 		forge,
+		reviewStart,
 		spend: spendGuard,
-		reviewLevel: config.review.level,
 		log: (message) => log(message),
 		targets: {
-			startReview: (request, spendStopped) => review.start(runtime, request, spendStopped),
-			skipReview: (request, stop) => review.skip(request, stop),
 			checkRepoConfig: (request) => configCheck.start(runtime, request),
 			evaluateApprovals: (request) => approvals.start(runtime, request),
 			stampMergeGroup: (request) => approvals.stampMergeGroup(runtime, request),
 			policyChanged: (request) => approvals.policyChanged(runtime, request),
-			async reviewSubscription(pr) {
-				// The record holds the login of the commenter; `true` is a subscription from before the Payer existed.
-				const value = await runtime.readRecord(subscriptionKey(pr));
-				if (typeof value === "string") return { payer: value };
-				return value === true ? {} : undefined;
-			},
 			setReviewSubscription: (pr, payer) => runtime.writeRecord(subscriptionKey(pr), payer ?? false),
 			startSteward: (request, spendStopped) => steward.request(runtime, request, spendStopped),
 			signalSteward: (pr, deliveryId, event) => steward.signal(runtime, pr, deliveryId, event),

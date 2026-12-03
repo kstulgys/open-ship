@@ -18,7 +18,7 @@ import { type Forge, type PullRequestRef, type RepoRef, type ReviewThread, short
 import type { PullRequestInfo } from "../forge/webhooks.ts";
 import { mappedRole, type ModelRoleName, type ReviewLevel } from "../instance-config/instance-config.ts";
 import { payerLine } from "../models/models.ts";
-import { type SpendStop, spendMarker } from "../spend/spend.ts";
+import { postSpendNotice, type SpendStop } from "../spend/spend.ts";
 import { errorText } from "../shared/errors.ts";
 import { exists } from "../shared/files.ts";
 import { commentableLines, fileDiff } from "./diff.ts";
@@ -653,10 +653,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		async skip(request, stop) {
 			const { repo, pullRequest: pr } = request;
 			const ref: PullRequestRef = { repo, number: pr.number };
-			const marker = spendMarker("review", pr.headSha);
-			if (!(await forge.listComments(ref)).some((c) => c.body.includes(marker))) {
-				await forge.postComment(ref, `**Open Ship** did not start a Review: ${stop.message}\n\n${marker}`);
-			}
+			await postSpendNotice(forge, ref, "review", pr.headSha, "a Review", stop);
 			const externalId = `${reviewRunName(repo, pr.number, pr.headSha)}${SKIPPED_SUFFIX}`;
 			const output = {
 				title: SKIPPED_REVIEW_TITLE,
