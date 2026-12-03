@@ -104,7 +104,7 @@ describe("Repos a user cannot read", () => {
 		const runs = (await alice.json("/")).runs as { name: string; repo: string }[];
 		expect(runs.map((r) => r.name)).toEqual([runOf(visible)]);
 		const home = await alice.page("/");
-		expect(home.body).toContain(runOf(visible));
+		expect(home.body).toContain('href="/pulls/acme/app/1"');
 		expect(home.body).not.toContain("acme/secret");
 		expect((await alice.page("/pulls/acme/secret/2")).status).toBe(404);
 		expect((await alice.page(`/run?name=${encodeURIComponent(runOf(hidden))}`)).status).toBe(404);
@@ -174,8 +174,8 @@ describe("Runs list paging", () => {
 		const started = all.map((r) => r.startedAt);
 		expect(started).toEqual([...started].sort((a, b) => b - a));
 
-		expect((await browser.page("/")).body).toContain(`<a href="${first.next}">Older Runs</a>`);
-		expect((await browser.page(second.next!)).body).not.toContain("Older Runs");
+		expect((await browser.page("/")).body).toContain(`<a href="${first.next}">Older</a>`);
+		expect((await browser.page(second.next!)).body).not.toContain(">Older<");
 	}, 60_000);
 });
 

@@ -621,6 +621,60 @@ a.organization:hover {
 	background: currentColor;
 }
 
+/* Pull requests (`/`): the first link of a row opens the whole row; the link to GitHub stays on top of it. */
+.table tbody tr:has(.row-link) {
+	position: relative;
+	cursor: pointer;
+}
+.row-link {
+	font-weight: 500;
+	outline: none;
+}
+.row-link::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+.row-link:focus-visible::after {
+	box-shadow: inset 0 0 0 2px color-mix(in oklch, var(--ring) 50%, transparent);
+}
+.pull-cell {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.125rem 0.5rem;
+	min-width: 0;
+}
+.pull-number {
+	position: relative;
+	z-index: 1;
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	font-variant-numeric: tabular-nums;
+}
+.pull-number svg {
+	width: 0.875rem;
+	height: 0.875rem;
+	color: var(--muted-foreground);
+}
+.agent-badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.25rem;
+}
+.agent-badge {
+	gap: 0.3125rem;
+}
+.badge-agent {
+	font-weight: 600;
+}
+@media (max-width: 639.98px) {
+	.agent-badges {
+		justify-content: flex-end;
+	}
+}
+
 /* Table: hairline rows; under 640px each row becomes a stack of label and value. */
 .table-wrap {
 	position: relative;

@@ -83,12 +83,22 @@ export function statusBadge(status: string): string {
 	return known ? badge(known.word, known.variant, known.dot) : badge(status, "outline");
 }
 
+/** The status of the newest Run of an Agent as a badge: "Review: Done". */
+export function agentBadge(agent: string, status: string): string {
+	const known = STATUS_WORDS[status];
+	const variant = known?.variant ?? "outline";
+	const dot = known?.dot ? '<span class="badge-dot" aria-hidden="true"></span>' : "";
+	return `<span class="badge badge-${variant} agent-badge">${dot}<span class="badge-agent">${escapeHtml(agent)}</span><span class="sr-only">:</span> ${escapeHtml(known?.word ?? status)}</span>`;
+}
+
 const AGENT_NAMES: Readonly<Record<string, string>> = {
 	"openship.review": "Review",
 	"openship.steward": "Steward",
 	"openship.repo-config-check": "Repo config check",
 	"openship.approvals": "Approvals",
 	"openship.classifier": "Classifier",
+	"openship.policy-change": "Policy change",
+	"openship.merge-queue-stamp": "Merge queue stamp",
 };
 
 /** The name of the Agent of a Run, as GitHub shows it. */
