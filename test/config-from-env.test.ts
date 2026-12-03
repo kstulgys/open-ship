@@ -3,12 +3,12 @@ import { writeFile } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { InstanceConfigError } from "../src/instance-config/instance-config.ts";
-import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, RUNTIMES, type Runtime, TestInstance } from "./harness/test-instance.ts";
 
 /** The issues that boot reports for an Instance config, or an empty list when it boots. */
-async function bootIssues(configIn: "file" | "env", config: (c: ConfigObject) => void): Promise<readonly string[]> {
+async function bootIssues(configIn: "file" | "env", config: (c: ConfigObject) => void, runtime: Runtime = "old"): Promise<readonly string[]> {
 	try {
-		const started = await TestInstance.start({ configIn, config });
+		const started = await TestInstance.start({ configIn, config, runtime });
 		await started.close();
 		return [];
 	} catch (error) {
@@ -50,15 +50,16 @@ describe("Instance config from OPEN_SHIP_CONFIG_YAML", () => {
 		expect(output.code).toBe(0);
 	});
 
-	it("stops boot with the same errors as a config file with the same text", async () => {
+	it.each(RUNTIMES)("stops boot with the same errors as a config file with the same text (%s runtime)", async (runtime) => {
 		const invalid = (c: ConfigObject) => {
 			c.model_roles.lens.thinking = "very";
 			c.unknown_key = true;
 		};
 
-		const fromEnv = await bootIssues("env", invalid);
+		const fromEnv = await bootIssues("env", invalid, runtime);
 
-		expect(fromEnv).toEqual(await bootIssues("file", invalid));
+		expect(fromEnv).toEqual(await bootIssues("file", invalid, runtime));
+		expect(fromEnv).toEqual(await bootIssues("env", invalid, "old"));
 		expect(fromEnv).toEqual(expect.arrayContaining([expect.stringContaining("model_roles.lens.thinking: must be one of")]));
 	});
 });

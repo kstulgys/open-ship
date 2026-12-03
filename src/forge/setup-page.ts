@@ -1,5 +1,5 @@
-// Setup state: an Instance whose config sets no GitHub App and no token broker. `serve` then answers only the setup page and the health
-// check. The setup page creates the GitHub App from the deployed Instance, so the Operator needs no Docker on their own
+// Setup state: an Instance whose config sets no GitHub App and no token broker. The Instance then answers only the setup page and the
+// health check. The setup page creates the GitHub App from the deployed Instance, so the Operator needs no Docker on their own
 // computer. A one-time Setup token from the Instance log guards the page.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
@@ -18,7 +18,7 @@ import {
 	savedGitHubApp,
 } from "../instance-config/instance-config.ts";
 import { escapeHtml } from "../shared/html.ts";
-import { appManifest, exchangeCode, githubUrls, manifestForm, newAppUrl, page, writeAppKeys, writeGitHubKeys } from "./setup.ts";
+import { appManifest, exchangeCode, githubUrls, manifestForm, newAppUrl, page, pageResponse, writeAppKeys, writeGitHubKeys } from "./setup.ts";
 
 export const SETUP_PATH = "/setup";
 export const SETUP_TOKEN_FILE = "setup-token";
@@ -93,57 +93,41 @@ export interface SetupStateServer {
 	close(): Promise<void>;
 }
 
+/** The text that answers each request other than the setup page and the health check while the Instance waits for setup. */
+export const SETUP_WAIT_TEXT = "Open Ship waits for setup: no GitHub App is set.";
+
+/** The setup page of an Instance in setup state, with its Setup token. Both runtimes of the Instance serve it. */
+export interface SetupState {
+	/** Answer a request to `/setup` or `/setup/callback`. */
+	handle(request: Request): Promise<Response>;
+	/** The log line that names the setup URL with the Setup token, for a server at `serverUrl`. */
+	notice(serverUrl: string): string;
+}
+
 /**
- * Start the HTTP server of setup state. It answers `/setup`, `/setup/callback` and `/healthz`, and each other path with
- * 503. At start it makes the Setup token, or reads the one that an earlier start made, and logs the setup URL with it.
+ * Open the setup page. It makes the Setup token, or reads the one that an earlier start made. `log` gets the line that
+ * says the GitHub App exists, and each error.
  */
-export async function startSetupState(
-	settings: SetupStateSettings,
-	options: { log: (message: string) => void; healthPath: string },
-): Promise<SetupStateServer> {
+export async function openSetupState(settings: SetupStateSettings, options: { log: (message: string) => void }): Promise<SetupState> {
 	const { githubUrl, apiUrl } = githubUrls({ apiUrl: settings.apiUrl });
 	const tokenFile = join(settings.dataDir, SETUP_TOKEN_FILE);
 	let token: string | undefined = await setupToken(tokenFile);
 	let finished = false;
 
-	const server = createServer((req, res) => {
-		handle(req, res).catch((error) => {
-			options.log(`Setup failed: ${(error as Error).message}`);
-			if (!res.headersSent) page(res, 500, "Setup failed", `<p>${escapeHtml((error as Error).message)}</p>`);
-		});
-	});
-
-	async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-		const url = new URL(req.url ?? "/", "http://localhost");
-		if (req.method === "GET" && url.pathname === options.healthPath) {
-			res
-				.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
-				.end(JSON.stringify({ status: "setup" }));
-			return;
-		}
-		if (url.pathname !== SETUP_PATH && url.pathname !== `${SETUP_PATH}/callback`) {
-			res.writeHead(503, { "content-type": "text/plain; charset=utf-8" }).end("Open Ship waits for setup: no GitHub App is set.");
-			return;
-		}
-		// The setup pages carry the Setup token and the app keys: no cache keeps them, and no link sends their URL on.
-		res.setHeader("cache-control", "no-store");
-		res.setHeader("referrer-policy", "no-referrer");
+	async function answer(request: Request): Promise<Response> {
+		const url = new URL(request.url);
 		if (finished || token === undefined) {
-			page(res, 409, "Setup has ended", "<p>The GitHub App exists. Restart the Instance to start Open Ship with it.</p>");
-			return;
+			return pageResponse(409, "Setup has ended", "<p>The GitHub App exists. Restart the Instance to start Open Ship with it.</p>");
 		}
 		if (url.pathname === SETUP_PATH) {
 			if (!sameSecret(url.searchParams.get("token"), token)) {
-				page(res, 403, "Setup token needed", "<p>Open the setup URL with the Setup token from the Instance log.</p>");
-				return;
+				return pageResponse(403, "Setup token needed", "<p>Open the setup URL with the Setup token from the Instance log.</p>");
 			}
-			setupPage(req, res, url, token);
-			return;
+			return setupPage(request, url, token);
 		}
 		const code = url.searchParams.get("code");
 		if (!sameSecret(url.searchParams.get("state"), stateOf(token)) || !code) {
-			page(res, 403, "Setup refused", "<p>The answer from GitHub does not belong to this setup. Start again from the setup URL in the Instance log.</p>");
-			return;
+			return pageResponse(403, "Setup refused", "<p>The answer from GitHub does not belong to this setup. Start again from the setup URL in the Instance log.</p>");
 		}
 		finished = true;
 		let done: { body: string; created: string };
@@ -156,21 +140,20 @@ export async function startSetupState(
 		// The Setup token is gone before the answer goes out, so a client that reads the answer never finds it.
 		token = undefined;
 		await rm(tokenFile, { force: true });
-		page(res, 200, "GitHub App created", done.body);
 		options.log(done.created);
+		return pageResponse(200, "GitHub App created", done.body);
 	}
 
-	function setupPage(req: IncomingMessage, res: ServerResponse, url: URL, token: string): void {
+	function setupPage(request: Request, url: URL, token: string): Response {
 		const asked = url.searchParams.get("url")?.trim();
-		const publicUrl = (asked && /^https?:\/\//.test(asked) && URL.canParse(asked) ? asked : requestUrl(req)).replace(/\/+$/, "");
+		const publicUrl = (asked && /^https?:\/\//.test(asked) && URL.canParse(asked) ? asked : requestUrl(request)).replace(/\/+$/, "");
 		const org = url.searchParams.get("org")?.trim() || undefined;
 		const manifest = appManifest({
 			name: org ? `open-ship-${org}` : "open-ship",
 			publicUrl,
 			redirectUrl: `${publicUrl}${SETUP_PATH}/callback`,
 		});
-		page(
-			res,
+		return pageResponse(
 			200,
 			"Create the Open Ship GitHub App",
 			`<p>GitHub opens with the app settings filled in. GitHub sends webhooks to <code>${escapeHtml(publicUrl)}/webhooks/github</code>${
@@ -207,6 +190,68 @@ ${manifestForm(newAppUrl(githubUrl, org, stateOf(token)), manifest)}
 		};
 	}
 
+	return {
+		async handle(request) {
+			let response: Response;
+			try {
+				response = await answer(request);
+			} catch (error) {
+				options.log(`Setup failed: ${(error as Error).message}`);
+				response = pageResponse(500, "Setup failed", `<p>${escapeHtml((error as Error).message)}</p>`);
+			}
+			// The setup pages carry the Setup token and the app keys: no cache keeps them, and no link sends their URL on.
+			response.headers.set("cache-control", "no-store");
+			response.headers.set("referrer-policy", "no-referrer");
+			return response;
+		},
+		notice(serverUrl) {
+			const base = settings.publicUrl ?? serverUrl;
+			return (
+				`No GitHub App is set, so Open Ship waits for setup. To create the GitHub App, open ${base}${SETUP_PATH}?token=${token} in a browser.` +
+				(settings.publicUrl ? "" : ` Use the public URL of the Instance in place of ${serverUrl}.`)
+			);
+		},
+	};
+}
+
+/** Whether `path` is the setup page or its callback. */
+export function isSetupPath(path: string): boolean {
+	return path === SETUP_PATH || path === `${SETUP_PATH}/callback`;
+}
+
+/**
+ * Start the HTTP server of setup state. It answers `/setup`, `/setup/callback` and `/healthz`, and each other path with
+ * 503. At start it logs the setup URL with the Setup token.
+ */
+export async function startSetupState(
+	settings: SetupStateSettings,
+	options: { log: (message: string) => void; healthPath: string },
+): Promise<SetupStateServer> {
+	const setup = await openSetupState(settings, options);
+
+	const server = createServer((req, res) => {
+		handle(req, res).catch((error) => {
+			options.log(`Setup failed: ${(error as Error).message}`);
+			if (!res.headersSent) page(res, 500, "Setup failed", `<p>${escapeHtml((error as Error).message)}</p>`);
+		});
+	});
+
+	async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+		const url = new URL(req.url ?? "/", "http://localhost");
+		if (req.method === "GET" && url.pathname === options.healthPath) {
+			res
+				.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
+				.end(JSON.stringify({ status: "setup" }));
+			return;
+		}
+		if (!isSetupPath(url.pathname)) {
+			res.writeHead(503, { "content-type": "text/plain; charset=utf-8" }).end(SETUP_WAIT_TEXT);
+			return;
+		}
+		const answer = await setup.handle(webRequest(req));
+		res.writeHead(answer.status, Object.fromEntries(answer.headers)).end(await answer.text());
+	}
+
 	await new Promise<void>((resolveListen, reject) => {
 		server.once("error", reject);
 		server.listen(settings.port, settings.host, () => {
@@ -217,11 +262,7 @@ ${manifestForm(newAppUrl(githubUrl, org, stateOf(token)), manifest)}
 	const address = server.address() as AddressInfo;
 	const host = address.family === "IPv6" ? `[${address.address}]` : address.address;
 	const url = `http://${host}:${address.port}`;
-	const base = settings.publicUrl ?? url;
-	options.log(
-		`No GitHub App is set, so Open Ship waits for setup. To create the GitHub App, open ${base}${SETUP_PATH}?token=${token} in a browser.` +
-			(settings.publicUrl ? "" : ` Use the public URL of the Instance in place of ${url}.`),
-	);
+	options.log(setup.notice(url));
 	return {
 		url,
 		close: () =>
@@ -230,6 +271,17 @@ ${manifestForm(newAppUrl(githubUrl, org, stateOf(token)), manifest)}
 				server.closeAllConnections();
 			}),
 	};
+}
+
+/** A GET request of the setup page as a web request. The setup page reads no request body. */
+function webRequest(req: IncomingMessage): Request {
+	const scheme = "encrypted" in req.socket && req.socket.encrypted ? "https" : "http";
+	const headers = new Headers();
+	for (const [name, value] of Object.entries(req.headers)) {
+		if (value === undefined) continue;
+		for (const one of Array.isArray(value) ? value : [value]) headers.append(name, one);
+	}
+	return new Request(new URL(req.url ?? "/", `${scheme}://${req.headers.host ?? "localhost"}`).href, { method: req.method, headers });
 }
 
 /** The Setup token in `file`, or a new one: 32 random bytes as hex, written with mode 0600. */
@@ -259,10 +311,11 @@ function sameSecret(given: string | null, expected: string): boolean {
 }
 
 /** The URL that the browser used, from the request host. A proxy in front of the Instance names the protocol. */
-function requestUrl(req: IncomingMessage): string {
-	const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value)?.split(",")[0]?.trim();
-	const proto = first(req.headers["x-forwarded-proto"]) ?? ("encrypted" in req.socket && req.socket.encrypted ? "https" : "http");
-	const host = first(req.headers["x-forwarded-host"]) ?? req.headers.host ?? "localhost";
+function requestUrl(request: Request): string {
+	const first = (value: string | null) => value?.split(",")[0]?.trim() || undefined;
+	const url = new URL(request.url);
+	const proto = first(request.headers.get("x-forwarded-proto")) ?? url.protocol.replace(/:$/, "");
+	const host = first(request.headers.get("x-forwarded-host")) ?? request.headers.get("host") ?? url.host;
 	return `${proto}://${host}`;
 }
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { RUNTIMES, TestInstance } from "./harness/test-instance.ts";
 import { pullRequestPayload } from "./harness/webhooks.ts";
 
 describe("Webhook deliveries", () => {
@@ -125,6 +125,27 @@ describe("Webhook deliveries", () => {
 		await instance.sendComment(pr, "@open-ship review", { deliveryId: "old-delivery" });
 		await instance.settle();
 		expect(instance.forge.reviews("acme/app", 22)).toHaveLength(2);
+	});
+});
+
+describe.each(RUNTIMES)("Webhook signatures (%s runtime)", (runtime) => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("answers 401 to a delivery with a bad signature or none, and 202 to a signed one", async () => {
+		instance = await TestInstance.start({ runtime });
+		// A Repo that the Instance does not serve: the signed delivery starts no Run on either runtime.
+		const pr = instance.forge.addPullRequest({ repo: "someone/else", number: 1 });
+
+		const forged = await instance.sendPullRequest("opened", pr, { signature: "sha256=" + "0".repeat(64) });
+		const unsigned = await instance.sendWebhook("pull_request", pullRequestPayload("opened", pr), { signature: "" });
+		const signed = await instance.sendPullRequest("opened", pr);
+
+		expect([forged.status, unsigned.status, signed.status]).toEqual([401, 401, 202]);
+		expect(instance.forge.checks()).toEqual([]);
 	});
 });
 

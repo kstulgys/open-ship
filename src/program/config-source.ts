@@ -1,0 +1,69 @@
+// Where an Instance gets its Instance config and its secrets. A self-hosted Instance stack reads one config file (or
+// OPEN_SHIP_CONFIG_YAML) and the environment, and serves one Instance. An Instance stack that serves many Instances
+// (Open Ship Cloud) gives each one its own config and secrets, by its Instance id.
+import * as Context from "effect/Context";
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { openSetupState, readSetupState, type SetupState } from "../forge/setup-page.ts";
+import { type Env, type InstanceConfig, InstanceConfigError, loadInstanceConfig } from "../instance-config/instance-config.ts";
+import { type InstanceId, SELF_HOSTED } from "./instance-id.ts";
+
+/** An Instance as its config source gives it: ready to work, or in setup state because it has no GitHub App yet. */
+export type LoadedInstance =
+	| { readonly kind: "ready"; readonly config: InstanceConfig }
+	| { readonly kind: "setup"; readonly setup: SetupState };
+
+/** The Instance stack has no Instance with this id. */
+export class UnknownInstance extends Data.TaggedError("UnknownInstance")<{ readonly instance: string }> {}
+
+export class InstanceConfigSource extends Context.Service<
+	InstanceConfigSource,
+	{
+		/** The Instance that serves a GitHub App installation, or none when no Instance on this stack serves it. */
+		readonly byInstallation: (installationId: number | undefined) => Effect.Effect<Option.Option<InstanceId>>;
+		/** The Instance whose pages a request to this host name reads, such as the setup page and the health check. */
+		readonly byHost: (host: string) => Effect.Effect<Option.Option<InstanceId>>;
+		/** The Instance config and secrets of an Instance, or its setup state. */
+		readonly load: (instance: InstanceId) => Effect.Effect<LoadedInstance, UnknownInstance>;
+		/** Runs once the program serves at `url`. The self-host source then logs the setup URL. */
+		readonly started: (url: string) => Effect.Effect<void>;
+	}
+>()("open-ship/InstanceConfigSource") {}
+
+export interface SelfHostOptions {
+	/** The Instance config file. `OPEN_SHIP_CONFIG_YAML` in `env` wins over it. */
+	readonly configPath: string;
+	readonly env: Env;
+	readonly log: (message: string) => void;
+}
+
+/**
+ * The source of a self-hosted Instance stack: one Instance, `SELF_HOSTED`, which serves every installation and every
+ * host name. It reads the Instance config once, as the Instance starts, and fails with the `InstanceConfigError` that a
+ * start of the old runtime gives for the same config. With no GitHub App and no token broker, the Instance is in setup
+ * state, and the source keeps the Setup token in the data folder.
+ */
+export const selfHostConfigSource = (options: SelfHostOptions): Layer.Layer<InstanceConfigSource, InstanceConfigError> =>
+	Layer.effect(
+		InstanceConfigSource,
+		Effect.gen(function* () {
+			const loaded = yield* Effect.tryPromise({ try: () => loadSelfHosted(options), catch: (error) => error }).pipe(
+				Effect.catch((error) => (error instanceof InstanceConfigError ? Effect.fail(error) : Effect.die(error))),
+			);
+			const only = Effect.succeed(Option.some(SELF_HOSTED));
+			return {
+				byInstallation: () => only,
+				byHost: () => only,
+				load: (instance) => (instance === SELF_HOSTED ? Effect.succeed(loaded) : Effect.fail(new UnknownInstance({ instance }))),
+				started: (url) => Effect.sync(() => (loaded.kind === "setup" ? options.log(loaded.setup.notice(url)) : undefined)),
+			};
+		}),
+	);
+
+async function loadSelfHosted(options: SelfHostOptions): Promise<LoadedInstance> {
+	const settings = await readSetupState(options.configPath, options.env);
+	if (settings) return { kind: "setup", setup: await openSetupState(settings, { log: options.log }) };
+	return { kind: "ready", config: await loadInstanceConfig(options.configPath, options.env) };
+}

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CONVERSION, FakeGitHubApi, readSetupPage } from "./harness/fake-github-api.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { RUNTIMES, type TestInstanceOptions, TestInstance } from "./harness/test-instance.ts";
 
 /** The setup URL that the Instance logged, with its Setup token. */
 function setupUrlIn(logs: readonly string[]): URL {
@@ -12,7 +12,9 @@ function setupUrlIn(logs: readonly string[]): URL {
 	return new URL(/(http\S+\/setup\?token=\w+)/.exec(lines[0]!)![1]!);
 }
 
-describe("Setup page on an Instance with no GitHub App", () => {
+describe.each(RUNTIMES)("Setup page on an Instance with no GitHub App (%s runtime)", (runtime) => {
+	const start = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime });
+
 	let instance: TestInstance | undefined;
 	let api: FakeGitHubApi;
 	beforeEach(async () => {
@@ -27,7 +29,7 @@ describe("Setup page on an Instance with no GitHub App", () => {
 
 	/** Boot an Instance whose config file does not exist. */
 	async function startWithNoConfig(): Promise<TestInstance> {
-		const started = await TestInstance.start({ boot: false });
+		const started = await start({ boot: false });
 		await rm(started.configPath);
 		await started.boot();
 		return started;
@@ -68,7 +70,7 @@ describe("Setup page on an Instance with no GitHub App", () => {
 	});
 
 	it("sends no-store and no-referrer on each /setup response", async () => {
-		instance = await TestInstance.start({ config: (c) => (c.github = { base_url: api.url }) });
+		instance = await start({ config: (c) => (c.github = { base_url: api.url }) });
 		const setupUrl = setupUrlIn(instance.logs);
 
 		for (const path of [`/setup${setupUrl.search}`, "/setup", "/setup/callback?code=c0de&state=not-ours"]) {
@@ -79,7 +81,7 @@ describe("Setup page on an Instance with no GitHub App", () => {
 	});
 
 	it("refuses a callback with a wrong or missing state and writes nothing", async () => {
-		instance = await TestInstance.start({ config: (c) => (c.github = { base_url: api.url }) });
+		instance = await start({ config: (c) => (c.github = { base_url: api.url }) });
 		const configBefore = await readFile(instance.configPath, "utf8");
 
 		for (const query of ["?code=c0de", "?code=c0de&state=not-ours"]) {
@@ -93,7 +95,7 @@ describe("Setup page on an Instance with no GitHub App", () => {
 	});
 
 	it("creates the app, writes the keys and the github keys of a writable config file, and ends setup", async () => {
-		instance = await TestInstance.start({ config: (c) => (c.github = { base_url: api.url }) });
+		instance = await start({ config: (c) => (c.github = { base_url: api.url }) });
 		const setupUrl = setupUrlIn(instance.logs);
 		const pageUrl = new URL(`/setup${setupUrl.search}`, instance.url);
 
@@ -132,7 +134,7 @@ describe("Setup page on an Instance with no GitHub App", () => {
 	});
 
 	it("with OPEN_SHIP_CONFIG_YAML, writes the key files and no config file, and after a restart uses the app from the data folder", async () => {
-		instance = await TestInstance.start({ configIn: "env", config: (c) => (c.github = { base_url: api.url }) });
+		instance = await start({ configIn: "env", config: (c) => (c.github = { base_url: api.url }) });
 		const setupUrl = setupUrlIn(instance.logs);
 		const { action } = await readSetupPage(new URL(`/setup${setupUrl.search}`, instance.url).href);
 
@@ -155,7 +157,7 @@ describe("Setup page on an Instance with no GitHub App", () => {
 	});
 
 	it("answers 404 on /setup when a GitHub App is set", async () => {
-		instance = await TestInstance.start();
+		instance = await start();
 
 		const response = await fetch(new URL("/setup?token=anything", instance.url));
 
