@@ -280,7 +280,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		const user = userOf(req);
 		if (!user && proxy) {
 			const message = "This dashboard takes the sign-in from the proxy in front of it. Open the dashboard through that proxy.";
-			send(401, { error: message }, () => notSignedInPage(message));
+			send(401, { error: message }, () => notSignedInPage(message, settings.homeUrl));
 			return;
 		}
 		if (!user) {
@@ -291,6 +291,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		const page: PageContext = {
 			login: user.login,
 			...(organization !== undefined && { organization }),
+			...(settings.homeUrl !== undefined && { homeUrl: settings.homeUrl }),
 			mySignIn: flows !== undefined,
 			signOut: github !== undefined,
 			now: clock.now(),

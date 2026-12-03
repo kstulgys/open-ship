@@ -9,6 +9,8 @@ export interface PageContext {
 	readonly login: string;
 	/** The organization in the top bar; none when the Instance cannot name one. */
 	readonly organization?: string;
+	/** The home URL of the Instance (`dashboard.home_url`): with one, the organization in the top bar links to it. */
+	readonly homeUrl?: string;
 	/** The Instance has Personal sign-ins on: the nav links to "My AI subscription". */
 	readonly mySignIn?: boolean;
 	/** Show "Sign out": false when a trusted proxy signs people in, because the dashboard cannot sign them out. */
@@ -51,7 +53,12 @@ function mark(href?: string): string {
 /** The organization in the top bar, after a slash; nothing when there is none. */
 function organizationHtml(context: PageContext): string {
 	if (context.organization === undefined) return "";
-	return `<span class="separator-slash" aria-hidden="true">/</span><span class="organization">${escapeHtml(context.organization)}</span>`;
+	const name = escapeHtml(context.organization);
+	const organization =
+		context.homeUrl === undefined
+			? `<span class="organization">${name}</span>`
+			: `<a class="organization" href="${escapeHtml(context.homeUrl)}">${name}</a>`;
+	return `<span class="separator-slash" aria-hidden="true">/</span>${organization}`;
 }
 
 function navHtml(context: PageContext, current: NavItem | undefined): string {

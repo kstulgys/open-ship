@@ -75,6 +75,29 @@ describe("Instance config at boot", () => {
 		).rejects.toThrow("dashboard.public_url: must be an http or https URL");
 	});
 
+	it("boots with a dashboard home URL with either sign-in, and stops boot when it is not an http or https URL", async () => {
+		instance = await TestInstance.start({
+			config: (c) =>
+				(c.dashboard = { organization: "acme", client_id: "Iv1.x", client_secret_env: "DASHBOARD_SECRET", home_url: "https://example.com/acme" }),
+			env: { DASHBOARD_SECRET: "s" },
+		});
+		await instance.close();
+		instance = await TestInstance.start({
+			config: (c) => (c.dashboard = { sign_in: "proxy", proxy_secret_env: "PROXY_SECRET", home_url: "http://home.example/acme" }),
+			env: { PROXY_SECRET: "p" },
+		});
+		await instance.close();
+		instance = undefined;
+		for (const home_url of ["javascript:alert(1)", "example.com/acme", 42]) {
+			await expect(
+				TestInstance.start({
+					config: (c) => (c.dashboard = { sign_in: "proxy", proxy_secret_env: "PROXY_SECRET", home_url }),
+					env: { PROXY_SECRET: "p" },
+				}),
+			).rejects.toThrow(/dashboard\.home_url: must be/);
+		}
+	});
+
 	it("stops boot when the Review level is not quick, standard or deep", async () => {
 		await expect(TestInstance.start({ config: (c) => (c.review = { level: "fast" }) })).rejects.toThrow(
 			"review.level: must be one of: quick, standard, deep",

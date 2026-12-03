@@ -11,6 +11,7 @@ import { parseArgs } from "node:util";
 import { ASSET_FILES } from "../src/dashboard/assets.ts";
 import { escapeHtml } from "../src/shared/html.ts";
 import type { Fixture } from "./dashboard-fixtures/fixture.ts";
+import { fixtures as layout } from "./dashboard-fixtures/layout.ts";
 import { fixtures as myAiSubscription } from "./dashboard-fixtures/my-ai-subscription.ts";
 import { fixtures as pullRequest } from "./dashboard-fixtures/pull-request.ts";
 import { fixtures as pullRequests } from "./dashboard-fixtures/pull-requests.ts";
@@ -19,7 +20,7 @@ import { fixtures as run } from "./dashboard-fixtures/run.ts";
 import { fixtures as spend } from "./dashboard-fixtures/spend.ts";
 import { fixtures as status } from "./dashboard-fixtures/status.ts";
 
-const FIXTURES: readonly Fixture[] = [...pullRequests, ...pullRequest, ...run, ...spend, ...reviews, ...myAiSubscription, ...status];
+const FIXTURES: readonly Fixture[] = [...pullRequests, ...pullRequest, ...run, ...spend, ...reviews, ...myAiSubscription, ...status, ...layout];
 
 const { values } = parseArgs({ options: { out: { type: "string" }, serve: { type: "string" } } });
 const out = values.out ?? "dist/dashboard-fixtures";

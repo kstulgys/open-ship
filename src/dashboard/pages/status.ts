@@ -47,9 +47,17 @@ export function signedOutPage(): string {
 	});
 }
 
-/** Proxy sign-in: the request has no valid sign-in header. `message` says where to open the dashboard. */
-export function notSignedInPage(message: string): string {
-	return statusPage({ title: "Not signed in", description: escapeHtml(message), icon: "lock" });
+/**
+ * Proxy sign-in: the request has no valid sign-in header. `message` says where to open the dashboard. With the home URL
+ * of the Instance, one button goes back to it.
+ */
+export function notSignedInPage(message: string, homeUrl?: string): string {
+	return statusPage({
+		title: "Not signed in",
+		description: escapeHtml(message),
+		icon: "lock",
+		...(homeUrl !== undefined && { action: { label: "Go back", href: homeUrl, icon: "arrow-left" } }),
+	});
 }
 
 /** The page does not exist, or it belongs to a Repo that the person cannot read. */
