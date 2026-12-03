@@ -70,7 +70,7 @@ Each person still sees only the Runs of connected Repos where they have read acc
 
 Each signed-in page has a top bar: the Open Ship mark, the organization, the nav and the avatar of the person who is signed in. With GitHub sign-in, the organization is `organization`. With proxy sign-in, it is the owner of the connected Repos when all of them have the same owner; otherwise the top bar shows no organization. The menu of the avatar has "Sign out" only with GitHub sign-in.
 
-To link the organization to a page of your own about this Instance, set `home_url` in the `dashboard` block, with either sign-in. The value must be an http or https URL; the Instance does not start with any other value. With `home_url`, the organization in the top bar is a link to it, and with proxy sign-in the "Not signed in" page has a "Go back" button to it. Without `home_url`, the organization is plain text and the "Not signed in" page has no button.
+To link the organization to a page of your own about this Instance, set `home_url` in the `dashboard` block, with either sign-in. The value must be an http or https URL; the Instance does not start with any other value. With `home_url`, the organization in the top bar is a link to it, and a "Go back" button to it shows on the "Not signed in" page (proxy sign-in) and on the "Not a member" page (GitHub sign-in). Without `home_url`, the organization is plain text and these two pages have no button. The "Not a member" page offers no new sign-in, because GitHub signs the same account in again; it tells the person to ask an owner of the organization to add them.
 
 ```yaml
 dashboard:

@@ -204,8 +204,49 @@ describe("status screens", () => {
 		expect(response.status).toBe(401);
 		const body = await response.text();
 		expect(body).toContain("Not signed in");
-		expect(body).toContain("Open the dashboard through that proxy.");
+		expect(body).toContain("Open this dashboard from the page that sent you here.");
+		expect(body).not.toContain("proxy");
 		expect(response.headers.get("content-security-policy")).toBe(CSP);
+		// The JSON answer keeps its text: a program reads it, not a person on the page.
+		const json = await fetch(new URL("/", instance.url), { headers: { accept: "application/json" } });
+		expect(await json.json()).toEqual({
+			error: "This dashboard takes the sign-in from the proxy in front of it. Open the dashboard through that proxy.",
+		});
+	});
+
+	it("tell a person who is not a member of the organization to ask an owner, with no button that signs in again", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const refused = await signIn(instance, "mallory");
+		expect(refused.status).toBe(403);
+		expect(refused.body).toContain("Not a member");
+		expect(refused.body).toContain("Ask an owner of the acme organization on GitHub to add mallory as a member.");
+		expect(refused.body).not.toContain("/auth/login");
+		expect(refused.body).not.toMatch(/<a [^>]*class="[^"]*button/);
+	});
+
+	it("give a person who is not a member a Go back button to the home URL", async () => {
+		instance = await TestInstance.start({
+			config: (c) => {
+				withDashboard(c);
+				c.dashboard.home_url = "https://home.example/orgs/acme";
+			},
+			env: DASHBOARD_ENV,
+		});
+		const refused = await signIn(instance, "mallory");
+		expect(refused.body).toMatch(/<a [^>]*href="https:\/\/home\.example\/orgs\/acme"[^>]*>.*Go back<\/a>/);
+		expect(refused.body).not.toContain("/auth/login");
+	});
+
+	it("say in one sentence what to ask an owner when GitHub does not confirm the membership", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance.forge.addOrgMember("acme", "alice");
+		instance.forge.refuseMembershipCheck("acme");
+		const refused = await signIn(instance, "alice");
+		const sentence = /<div class="status-text">[\s\S]*?<p>([\s\S]*?)<\/p>/.exec(refused.body)?.[1] ?? "";
+		expect(sentence).toBe(
+			"GitHub did not confirm that alice is a member of acme: ask an owner of acme to add alice, or to install the GitHub App of Open Ship on acme.",
+		);
+		expect(refused.body).not.toContain("Instance");
 	});
 });
 

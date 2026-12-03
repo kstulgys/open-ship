@@ -14,14 +14,17 @@ export function signInFailedPage(reason: string): string {
 	});
 }
 
-/** The person signed in with GitHub, but is not a member of the organization. */
-export function notMemberPage(login: string, organization: string): string {
+/**
+ * The person signed in with GitHub, but is not a member of the organization. A new sign-in signs the same GitHub account
+ * in again, so the page offers no sign-in: only "Go back" to the home URL of the Instance, when it has one.
+ */
+export function notMemberPage(login: string, organization: string, homeUrl?: string): string {
 	return statusPage({
 		title: "Not a member",
-		description: `${escapeHtml(login)} is not a member of the ${escapeHtml(organization)} organization, so this dashboard does not let you in.`,
+		description: `Ask an owner of the ${escapeHtml(organization)} organization on GitHub to add ${escapeHtml(login)} as a member.`,
 		icon: "user-x",
 		tone: "error",
-		action: { label: "Sign in again", href: "/auth/login", icon: "log-in" },
+		...(homeUrl !== undefined && { action: { label: "Go back", href: homeUrl, icon: "arrow-left" } }),
 	});
 }
 
@@ -31,7 +34,7 @@ export function membershipNotConfirmedPage(login: string, organization: string):
 	const org = escapeHtml(organization);
 	return statusPage({
 		title: "Membership not confirmed",
-		description: `GitHub did not confirm that ${who} is a member of the ${org} organization. Either ${who} is not a member, or the GitHub App of this Instance is not installed on the ${org} organization. An organization owner can install the app on ${org}.`,
+		description: `GitHub did not confirm that ${who} is a member of ${org}: ask an owner of ${org} to add ${who}, or to install the GitHub App of Open Ship on ${org}.`,
 		icon: "circle-help",
 		tone: "error",
 		action: { label: "Sign in again", href: "/auth/login", icon: "log-in" },
@@ -48,13 +51,13 @@ export function signedOutPage(): string {
 }
 
 /**
- * Proxy sign-in: the request has no valid sign-in header. `message` says where to open the dashboard. With the home URL
- * of the Instance, one button goes back to it.
+ * Proxy sign-in: the request has no valid sign-in header. The page says where to open the dashboard, in words that do
+ * not name the proxy. With the home URL of the Instance, one button goes back to it.
  */
-export function notSignedInPage(message: string, homeUrl?: string): string {
+export function notSignedInPage(homeUrl?: string): string {
 	return statusPage({
 		title: "Not signed in",
-		description: escapeHtml(message),
+		description: "Open this dashboard from the page that sent you here.",
 		icon: "lock",
 		...(homeUrl !== undefined && { action: { label: "Go back", href: homeUrl, icon: "arrow-left" } }),
 	});

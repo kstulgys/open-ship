@@ -257,7 +257,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			if (user.membership !== "member") {
 				const page =
 					user.membership === "not-member"
-						? notMemberPage(user.login, github.organization)
+						? notMemberPage(user.login, github.organization, settings.homeUrl)
 						: membershipNotConfirmedPage(user.login, github.organization);
 				res.writeHead(403, { ...htmlHeaders(), "set-cookie": clearState }).end(page);
 				return;
@@ -280,7 +280,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		const user = userOf(req);
 		if (!user && proxy) {
 			const message = "This dashboard takes the sign-in from the proxy in front of it. Open the dashboard through that proxy.";
-			send(401, { error: message }, () => notSignedInPage(message, settings.homeUrl));
+			send(401, { error: message }, () => notSignedInPage(settings.homeUrl));
 			return;
 		}
 		if (!user) {

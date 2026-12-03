@@ -61,7 +61,7 @@ describe("dashboard sign-in", () => {
 		const refused = await signIn(open, "alice");
 		expect(refused.status).toBe(403);
 		expect(refused.body).toContain("GitHub did not confirm");
-		expect(refused.body).toContain("not installed on the acme organization");
+		expect(refused.body).toContain("install the GitHub App of Open Ship on acme");
 		expect(refused.body).not.toContain("Not a member");
 		expect((await refused.browser.page("/")).status).toBe(302);
 	});
