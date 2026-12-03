@@ -259,6 +259,8 @@ export interface DashboardSettings {
 	readonly signIn: DashboardSignIn;
 	/** The public URL of the Instance, for the OAuth callback and links. Default: the Host header of each request. */
 	readonly publicUrl: string | undefined;
+	/** A page of the Operator's own about this Instance: the organization in the top bar links to it. */
+	readonly homeUrl?: string;
 }
 
 export interface InstanceConfig {
@@ -581,23 +583,26 @@ function readDashboard(v: Validator, raw: unknown, baseDir: string): DashboardSe
 		"client_secret_file",
 		"proxy_secret_env",
 		"public_url",
+		"home_url",
 	]);
 	if (!dashboard) return undefined;
 	const kind = v.oneOf("dashboard.sign_in", dashboard.sign_in ?? "github", DASHBOARD_SIGN_INS);
 	const publicUrl = readUrl(v, "dashboard.public_url", dashboard.public_url);
+	const homeUrl = readUrl(v, "dashboard.home_url", dashboard.home_url);
+	const links = { publicUrl, ...(homeUrl !== undefined && { homeUrl }) };
 	if (kind === "proxy") {
 		for (const key of ["organization", "client_id", "client_secret_env", "client_secret_file"]) {
 			if (dashboard[key] !== undefined) v.fail(`dashboard.${key}`, "is not used with sign_in: proxy, because the proxy checks who may sign in");
 		}
 		const secret = v.secret("dashboard.proxy_secret_env", dashboard.proxy_secret_env)?.value;
-		return secret === undefined ? undefined : { signIn: { kind: "proxy", secret }, publicUrl };
+		return secret === undefined ? undefined : { signIn: { kind: "proxy", secret }, ...links };
 	}
 	if (dashboard.proxy_secret_env !== undefined) v.fail("dashboard.proxy_secret_env", "is used only with sign_in: proxy");
 	const organization = v.string("dashboard.organization", dashboard.organization);
 	const clientId = v.string("dashboard.client_id", dashboard.client_id);
 	const clientSecret = v.secretOf("dashboard", dashboard, "client_secret", baseDir)?.trim();
 	if (!kind || !organization || !clientId || !clientSecret) return undefined;
-	return { signIn: { kind: "github", organization, clientId, clientSecret }, publicUrl };
+	return { signIn: { kind: "github", organization, clientId, clientSecret }, ...links };
 }
 
 function readSpendLimit(v: Validator, raw: unknown): number | undefined {

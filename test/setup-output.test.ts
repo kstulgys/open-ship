@@ -68,6 +68,7 @@ describe("The output of a setup script", () => {
 		expect(json.setupScripts[0].durationMs).toBeGreaterThanOrEqual(200);
 		expect(html).toContain("<h2>Setup scripts</h2>");
 		expect(html).toContain("<pre>installed canary-tool 1.2.3 with ***</pre>");
+		expect(html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")).toMatch(/Round 1 Exit code 0 \d+\.\d s/);
 		expect(html).not.toContain("canary-npm-token-39");
 		// The model does not get the output, and a script that passes makes no comment.
 		expect(prompt).not.toContain("canary-tool");
@@ -87,6 +88,7 @@ describe("The output of a setup script", () => {
 		const { json, html } = await stewardRunPage(instance, pr);
 		expect(json.setupScripts).toEqual([{ round: 1, exitCode: 7, durationMs: expect.any(Number), output: "npm ERR! canary-missing-package" }]);
 		expect(html).toContain("<pre>npm ERR! canary-missing-package</pre>");
+		expect(html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")).toMatch(/Round 1 Exit code 7 \d+\.\d s/);
 	});
 
 	it("keeps only the last 4000 characters of a long output", async () => {
@@ -114,7 +116,7 @@ describe("The output of a setup script", () => {
 
 		const { json, html } = await stewardRunPage(instance, pr);
 		expect(json.setupScripts).toEqual([]);
-		expect(html).toContain("<h2>Steward pushes</h2>");
+		expect(html).toContain("<h2>Steward fixes</h2>");
 		expect(html).not.toContain("Setup scripts");
 	});
 });

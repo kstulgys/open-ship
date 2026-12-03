@@ -443,7 +443,7 @@ export interface OpenDurableOptions {
 	readonly spend?: DurableSpend;
 	/** The clock that sleeping Runs wake on; default the system clock. */
 	readonly clock?: Clock;
-	/** The URL of the "My sign-in" page of the dashboard, for the comments of Runs that no Personal sign-in pays for. */
+	/** The URL of the "My AI subscription" page of the dashboard, for the comments of Runs that no Personal sign-in pays for. */
 	readonly mySignInUrl?: string;
 }
 
@@ -807,7 +807,7 @@ function workflowTask(
  * Why a Run ends before its next step. `spend`: a Spend limit; `not-paid`: nothing pays for the Run (`PaidBy` `none`),
  * so it does not start; `sign-in-rejected`: the provider rejected the Personal sign-in that pays for it; `payment`: a
  * model provider refused a model call with HTTP 402. `message` says why (it names the Spend limit, or the Payer and the
- * "My sign-in" page); `title` is a short form for a Check title.
+ * "My AI subscription" page); `title` is a short form for a Check title.
  */
 export interface RunStop {
 	readonly reason: "spend" | "not-paid" | "sign-in-rejected" | "payment";
@@ -844,7 +844,7 @@ type PersonalPaidBy = Extract<PaidBy, { type: "personal" }>;
  * catches errors must throw it on, so that the runtime stops the Run (or pauses it, for a pausable stop).
  */
 export abstract class RunStopError extends Error {
-	/** The stop that the runtime gives the workflow. `mySignInUrl` is the "My sign-in" page of the dashboard. */
+	/** The stop that the runtime gives the workflow. `mySignInUrl` is the "My AI subscription" page of the dashboard. */
 	abstract runStop(mySignInUrl: string): RunStop;
 }
 
@@ -918,15 +918,15 @@ function notPaidStop(paidBy: Extract<PaidBy, { type: "none" }>, mySignInUrl: str
 	const { payer, role, provider } = paidBy;
 	let message: string;
 	if (paidBy.fallbackPayer && role !== undefined) {
-		message = `@${payer} is the Fallback Payer of this Instance, and the Personal sign-in of @${payer} (${provider}) has no model for the ${role} role. The Operator can map a model of ${provider} to the ${role} role, or @${payer} can connect a subscription of a provider that each role has a model for, on My sign-in: ${mySignInUrl}`;
+		message = `@${payer} is the Fallback Payer of this Instance, and the Personal sign-in of @${payer} (${provider}) has no model for the ${role} role. The Operator can map a model of ${provider} to the ${role} role, or @${payer} can connect a subscription of a provider that each role has a model for, on My AI subscription: ${mySignInUrl}`;
 	} else if (paidBy.fallbackPayer) {
-		message = `@${payer} is the Fallback Payer of this Instance and has no working Personal sign-in. @${payer}, connect your subscription on My sign-in, then start the Run again: ${mySignInUrl}`;
+		message = `@${payer} is the Fallback Payer of this Instance and has no working Personal sign-in. @${payer}, connect your subscription on My AI subscription, then start the Run again: ${mySignInUrl}`;
 	} else if (payer === undefined) {
-		message = `No Member pays for this Run: no Member caused it, or a bot did. On this Instance only Personal sign-ins pay for Runs, and a Member's Personal sign-in pays only for the Runs that the Member causes. See My sign-in: ${mySignInUrl}`;
+		message = `No Member pays for this Run: no Member caused it, or a bot did. On this Instance only Personal sign-ins pay for Runs, and a Member's Personal sign-in pays only for the Runs that the Member causes. See My AI subscription: ${mySignInUrl}`;
 	} else if (role !== undefined) {
-		message = `The Personal sign-in of @${payer} (${provider}) has no model for the ${role} role, and on this Instance only Personal sign-ins pay for Runs. The Operator can map a model of ${provider} to the ${role} role, or @${payer} can connect a subscription of a provider that each role has a model for, on My sign-in: ${mySignInUrl}`;
+		message = `The Personal sign-in of @${payer} (${provider}) has no model for the ${role} role, and on this Instance only Personal sign-ins pay for Runs. The Operator can map a model of ${provider} to the ${role} role, or @${payer} can connect a subscription of a provider that each role has a model for, on My AI subscription: ${mySignInUrl}`;
 	} else {
-		message = `@${payer} has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @${payer}, connect your subscription on My sign-in, then start the Run again: ${mySignInUrl}`;
+		message = `@${payer} has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @${payer}, connect your subscription on My AI subscription, then start the Run again: ${mySignInUrl}`;
 	}
 	return { reason: "not-paid", title: "Not started: no Personal sign-in pays", message };
 }
@@ -935,7 +935,7 @@ function rejectedStop(paidBy: PersonalPaidBy, mySignInUrl: string): RunStop {
 	return {
 		reason: "sign-in-rejected",
 		title: "Stopped: Personal sign-in rejected",
-		message: `${paidBy.provider} rejected the Personal sign-in of @${paidBy.login}, so this Run ended. @${paidBy.login}, connect your subscription again on My sign-in: ${mySignInUrl}`,
+		message: `${paidBy.provider} rejected the Personal sign-in of @${paidBy.login}, so this Run ended. @${paidBy.login}, connect your subscription again on My AI subscription: ${mySignInUrl}`,
 	};
 }
 

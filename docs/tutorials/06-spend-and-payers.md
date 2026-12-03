@@ -61,9 +61,9 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    **Done when:** the page **Runs** lists the Review from tutorial 01, and the top of the page shows `Signed in as <login>`. The page **Membership not confirmed** means that the GitHub App is not installed on the organization `acme`.
 
-4. Select **Spend** at the top of the dashboard, then **Review**. The Spend page gives the Spend of each Agent in each Repo for one month. The Review page gives the Reviews of each Repo for one month, their Findings by Severity and the average cost of one Review. **Earlier month** and **Later month** select the month.
+4. Select **AI spend** at the top of the dashboard, then **Reviews**. The AI spend page gives the Spend of one month as a total, then the Spend of each Agent in each Repo. The Reviews page gives the Reviews of each Repo for one month, their Findings by Severity and the average cost of one Review. The arrows beside the month name select the earlier and the later month.
 
-   **Done when:** the page **Spend <YYYY-MM>** has a row for `acme/app` with a cost in the `review` column. The page **Review <YYYY-MM>** has a row for `acme/app` with 1 or more in the `Reviews` column.
+   **Done when:** the page **AI spend** has a row for `acme/app` with a cost in the `Review` column. The page **Reviews** has a row for `acme/app` with 1 or more in the `Reviews` column.
 
 5. Turn on Personal sign-ins. Make a long random secret, for example with `openssl`, and set it as the Fly secret `OPEN_SHIP_SIGN_IN_KEY`. `--stage` starts no restart yet. The `fly secrets set` of the Instance config below restarts the Machine once, with both.
 
@@ -89,17 +89,17 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
    fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml
    ```
 
-   > When an automated service uses a consumer subscription, this can break the terms of the provider. This is also true when each person pays only for their own work. Read [Sign in to a model subscription](../credentials/subscription-sign-in.md) before you turn Personal sign-ins on. The "My sign-in" page tells each Member this before they connect.
+   > When an automated service uses a consumer subscription, this can break the terms of the provider. This is also true when each person pays only for their own work. Read [Sign in to a model subscription](../credentials/subscription-sign-in.md) before you turn Personal sign-ins on. The "My AI subscription" page tells each Member this before they connect.
 
-   **Done when:** the top of the dashboard shows **My sign-in**. The page **My sign-in** says `You have no Personal sign-in. Runs that you cause use the Instance Credential.` When the Fly secret `OPEN_SHIP_SIGN_IN_KEY` is not set, the Instance does not start, and `fly logs --no-tail` shows `sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set; it holds the key of the Personal sign-ins`.
+   **Done when:** the top of the dashboard shows **My AI subscription**. The page **My AI subscription** shows **Not connected** and says `You have not connected an AI subscription. Until you do, the AI account of this Open Ship pays for the Runs that you cause.` When the Fly secret `OPEN_SHIP_SIGN_IN_KEY` is not set, the Instance does not start, and `fly logs --no-tail` shows `sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set; it holds the key of the Personal sign-ins`.
 
-6. Connect your Personal sign-in. On **My sign-in**, select **Connect Anthropic (Claude Pro/Max)**. Select **Open the sign-in page of the provider**, and sign in to Anthropic. Copy the code that Anthropic shows, paste it into the field `Paste the code Anthropic shows after you sign in:`, and select **Send**.
+6. Connect your Personal sign-in. On **My AI subscription**, select **Connect Anthropic (Claude Pro/Max)**. Select **Open the sign-in page**, and sign in to Anthropic. Copy the code that Anthropic shows, paste it into the field `Paste the code Anthropic shows after you sign in:`, and select **Send**.
 
-   **Done when:** under **Your sign-in**, the table shows the provider `anthropic` and the state `working`.
+   **Done when:** the card **Your AI subscription** shows **Connected** and the provider `Anthropic (Claude Pro/Max)`.
 
 7. See who pays. Open a new pull request in `acme/app`. You opened it, so you are the Payer of its automatic Review, and your Personal sign-in pays for it. [Personal sign-ins](../credentials/personal-sign-ins.md) gives the Payer of each kind of Run. The Spend limits do not count the Spend that a Personal sign-in pays for.
 
-   **Done when:** the details of the `Open Ship Review` Check of the pull request show `Paid by @<login> (anthropic subscription)`, and the Run page on the dashboard shows the same line. On the Spend page, **My Spend** shows the tokens that your Personal sign-in paid for.
+   **Done when:** the details of the `Open Ship Review` Check of the pull request show `Paid by @<login> (anthropic subscription)`, and the Run page on the dashboard shows `Paid by the anthropic subscription of @<login>`. On the AI spend page, **Paid by your AI subscription** shows the tokens that your Personal sign-in paid for.
 
 8. Stop the Instance Credential from paying. With the default fallback `instance`, the Instance Credential pays for each Run whose Payer has no working Personal sign-in. It also pays for each Run with no Payer, such as on a pull request that a bot opened. With `fallback: none`, these Runs do not start. With `fallback: payer` and `fallback_payer: <login>`, the Personal sign-in of that one Member, the Fallback Payer, pays for these Runs, and the payer line ends with `Fallback Payer` (see [Fallback](../credentials/personal-sign-ins.md#fallback)). This tutorial uses `none`. Set the fallback in `open-ship.yml`.
 
@@ -115,9 +115,9 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
    fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml
    ```
 
-   To see the result, select **Disconnect** on **My sign-in**, and open a new pull request in `acme/app`.
+   To see the result, select **Disconnect** on **My AI subscription**, and open a new pull request in `acme/app`.
 
-   **Done when:** the `Open Ship Review` Check has the title `Not started: no Personal sign-in pays`, and the pull request has the comment `**Open Ship** did not start this Review: @<login> has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @<login>, connect your subscription on My sign-in, then start the Run again: https://<app>.fly.dev/me/sign-in`. Then connect your sign-in again as in step 6, and comment `@open-ship review` on the pull request. The new Review shows `Paid by @<login> (anthropic subscription)`.
+   **Done when:** the `Open Ship Review` Check has the title `Not started: no Personal sign-in pays`, and the pull request has the comment `**Open Ship** did not start this Review: @<login> has no working Personal sign-in, and on this Instance only Personal sign-ins pay for Runs. @<login>, connect your subscription on My AI subscription, then start the Run again: https://<app>.fly.dev/me/sign-in`. Then connect your sign-in again as in step 6, and comment `@open-ship review` on the pull request. The new Review shows `Paid by @<login> (anthropic subscription)`.
 
 ## What you have now
 
@@ -127,5 +127,5 @@ The Instance spends at most $100 in a month, and the Agents in `acme/app` have t
 
 - [Credentials and Spend](../credentials.md#spend-limits): how Open Ship counts Spend, when a Review is skipped, and what a Paused Steward session is.
 - [Personal sign-ins](../credentials/personal-sign-ins.md): the Payer of each kind of Run, the providers that a `personal` map accepts, and the [Fallback](../credentials/personal-sign-ins.md#fallback). It also tells what happens to a rejected sign-in, and how an Operator lists and removes Personal sign-ins.
-- [Dashboard](../dashboard.md): the Runs list, the live view, and the dashboard sign-in.
+- [Dashboard](../dashboard.md): the pull requests list, the live view, and the dashboard sign-in.
 - [07: Let each team own its folder](07-nested-policies.md): the next tutorial.

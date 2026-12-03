@@ -19,6 +19,29 @@ SKIP_IMAGE=1 npm run ci     # with no Docker: install, railway.json check, typec
 
 With Docker, the tests also run the Steward in the Docker Sandbox, a Sandbox environment in Docker, and a round through a remote Docker host (`tcp://` with TLS, which also needs openssl, and `ssh://`, which also needs sshd). Without Docker, these tests are skipped.
 
+## Dashboard fixture pages
+
+`scripts/dashboard-fixtures.ts` renders each page of the dashboard in each of its states to static HTML, with fixture data. It needs no Instance, no GitHub and no sign-in. Use it to check a change to the look of the dashboard:
+
+```sh
+node scripts/dashboard-fixtures.ts                 # writes dist/dashboard-fixtures/: one HTML file for each page and state, the assets and index.html
+node scripts/dashboard-fixtures.ts --serve 4400    # also serves the folder on 127.0.0.1:4400, for this machine only
+node scripts/dashboard-fixtures.ts --serve 4400 --host 0.0.0.0   # serves it to the network too, for a browser on another machine
+```
+
+The states of each page are in `scripts/dashboard-fixtures/<page>.ts`, one file for each module in `src/dashboard/pages/`. To add a state, add a fixture to the file of its page. The shared fixture data (the clock, the top bar of each sign-in mode, Runs and Spend totals) is in `scripts/dashboard-fixtures/data.ts`.
+
+Take the screenshots at 390px and 1280px wide, with the folder served on port 4400. For example, with [agent-browser](https://github.com/vercel-labs/agent-browser):
+
+```sh
+agent-browser set viewport 390 900
+agent-browser open http://localhost:4400/pull-requests--runs.html
+agent-browser eval "document.documentElement.scrollWidth - document.documentElement.clientWidth"   # 0: no sideways scroll
+agent-browser screenshot --full pull-requests--runs-390.png
+```
+
+The Impeccable detector checks the stylesheet, the page modules and the rendered pages: `impeccable detect src/dashboard dist/dashboard-fixtures`. `.impeccable/config.json` keeps one ignore: the Geist font, which the design of Open Ship sets.
+
 ## Contract tests against real GitHub
 
 `test/github-contract.test.ts` runs the GitHub Forge against a scratch Repo through a test GitHub App. It checks the Forge operations that the fake Forge cannot prove: `getBranchSha`, `getCommitDiff`, `listFiles`, the counts of changed files and commits from `getPullRequest`, `listOpenPullRequestsWithHead`, the review thread queries (with the `mine` mark on each comment), `replyToReviewComment`, `resolveReviewThread`, `unresolveReviewThread`, a Check that moves from `completed` back to `in_progress`, a status change of a completed Check that keeps its output and external ID, a failed check from another app that has no GitHub Actions job, `listSuiteChecks` with the `check_suite.rerequested` delivery of "Re-run all checks", the `check_run.rerequested` delivery of the re-run button, `rerunJob` (only with `OPEN_SHIP_CONTRACT_ACTIONS_JOB`), the `issue_comment.edited` and `.deleted` deliveries (read back through `GET /app/hook/deliveries`), `listOpenPullRequests`, the `push` delivery with the paths that its commits add, `addLabel` and `removeLabel` with the `pull_request.labeled` delivery of the App's own label change, whose sender is a Bot, and `addReaction` with the `eyes` and `confused` reactions. `npm test` and `npm run ci` skip the file. Run it on your machine only, never in GitHub Actions:

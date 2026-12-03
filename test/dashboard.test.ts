@@ -15,6 +15,24 @@ afterEach(async () => {
 	instance = undefined;
 });
 
+/** A dollar amount as the dashboard writes it: two decimals, or four under one cent. */
+function dollarText(cost: number): string {
+	return cost > 0 && cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`;
+}
+
+/** The name of a month (`YYYY-MM`, UTC): "November 2026". */
+function monthName(month: string): string {
+	return new Date(`${month}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+/** The link of the month picker to `href`: its accessible name and its visible text (no hidden text, no tags). */
+function monthStep(body: string, href: string): { name: string; visible: string } {
+	const link = new RegExp(`<a ([^>]*href="${href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*)>((?:(?!</a>).)*)</a>`).exec(body);
+	if (!link) throw new Error(`No link to ${href}`);
+	const visible = link[2]!.replace(/<span class="sr-only">[^<]*<\/span>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+	return { name: /aria-label="([^"]*)"/.exec(link[1]!)?.[1] ?? "", visible };
+}
+
 async function startDashboard(): Promise<TestInstance> {
 	instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
 	return instance;
@@ -45,7 +63,7 @@ describe("dashboard sign-in", () => {
 		const refused = await signIn(open, "alice");
 		expect(refused.status).toBe(403);
 		expect(refused.body).toContain("GitHub did not confirm");
-		expect(refused.body).toContain("not installed on the acme organization");
+		expect(refused.body).toContain("install the GitHub App of Open Ship on acme");
 		expect(refused.body).not.toContain("Not a member");
 		expect((await refused.browser.page("/")).status).toBe(302);
 	});
@@ -71,6 +89,11 @@ describe("dashboard sign-in", () => {
 		expect(response.headers.getSetCookie().join()).not.toContain("open_ship_session=");
 	});
 });
+
+/** The text of an HTML page, with each tag as a space. */
+function textOf(html: string): string {
+	return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+}
 
 /** The Review Run of the head commit of `pr`, by the name its Check on the Forge carries. */
 function runOf(pr: FakePullRequest): string {
@@ -104,7 +127,7 @@ describe("Repos a user cannot read", () => {
 		const runs = (await alice.json("/")).runs as { name: string; repo: string }[];
 		expect(runs.map((r) => r.name)).toEqual([runOf(visible)]);
 		const home = await alice.page("/");
-		expect(home.body).toContain(runOf(visible));
+		expect(home.body).toContain('href="/pulls/acme/app/1"');
 		expect(home.body).not.toContain("acme/secret");
 		expect((await alice.page("/pulls/acme/secret/2")).status).toBe(404);
 		expect((await alice.page(`/run?name=${encodeURIComponent(runOf(hidden))}`)).status).toBe(404);
@@ -174,8 +197,8 @@ describe("Runs list paging", () => {
 		const started = all.map((r) => r.startedAt);
 		expect(started).toEqual([...started].sort((a, b) => b - a));
 
-		expect((await browser.page("/")).body).toContain(`<a href="${first.next}">Older Runs</a>`);
-		expect((await browser.page(second.next!)).body).not.toContain("Older Runs");
+		expect((await browser.page("/")).body).toContain(`<a href="${first.next}">Older</a>`);
+		expect((await browser.page(second.next!)).body).not.toContain(">Older<");
 	}, 60_000);
 });
 
@@ -269,7 +292,10 @@ describe("Spend page", () => {
 			{ repo: "acme/app", total: november.total, agents: november.agents },
 		]);
 		const page = await browser.page("/spend?month=2026-11");
-		expect(page.body).toContain(`${tokens} tokens`);
+		expect(page.body).toContain("November 2026");
+		expect(page.body).toContain(`id="total">${dollarText(cost)}<`);
+		// The calls have a cost, so the page shows dollars and no tokens.
+		expect(page.body).not.toContain(`${tokens.toLocaleString("en-US")} tokens`);
 
 		const october = await browser.json("/spend?month=2026-10");
 		expect(october.total.totalTokens).toBe(0);
@@ -313,8 +339,8 @@ describe("Spend page and Repos a user cannot read", () => {
 		expect(spend.total.totalTokens).toBe(readableTokens);
 		expect(spend.agents.review.totalTokens).toBe(readableTokens);
 		const page = await alice.page("/spend?month=2026-11");
-		expect(page.body).toContain(`${readableTokens} tokens`);
-		expect(page.body).not.toContain(`${allTokens}`);
+		expect(page.body).toContain(`id="total">${dollarText(readableCost)}<`);
+		expect(page.body).not.toContain(dollarText(allCost));
 		expect(page.body).not.toContain("acme/secret");
 
 		const { browser: bob } = await signIn(open, "bob");
@@ -393,6 +419,61 @@ describe("pull request page", () => {
 		expect(runPage.pushes.map((p: { sha: string }) => p.sha)).toEqual([commit!.sha]);
 		expect(data.runs.some((r: { workflow: string }) => r.workflow === "openship.steward")).toBe(true);
 		expect((await browser.page("/pulls/acme/app/8")).body).toContain(commit!.sha.slice(0, 12));
+	});
+	it("shows the problems that the Review found by Severity, each with its file and line", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 10 });
+		open.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 40, body: "The file has no test.", severity: "nit" },
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1.", severity: "important" },
+		]);
+		await review(open, pr);
+
+		const { browser } = await signIn(open, "alice");
+		const text = textOf((await browser.page("/pulls/acme/app/10")).body);
+		const order = ["Important", "src/sum.ts:2", "The total starts at 1.", "Nit", "src/sum.ts:40", "The file has no test."].map((s) =>
+			text.indexOf(s),
+		);
+		expect(order.every((at) => at >= 0)).toBe(true);
+		expect(order).toEqual([...order].sort((a, b) => a - b));
+	});
+
+	it("puts the AI spend and a link to GitHub at the top, and links each Run to its Run page", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		// Prices high enough that the Review costs more than one cent, so the page shows two decimals.
+		const prices = { input: 30, output: 150, cacheRead: 3, cacheWrite: 37.5 };
+		open.lens.prices = prices;
+		open.verifier.prices = prices;
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 11 });
+		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await review(open, pr);
+		const cost = [...open.lens.usages, ...open.verifier.usages].reduce((sum, u) => sum + u.cost.total, 0);
+		expect(cost).toBeGreaterThan(0.01);
+
+		const { browser } = await signIn(open, "alice");
+		const body = (await browser.page("/pulls/acme/app/11")).body;
+		const github = body.indexOf('href="https://github.com/acme/app/pull/11"');
+		expect(github).toBeGreaterThan(0);
+		expect(textOf(body)).toContain("Open on GitHub");
+		const spent = body.indexOf(`$${cost.toFixed(2)}`);
+		expect(spent).toBeGreaterThan(0);
+		expect(spent).toBeLessThan(body.indexOf("src/sum.ts:2"));
+		expect(body).toContain(`href="/run?name=${encodeURIComponent(runOf(pr))}"`);
+	});
+
+	it("says in plain words that a pull request has no Review, no fixes and no Runs yet", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		const page = await browser.page("/pulls/acme/app/12");
+		expect(page.status).toBe(200);
+		const text = textOf(page.body);
+		expect(text).toContain("No Review yet");
+		expect(text).toContain("No fixes yet");
+		expect(text).toContain("No Runs yet");
+		expect((await browser.json("/pulls/acme/app/12")).runs).toEqual([]);
 	});
 });
 
@@ -493,7 +574,7 @@ describe("Review page", () => {
 		const page = await browser.page(`/review?month=${month}`);
 		expect(page.status).toBe(200);
 		expect(page.body).toContain("acme/app");
-		expect(page.body).toContain('<a href="/review">Review</a>');
+		expect(page.body).toMatch(/<a [^>]*href="\/review"[^>]*>Reviews<\/a>/);
 	});
 
 	it("counts a Finding as resolved when a later Review resolved its thread", async () => {
@@ -606,9 +687,16 @@ describe("Review page", () => {
 		expect(current.month).toBe(later);
 		expect(current.repos).toMatchObject([{ repo: "acme/app", reviews: 2 }]);
 		const page = await browser.page(`/review?month=${later}`);
-		expect(page.body).toContain(`<a href="/review?month=${earlier}">Earlier month</a>`);
+		expect(page.body).toContain(monthName(later));
+		// The earlier and the later month show by name, so a person sees where each link goes.
+		const back = monthStep(page.body, `/review?month=${earlier}`);
+		expect(back.name).toBe(`Earlier month: ${monthName(earlier)}`);
+		expect(back.visible).toContain(monthName(earlier));
 		const next = new Date(start);
 		next.setUTCMonth(next.getUTCMonth() + 1);
-		expect(page.body).toContain(`<a href="/review?month=${next.toISOString().slice(0, 7)}">Later month</a>`);
+		const nextMonth = next.toISOString().slice(0, 7);
+		const forward = monthStep(page.body, `/review?month=${nextMonth}`);
+		expect(forward.name).toBe(`Later month: ${monthName(nextMonth)}`);
+		expect(forward.visible).toContain(monthName(nextMonth));
 	});
 });

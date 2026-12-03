@@ -113,7 +113,7 @@ export function proxyBrowser(instance: TestInstance, login: string, secret = PRO
 	return new Browser(instance, () => proxySignInHeader(login, instance.clock.now(), secret));
 }
 
-/** The "My sign-in" page as JSON. */
+/** The "My AI subscription" page as JSON. */
 export type MySignIn = {
 	csrf: string;
 	providers: { id: string; name: string }[];
@@ -129,7 +129,7 @@ export type MySignIn = {
 };
 
 /**
- * Connect a Personal sign-in on "My sign-in" with the paste-code flow: start the flow for `provider`, then paste
+ * Connect a Personal sign-in on "My AI subscription" with the paste-code flow: start the flow for `provider`, then paste
  * `code` at its prompt. Returns the page as JSON while the flow waits for the code, and after the code.
  */
 export async function connectPersonalSignIn(
@@ -147,27 +147,27 @@ export async function connectPersonalSignIn(
 	return { waiting, done: await browser.json<MySignIn>("/me/sign-in") };
 }
 
-/** Start a connect flow for `provider` on "My sign-in"; return the answer and the page as JSON after it. */
+/** Start a connect flow for `provider` on "My AI subscription"; return the answer and the page as JSON after it. */
 export async function startConnect(browser: Browser, provider: string): Promise<{ status: number; body: string; page: MySignIn }> {
 	const { csrf } = await browser.json<MySignIn>("/me/sign-in");
 	const { status, body } = await browser.post("/me/sign-in/connect", { csrf, provider });
 	return { status, body, page: await browser.json<MySignIn>("/me/sign-in") };
 }
 
-/** Post a write of "My sign-in" (`cancel` or `disconnect`) with the CSRF token of the page. */
+/** Post a write of "My AI subscription" (`cancel` or `disconnect`) with the CSRF token of the page. */
 export async function mySignInWrite(browser: Browser, action: "cancel" | "disconnect"): Promise<{ status: number; body: string }> {
 	const { csrf } = await browser.json<MySignIn>("/me/sign-in");
 	const { status, body } = await browser.post(`/me/sign-in/${action}`, { csrf });
 	return { status, body };
 }
 
-/** Read "My sign-in" as JSON until `until` holds, as the page does when it reloads while a flow waits. */
+/** Read "My AI subscription" as JSON until `until` holds, as the page does when it reloads while a flow waits. */
 export async function waitForMySignIn(browser: Browser, until: (page: MySignIn) => boolean, timeoutMs = 10_000): Promise<MySignIn> {
 	const deadline = Date.now() + timeoutMs;
 	for (;;) {
 		const page = await browser.json<MySignIn>("/me/sign-in");
 		if (until(page)) return page;
-		if (Date.now() > deadline) throw new Error(`My sign-in did not change: ${JSON.stringify(page)}`);
+		if (Date.now() > deadline) throw new Error(`My AI subscription did not change: ${JSON.stringify(page)}`);
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
 }

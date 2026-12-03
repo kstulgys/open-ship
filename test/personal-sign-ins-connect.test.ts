@@ -47,7 +47,7 @@ async function commandReview(open: TestInstance, number: number, login: string):
 
 const connected = (page: MySignIn) => page.flow === null && page.signIn !== null;
 
-describe("My sign-in with a device code", () => {
+describe("My AI subscription with a device code", () => {
 	it("shows the device code and the URL while the flow waits, then the state working", async () => {
 		const open = await start();
 		const browser = await member(open, "alice");
@@ -64,12 +64,16 @@ describe("My sign-in with a device code", () => {
 		const html = (await browser.page("/me/sign-in")).body;
 		expect(html).toContain("CODE-1");
 		expect(html).toContain('href="https://login.example/scripted-sub/device"');
+		// The flow waits for the provider: the page reloads, offers Cancel, and offers no second connect.
+		expect(html).toContain('<meta http-equiv="refresh" content="3">');
+		expect(html).toContain("Cancel</button>");
+		expect(html).not.toContain('action="/me/sign-in/connect"');
 
 		open.subscription.approveDevice("alice");
 		const done = await waitForMySignIn(browser, connected);
 
 		expect(done.signIn).toMatchObject({ provider: "scripted-sub", state: "working" });
-		expect((await browser.page("/me/sign-in")).body).toContain("working");
+		expect((await browser.page("/me/sign-in")).body).toContain(">Connected<");
 		await commandReview(open, 1, "alice");
 		expect(open.subscription.accessTokens).toEqual(["access-alice"]);
 	});
@@ -126,7 +130,11 @@ describe("My sign-in with a device code", () => {
 		const page = await waitForMySignIn(browser, (p) => p.flow?.status === "failed");
 		expect(page.flow?.error).toBe("Device flow failed: access_denied");
 		expect(page.signIn).toBeNull();
-		expect((await browser.page("/me/sign-in")).body).toContain("The sign-in failed: Device flow failed: access_denied");
+		const html = (await browser.page("/me/sign-in")).body;
+		expect(html).toContain("The sign-in failed");
+		expect(html).toContain("Device flow failed: access_denied");
+		expect(html).toContain("Close</button>");
+		expect(html).toContain('action="/me/sign-in/connect"');
 	});
 
 	it("drops an open flow at a restart, and the Member can start again", async () => {

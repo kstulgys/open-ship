@@ -48,7 +48,7 @@ async function commandReview(open: TestInstance, number: number, login: string):
 	return pr;
 }
 
-describe("My sign-in", () => {
+describe("My AI subscription", () => {
 	it("connects a subscription with a pasted code and shows the provider, the connection time and the state", async () => {
 		const open = await start();
 		const browser = await member(open, "alice");
@@ -64,9 +64,13 @@ describe("My sign-in", () => {
 		expect(connectedAt).toBeLessThanOrEqual(Date.now());
 		const page = await browser.page("/me/sign-in");
 		expect(page.status).toBe(200);
-		expect(page.body).toContain("scripted-sub");
-		expect(page.body).toContain("working");
-		expect(page.body).toContain(done.signIn!.connectedAt.replace("T", " ").slice(0, 19));
+		expect(page.body).toContain("<title>My AI subscription · Open Ship</title>");
+		expect(page.body).toContain(">Connected<");
+		expect(page.body).not.toContain("Not connected");
+		expect(page.body).toContain(done.providers.find((p) => p.id === "scripted-sub")!.name);
+		expect(page.body).toContain(`datetime="${done.signIn!.connectedAt}"`);
+		expect(page.body).toContain("Your subscription pays for the Runs that you cause.");
+		expect(page.body).toContain("Open Ship deletes your sign-in. After that, the AI account of this Open Ship pays for the Runs that you cause.");
 	});
 
 	it("states the consent to pay, the terms risk and that the Operator can decrypt, and offers only mapped providers", async () => {
@@ -74,11 +78,13 @@ describe("My sign-in", () => {
 		const browser = await member(open, "alice");
 
 		const page = await browser.page("/me/sign-in");
-		expect(page.body).toContain("pays for the Runs that you cause");
+		expect(page.body).toContain("Not connected");
+		expect(page.body).toContain("You have not connected an AI subscription. Until you do, the AI account of this Open Ship pays for the Runs that you cause.");
 		expect(page.body).toContain("terms of your provider");
-		expect(page.body).toContain("The Operator of this Instance can decrypt your sign-in");
+		expect(page.body).toContain("The person who runs this Open Ship can decrypt your sign-in.");
 		expect((await browser.page("/")).body).toContain('href="/me/sign-in"');
 		const data = await browser.json<MySignIn>("/me/sign-in");
+		for (const provider of data.providers) expect(page.body).toContain(`Connect ${provider.name}</button>`);
 		expect(data.providers.map((p) => p.id)).toEqual(["scripted-sub", "scripted-sub-b"]);
 		expect(data.signIn).toBeNull();
 		const unmapped = await browser.post("/me/sign-in/connect", { csrf: data.csrf, provider: "scripted-lens" });
@@ -204,13 +210,13 @@ describe("Command Review on a Personal sign-in", () => {
 });
 
 describe("Personal sign-ins in the Instance config", () => {
-	it("are off without personal_sign_ins: the dashboard has no My sign-in page", async () => {
+	it("are off without personal_sign_ins: the dashboard has no My AI subscription page", async () => {
 		const open = await start(withDashboard);
 		const browser = await member(open, "alice");
 
 		expect((await browser.page("/me/sign-in")).status).toBe(404);
 		expect((await browser.post("/me/sign-in/connect", { provider: "scripted-sub" })).status).toBe(405);
-		expect((await browser.page("/")).body).not.toContain("My sign-in");
+		expect((await browser.page("/")).body).not.toContain('href="/me/sign-in"');
 	});
 
 	it("refuse to boot without the dashboard", async () => {

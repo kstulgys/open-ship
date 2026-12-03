@@ -169,8 +169,10 @@ describe("My Spend", () => {
 		const bobData = await bob.json<{ mine: MySpend }>("/spend?month=2026-11");
 		expect(bobData.mine.total.totalTokens).toBe(tokensOf(open.subscription.usages) - aliceTokens);
 		const page = await alice.page("/spend?month=2026-11");
-		expect(page.body).toContain("My Spend");
-		expect(page.body).toContain(`id="my-total">${aliceTokens}<`);
+		expect(page.body).toContain("<h2>Paid by your AI subscription</h2>");
+		expect(page.body).toContain(`id="my-total">${aliceTokens.toLocaleString("en-US")}<`);
+		// A subscription paid for each call, so the total has no dollar cost.
+		expect(page.body).toContain('id="total">Paid by subscription<');
 	});
 });
 
@@ -189,7 +191,10 @@ describe("The payer line", () => {
 		const name = open.reviewRunName(pr);
 		const run = await alice.json<{ run: { paidBy: unknown } }>(`/run?name=${encodeURIComponent(name)}`);
 		expect(run.run.paidBy).toEqual({ type: "personal", login: "alice", provider: "scripted-sub" });
-		expect((await alice.page(`/run?name=${encodeURIComponent(name)}`)).body).toContain("Paid by @alice (scripted-sub subscription)");
+		// The Run page says it in page words: "subscription" for a Personal sign-in, with the provider by its name, as
+		// "My AI subscription" names it.
+		const page = (await alice.page(`/run?name=${encodeURIComponent(name)}`)).body;
+		expect(page).toContain("Paid by the scripted-sub (subscription) subscription of @alice.");
 	});
 
 	it("says Instance Credential in the Review Check details and on the Run page when the Instance pays", async () => {
@@ -204,8 +209,9 @@ describe("The payer line", () => {
 		const name = open.reviewRunName(pr);
 		expect((await bob.json<{ run: { paidBy: unknown } }>(`/run?name=${encodeURIComponent(name)}`)).run.paidBy).toEqual({ type: "instance" });
 		const page = (await bob.page(`/run?name=${encodeURIComponent(name)}`)).body;
-		expect(page).toContain("Instance Credential");
-		expect(page).not.toContain("Paid by");
+		// The Run page says it in page words: "the AI account of this Open Ship" for the Instance Credential.
+		expect(page).toContain("Paid by the AI account of this Open Ship.");
+		expect(page).not.toContain("subscription of @");
 	});
 });
 
@@ -310,5 +316,26 @@ describe("Spend limits and the payer line of other Runs on a Personal sign-in", 
 
 		expect(open.subscription.accessTokens).toEqual(["access-alice"]);
 		expect(check.output?.summary).toContain("`repo/change_risk`: risk = low · Paid by @alice (scripted-sub subscription)");
+	});
+});
+
+describe("AI spend of a pull request on a Personal sign-in", () => {
+	it("shows Paid by subscription on the pull request page when the calls have tokens and no cost", async () => {
+		const open = await start((c) => {
+			personalSignIns(c);
+			c.model_roles.verifier.personal = { "scripted-sub": "scripted" };
+		});
+		const alice = await member(open, "alice");
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		open.subscription.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		open.subscription.fallback((context) => verdictMessage(candidateOf(context), "confirmed"));
+		await commandReview(open, 8, "alice");
+
+		const data = await alice.json<{ spend: { cost: number | null; totalTokens: number } }>("/pulls/acme/app/8");
+		expect(data.spend.cost).toBeNull();
+		expect(data.spend.totalTokens).toBeGreaterThan(0);
+		const page = await alice.page("/pulls/acme/app/8");
+		expect(page.body).toContain("Paid by subscription");
+		expect(page.body).not.toContain("$0.00");
 	});
 });
