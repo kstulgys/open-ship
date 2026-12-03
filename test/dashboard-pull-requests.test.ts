@@ -47,10 +47,14 @@ describe("Pull requests page", () => {
 		open.forge.addCheckFailure("acme/app", first.headSha, { name: "test", log: "expected 2 to be 1" });
 		await open.sendComment(first, "@open-ship review");
 		await open.reviewCompleted(first);
-		open.steward.replyWithToolCall("finish_steward", { summary: "Nothing to fix." });
+		// The Steward round stays in its model call, so the session runs while the page is read. After a round, the session
+		// sleeps until the next event, and the page says "Steward: Waiting".
+		const round = open.steward.hang();
 		await open.sendComment(first, "@open-ship steward");
-		await open.forge.waitFor((f) => f.comments(first.repo, first.number).length > 0 && open.steward.pending === 0);
-		const second = open.forge.push(first, { headSha: "b".repeat(40) });
+		await round.reached;
+		// A real commit, as on GitHub: the git repository of the Repo has the new head commit.
+		const headSha = await open.forge.commitToBranch(first.repo, first.headRef, { "src/sum.ts": "export const one = 3;\n" }, "Change the sum again");
+		const second = open.forge.push(first, { headSha });
 		const hold = open.lens.holdStream("Reading the diff.");
 		await open.sendComment(second, "@open-ship review");
 		await hold.reached;
