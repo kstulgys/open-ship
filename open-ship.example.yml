@@ -223,6 +223,9 @@ sandbox:
 #   # The public URL of the Instance. GitHub sends people back to
 #   # <public_url>/auth/callback after sign-in. Default: the Host header.
 #   public_url: https://open-ship.example.com
+#   # A page of your own about this Instance (an http or https URL). The
+#   # organization in the top bar links to it. Optional, with either sign-in.
+#   # home_url: https://example.com/orgs/acme
 #   # Or let a trusted proxy in front of the Instance sign people in: it sends
 #   # the GitHub login in a signed header (see docs/dashboard.md). Then leave
 #   # out organization, client_id and the client secret.

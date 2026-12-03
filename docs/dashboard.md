@@ -70,6 +70,15 @@ Each person still sees only the Runs of connected Repos where they have read acc
 
 Each signed-in page has a top bar: the Open Ship mark, the organization, the nav and the avatar of the person who is signed in. With GitHub sign-in, the organization is `organization`. With proxy sign-in, it is the owner of the connected Repos when all of them have the same owner; otherwise the top bar shows no organization. The menu of the avatar has "Sign out" only with GitHub sign-in.
 
+To link the organization to a page of your own about this Instance, set `home_url` in the `dashboard` block, with either sign-in. The value must be an http or https URL; the Instance does not start with any other value. With `home_url`, the organization in the top bar is a link to it, and with proxy sign-in the "Not signed in" page has a "Go back" button to it. Without `home_url`, the organization is plain text and the "Not signed in" page has no button.
+
+```yaml
+dashboard:
+  sign_in: proxy
+  proxy_secret_env: OPEN_SHIP_PROXY_SECRET
+  home_url: https://example.com/orgs/acme   # optional
+```
+
 The pages load their stylesheet, the Geist font (SIL Open Font License 1.1) and the Open Ship mark from `/assets/`. Each file name carries a hash of its content, so a browser keeps the file for one year. The asset route needs no sign-in, because the files hold no data, and it answers 404 for any other path. The Content Security Policy of each page allows only these files, the avatars from `avatars.githubusercontent.com` and the inline script of the live view.
 
 ## Writes and the live view

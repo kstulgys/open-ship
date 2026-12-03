@@ -171,3 +171,72 @@ describe("status screens", () => {
 		expect(response.headers.get("content-security-policy")).toBe(CSP);
 	});
 });
+
+describe("the home URL of the dashboard", () => {
+	const HOME = "https://home.example/orgs/acme";
+
+	it("links the organization in the top bar to the home URL with GitHub sign-in", async () => {
+		instance = await TestInstance.start({
+			config: (c) => {
+				withDashboard(c);
+				c.dashboard.home_url = HOME;
+			},
+			env: DASHBOARD_ENV,
+		});
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		const body = (await browser.page("/")).body;
+		expect(body).toMatch(/<a [^>]*href="https:\/\/home\.example\/orgs\/acme"[^>]*>acme<\/a>/);
+		expect(topBar(body)).toMatch(/^Open Ship acme Pull requests/);
+	});
+
+	it("links the organization in the top bar to the home URL with proxy sign-in", async () => {
+		instance = await TestInstance.start({
+			config: (c) => {
+				withProxySignIn(c);
+				c.dashboard.home_url = HOME;
+			},
+			env: PROXY_ENV,
+		});
+		const body = (await proxyBrowser(instance, "alice").page("/")).body;
+		expect(body).toMatch(/<a [^>]*href="https:\/\/home\.example\/orgs\/acme"[^>]*>acme<\/a>/);
+	});
+
+	it("shows the organization as plain text when no home URL is set", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		const body = (await browser.page("/")).body;
+		expect(topBar(body)).toMatch(/^Open Ship acme Pull requests/);
+		expect(body).not.toMatch(/<a [^>]*>acme<\/a>/);
+	});
+
+	it("gives a visitor with no proxy sign-in a Go back button to the home URL", async () => {
+		instance = await TestInstance.start({
+			config: (c) => {
+				withProxySignIn(c);
+				c.dashboard.home_url = HOME;
+			},
+			env: PROXY_ENV,
+		});
+		const response = await fetch(new URL("/", instance.url), { headers: { accept: "text/html" } });
+		expect(response.status).toBe(401);
+		const body = await response.text();
+		expect(body).toContain("Not signed in");
+		expect(body).toMatch(/<a [^>]*href="https:\/\/home\.example\/orgs\/acme"[^>]*>.*Go back<\/a>/);
+		const json = await fetch(new URL("/", instance.url), { headers: { accept: "application/json" } });
+		expect(json.status).toBe(401);
+		expect(Object.keys((await json.json()) as object)).toEqual(["error"]);
+	});
+
+	it("gives a visitor with no proxy sign-in no button when no home URL is set", async () => {
+		instance = await TestInstance.start({ config: withProxySignIn, env: PROXY_ENV });
+		const response = await fetch(new URL("/", instance.url), { headers: { accept: "text/html" } });
+		const body = await response.text();
+		expect(body).toContain("Not signed in");
+		expect(body).not.toContain("Go back");
+		expect(body).not.toMatch(/<a [^>]*class="[^"]*button/);
+	});
+});

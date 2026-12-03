@@ -19,5 +19,14 @@ export const fixtures: readonly Fixture[] = [
 		state: "not signed in",
 		html: () => notSignedInPage("This dashboard takes the sign-in from the proxy in front of it. Open the dashboard through that proxy."),
 	},
+	{
+		page: "status",
+		state: "not signed in with a home URL",
+		html: () =>
+			notSignedInPage(
+				"This dashboard takes the sign-in from the proxy in front of it. Open the dashboard through that proxy.",
+				"https://example.com/orgs/pexx-me",
+			),
+	},
 	{ page: "status", state: "not found", html: () => notFoundPage() },
 ];
