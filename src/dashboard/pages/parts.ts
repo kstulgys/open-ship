@@ -206,12 +206,17 @@ export function shiftMonth(month: string, months: number): string {
 	return monthOf(date);
 }
 
-/** The month picker of a page by month: the month by name, between links to the earlier and the later month (the `month` parameter). */
+/**
+ * The month picker of a page by month: the month by name, between links to the earlier and the later month (the `month`
+ * parameter). Each link shows its month by name ("October 2026"), or by its short name ("Oct") on a phone.
+ */
 export function monthLinks(path: string, month: string): string {
 	const step = (to: string, rel: "prev" | "next") => {
 		const name = monthName(to);
 		const label = rel === "prev" ? "Earlier month" : "Later month";
-		return `<a class="month-picker-step" href="${path}?month=${to}" rel="${rel}" title="${name}">${icon(rel === "prev" ? "chevron-left" : "chevron-right")}<span class="sr-only">${label}: ${name}</span></a>`;
+		const names = `<span class="month-picker-long">${name}</span><span class="month-picker-short">${MONTHS[Number(to.slice(5, 7)) - 1] ?? ""}</span>`;
+		const chevron = icon(rel === "prev" ? "chevron-left" : "chevron-right");
+		return `<a class="month-picker-step month-picker-${rel}" href="${path}?month=${to}" rel="${rel}" aria-label="${label}: ${name}">${rel === "prev" ? chevron + names : names + chevron}</a>`;
 	};
 	return `<nav class="month-picker" aria-label="Month">${step(shiftMonth(month, -1), "prev")}<span class="month-picker-current" aria-current="date">${monthName(month)}</span>${step(shiftMonth(month, 1), "next")}</nav>`;
 }

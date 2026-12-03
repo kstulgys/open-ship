@@ -1255,9 +1255,25 @@ a.organization:hover {
 	flex-wrap: nowrap;
 	gap: 0.25rem;
 }
-.month-picker a.month-picker-step {
-	width: 2rem;
-	padding: 0;
+.month-picker a.month-picker-prev {
+	padding: 0 0.75rem 0 0.5rem;
+}
+.month-picker a.month-picker-next {
+	padding: 0 0.5rem 0 0.75rem;
+}
+.month-picker-step {
+	color: var(--muted-foreground);
+}
+.month-picker-short {
+	display: none;
+}
+@media (max-width: 639.98px) {
+	.month-picker-long {
+		display: none;
+	}
+	.month-picker-short {
+		display: inline;
+	}
 }
 .month-picker-step svg {
 	width: 1rem;

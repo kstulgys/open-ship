@@ -25,10 +25,12 @@ function monthName(month: string): string {
 	return new Date(`${month}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 }
 
-/** A link to `href` whose text holds `text`. */
-function monthLink(href: string, text: string): RegExp {
-	const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	return new RegExp(`<a [^>]*href="${escape(href)}"[^>]*>(?:(?!</a>).)*${escape(text)}`);
+/** The link of the month picker to `href`: its accessible name and its visible text (no hidden text, no tags). */
+function monthStep(body: string, href: string): { name: string; visible: string } {
+	const link = new RegExp(`<a ([^>]*href="${href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*)>((?:(?!</a>).)*)</a>`).exec(body);
+	if (!link) throw new Error(`No link to ${href}`);
+	const visible = link[2]!.replace(/<span class="sr-only">[^<]*<\/span>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+	return { name: /aria-label="([^"]*)"/.exec(link[1]!)?.[1] ?? "", visible };
 }
 
 async function startDashboard(): Promise<TestInstance> {
@@ -686,10 +688,15 @@ describe("Review page", () => {
 		expect(current.repos).toMatchObject([{ repo: "acme/app", reviews: 2 }]);
 		const page = await browser.page(`/review?month=${later}`);
 		expect(page.body).toContain(monthName(later));
-		expect(page.body).toMatch(monthLink(`/review?month=${earlier}`, `Earlier month: ${monthName(earlier)}`));
+		// The earlier and the later month show by name, so a person sees where each link goes.
+		const back = monthStep(page.body, `/review?month=${earlier}`);
+		expect(back.name).toBe(`Earlier month: ${monthName(earlier)}`);
+		expect(back.visible).toContain(monthName(earlier));
 		const next = new Date(start);
 		next.setUTCMonth(next.getUTCMonth() + 1);
 		const nextMonth = next.toISOString().slice(0, 7);
-		expect(page.body).toMatch(monthLink(`/review?month=${nextMonth}`, `Later month: ${monthName(nextMonth)}`));
+		const forward = monthStep(page.body, `/review?month=${nextMonth}`);
+		expect(forward.name).toBe(`Later month: ${monthName(nextMonth)}`);
+		expect(forward.visible).toContain(monthName(nextMonth));
 	});
 });
