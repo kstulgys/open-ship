@@ -245,11 +245,11 @@ describe("Round workspace", () => {
 		expect(await workspace().setup()).toEqual({ kind: "none" });
 	});
 
-	it("runs the setup script and keeps the files that it adds out of the commits", async () => {
-		const env = environment({ setup: "mkdir -p deps && echo tool > deps/tool && echo cache > cache.txt" });
+	it("runs the setup script, gives its output, and keeps the files that it adds out of the commits", async () => {
+		const env = environment({ setup: "mkdir -p deps && echo tool > deps/tool && echo cache > cache.txt && echo installed" });
 		const { head, sandbox } = await made("steward-round", env);
 
-		expect(await workspace("steward-round", env).setup()).toEqual({ kind: "ran" });
+		expect(await workspace("steward-round", env).setup()).toEqual({ kind: "ran", exitCode: 0, durationMs: expect.any(Number), output: "installed" });
 
 		await sh(sandbox, "echo c > a.txt");
 		const result = await workspace("steward-round", env).checkedImport({ head, message: "Change a", conflictFiles: [] });
@@ -260,14 +260,14 @@ describe("Round workspace", () => {
 		const env = environment({ setup: 'echo "token $TOKEN"; echo "name $NAME" >&2; exit 3', env: { TOKEN: "s3cr3t-token", NAME: "plain-name" } });
 		await made("steward-round", env);
 
-		expect(await workspace("steward-round", env).setup()).toEqual({ kind: "failed", exitCode: 3, output: "token ***\nname ***" });
+		expect(await workspace("steward-round", env).setup()).toEqual({ kind: "failed", exitCode: 3, durationMs: expect.any(Number), output: "token ***\nname ***" });
 	});
 
 	it("cuts the output of a failed setup to its last 4000 characters after it hides the values", async () => {
 		const env = environment({ setup: "printf %s \"$TOKEN\"; head -c 3998 /dev/zero | tr '\\0' x; exit 1", env: { TOKEN: "s3cr3t-token" } });
 		await made("steward-round", env);
 
-		expect(await workspace("steward-round", env).setup()).toEqual({ kind: "failed", exitCode: 1, output: `**${"x".repeat(3998)}` });
+		expect(await workspace("steward-round", env).setup()).toEqual({ kind: "failed", exitCode: 1, durationMs: expect.any(Number), output: `**${"x".repeat(3998)}` });
 	});
 
 	it("starts a merge of the base branch and gives the files with conflicts", async () => {

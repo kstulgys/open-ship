@@ -7,6 +7,7 @@ import type { FlowView } from "./connect-flows.ts";
 import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../review/findings.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { monthOf, type SpendTotal } from "../spend/spend.ts";
+import type { SetupScriptRun } from "../steward/setup-record.ts";
 
 export interface PageUser {
 	readonly login: string;
@@ -138,12 +139,32 @@ export function renderPull(
 	);
 }
 
-export function renderRun(user: PageUser, data: { run: RunRow; findings: Json; pushes: readonly { run: string; sha: string; comment: string }[] }): string {
+/** The "Setup scripts" section of a Steward Run page; empty when no round had a setup script. */
+function setupScriptsHtml(setups: readonly SetupScriptRun[]): string {
+	if (setups.length === 0) return "";
+	const rows = setups
+		.map(
+			(s) =>
+				`<tr><td>${s.round}</td><td>${s.exitCode}</td><td>${(s.durationMs / 1000).toFixed(1)} s</td><td><pre>${escapeHtml(s.output)}</pre></td></tr>`,
+		)
+		.join("");
+	return `<h2>Setup scripts</h2><table><thead><tr><th>Round</th><th>Exit code</th><th>Duration</th><th>Output (end)</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+export function renderRun(
+	user: PageUser,
+	data: {
+		run: RunRow;
+		findings: Json;
+		pushes: readonly { run: string; sha: string; comment: string }[];
+		setupScripts: readonly SetupScriptRun[];
+	},
+): string {
 	const { run } = data;
 	const pull = run.repo && run.pullRequest !== undefined ? ` · <a href="${pullHref(run.repo, run.pullRequest)}">${escapeHtml(run.repo)}#${run.pullRequest}</a>` : "";
 	const body = `<p>${escapeHtml(agentName(run))}${pull} · Status <span class="status" id="status">${escapeHtml(run.status)}</span> · Spend ${usd(run.spend)} (${run.spend.totalTokens} tokens)${run.paidBy ? ` · <span id="payer">${escapeHtml(payerLine(run.paidBy))}</span>` : ""}</p>
 ${run.workflow === "openship.review" ? `<h2>Findings</h2>${findingsHtml(data.findings)}` : ""}
-${run.workflow === "openship.steward" ? `<h2>Steward pushes</h2>${pushesHtml(data.pushes)}` : ""}
+${run.workflow === "openship.steward" ? `<h2>Steward pushes</h2>${pushesHtml(data.pushes)}${setupScriptsHtml(data.setupScripts)}` : ""}
 <h2>Live view</h2><p class="muted" id="connection">Connecting…</p><div id="agents"></div>`;
 	// JSON.stringify escapes quotes; replacing "<" keeps a run name from closing the script element.
 	const name = JSON.stringify(run.name).replaceAll("<", "\\u003c");

@@ -50,6 +50,7 @@ import {
 } from "../instance-config/instance-config.ts";
 import type { RepoConfigLoader, UpdateBranchMode } from "../repo-config/repo-config.ts";
 import { type ChangedFile, createRoundWorkspaces, type ImportedCommit } from "./round-workspace.ts";
+import { setupScriptsKey, withSetupScriptRun } from "./setup-record.ts";
 
 /**
  * The label that starts a Steward session when a person adds it and ends it when a person removes it. Open Ship adds it
@@ -801,6 +802,10 @@ export function createStewardEngine(options: {
 				const workspace = workspaces.forSandbox(sandboxId, environment);
 				await workspace.make(repo, head, choice.size);
 				const setup = await workspace.setup();
+				if (setup.kind !== "none") {
+					const { exitCode, durationMs, output } = setup;
+					await run.updateRecord(setupScriptsKey(run.runName), (value) => withSetupScriptRun(value, { round: state.round, exitCode, durationMs, output }));
+				}
 				if (setup.kind === "failed") {
 					await postOnce(
 						run,

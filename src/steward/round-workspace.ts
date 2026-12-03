@@ -45,13 +45,14 @@ export type CheckedImport =
 	| { readonly kind: "refused"; readonly reason: RefusalReason; readonly message: string };
 
 /**
- * The result of the setup script. `none`: the Sandbox environment has no setup script. `failed`: the exit code and
- * the end of the output, with the value of each variable of the Sandbox environment shown as `***`.
+ * The result of the setup script. `none`: the Sandbox environment has no setup script. `ran` (exit code 0) and
+ * `failed` (any other exit code) give the exit code, the duration in milliseconds, and the end of the output, with
+ * the value of each variable of the Sandbox environment shown as `***`.
  */
 export type SetupResult =
 	| { readonly kind: "none" }
-	| { readonly kind: "ran" }
-	| { readonly kind: "failed"; readonly exitCode: number; readonly output: string };
+	| { readonly kind: "ran"; readonly exitCode: 0; readonly durationMs: number; readonly output: string }
+	| { readonly kind: "failed"; readonly exitCode: number; readonly durationMs: number; readonly output: string };
 
 /** A branch and the commit that it is at. */
 export interface BranchAt {
@@ -102,7 +103,7 @@ export interface RoundWorkspaces {
 	remove(sandboxId: string): Promise<void>;
 }
 
-/** The end of the output of a failed setup script that the result keeps. */
+/** The end of the output of a setup script that the result keeps. */
 const SETUP_OUTPUT_CHARS = 4_000;
 
 /** A line that starts or ends a conflict, as `git grep -E` reads it. */
@@ -150,18 +151,20 @@ export function createRoundWorkspaces(options: {
 					const sandbox = await opened();
 					const script = sandbox.environment.setup;
 					if (script === undefined) return { kind: "none" };
+					// Real time, so the duration is the time that the script took.
+					const started = Date.now();
 					const result = await sandbox.run(["sh", "-c", `exec 2>&1\n${script}`]);
-					if (result.exitCode !== 0) {
-						// The output can go into a public comment: hide the values before it is cut, so no part of a value stays.
-						const output = hideSecrets(`${result.stdout}${result.stderr}`, Object.values(sandbox.environment.env)).trimEnd();
-						return { kind: "failed", exitCode: result.exitCode, output: output.length > SETUP_OUTPUT_CHARS ? output.slice(-SETUP_OUTPUT_CHARS) : output };
-					}
+					const durationMs = Date.now() - started;
+					// The output can go into a public comment: hide the values before it is cut, so no part of a value stays.
+					const hidden = hideSecrets(`${result.stdout}${result.stderr}`, Object.values(sandbox.environment.env)).trimEnd();
+					const output = hidden.length > SETUP_OUTPUT_CHARS ? hidden.slice(-SETUP_OUTPUT_CHARS) : hidden;
+					if (result.exitCode !== 0) return { kind: "failed", exitCode: result.exitCode, durationMs, output };
 					const added = await sandbox.run(["git", "ls-files", "--others", "--exclude-standard", "--directory"]);
 					const paths = added.stdout.split("\n").filter(Boolean);
 					if (paths.length > 0) {
 						await sandbox.run(["sh", "-c", 'mkdir -p .git/info && printf "%s\\n" "$@" >> .git/info/exclude', "sh", ...paths.map((p) => `/${p}`)]);
 					}
-					return { kind: "ran" };
+					return { kind: "ran", exitCode: 0, durationMs, output };
 				},
 
 				async merge(repo, head, base) {
