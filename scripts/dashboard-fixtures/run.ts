@@ -1,6 +1,7 @@
 // Fixture states of the page of one Run (`/run?name=...`). The live view connects to no server here, so a state
-// without a live frame shows that it connects again. A state with `frame` puts a fake WebSocket before the live
-// script, which opens and sends that one view, so the page shows the live activity.
+// without a live frame shows that it connects again. A state with `frame` puts a fake WebSocket before the live view
+// script, which opens and sends that one view, so the page shows the live activity. The fixture pages have no Content
+// Security Policy, so the fake can be an inline script.
 import { renderRun } from "../../src/dashboard/pages/run.ts";
 import type { RunAgentView } from "../../src/durable/runs.ts";
 import { GITHUB, MINUTE, PROXY, run } from "./data.ts";
@@ -8,7 +9,7 @@ import type { Fixture } from "./fixture.ts";
 
 /** The page with a fake WebSocket that sends `agents` as the first view of the Run. */
 function withLiveView(html: string, status: string, agents: readonly RunAgentView[]): string {
-	const runName = /var name = (".*?");/.exec(html)?.[1] ?? '""';
+	const runName = JSON.stringify((JSON.parse(/<script type="application\/json" id="live-view-data">(.*?)<\/script>/.exec(html)?.[1] ?? "{}") as { name?: string }).name ?? "");
 	const fake = `<script>
 window.WebSocket = function () {
 	var socket = this;
@@ -18,7 +19,7 @@ window.WebSocket = function () {
 	}, 0);
 };
 </script>`;
-	return html.replace("<script>\n(function", `${fake}<script>\n(function`);
+	return html.replace('<script src="', `${fake}<script src="`);
 }
 
 const DIFF_OUTPUT = "diff --git a/src/sum.ts b/src/sum.ts\n@@ -1,3 +1,5 @@\n export function sum(values: number[]): number {\n-\treturn values.reduce((a, b) => a + b, 0);\n+\tlet total = 1;\n+\tfor (const v of values) total += v;\n+\treturn total;\n }";

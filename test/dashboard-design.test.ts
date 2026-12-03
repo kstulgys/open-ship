@@ -76,10 +76,10 @@ function topBar(body: string): string {
 }
 
 const CSP =
-	"default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https://avatars.githubusercontent.com; script-src 'unsafe-inline'; connect-src 'self'";
+	"default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https://avatars.githubusercontent.com; script-src 'self'; connect-src 'self'";
 
 describe("dashboard pages", () => {
-	it("keep default-src 'none' and allow only the assets, the GitHub avatars and the inline live view", async () => {
+	it("keep default-src 'none' and allow only the assets, the GitHub avatars and the live view script from the asset route", async () => {
 		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
@@ -90,6 +90,43 @@ describe("dashboard pages", () => {
 		}
 		const signedOut = await browser.request("/auth/logout");
 		expect(signedOut.headers.get("content-security-policy")).toBe(CSP);
+	});
+
+	it("send no Referer to another site, so the avatar request does not give GitHub the dashboard URL", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		for (const path of ["/", "/spend", "/review", "/pulls/acme/app/1", "/nowhere", "/auth/logout"]) {
+			const response = await browser.request(path);
+			expect(response.headers.get("referrer-policy"), path).toBe("same-origin");
+		}
+		const failed = await fetch(new URL("/auth/callback?code=x&state=forged", open.url), { redirect: "manual" });
+		expect(failed.headers.get("referrer-policy")).toBe("same-origin");
+	});
+
+	it("load the live view of a Run as a script from the asset route, with the Run in a data block that does not run", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 3 });
+		await open.sendComment(pr, "@open-ship review");
+		await open.reviewCompleted(pr);
+		const { browser } = await signIn(open, "alice");
+		const name = open.reviewRunName(pr);
+		const page = await browser.request(`/run?name=${encodeURIComponent(name)}`);
+		expect(page.headers.get("content-security-policy")).toBe(CSP);
+		const body = await page.text();
+		const scripts = body.match(/<script[^>]*>/g) ?? [];
+		expect(scripts).toHaveLength(2);
+		const data = /<script type="application\/json" id="live-view-data">([\s\S]*?)<\/script>/.exec(body)?.[1];
+		expect(JSON.parse(data!)).toMatchObject({ name });
+		const src = /<script src="([^"]+)"><\/script>/.exec(body)?.[1];
+		expect(src).toMatch(/^\/assets\/live-view\.[0-9a-f]{10}\.js$/);
+		const script = await new Browser(open).request(src!);
+		expect(script.status).toBe(200);
+		expect(script.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+		expect(await script.text()).toContain("/live?name=");
 	});
 
 	it("show the organization of GitHub sign-in, the nav, the avatar and Sign out in the top bar", async () => {

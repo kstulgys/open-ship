@@ -558,15 +558,18 @@ function sameOrigin(origin: string, host: string | undefined, publicUrl: string 
 }
 
 export const CONTENT_SECURITY_POLICY =
-	"default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https://avatars.githubusercontent.com; script-src 'unsafe-inline'; connect-src 'self'";
+	"default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https://avatars.githubusercontent.com; script-src 'self'; connect-src 'self'";
 
 function htmlHeaders(): Record<string, string> {
 	return {
 		"content-type": "text/html; charset=utf-8",
 		"cache-control": "no-store",
 		"x-frame-options": "DENY",
-		// The stylesheet, the font and the mark come from the asset route; the avatars come from GitHub. The only script is
-		// the inline live view of a Run, and it connects only to this host.
+		// The stylesheet, the font, the mark and the one script (the live view of a Run) come from the asset route; the
+		// avatars come from GitHub. The live view connects only to this host.
 		"content-security-policy": CONTENT_SECURITY_POLICY,
+		// A request to another site, such as the avatar from GitHub, carries no Referer, so it does not give out the
+		// dashboard URL.
+		"referrer-policy": "same-origin",
 	};
 }

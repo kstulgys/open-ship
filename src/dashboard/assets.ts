@@ -1,4 +1,5 @@
-// The static files of the dashboard: the stylesheet, the Geist font with its licence, and the Open Ship mark. The URL of
+// The static files of the dashboard: the stylesheet, the Geist font with its licence, the Open Ship mark and the live view
+// script of the Run page. The URL of
 // each file carries a hash of its content, so a browser keeps the file for a year and gets a new URL when it changes.
 // The files hold no data, so the asset route needs no sign-in. It serves only these files; any other path is 404.
 import { createHash } from "node:crypto";
@@ -27,18 +28,19 @@ function asset(file: string, type: string, transform?: (text: string) => string)
 const font = asset("geist.woff2", "font/woff2");
 const fontLicence = asset("geist-ofl.txt", "text/plain; charset=utf-8");
 const mark = asset("mark.svg", "image/svg+xml");
+const liveView = asset("live-view.js", "text/javascript; charset=utf-8");
 // The stylesheet names the font and its licence by their hashed paths, so its own hash changes with theirs.
 const stylesheet = asset("dashboard.css", "text/css; charset=utf-8", (text) =>
 	text.replaceAll('url("geist.woff2")', `url("${font.path}")`).replaceAll("geist-ofl.txt", fontLicence.path),
 );
 
 /** The URL paths of the dashboard assets, for the links of each page. */
-export const ASSETS = { stylesheet: stylesheet.path, mark: mark.path, font: font.path, fontLicence: fontLicence.path } as const;
+export const ASSETS = { stylesheet: stylesheet.path, mark: mark.path, font: font.path, fontLicence: fontLicence.path, liveView: liveView.path } as const;
 
 /** The Open Ship mark as SVG markup, for the top bar and the status screens. */
 export const MARK_SVG = mark.body.toString("utf8").trim();
 
-const BY_PATH = new Map([stylesheet, font, fontLicence, mark].map((a) => [a.path, a]));
+const BY_PATH = new Map([stylesheet, font, fontLicence, mark, liveView].map((a) => [a.path, a]));
 
 /** Each asset with its URL path and content, for the fixture pages (scripts/dashboard-fixtures.ts). */
 export const ASSET_FILES: readonly { readonly path: string; readonly body: Buffer }[] = [...BY_PATH.values()];

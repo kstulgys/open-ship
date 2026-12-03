@@ -79,7 +79,7 @@ dashboard:
   home_url: https://example.com/orgs/acme   # optional
 ```
 
-The pages load their stylesheet, the Geist font (SIL Open Font License 1.1) and the Open Ship mark from `/assets/`. Each file name carries a hash of its content, so a browser keeps the file for one year. The asset route needs no sign-in, because the files hold no data, and it answers 404 for any other path. The Content Security Policy of each page allows only these files, the avatars from `avatars.githubusercontent.com` and the inline script of the live view.
+The pages load their stylesheet, the Geist font (SIL Open Font License 1.1), the Open Ship mark and the live view script of the Run page from `/assets/`. Each file name carries a hash of its content, so a browser keeps the file for one year. The asset route needs no sign-in, because the files hold no data, and it answers 404 for any other path. The Content Security Policy of each page allows only these files and the avatars from `avatars.githubusercontent.com`. No inline script runs: the Run page gives the Run name to the live view script in a JSON data block, which does not run. Each page has the header `Referrer-Policy: same-origin`, so a request to another site, such as the avatar request to GitHub, does not carry the dashboard URL.
 
 ## Writes and the live view
 

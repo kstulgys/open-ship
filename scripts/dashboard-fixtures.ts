@@ -40,7 +40,7 @@ console.log(`Rendered ${FIXTURES.length} fixture pages to ${out}`);
 
 if (values.serve !== undefined) {
 	const port = Number(values.serve);
-	const types: Record<string, string> = { html: "text/html; charset=utf-8", css: "text/css; charset=utf-8", woff2: "font/woff2", svg: "image/svg+xml", txt: "text/plain; charset=utf-8" };
+	const types: Record<string, string> = { html: "text/html; charset=utf-8", css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8", woff2: "font/woff2", svg: "image/svg+xml", txt: "text/plain; charset=utf-8" };
 	createServer((req, res) => {
 		const path = normalize(decodeURIComponent(new URL(req.url ?? "/", "http://localhost").pathname)).replace(/^(\.\.[/\\])+/, "");
 		const file = join(out, path.endsWith("/") ? `${path}index.html` : path);

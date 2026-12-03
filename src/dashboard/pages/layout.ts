@@ -33,7 +33,7 @@ export interface ShellPage {
 	/** The whole page header (HTML), in place of the h1 and the description. */
 	readonly header?: string;
 	readonly body: string;
-	/** An inline script after the content: only the live view of a Run has one. */
+	/** The script elements after the content: only the live view of a Run has them (a data block and the asset script). */
 	readonly script?: string;
 }
 
