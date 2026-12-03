@@ -169,8 +169,10 @@ describe("My Spend", () => {
 		const bobData = await bob.json<{ mine: MySpend }>("/spend?month=2026-11");
 		expect(bobData.mine.total.totalTokens).toBe(tokensOf(open.subscription.usages) - aliceTokens);
 		const page = await alice.page("/spend?month=2026-11");
-		expect(page.body).toContain("My Spend");
-		expect(page.body).toContain(`id="my-total">${aliceTokens}<`);
+		expect(page.body).toContain("<h2>Paid by your AI subscription</h2>");
+		expect(page.body).toContain(`id="my-total">${aliceTokens.toLocaleString("en-US")}<`);
+		// A subscription paid for each call, so the total has no dollar cost.
+		expect(page.body).toContain('id="total">Paid by subscription<');
 	});
 });
 

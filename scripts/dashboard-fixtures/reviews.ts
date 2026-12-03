@@ -16,5 +16,14 @@ export const fixtures: readonly Fixture[] = [
 				],
 			}),
 	},
+	{
+		page: "reviews",
+		state: "no reviews this month",
+		html: () =>
+			renderReview(GITHUB, {
+				month: "2026-12",
+				repos: [{ repo: "pexx-me/pexx-saas", reviews: 0, findings: { important: 0, nit: 0, pre_existing: 0 }, resolved: 0, averageCost: null }],
+			}),
+	},
 	{ page: "reviews", state: "no repos", html: () => renderReview(GITHUB, { month: "2026-12", repos: [] }) },
 ];

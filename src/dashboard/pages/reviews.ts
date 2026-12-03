@@ -1,7 +1,8 @@
-// The Review page (`/review`): the Review numbers of each Repo that the person can read, in one month.
+// The Reviews page (`/review`): the Review numbers of one month in the Repos that the person can read, as totals and
+// by Repo.
 import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../../review/findings.ts";
 import { layout, type PageContext } from "./layout.ts";
-import { card, dollars, emptyState, escapeHtml, monthLinks, table } from "./parts.ts";
+import { card, dollars, emptyState, escapeHtml, monthName, monthPageHeader, table } from "./parts.ts";
 
 /** The Review numbers of one Repo in one month. */
 export interface ReviewStats {
@@ -17,24 +18,53 @@ export interface ReviewStats {
 }
 
 export function renderReview(context: PageContext, data: { month: string; repos: readonly ReviewStats[] }): string {
+	const month = monthName(data.month);
+	const header = monthPageHeader({
+		title: "Reviews",
+		description: "What the Review found in the Repos you can read.",
+		path: "/review",
+		month: data.month,
+	});
+	const reviews = data.repos.reduce((n, r) => n + r.reviews, 0);
+	const body =
+		data.repos.length === 0
+			? card({ body: emptyState({ title: "No Repos to show", description: "You cannot read a connected Repo." }) })
+			: reviews === 0
+				? card({
+						body: emptyState({
+							icon: "git-pull-request",
+							title: `No Reviews in ${month}`,
+							description: "No Review started in this month in the Repos you can read.",
+						}),
+					})
+				: reviewTotals(month, data.repos, reviews);
+	return layout(context, { title: `Reviews, ${month}`, nav: "reviews", header, body });
+}
+
+/** The totals of the month as large numbers, then the table by Repo. */
+function reviewTotals(month: string, repos: readonly ReviewStats[], reviews: number): string {
+	const found = repos.reduce((n, r) => n + SEVERITIES.reduce((m, s) => m + r.findings[s], 0), 0);
+	const resolved = repos.reduce((n, r) => n + r.resolved, 0);
+	const stat = (label: string, value: number) => `<div><dt>${label}</dt><dd class="stat-value">${value}</dd></div>`;
 	const columns = [
 		{ label: "Repo" },
 		{ label: "Reviews", numeric: true },
 		...SEVERITIES.map((s) => ({ label: SEVERITY_LABELS[s], numeric: true })),
-		{ label: "Resolved by a later Review", numeric: true },
-		{ label: "Average cost of one Review", numeric: true },
+		{ label: "Resolved later", numeric: true },
+		{ label: "Average cost", numeric: true },
 	];
-	const rows = data.repos.map((r) => [
+	const rows = repos.map((r) => [
 		escapeHtml(r.repo),
 		String(r.reviews),
 		...SEVERITIES.map((s) => String(r.findings[s])),
 		String(r.resolved),
-		r.averageCost === null ? '<span class="muted">no cost</span>' : dollars(r.averageCost),
+		r.averageCost === null ? '<span class="muted">No cost</span>' : dollars(r.averageCost),
 	]);
-	const description = `The Reviews that started in ${escapeHtml(data.month)} (UTC), in the Repos you can read. "Resolved by a later Review" counts the Finding threads of earlier Reviews that these Reviews resolved. The average cost counts only the Reviews with a cost: a reused Review and a Review that a Personal or Subscription sign-in paid for in full have none.`;
-	const body =
-		data.repos.length === 0
-			? card({ body: emptyState({ title: "No Repos to show", description: "You cannot read a connected Repo." }) })
-			: card({ title: "Reviews by Repo", description, table: table(columns, rows) });
-	return layout(context, { title: `Review ${data.month}`, nav: "reviews", body: `${monthLinks("/review", data.month)}${body}` });
+	return card({
+		title: `Reviews in ${month}`,
+		description: "A Review counts in the month when it started (UTC).",
+		body: `<dl class="stats">${stat("Reviews", reviews)}${stat("Problems found", found)}${stat("Resolved by a later Review", resolved)}</dl>`,
+		table: table(columns, rows),
+		footer: `<p class="muted">Resolved later counts the problems of earlier Reviews that a Review of this month found fixed. The average cost leaves out a reused Review and a Review that an AI subscription paid for, because they have no cost.</p>`,
+	});
 }

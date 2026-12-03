@@ -26,5 +26,21 @@ export const fixtures: readonly Fixture[] = [
 				mine: { total: spend(null, 120_000), agents: agents(null, null, null), repos: REPOS },
 			}),
 	},
-	{ page: "spend", state: "empty month", html: () => renderSpend(PROXY, { month: "2026-11", total: spend(0, 0), agents: agents(0, 0, 0), repos: [] }) },
+	{
+		page: "spend",
+		state: "paid by subscription",
+		html: () =>
+			renderSpend(GITHUB, {
+				month: "2026-11",
+				total: spend(null, 1_284_310),
+				agents: { review: spend(null, 1_032_000), steward: spend(null, 252_310), approvals: spend(0, 0) },
+				repos: [
+					{ repo: "pexx-me/pexx-saas", total: spend(null, 1_284_310), agents: { review: spend(null, 1_032_000), steward: spend(null, 252_310), approvals: spend(0, 0) } },
+					{ repo: "pexx-me/pexx.com", total: spend(0, 0), agents: agents(0, 0, 0) },
+				],
+				mine: { total: spend(0, 0), agents: agents(0, 0, 0), repos: [] },
+			}),
+	},
+	{ page: "spend", state: "proxy sign-in", html: () => renderSpend(PROXY, { month: "2026-12", total: spend(3.62, 260_000), agents: agents(2.52, 1.1, 0), repos: REPOS }) },
+	{ page: "spend", state: "no repos", html: () => renderSpend(PROXY, { month: "2026-11", total: spend(0, 0), agents: agents(0, 0, 0), repos: [] }) },
 ];

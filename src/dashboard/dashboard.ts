@@ -368,7 +368,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 				total: spend.total({ month, repo }),
 				agents: Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repo, agent })])),
 			}));
-			// "My Spend": the tokens that the Member's own Personal sign-in paid for, in the same Repos.
+			// "Paid by your AI subscription": the tokens that the Member's own Personal sign-in paid for, in the same Repos.
 			const payer = user.login;
 			const mine = personal && {
 				total: spend.total({ month, repos: readable, payer }),
