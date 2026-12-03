@@ -2,7 +2,7 @@
 
 The dashboard is a web page on the same port as the webhooks. It only reads, except for "My sign-in" (see [Personal sign-ins](credentials/personal-sign-ins.md)). It shows:
 
-- the Runs of each Repo and pull request, with their status and Spend. The Runs list shows the newest 50 Runs on each page, with a link to the older Runs. The JSON answer gives the path of the next page in `next`;
+- the pull requests (`/`): one row for each pull request, newest activity first, with a badge for each Agent that ran (the status of its newest Review, Steward session or Approvals evaluation), the Spend and a link to the pull request on GitHub. A Run with no pull request, such as a Policy change Run, is a row of its own. Each page groups the newest 50 Runs, with a link to the older Runs, so a pull request can show on two pages. The JSON answer lists the Runs of the page and gives the path of the next page in `next`;
 - the Findings that each Review posted, and the Steward pushes with their commits;
 - on the Run page of a Steward session, the setup script of each round: its exit code, its duration and the end of its output (see [The workspace of a round](steward.md#the-workspace-of-a-round));
 - a live view of each Run: the model output and the tool calls as they stream, for each Lens, verifier or Steward round;
