@@ -12,6 +12,16 @@ const REPOS = [
 	{ repo: "pexx-me/pexx-saas", total: spend(3.2, 200_000), agents: agents(2.1, 1.1, 0) },
 	{ repo: "pexx-me/pexx.com", total: spend(0.42, 60_000), agents: agents(0.42, 0, 0) },
 ];
+// The tokens that the Member's own subscription paid for: each row adds up to its total.
+const subscription = (review: number, steward: number) => ({ review: spend(null, review), steward: spend(null, steward), approvals: spend(0, 0) });
+const MINE = {
+	total: spend(null, 120_000),
+	agents: subscription(80_000, 40_000),
+	repos: [
+		{ repo: "pexx-me/pexx-saas", total: spend(null, 100_000), agents: subscription(60_000, 40_000) },
+		{ repo: "pexx-me/pexx.com", total: spend(null, 20_000), agents: subscription(20_000, 0) },
+	],
+};
 
 export const fixtures: readonly Fixture[] = [
 	{
@@ -23,7 +33,7 @@ export const fixtures: readonly Fixture[] = [
 				total: spend(3.62, 260_000),
 				agents: agents(2.52, 1.1, 0),
 				repos: REPOS,
-				mine: { total: spend(null, 120_000), agents: agents(null, null, null), repos: REPOS },
+				mine: MINE,
 			}),
 	},
 	{

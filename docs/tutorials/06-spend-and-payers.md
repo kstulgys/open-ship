@@ -127,5 +127,5 @@ The Instance spends at most $100 in a month, and the Agents in `acme/app` have t
 
 - [Credentials and Spend](../credentials.md#spend-limits): how Open Ship counts Spend, when a Review is skipped, and what a Paused Steward session is.
 - [Personal sign-ins](../credentials/personal-sign-ins.md): the Payer of each kind of Run, the providers that a `personal` map accepts, and the [Fallback](../credentials/personal-sign-ins.md#fallback). It also tells what happens to a rejected sign-in, and how an Operator lists and removes Personal sign-ins.
-- [Dashboard](../dashboard.md): the Runs list, the live view, and the dashboard sign-in.
+- [Dashboard](../dashboard.md): the pull requests list, the live view, and the dashboard sign-in.
 - [07: Let each team own its folder](07-nested-policies.md): the next tutorial.

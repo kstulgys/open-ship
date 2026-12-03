@@ -1,7 +1,6 @@
 // The page of one pull request (`/pulls/<owner>/<repo>/<number>`), as a story: the AI spend and a link to GitHub at the
 // top, then the Findings of the newest Review by Severity, then the Steward pushes, then all the Runs of the pull request.
 import type { Json } from "../../durable/durable.ts";
-import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../../review/findings.ts";
 import type { SpendTotal } from "../../spend/spend.ts";
 import { layout, type PageContext } from "./layout.ts";
 import {
@@ -10,9 +9,13 @@ import {
 	card,
 	emptyState,
 	escapeHtml,
+	findingGroups,
+	findingViews,
 	githubPullUrl,
 	icon,
 	linkButton,
+	problemCount,
+	pushList,
 	relativeTime,
 	runHref,
 	type RunRow,
@@ -32,51 +35,6 @@ export interface PullPageData {
 	spend: SpendTotal;
 }
 
-/** One Finding as the Review recorded it. Each field can be missing in an old or damaged record. */
-interface FindingView {
-	severity: string;
-	where: string;
-	body: string;
-}
-
-function findingViews(findings: Json): FindingView[] {
-	if (!Array.isArray(findings)) return [];
-	return findings.map((f) => {
-		const finding = (f ?? {}) as Record<string, Json>;
-		const path = String(finding.path ?? "");
-		return {
-			severity: String(finding.severity ?? ""),
-			where: finding.line === undefined || finding.line === null ? path : `${path}:${finding.line}`,
-			body: String(finding.body ?? ""),
-		};
-	});
-}
-
-/** The label of a Severity, as the Review posts it ("Important"); an unknown Severity shows as it is. */
-function severityLabel(severity: string): string {
-	return SEVERITY_LABELS[severity as Severity] ?? severity;
-}
-
-/** The Findings of one Review, grouped by Severity: Important first, then Nit, then Pre-existing, then any other. */
-function findingGroups(findings: readonly FindingView[]): string {
-	const known: readonly string[] = SEVERITIES;
-	const order = [...known, ...new Set(findings.map((f) => f.severity).filter((s) => !known.includes(s)))];
-	return `<div class="finding-groups">${order
-		.map((severity) => {
-			const group = findings.filter((f) => f.severity === severity);
-			if (group.length === 0) return "";
-			const count = `${group.length}<span class="sr-only"> ${group.length === 1 ? "problem" : "problems"}</span>`;
-			const items = group
-				.map(
-					(f) =>
-						`<li class="finding"><p class="finding-where mono">${escapeHtml(f.where)}</p><p class="finding-text">${escapeHtml(f.body)}</p></li>`,
-				)
-				.join("");
-			return `<section class="finding-group"><h3 class="finding-group-title">${escapeHtml(severityLabel(severity))}<span class="badge badge-secondary">${count}</span></h3><ul class="finding-list">${items}</ul></section>`;
-		})
-		.join("")}</div>`;
-}
-
 /** A link to the Run page, as a small button. */
 function runLink(name: string): string {
 	return `<a class="${buttonClass("ghost", "sm")}" href="${runHref(name)}">View Run${icon("arrow-right")}</a>`;
@@ -92,7 +50,8 @@ function spendCard(total: SpendTotal): string {
 				: "What Open Ship spent on AI for this pull request.";
 	return card({
 		title: "AI spend",
-		body: `<div class="stack"><p class="pull-spend">${usd(total)}</p><p class="muted">${note}</p></div>`,
+		description: note,
+		body: `<p class="stat"><span class="stat-value">${usd(total)}</span></p>`,
 	});
 }
 
@@ -135,14 +94,14 @@ function reviewCard(data: PullPageData, now: number): string {
 	const description =
 		count === 0
 			? `The newest Review started${when(newest.run)}.`
-			: `The newest Review found ${count === 1 ? "1 problem" : `${count} problems`}. It started${when(newest.run)}.`;
+			: `The newest Review found ${problemCount(count)}. It started${when(newest.run)}.`;
 	const older =
 		earlier.length === 0
 			? ""
 			: `<details class="fold earlier-reviews"><summary>Earlier Reviews (${earlier.length})</summary><div class="stack">${earlier
 					.map(
 						(r) =>
-							`<section class="earlier-review"><div class="earlier-review-header"><h3 class="section-title">Review${
+							`<section class="earlier-review"><div class="item-header"><h3 class="section-title">Review${
 								startedAt(r.run) === undefined ? "" : `, ${escapeHtml(relativeTime(startedAt(r.run)!, now))}`
 							}</h3>${runLink(r.run)}</div>${problems(r.run, r.findings)}</section>`,
 					)
@@ -166,19 +125,10 @@ function pushesCard(data: PullPageData): string {
 				description: "When the Steward pushes a fix to this pull request, the fix shows here.",
 			}),
 		});
-	const commitUrl = (sha: string) => `https://github.com/${data.repo.split("/").map(encodeURIComponent).join("/")}/commit/${encodeURIComponent(sha)}`;
-	const items = data.pushes
-		.map(
-			(p) =>
-				`<li class="push"><div class="push-header"><a class="prose-link mono" href="${commitUrl(p.sha)}" target="_blank" rel="noopener noreferrer"><code>${escapeHtml(
-					p.sha.slice(0, 12),
-				)}</code><span class="sr-only"> (opens GitHub in a new tab)</span></a>${runLink(p.run)}</div><pre class="code-block">${escapeHtml(p.comment)}</pre></li>`,
-		)
-		.join("");
 	return card({
 		title: "Steward fixes",
 		description: `The Steward pushed ${data.pushes.length === 1 ? "1 fix" : `${data.pushes.length} fixes`} to this pull request.`,
-		body: `<ul class="push-list">${items}</ul>`,
+		body: pushList(data.repo, data.pushes, (p) => runLink(p.run)),
 	});
 }
 

@@ -1,7 +1,8 @@
 // The shared parts of the dashboard pages: each returns escaped HTML with the classes of the dashboard stylesheet
 // (src/dashboard/assets/dashboard.css), which copies the shadcn base-nova component of the same name. A page module
 // builds its page from these parts; a value from a Run, the Forge or a model goes through escapeHtml first.
-import type { RunSummary } from "../../durable/durable.ts";
+import type { Json, RunSummary } from "../../durable/durable.ts";
+import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../../review/findings.ts";
 import { escapeHtml } from "../../shared/html.ts";
 import { monthOf, type SpendTotal } from "../../spend/spend.ts";
 
@@ -122,6 +123,11 @@ export function pullHref(repo: string, number: number): string {
 /** The pull request on GitHub. */
 export function githubPullUrl(repo: string, number: number): string {
 	return `https://github.com/${repo.split("/").map(encodeURIComponent).join("/")}/pull/${number}`;
+}
+
+/** A commit on GitHub. */
+export function githubCommitUrl(repo: string, sha: string): string {
+	return `https://github.com/${repo.split("/").map(encodeURIComponent).join("/")}/commit/${encodeURIComponent(sha)}`;
 }
 
 /** The dashboard page of a Run. */
@@ -268,6 +274,82 @@ export function emptyState(parts: { icon?: IconName; title: string; description:
 	return `<div class="empty"><div class="empty-header"><div class="empty-media">${icon(parts.icon ?? "inbox")}</div><p class="empty-title">${escapeHtml(parts.title)}</p><p class="empty-description">${parts.description}</p></div>${
 		parts.action ? `<div class="actions">${parts.action}</div>` : ""
 	}</div>`;
+}
+
+/** One Finding as the Review recorded it. Each field can be missing in an old or damaged record. */
+export interface FindingView {
+	readonly severity: string;
+	readonly where: string;
+	readonly body: string;
+}
+
+/** The Findings of a Review record as views; none when the record is not a list. */
+export function findingViews(findings: Json): FindingView[] {
+	if (!Array.isArray(findings)) return [];
+	return findings.map((f) => {
+		const finding = (f ?? {}) as Record<string, Json>;
+		const path = String(finding.path ?? "");
+		return {
+			severity: String(finding.severity ?? ""),
+			where: finding.line === undefined || finding.line === null ? path : `${path}:${finding.line}`,
+			body: String(finding.body ?? ""),
+		};
+	});
+}
+
+/** The label of a Severity, as the Review posts it ("Important"); an unknown Severity shows as it is. */
+function severityLabel(severity: string): string {
+	return SEVERITY_LABELS[severity as Severity] ?? severity;
+}
+
+/**
+ * The Findings of one Review, grouped by Severity: Important first, then Nit, then Pre-existing, then any other. Each
+ * group has a count, and each Finding its file and line and its text. The pull request page and the Run page use it.
+ */
+export function findingGroups(findings: readonly FindingView[]): string {
+	const known: readonly string[] = SEVERITIES;
+	const order = [...known, ...new Set(findings.map((f) => f.severity).filter((s) => !known.includes(s)))];
+	return `<div class="finding-groups">${order
+		.map((severity) => {
+			const group = findings.filter((f) => f.severity === severity);
+			if (group.length === 0) return "";
+			const count = `${group.length}<span class="sr-only"> ${group.length === 1 ? "problem" : "problems"}</span>`;
+			const items = group
+				.map((f) => `<li class="item"><p class="item-meta mono">${escapeHtml(f.where)}</p><p class="text-block">${escapeHtml(f.body)}</p></li>`)
+				.join("");
+			return `<section class="finding-group"><h3 class="finding-group-title">${escapeHtml(severityLabel(severity))}<span class="badge badge-secondary">${count}</span></h3><ul class="item-list">${items}</ul></section>`;
+		})
+		.join("")}</div>`;
+}
+
+/** "1 problem", "4 problems". */
+export function problemCount(count: number): string {
+	return count === 1 ? "1 problem" : `${count} problems`;
+}
+
+/** A commit that the Steward pushed, with the comment it posted. */
+export interface StewardPush {
+	readonly run: string;
+	readonly sha: string;
+	readonly comment: string;
+}
+
+/**
+ * The Steward pushes as a list: each short commit (a link to the commit on GitHub when the Repo is known), its comment
+ * and, with `action`, a control beside the commit. The pull request page and the Run page use it.
+ */
+export function pushList(repo: string | undefined, pushes: readonly StewardPush[], action?: (push: StewardPush) => string): string {
+	const items = pushes
+		.map((p) => {
+			const sha = `<code>${escapeHtml(p.sha.slice(0, 12))}</code>`;
+			const commit =
+				repo === undefined
+					? `<span class="mono">${sha}</span>`
+					: `<a class="prose-link mono" href="${escapeHtml(githubCommitUrl(repo, p.sha))}" target="_blank" rel="noopener noreferrer">${sha}<span class="sr-only"> (opens GitHub in a new tab)</span></a>`;
+			return `<li class="item"><div class="item-header">${commit}${action ? action(p) : ""}</div><p class="text-block">${escapeHtml(p.comment)}</p></li>`;
+		})
+		.join("");
+	return `<ul class="item-list">${items}</ul>`;
 }
 
 /** An alert: a callout with a title and a description (HTML). `destructive` is for an error. */

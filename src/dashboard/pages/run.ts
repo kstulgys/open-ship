@@ -6,10 +6,25 @@
 import type { Json } from "../../durable/durable.ts";
 import type { RunStatus } from "../../durable/runs.ts";
 import type { PaidBy } from "../../models/models.ts";
-import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../../review/findings.ts";
 import type { SetupScriptRun } from "../../steward/setup-record.ts";
 import { layout, type PageContext } from "./layout.ts";
-import { agentName, badge, card, escapeHtml, pullHref, type RunRow, statusBadge, statusLook, table, usd } from "./parts.ts";
+import {
+	agentName,
+	badge,
+	card,
+	emptyState,
+	escapeHtml,
+	findingGroups,
+	findingViews,
+	problemCount,
+	pullHref,
+	pushList,
+	type RunRow,
+	type StewardPush,
+	statusBadge,
+	statusLook,
+	usd,
+} from "./parts.ts";
 
 /** A Run that still works: its spend can still grow, and its records are not all written. */
 function isActive(run: RunRow): boolean {
@@ -51,58 +66,33 @@ function headerHtml(run: RunRow): string {
 	return `<div class="page-header run-header"><h1 class="page-title run-summary">${sentence}</h1>${payer}<p class="run-name"><span class="sr-only">Run name: </span><span class="mono">${escapeHtml(run.name)}</span></p></div>`;
 }
 
-function severityBadge(severity: string): string {
-	const label = SEVERITY_LABELS[severity as Severity] ?? severity;
-	return badge(label, severity === "important" ? "destructive" : severity === "nit" ? "secondary" : "outline");
-}
-
-/** The "Problems found" card of a Review Run: one row for each Finding, the most severe first. */
+/** The "Problems found" card of a Review Run: the Findings by Severity, as on the pull request page. */
 function findingsCard(run: RunRow, findings: Json): string {
 	const title = "Problems found";
 	if (!Array.isArray(findings)) {
-		const text = isActive(run) ? "The Review has not finished. Its problems show here when it ends." : "This Review recorded no problems.";
-		return card({ title, body: `<p class="muted">${text}</p>` });
+		return card({
+			title,
+			body: isActive(run)
+				? emptyState({ icon: "search", title: "Review running", description: "The Review has not finished. Its problems show here when it ends." })
+				: emptyState({ icon: "search", title: "No problems recorded", description: "This Review recorded no problems." }),
+		});
 	}
-	if (findings.length === 0) return card({ title, body: `<p class="muted">The Review found no problems.</p>` });
-	const rank = (f: Record<string, Json>) => {
-		const i = SEVERITIES.indexOf(f.severity as Severity);
-		return i === -1 ? SEVERITIES.length : i;
-	};
-	const rows = findings
-		.map((f) => (f ?? {}) as Record<string, Json>)
-		.sort((a, b) => rank(a) - rank(b))
-		.map((finding) => [
-			severityBadge(String(finding.severity ?? "")),
-			`<span class="mono">${escapeHtml(`${finding.path ?? ""}:${finding.line ?? ""}`)}</span>`,
-			`<p class="text-block">${escapeHtml(String(finding.body ?? ""))}</p>`,
-		]);
-	return card({
-		title,
-		description: findings.length === 1 ? "1 problem" : `${findings.length} problems`,
-		table: table([{ label: "Severity" }, { label: "File and line" }, { label: "Problem", block: true }], rows),
-	});
+	const views = findingViews(findings);
+	if (views.length === 0) return card({ title, body: emptyState({ icon: "check", title: "No problems found", description: "The Review found no problems." }) });
+	return card({ title, description: problemCount(views.length), body: findingGroups(views) });
 }
 
-/** The commit on GitHub. */
-function githubCommitUrl(repo: string, sha: string): string {
-	return `https://github.com/${repo.split("/").map(encodeURIComponent).join("/")}/commit/${encodeURIComponent(sha)}`;
-}
-
-/** The "Steward pushes" card: each commit that the Steward pushed, with the comment it posted. */
-function pushesCard(run: RunRow, pushes: readonly { run: string; sha: string; comment: string }[]): string {
+/** The "Steward pushes" card: each commit that the Steward pushed, with the comment it posted, as on the pull request page. */
+function pushesCard(run: RunRow, pushes: readonly StewardPush[]): string {
 	if (pushes.length === 0) {
-		return card({ title: "Steward pushes", body: `<p class="muted">${isActive(run) ? "The Steward has pushed no commit yet." : "The Steward pushed no commit."}</p>` });
+		return card({
+			title: "Steward pushes",
+			body: isActive(run)
+				? emptyState({ icon: "git-pull-request", title: "No pushes yet", description: "The Steward has pushed no commit yet." })
+				: emptyState({ icon: "git-pull-request", title: "No pushes", description: "The Steward pushed no commit." }),
+		});
 	}
-	const items = pushes
-		.map((p) => {
-			const sha = escapeHtml(p.sha.slice(0, 12));
-			const commit = run.repo
-				? `<a class="prose-link mono" href="${escapeHtml(githubCommitUrl(run.repo, p.sha))}" target="_blank" rel="noopener noreferrer">${sha}<span class="sr-only"> (opens in a new tab)</span></a>`
-				: `<span class="mono">${sha}</span>`;
-			return `<li class="item"><p class="item-title">Commit ${commit}</p><p class="text-block muted">${escapeHtml(p.comment)}</p></li>`;
-		})
-		.join("");
-	return card({ title: "Steward pushes", body: `<ul class="item-list">${items}</ul>` });
+	return card({ title: "Steward pushes", body: pushList(run.repo, pushes) });
 }
 
 /** The "Setup scripts" card of a Steward Run page: each round with its exit code, duration and the end of the output. */
@@ -130,7 +120,7 @@ export function renderRun(
 	data: {
 		run: RunRow;
 		findings: Json;
-		pushes: readonly { run: string; sha: string; comment: string }[];
+		pushes: readonly StewardPush[];
 		setupScripts: readonly SetupScriptRun[];
 	},
 ): string {
@@ -194,7 +184,7 @@ export function renderRun(
 			if (a.busy) { var action = el("div", "card-action"); action.appendChild(badge("Working", "outline", true)); header.appendChild(action); }
 			box.appendChild(header);
 			var content = el("div", "card-content transcript");
-			if (a.failure) content.appendChild(el("p", "live-failure", "The model stopped: " + a.failure));
+			if (a.failure) content.appendChild(el("p", "error-text", "The model stopped: " + a.failure));
 			a.messages.forEach(function (m, i) {
 				var key = a.id + ":m" + i;
 				if (m.role === "user") content.appendChild(fold(key, "Instructions", m.text));

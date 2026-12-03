@@ -71,4 +71,24 @@ describe("Run page", () => {
 		hold.release();
 		await open.reviewCompleted(pr);
 	});
+
+	it("lists the problems by Severity, as the pull request page does: the most severe first, each with its file and line", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 9 });
+		open.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 40, body: "The file has no test.", severity: "nit" },
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1.", severity: "important" },
+		]);
+		await open.sendComment(pr, "@open-ship review");
+		await open.reviewCompleted(pr);
+
+		const { browser } = await signIn(open, "alice");
+		const page = await browser.page(`/run?name=${encodeURIComponent(open.reviewRunName(pr))}`);
+		const text = pageText(page.body);
+		expect(text).toContain("Important 1 problem src/sum.ts:2 The total starts at 1.");
+		expect(text).toContain("Nit 1 problem src/sum.ts:40 The file has no test.");
+		expect(text.indexOf("Important 1 problem")).toBeLessThan(text.indexOf("Nit 1 problem"));
+	});
 });

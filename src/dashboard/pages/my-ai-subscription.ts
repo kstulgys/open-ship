@@ -7,7 +7,7 @@
 import type { PersonalFallback } from "../../instance-config/instance-config.ts";
 import type { FlowView } from "../connect-flows.ts";
 import { layout, type PageContext } from "./layout.ts";
-import { alert, badge, buttonClass, card, escapeHtml, field, linkButton, timeTag } from "./parts.ts";
+import { alert, badge, buttonClass, card, escapeHtml, field, icon, linkButton, timeTag } from "./parts.ts";
 
 /** The "My AI subscription" page of the signed-in Member. The fallback tells what pays when the Member has no working Personal sign-in. */
 export type MySignInData = PersonalFallback & {
@@ -115,11 +115,9 @@ function flowCard(data: MySignInData, flow: FlowView, csrf: string): string {
 	if (flow.status === "failed") {
 		return card({
 			title: `Connect ${providerName(data, flow.provider)}`,
-			body: alert({
-				title: "The sign-in failed",
-				tone: "destructive",
-				description: `<p>${escapeHtml(flow.error ?? "")}</p><p>Start the sign-in again below.</p>`,
-			}),
+			description: "The sign-in failed. Close this card, then start the sign-in again below.",
+			action: badge("Failed", "destructive"),
+			body: `<p class="error-text" role="alert">${icon("circle-alert")}<span>${escapeHtml(flow.error ?? "")}</span></p>`,
 			footer: end("Close"),
 		});
 	}
