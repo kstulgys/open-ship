@@ -15,6 +15,7 @@ import { connectsRepo, type DashboardSettings, type PersonalFallback, personalFa
 import type { PersonalSignIns } from "../models/models.ts";
 import { SEVERITIES, type Severity } from "../review/findings.ts";
 import { readFindingsRecord, readReviewRunResult } from "../review/result.ts";
+import { readSetupScripts } from "../steward/setup-record.ts";
 import { monthOf, SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { ConnectFlows } from "./connect-flows.ts";
@@ -323,7 +324,8 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 				run.workflow === "openship.steward" && run.repo && run.pullRequest !== undefined
 					? (await pushesOf(run.repo, run.pullRequest)).filter((p) => p.run === run.name)
 					: [];
-			const data = { run: withSpend(run), findings, pushes };
+			const setupScripts = run.workflow === "openship.steward" ? await readSetupScripts((key) => runs.readRecord(key), run.name) : [];
+			const data = { run: withSpend(run), findings, pushes, setupScripts };
 			send(200, data, () => renderRun(page, data));
 			return;
 		}

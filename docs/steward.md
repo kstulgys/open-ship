@@ -98,6 +98,8 @@ When no setup script runs in the Sandbox of a round, the round prompt tells the 
 
 When a setup script runs, the prompt says that the workspace is prepared, and still points to the CI workflow files for the commands of the checks. A setup script comes from a Sandbox environment of the Instance config (`steward.environment`) or, when the Instance config allows it, from `steward.sandbox` in the Repo config (see [Sandbox environment in the Repo config](steward/sandbox.md#sandbox-environment-in-the-repo-config)).
 
+To see what a setup script did, open the Run page of the Steward session on the [dashboard](dashboard.md). The section "Setup scripts" has one row for each round with a setup script: the round number, the exit code, the duration and the last 4,000 characters of the output. The value of each variable of the Sandbox environment shows as `***`, as in a comment. A script that passes makes no pull request comment, and the model does not get its output. A Run page with no setup script shows no "Setup scripts" section.
+
 ## Sandboxes
 
 A Steward session runs model-written commands in a Sandbox.
