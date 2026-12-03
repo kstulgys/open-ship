@@ -72,6 +72,11 @@ describe("dashboard sign-in", () => {
 	});
 });
 
+/** The text of an HTML page, with each tag as a space. */
+function textOf(html: string): string {
+	return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+}
+
 /** The Review Run of the head commit of `pr`, by the name its Check on the Forge carries. */
 function runOf(pr: FakePullRequest): string {
 	return instance!.reviewRunName(pr);
@@ -393,6 +398,61 @@ describe("pull request page", () => {
 		expect(runPage.pushes.map((p: { sha: string }) => p.sha)).toEqual([commit!.sha]);
 		expect(data.runs.some((r: { workflow: string }) => r.workflow === "openship.steward")).toBe(true);
 		expect((await browser.page("/pulls/acme/app/8")).body).toContain(commit!.sha.slice(0, 12));
+	});
+	it("shows the problems that the Review found by Severity, each with its file and line", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 10 });
+		open.lens.replyWithFindings([
+			{ path: "src/sum.ts", line: 40, body: "The file has no test.", severity: "nit" },
+			{ path: "src/sum.ts", line: 2, body: "The total starts at 1.", severity: "important" },
+		]);
+		await review(open, pr);
+
+		const { browser } = await signIn(open, "alice");
+		const text = textOf((await browser.page("/pulls/acme/app/10")).body);
+		const order = ["Important", "src/sum.ts:2", "The total starts at 1.", "Nit", "src/sum.ts:40", "The file has no test."].map((s) =>
+			text.indexOf(s),
+		);
+		expect(order.every((at) => at >= 0)).toBe(true);
+		expect(order).toEqual([...order].sort((a, b) => a - b));
+	});
+
+	it("puts the AI spend and a link to GitHub at the top, and links each Run to its Run page", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		// Prices high enough that the Review costs more than one cent, so the page shows two decimals.
+		const prices = { input: 30, output: 150, cacheRead: 3, cacheWrite: 37.5 };
+		open.lens.prices = prices;
+		open.verifier.prices = prices;
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 11 });
+		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await review(open, pr);
+		const cost = [...open.lens.usages, ...open.verifier.usages].reduce((sum, u) => sum + u.cost.total, 0);
+		expect(cost).toBeGreaterThan(0.01);
+
+		const { browser } = await signIn(open, "alice");
+		const body = (await browser.page("/pulls/acme/app/11")).body;
+		const github = body.indexOf('href="https://github.com/acme/app/pull/11"');
+		expect(github).toBeGreaterThan(0);
+		expect(textOf(body)).toContain("Open on GitHub");
+		const spent = body.indexOf(`$${cost.toFixed(2)}`);
+		expect(spent).toBeGreaterThan(0);
+		expect(spent).toBeLessThan(body.indexOf("src/sum.ts:2"));
+		expect(body).toContain(`href="/run?name=${encodeURIComponent(runOf(pr))}"`);
+	});
+
+	it("says in plain words that a pull request has no Review, no fixes and no Runs yet", async () => {
+		const open = await startDashboard();
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		const page = await browser.page("/pulls/acme/app/12");
+		expect(page.status).toBe(200);
+		const text = textOf(page.body);
+		expect(text).toContain("No Review yet");
+		expect(text).toContain("No fixes yet");
+		expect(text).toContain("No Runs yet");
+		expect((await browser.json("/pulls/acme/app/12")).runs).toEqual([]);
 	});
 });
 
