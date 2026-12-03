@@ -1,0 +1,4 @@
+# `bun test` starts Bun's own test runner. Open Ship runs its tests with Vitest under Bun (`bun run test`).
+# So the preload below stops `bun test` before it loads a test file.
+[test]
+preload = ["./test/bun-test-guard.ts"]

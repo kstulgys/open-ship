@@ -1,5 +1,5 @@
 // Contract tests: the e2b Sandbox backend against real E2B. Opt-in and local only (never GitHub Actions).
-// Run: OPEN_SHIP_E2B_CONTRACT=1 E2B_API_KEY=<key> npm test -- test/e2b-contract.test.ts
+// Run: OPEN_SHIP_E2B_CONTRACT=1 E2B_API_KEY=<key> bun run test test/e2b-contract.test.ts
 // Without E2B_API_KEY, only the wrong-key check runs. Each test removes the E2B Sandboxes that it starts.
 import { Sandbox as E2bSandbox } from "e2b";
 import { afterEach, describe, expect, it } from "vitest";

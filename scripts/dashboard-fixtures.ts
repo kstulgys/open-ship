@@ -1,7 +1,7 @@
 // Render each page of the dashboard in each of its states to static HTML, with fixture data: no Instance, no GitHub
 // and no sign-in. Each page module has its states in scripts/dashboard-fixtures/<page>.ts; add a state there.
 //
-// Usage: node scripts/dashboard-fixtures.ts [--out <folder>] [--serve <port>] [--host <address>]
+// Usage: bun scripts/dashboard-fixtures.ts [--out <folder>] [--serve <port>] [--host <address>]
 //   --out    the folder for the HTML files and the assets (default: dist/dashboard-fixtures)
 //   --serve  after the render, serve the folder on <port>, so a browser can open index.html
 //   --host   the address that --serve listens on (default: 127.0.0.1, only this machine); 0.0.0.0 opens it to the network

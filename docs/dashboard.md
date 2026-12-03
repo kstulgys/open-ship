@@ -51,7 +51,7 @@ X-Open-Ship-Sign-In: <login>:<time>:<signature>
 - `<time>` is the current Unix time in seconds.
 - `<signature>` is the HMAC-SHA256 of `<login>:<time>` with the proxy secret as the key, in lower-case hex (64 characters).
 
-For example, in Node.js:
+For example, in JavaScript:
 
 ```js
 import { createHmac } from "node:crypto";

@@ -1,5 +1,5 @@
-# Open Ship: one Node 24 process that serves one Instance. The data volume at /data is the only path it writes to.
-FROM node:24-bookworm-slim
+# Open Ship: one Bun process that serves one Instance. The data volume at /data is the only path it writes to.
+FROM oven/bun:1.4.5-slim
 
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends ca-certificates git ripgrep openssh-client \
@@ -10,20 +10,23 @@ RUN apt-get update \
 COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
 
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --production && bun pm cache rm
 COPY src ./src
 # A deployment that keeps its Instance config in its own copy of this repository gets it in the image as
 # /app/open-ship.yml. Point OPEN_SHIP_CONFIG at it. The example is always present.
 COPY open-ship.example.yml open-ship.yml* ./
 
-RUN mkdir /data && chown node:node /data
-USER node
+# The `bun` user (uid 1000) has the uid of the `node` user of the earlier Node image. So a data volume of the Node
+# image works with no change of owner.
+RUN mkdir /data && chown bun:bun /data
+USER bun
 WORKDIR /data
 VOLUME /data
+# Dependencies read NODE_ENV, also under Bun.
 ENV NODE_ENV=production \
 	OPEN_SHIP_CONFIG=/data/open-ship.yml
 EXPOSE 3000
 
-ENTRYPOINT ["node", "--disable-warning=ExperimentalWarning", "/app/src/cli.ts"]
+ENTRYPOINT ["bun", "/app/src/cli.ts"]
 CMD ["serve"]

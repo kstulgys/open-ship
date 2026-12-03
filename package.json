@@ -5,14 +5,15 @@
   "description": "Self-hosted Review, Steward and Approvals agents for GitHub pull requests",
   "license": "MIT",
   "type": "module",
+  "packageManager": "bun@1.4.5",
   "engines": {
-    "node": ">=24.0.0"
+    "bun": ">=1.4.5"
   },
   "bin": {
     "open-ship": "src/cli.ts"
   },
   "scripts": {
-    "test": "vitest run",
+    "test": "bun --bun vitest run",
     "typecheck": "tsc --noEmit",
     "ci": "bash scripts/ci.sh"
   },
@@ -30,7 +31,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@types/node": "24.19.4",
+    "@types/bun": "1.4.5",
     "@types/ws": "8.18.2",
     "typescript": "7.0.2",
     "vitest": "5.1.2",

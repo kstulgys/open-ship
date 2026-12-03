@@ -1,5 +1,5 @@
-// What a failed call to another service says. The GitHub client throws errors with an HTTP `status`; Node network
-// failures carry a `code`.
+// What a failed call to another service says. The GitHub client throws errors with an HTTP `status`; network failures
+// carry a `code`.
 
 const NETWORK_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EAI_AGAIN", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"]);
 

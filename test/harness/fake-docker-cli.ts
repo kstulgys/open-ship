@@ -1,9 +1,9 @@
-// A fake docker CLI for tests, run by node. Each container is a folder on the test host, and `docker exec` runs a
+// A fake docker CLI for tests, run by Bun. Each container is a folder on the test host, and `docker exec` runs a
 // real process in that folder. The container paths that the docker driver uses (/workspace, /tmp, /root, the daemon
 // and the ready marker) map into the folder of the container, in arguments, in variables and in `sh -c` scripts, and
 // back again in what a command prints. It is no sandbox: the processes run as the test user.
 //
-// Usage: node fake-docker-cli.ts <state folder> <docker arguments...>. The state folder holds `docker.log`, one folder
+// Usage: bun fake-docker-cli.ts <state folder> <docker arguments...>. The state folder holds `docker.log`, one folder
 // per container in `containers`, and the `report-network` file: when it exists, `docker inspect` reports its text
 // as the network mode of every container. When the `daemon-down` file exists, every command fails as the Docker CLI
 // does when it cannot reach the Docker daemon.

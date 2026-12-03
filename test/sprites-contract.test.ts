@@ -1,5 +1,5 @@
 // Contract tests: the sprites Sandbox backend against real Sprites. Opt-in and local only (never GitHub Actions).
-// Run: OPEN_SHIP_SPRITES_CONTRACT=1 SPRITES_TOKEN=<token> npx vitest run test/sprites-contract.test.ts
+// Run: OPEN_SHIP_SPRITES_CONTRACT=1 SPRITES_TOKEN=<token> bun run test test/sprites-contract.test.ts
 // Without SPRITES_TOKEN, only the wrong-token check runs. Each test removes the Sprites that it starts.
 import { randomBytes } from "node:crypto";
 import { SpritesClient } from "@fly/sprites";

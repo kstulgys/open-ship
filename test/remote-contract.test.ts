@@ -1,6 +1,6 @@
 // Contract tests: the remote Sandbox backend against a real Sandbox service that talks the protocol of
 // docs/steward/remote-sandbox-protocol.md. Opt-in and local only (never GitHub Actions). Run:
-// OPEN_SHIP_REMOTE_CONTRACT=1 OPEN_SHIP_REMOTE_URL=<url> REMOTE_SANDBOX_TOKEN=<token> npx vitest run test/remote-contract.test.ts
+// OPEN_SHIP_REMOTE_CONTRACT=1 OPEN_SHIP_REMOTE_URL=<url> REMOTE_SANDBOX_TOKEN=<token> bun run test test/remote-contract.test.ts
 // Without REMOTE_SANDBOX_TOKEN, only the wrong-token check runs. Each test destroys the Sandboxes that it creates.
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";

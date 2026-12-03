@@ -56,7 +56,7 @@ You need:
    - `image` is a version tag, so a restart does not change the version. To deploy a newer version, see [Deploy a newer version](#deploy-a-newer-version).
    - `restart: unless-stopped` starts the container again after a crash and when the Docker runtime starts.
    - `replicas: 1` keeps one container (see [Run one replica only](../hosting.md#run-one-replica-only)).
-   - The named volume `open-ship-data` keeps the SQLite storage, the Setup token and the GitHub App keys at `/data`. Docker makes it owned by the `node` user of the image, so you need no `chown`. The `name` line keeps the name `open-ship-data`, which [Back up and move the Instance](#back-up-and-move-the-instance) uses.
+   - The named volume `open-ship-data` keeps the SQLite storage, the Setup token and the GitHub App keys at `/data`. Docker makes it owned by the `bun` user of the image, so you need no `chown`. The `name` line keeps the name `open-ship-data`, which [Back up and move the Instance](#back-up-and-move-the-instance) uses.
    - `:ro` mounts the Instance config read-only, and `OPEN_SHIP_CONFIG` gives its path in the container.
    - Port 3000 opens only on `127.0.0.1`. Other computers on your network cannot reach it. Tailscale Funnel forwards the public URL to it.
 
@@ -225,7 +225,7 @@ The computer has a Docker daemon, so the Steward can run its Sandboxes there wit
    **Done when:** `check-config` starts one Sandbox and runs git in it:
 
    ```sh
-   docker compose exec open-ship node /app/src/cli.ts check-config
+   docker compose exec open-ship bun /app/src/cli.ts check-config
    ```
 
    The last line is `Sandbox backend docker, environment default: working, git version <version>`. The first run pulls `node:22-bookworm`, the image of the default Sandbox environment, so it can take some minutes. When the line says `failing` and `permission denied`, the group in `DOCKER_GID` cannot write to the socket. Do step 1 again, then make a new container.
