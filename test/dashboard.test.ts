@@ -493,7 +493,7 @@ describe("Review page", () => {
 		const page = await browser.page(`/review?month=${month}`);
 		expect(page.status).toBe(200);
 		expect(page.body).toContain("acme/app");
-		expect(page.body).toContain('<a href="/review">Review</a>');
+		expect(page.body).toMatch(/<a [^>]*href="\/review"[^>]*>Reviews<\/a>/);
 	});
 
 	it("counts a Finding as resolved when a later Review resolved its thread", async () => {

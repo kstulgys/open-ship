@@ -1,0 +1,173 @@
+// The look of the dashboard over HTTP: the asset route, the CSP, the top bar and the status screens. The JSON answers do
+// not change; test/dashboard.test.ts checks them.
+import { afterEach, describe, expect, it } from "vitest";
+import { Browser, DASHBOARD_ENV, PROXY_ENV, proxyBrowser, signIn, withDashboard, withProxySignIn } from "./harness/dashboard.ts";
+import { TestInstance } from "./harness/test-instance.ts";
+
+let instance: TestInstance | undefined;
+
+afterEach(async () => {
+	await instance?.close();
+	instance = undefined;
+});
+
+/** The value of the attribute `attribute` of the first `<link rel="rel">` of a page. */
+function linkHref(body: string, rel: string): string {
+	const match = new RegExp(`<link rel="${rel}"[^>]*href="([^"]+)"`).exec(body);
+	if (!match) throw new Error(`The page has no <link rel="${rel}">`);
+	return match[1]!;
+}
+
+describe("dashboard assets", () => {
+	it("serves the stylesheet, the font, its licence and the mark with no sign-in and a long cache time", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		const home = (await browser.page("/")).body;
+		const stylesheet = linkHref(home, "stylesheet");
+		const icon = linkHref(home, "icon");
+		expect(stylesheet).toMatch(/^\/assets\/dashboard\.[0-9a-f]{10}\.css$/);
+		expect(icon).toMatch(/^\/assets\/mark\.[0-9a-f]{10}\.svg$/);
+
+		const anonymous = new Browser(open);
+		const css = await anonymous.request(stylesheet);
+		expect(css.status).toBe(200);
+		expect(css.headers.get("content-type")).toBe("text/css; charset=utf-8");
+		expect(css.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+		const text = await css.text();
+		const font = /url\("?([^")]+\.woff2)"?\)/.exec(text)?.[1];
+		expect(font).toMatch(/^\/assets\/geist\.[0-9a-f]{10}\.woff2$/);
+		const licence = /\/assets\/geist-ofl\.[0-9a-f]{10}\.txt/.exec(text)?.[0];
+		expect(licence).toBeDefined();
+
+		const woff2 = await anonymous.request(font!);
+		expect(woff2.status).toBe(200);
+		expect(woff2.headers.get("content-type")).toBe("font/woff2");
+		expect(woff2.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+		expect((await anonymous.request(licence!)).status).toBe(200);
+		expect(await (await anonymous.request(licence!)).text()).toContain("SIL Open Font License, Version 1.1");
+		const mark = await anonymous.request(icon);
+		expect(mark.status).toBe(200);
+		expect(mark.headers.get("content-type")).toBe("image/svg+xml");
+
+		for (const path of ["/assets/dashboard.css", "/assets/dashboard.0000000000.css", "/assets/other.txt", "/assets/"]) {
+			expect((await anonymous.request(path)).status, path).toBe(404);
+		}
+	});
+
+	it("serves the assets with no sign-in when a proxy signs people in", async () => {
+		instance = await TestInstance.start({ config: withProxySignIn, env: PROXY_ENV });
+		const home = (await proxyBrowser(instance, "alice").page("/")).body;
+		const css = await new Browser(instance).request(linkHref(home, "stylesheet"));
+		expect(css.status).toBe(200);
+	});
+});
+
+/** The text of the top bar of a page as a screen reader reads it: its `<header>` with no tags and no hidden text. */
+function topBar(body: string): string {
+	const header = /<header[\s\S]*?<\/header>/.exec(body)?.[0];
+	if (!header) throw new Error("The page has no top bar");
+	return header
+		.replace(/<span [^>]*aria-hidden="true"[^>]*>[^<]*<\/span>/g, "")
+		.replace(/<[^>]+>/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+const CSP =
+	"default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https://avatars.githubusercontent.com; script-src 'unsafe-inline'; connect-src 'self'";
+
+describe("dashboard pages", () => {
+	it("keep default-src 'none' and allow only the assets, the GitHub avatars and the inline live view", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		for (const path of ["/", "/spend", "/review", "/pulls/acme/app/1", "/nowhere"]) {
+			const response = await browser.request(path);
+			expect(response.headers.get("content-security-policy"), path).toBe(CSP);
+		}
+		const signedOut = await browser.request("/auth/logout");
+		expect(signedOut.headers.get("content-security-policy")).toBe(CSP);
+	});
+
+	it("show the organization of GitHub sign-in, the nav, the avatar and Sign out in the top bar", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		const body = (await browser.page("/spend")).body;
+		expect(topBar(body)).toMatch(/^Open Ship acme Pull requests AI spend Reviews alice Signed in with GitHub as alice Sign out$/);
+		expect(body).toContain('href="/auth/logout"');
+		expect(body).toMatch(/<a [^>]*href="\/spend" aria-current="page">AI spend<\/a>/);
+		expect(body).toContain('src="https://avatars.githubusercontent.com/alice?s=64"');
+	});
+
+	it("show the one owner of the connected Repos with proxy sign-in, and no Sign out", async () => {
+		instance = await TestInstance.start({ config: withProxySignIn, env: PROXY_ENV });
+		const body = (await proxyBrowser(instance, "alice").page("/")).body;
+		expect(topBar(body)).toBe("Open Ship acme Pull requests AI spend Reviews alice Signed in as alice");
+		expect(body).not.toContain("/auth/logout");
+		expect(body).not.toContain("Sign out");
+	});
+
+	it("show no organization with proxy sign-in when the connected Repos have two owners", async () => {
+		instance = await TestInstance.start({
+			config: (c) => {
+				withProxySignIn(c);
+				c.repos = ["acme/app", "globex/site"];
+			},
+			env: PROXY_ENV,
+		});
+		const bar = topBar((await proxyBrowser(instance, "alice").page("/")).body);
+		expect(bar).toBe("Open Ship Pull requests AI spend Reviews alice Signed in as alice");
+	});
+});
+
+describe("status screens", () => {
+	it("say that the person is signed out, with one button to sign in again", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		const page = await browser.page("/auth/logout");
+		expect(page.status).toBe(200);
+		expect(page.body).toContain("<h1");
+		expect(page.body).toContain("Signed out");
+		expect(page.body).not.toContain("<header");
+		expect(page.body.match(/<a [^>]*href="\/auth\/login"[^>]*>/g)).toHaveLength(1);
+	});
+
+	it("say that a page is not found, with one button back to Pull requests", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		const { browser } = await signIn(open, "alice");
+		const page = await browser.page("/nowhere");
+		expect(page.status).toBe(404);
+		expect(page.body).toContain("Not found");
+		expect(page.body).toMatch(/<a [^>]*href="\/"[^>]*>.*Go to Pull requests<\/a>/);
+		expect((await browser.json("/").catch(() => null))?.user).toBe("alice");
+	});
+
+	it("say that a sign-in failed, with one button to sign in again", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const response = await fetch(new URL("/auth/callback?code=x&state=forged", instance.url), { redirect: "manual" });
+		const body = await response.text();
+		expect(response.status).toBe(400);
+		expect(body).toContain("Sign-in failed");
+		expect(body).toContain("The answer from GitHub does not belong to this sign-in.");
+		expect(body.match(/<a [^>]*href="\/auth\/login"[^>]*>/g)).toHaveLength(1);
+	});
+
+	it("tell a visitor with no proxy sign-in where to open the dashboard", async () => {
+		instance = await TestInstance.start({ config: withProxySignIn, env: PROXY_ENV });
+		const response = await fetch(new URL("/", instance.url), { headers: { accept: "text/html" } });
+		expect(response.status).toBe(401);
+		const body = await response.text();
+		expect(body).toContain("Not signed in");
+		expect(body).toContain("Open the dashboard through that proxy.");
+		expect(response.headers.get("content-security-policy")).toBe(CSP);
+	});
+});

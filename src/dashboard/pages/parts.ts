@@ -1,0 +1,256 @@
+// The shared parts of the dashboard pages: each returns escaped HTML with the classes of the dashboard stylesheet
+// (src/dashboard/assets/dashboard.css), which copies the shadcn base-nova component of the same name. A page module
+// builds its page from these parts; a value from a Run, the Forge or a model goes through escapeHtml first.
+import type { RunSummary } from "../../durable/durable.ts";
+import { escapeHtml } from "../../shared/html.ts";
+import { monthOf, type SpendTotal } from "../../spend/spend.ts";
+
+export { escapeHtml };
+
+/** A Run with its AI spend, as the pages list it. */
+export type RunRow = RunSummary & { spend: SpendTotal };
+
+// Icons: lucide paths, drawn with the current text colour.
+const ICON_PATHS = {
+	"log-out": '<path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>',
+	"log-in": '<path d="m10 17 5-5-5-5"/><path d="M15 12H3"/><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>',
+	"circle-alert": '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+	"circle-help": '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+	"user-x": '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="17" x2="22" y1="8" y2="13"/><line x1="22" x2="17" y1="8" y2="13"/>',
+	lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+	search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+	inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+	"external-link": '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+	"arrow-left": '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+	"arrow-right": '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+	"git-pull-request": '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/>',
+	"triangle-alert": '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+	check: '<path d="M20 6 9 17l-5-5"/>',
+} as const;
+
+export type IconName = keyof typeof ICON_PATHS;
+
+/** An icon for decoration: hidden from screen readers, so the text next to it carries the meaning. */
+export function icon(name: IconName): string {
+	return `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICON_PATHS[name]}</svg>`;
+}
+
+export type ButtonVariant = "primary" | "outline" | "ghost" | "destructive";
+
+/** The classes of a button: put them on a `<button>` or an `<a>`. */
+export function buttonClass(variant: ButtonVariant = "primary", size: "default" | "sm" = "default"): string {
+	return `button button-${variant}${size === "sm" ? " button-sm" : ""}`;
+}
+
+/** A link that looks like a button. `external` opens a page of another site in a new tab, with an icon that says so. */
+export function linkButton(
+	label: string,
+	href: string,
+	options: { variant?: ButtonVariant; icon?: IconName; external?: boolean } = {},
+): string {
+	const target = options.external ? ' target="_blank" rel="noopener noreferrer"' : "";
+	const start = options.icon ? icon(options.icon) : "";
+	const end = options.external ? `${icon("external-link")}<span class="sr-only"> (opens in a new tab)</span>` : "";
+	return `<a class="${buttonClass(options.variant)}" href="${escapeHtml(href)}"${target}>${start}${escapeHtml(label)}${end}</a>`;
+}
+
+export type BadgeVariant = "default" | "secondary" | "outline" | "destructive";
+
+/** A badge: a short state word in a pill. `dot` adds a dot before the word, for a state that still changes. */
+export function badge(text: string, variant: BadgeVariant = "secondary", dot = false): string {
+	return `<span class="badge badge-${variant}">${dot ? '<span class="badge-dot" aria-hidden="true"></span>' : ""}${escapeHtml(text)}</span>`;
+}
+
+/** The status words of a Run, in plain words. A Run that waits (sleeps) is still running. Any other status shows as it is. */
+const STATUS_WORDS: Readonly<Record<string, { word: string; variant: BadgeVariant; dot?: boolean }>> = {
+	completed: { word: "Done", variant: "secondary" },
+	running: { word: "Running", variant: "outline", dot: true },
+	waiting: { word: "Running", variant: "outline", dot: true },
+	sleeping: { word: "Running", variant: "outline", dot: true },
+	failed: { word: "Failed", variant: "destructive" },
+	stopped: { word: "Stopped", variant: "outline" },
+	aborted: { word: "Stopped", variant: "outline" },
+};
+
+/** The status of a Run in plain words: Done, Running, Failed or Stopped. */
+export function statusWord(status: string): string {
+	return STATUS_WORDS[status]?.word ?? status;
+}
+
+/** The status of a Run as a badge. */
+export function statusBadge(status: string): string {
+	const known = STATUS_WORDS[status];
+	return known ? badge(known.word, known.variant, known.dot) : badge(status, "outline");
+}
+
+const AGENT_NAMES: Readonly<Record<string, string>> = {
+	"openship.review": "Review",
+	"openship.steward": "Steward",
+	"openship.repo-config-check": "Repo config check",
+	"openship.approvals": "Approvals",
+	"openship.classifier": "Classifier",
+};
+
+/** The name of the Agent of a Run, as GitHub shows it. */
+export function agentName(run: Pick<RunSummary, "workflow">): string {
+	return AGENT_NAMES[run.workflow] ?? run.workflow;
+}
+
+/** The dashboard page of a pull request. */
+export function pullHref(repo: string, number: number): string {
+	return `/pulls/${repo.split("/").map(encodeURIComponent).join("/")}/${number}`;
+}
+
+/** The pull request on GitHub. */
+export function githubPullUrl(repo: string, number: number): string {
+	return `https://github.com/${repo.split("/").map(encodeURIComponent).join("/")}/pull/${number}`;
+}
+
+/** The dashboard page of a Run. */
+export function runHref(name: string): string {
+	return `/run?name=${encodeURIComponent(name)}`;
+}
+
+/** A dollar amount: two decimals, or four under one cent. */
+export function dollars(cost: number): string {
+	return cost > 0 && cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`;
+}
+
+/** The AI spend of a total: dollars, or "Paid by subscription" when the calls have tokens and no cost. */
+export function usd(total: SpendTotal): string {
+	if (total.cost === null) return total.totalTokens > 0 ? "Paid by subscription" : "$0.00";
+	return dollars(total.cost);
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTH_NAMES = [
+	"January",
+	"February",
+	"March",
+	"April",
+	"May",
+	"June",
+	"July",
+	"August",
+	"September",
+	"October",
+	"November",
+	"December",
+];
+
+/** A time in UTC to the minute: "2026-12-02 05:54 UTC". */
+export function utcTime(ms: number): string {
+	return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/** A time relative to `now`: "just now", "5 minutes ago", "3 hours ago", "yesterday", then the date ("2 Dec 2026"). */
+export function relativeTime(ms: number, now: number): string {
+	const minutes = Math.floor((now - ms) / 60_000);
+	if (minutes < 1) return "just now";
+	if (minutes < 60) return minutes === 1 ? "1 minute ago" : `${minutes} minutes ago`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) return hours === 1 ? "1 hour ago" : `${hours} hours ago`;
+	if (hours < 48) return "yesterday";
+	const date = new Date(ms);
+	return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+}
+
+/** A `<time>` element: the relative time, with the full UTC time as its title. Empty for no time. */
+export function timeTag(ms: number | undefined, now: number): string {
+	if (ms === undefined) return "";
+	return `<time datetime="${new Date(ms).toISOString()}" title="${utcTime(ms)}">${relativeTime(ms, now)}</time>`;
+}
+
+/** The name of a month (UTC, `YYYY-MM`): "November 2026". */
+export function monthName(month: string): string {
+	const [year = "", number = "1"] = month.split("-");
+	return `${MONTH_NAMES[Number(number) - 1] ?? ""} ${year}`;
+}
+
+/** The month `months` before (negative) or after `month` (UTC, `YYYY-MM`). */
+export function shiftMonth(month: string, months: number): string {
+	const date = new Date(`${month}-01T00:00:00Z`);
+	date.setUTCMonth(date.getUTCMonth() + months);
+	return monthOf(date);
+}
+
+/** The month selector of a page by month: links to the earlier and the later month, with the `month` parameter. */
+export function monthLinks(path: string, month: string): string {
+	return `<nav class="month-picker" aria-label="Month"><a href="${path}?month=${shiftMonth(month, -1)}">Earlier month</a><a href="${path}?month=${shiftMonth(month, 1)}">Later month</a></nav>`;
+}
+
+/** A card: white, with a 1px ring. Each part is HTML; `table` goes edge to edge under the header. */
+export function card(parts: {
+	title?: string;
+	/** The title as a heading of the page; default h2. */
+	heading?: "h2" | "h3";
+	description?: string;
+	/** An action at the top right of the header, such as a link button. */
+	action?: string;
+	body?: string;
+	table?: string;
+	footer?: string;
+	id?: string;
+}): string {
+	const tag = parts.heading ?? "h2";
+	const header =
+		parts.title !== undefined || parts.description !== undefined
+			? `<div class="card-header">${parts.title !== undefined ? `<${tag}>${escapeHtml(parts.title)}</${tag}>` : ""}${
+					parts.description !== undefined ? `<p class="card-description">${parts.description}</p>` : ""
+				}${parts.action ? `<div class="card-action">${parts.action}</div>` : ""}</div>`
+			: "";
+	const body = parts.body ? `<div class="card-content">${parts.body}</div>` : "";
+	const footer = parts.footer ? `<div class="card-footer">${parts.footer}</div>` : "";
+	return `<section class="card"${parts.id ? ` id="${escapeHtml(parts.id)}"` : ""}>${header}${body}${parts.table ?? ""}${footer}</section>`;
+}
+
+/** A column of a table. `numeric` aligns right; `block` puts a long value under its label on a phone. */
+export interface Column {
+	readonly label: string;
+	readonly numeric?: boolean;
+	readonly block?: boolean;
+}
+
+/**
+ * A table. Each cell is HTML. Under 640px each row becomes a stack: the first cell as its title, then each other cell
+ * with its column label. `foot`: rows of totals, with the first cell as a row header.
+ */
+export function table(columns: readonly Column[], rows: readonly (readonly string[])[], foot: readonly (readonly string[])[] = []): string {
+	const cls = (c: Column | undefined) => {
+		const names = [c?.numeric ? "numeric" : "", c?.block ? "cell-block" : ""].filter(Boolean).join(" ");
+		return names ? ` class="${names}"` : "";
+	};
+	const label = (c: Column | undefined) => ` data-label="${escapeHtml(c?.label ?? "")}"`;
+	const head = columns.map((c) => `<th scope="col"${cls(c)}>${escapeHtml(c.label)}</th>`).join("");
+	const line = (cells: readonly string[], header: boolean) =>
+		`<tr>${cells
+			.map((cell, i) =>
+				header && i === 0
+					? `<th scope="row"${cls(columns[i])}${label(columns[i])}>${cell}</th>`
+					: `<td${cls(columns[i])}${label(columns[i])}>${cell}</td>`,
+			)
+			.join("")}</tr>`;
+	const body = rows.map((cells) => line(cells, false)).join("");
+	const tfoot = foot.length > 0 ? `<tfoot>${foot.map((cells) => line(cells, true)).join("")}</tfoot>` : "";
+	return `<div class="table-wrap"><table class="table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody>${tfoot}</table></div>`;
+}
+
+/** An empty state: an icon, a title, one sentence and an optional action. `description` and `action` are HTML. */
+export function emptyState(parts: { icon?: IconName; title: string; description: string; action?: string }): string {
+	return `<div class="empty"><div class="empty-header"><div class="empty-media">${icon(parts.icon ?? "inbox")}</div><p class="empty-title">${escapeHtml(parts.title)}</p><p class="empty-description">${parts.description}</p></div>${
+		parts.action ? `<div class="actions">${parts.action}</div>` : ""
+	}</div>`;
+}
+
+/** An alert: a callout with a title and a description (HTML). `destructive` is for an error. */
+export function alert(parts: { title: string; description: string; tone?: "default" | "destructive"; icon?: IconName }): string {
+	const tone = parts.tone ?? "default";
+	return `<div class="alert${tone === "destructive" ? " alert-destructive" : ""}" role="${tone === "destructive" ? "alert" : "note"}">${icon(parts.icon ?? (tone === "destructive" ? "circle-alert" : "triangle-alert"))}<p class="alert-title">${escapeHtml(parts.title)}</p><div class="alert-description">${parts.description}</div></div>`;
+}
+
+/** A field: a label over a control, with an optional description. The control must carry the same `id`. */
+export function field(parts: { id: string; label: string; control: string; description?: string }): string {
+	return `<div class="field"><label class="field-label" for="${escapeHtml(parts.id)}">${escapeHtml(parts.label)}</label>${parts.control}${
+		parts.description ? `<p class="field-description">${parts.description}</p>` : ""
+	}</div>`;
+}

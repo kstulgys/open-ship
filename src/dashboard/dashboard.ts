@@ -19,19 +19,22 @@ import { readSetupScripts } from "../steward/setup-record.ts";
 import { monthOf, SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { ConnectFlows } from "./connect-flows.ts";
+import { ASSET_PREFIX, serveAsset } from "./assets.ts";
+import { layout, type PageContext } from "./pages/layout.ts";
+import { type MySignInData, renderMySignIn } from "./pages/my-ai-subscription.ts";
+import { renderPull } from "./pages/pull-request.ts";
+import { renderRuns } from "./pages/pull-requests.ts";
+import { type ReviewStats, renderReview } from "./pages/reviews.ts";
+import { renderRun } from "./pages/run.ts";
+import { renderSpend } from "./pages/spend.ts";
 import {
-	layout,
-	type MySignInData,
-	type PageUser,
-	type ReviewStats,
-	renderMySignIn,
-	renderPull,
-	renderReview,
-	renderRun,
-	renderRuns,
-	renderSpend,
-	simplePage,
-} from "./pages.ts";
+	membershipNotConfirmedPage,
+	notFoundPage,
+	notMemberPage,
+	notSignedInPage,
+	signedOutPage,
+	signInFailedPage,
+} from "./pages/status.ts";
 import { checkProxyCsrf, PROXY_SIGN_IN_HEADER, proxyCsrfToken, readProxySignIn } from "./proxy-sign-in.ts";
 import { cookie, readCookies, SESSION_COOKIE, SESSION_SECONDS, SessionKeys, type SessionUser, STATE_COOKIE } from "./session.ts";
 import { acceptWebSocket, refuseUpgrade, type WebSocketConnection } from "./websocket.ts";
@@ -101,6 +104,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	const flows = personal && new ConnectFlows(personal.signIns, clock);
 	const github = settings.signIn.kind === "github" ? settings.signIn : undefined;
 	const proxy = settings.signIn.kind === "proxy" ? settings.signIn : undefined;
+	const organization = github ? github.organization : soleOwner(options.repos);
 	let closing = false;
 
 	async function canRead(user: SessionUser, repo: string | undefined): Promise<boolean> {
@@ -219,6 +223,11 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		};
 		const path = url.pathname;
 
+		// The assets hold no data, so they need no sign-in.
+		if (path.startsWith(ASSET_PREFIX)) {
+			serveAsset(res, path);
+			return;
+		}
 		if (github && path === "/auth/login") {
 			const state = randomBytes(16).toString("hex");
 			const location = options.signIn.authorizeUrl({ clientId: github.clientId, state, redirectUri: callbackUrl(req) });
@@ -230,7 +239,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			const code = url.searchParams.get("code");
 			const expected = readCookies(req.headers.cookie).get(STATE_COOKIE);
 			if (!state || !code || !expected || state !== expected) {
-				res.writeHead(400, htmlHeaders()).end(simplePage("Sign-in failed", "<p>The answer from GitHub does not belong to this sign-in. <a href=\"/auth/login\">Sign in again</a>.</p>"));
+				res.writeHead(400, htmlHeaders()).end(signInFailedPage("The answer from GitHub does not belong to this sign-in."));
 				return;
 			}
 			const clearState = cookie(STATE_COOKIE, "", { maxAge: 0, secure });
@@ -242,19 +251,14 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 				organization: github.organization,
 			});
 			if (!user) {
-				res.writeHead(400, { ...htmlHeaders(), "set-cookie": clearState }).end(simplePage("Sign-in failed", "<p>GitHub refused the sign-in code. <a href=\"/auth/login\">Sign in again</a>.</p>"));
+				res.writeHead(400, { ...htmlHeaders(), "set-cookie": clearState }).end(signInFailedPage("GitHub refused the sign-in code."));
 				return;
 			}
 			if (user.membership !== "member") {
-				const login = escapeHtml(user.login);
-				const organization = escapeHtml(github.organization);
 				const page =
 					user.membership === "not-member"
-						? simplePage("Not a member", `<p>${login} is not a member of the ${organization} organization, so this dashboard does not let you in.</p>`)
-						: simplePage(
-								"Membership not confirmed",
-								`<p>GitHub did not confirm that ${login} is a member of the ${organization} organization, so this dashboard does not let you in.</p><p>Either ${login} is not a member, or the GitHub App of this Instance is not installed on the ${organization} organization. An organization owner can install the app on ${organization}.</p>`,
-							);
+						? notMemberPage(user.login, github.organization)
+						: membershipNotConfirmedPage(user.login, github.organization);
 				res.writeHead(403, { ...htmlHeaders(), "set-cookie": clearState }).end(page);
 				return;
 			}
@@ -269,14 +273,14 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		if (github && path === "/auth/logout") {
 			res
 				.writeHead(200, { ...htmlHeaders(), "set-cookie": cookie(SESSION_COOKIE, "", { maxAge: 0, secure }) })
-				.end(simplePage("Signed out", "<p>You are signed out. <a href=\"/auth/login\">Sign in again</a>.</p>"));
+				.end(signedOutPage());
 			return;
 		}
 
 		const user = userOf(req);
 		if (!user && proxy) {
 			const message = "This dashboard takes the sign-in from the proxy in front of it. Open the dashboard through that proxy.";
-			send(401, { error: message }, () => simplePage("Not signed in", `<p>${escapeHtml(message)}</p>`));
+			send(401, { error: message }, () => notSignedInPage(message));
 			return;
 		}
 		if (!user) {
@@ -284,15 +288,27 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			else res.writeHead(302, { location: "/auth/login" }).end();
 			return;
 		}
-		const page: PageUser = { login: user.login, mySignIn: flows !== undefined, signOut: github !== undefined };
-		const notFound = () => send(404, { error: "not found" }, () => layout(page, "Not found", "<p>There is nothing here, or you cannot read the Repo it belongs to.</p>"));
+		const page: PageContext = {
+			login: user.login,
+			...(organization !== undefined && { organization }),
+			mySignIn: flows !== undefined,
+			signOut: github !== undefined,
+			now: clock.now(),
+		};
+		const notFound = () => send(404, { error: "not found" }, () => notFoundPage());
 
 		if (path === "/") {
 			// Paging comes after the permission filter, so a page is full while more readable Runs exist.
 			const paged = pageOf(await visibleRuns(user), url.searchParams.get("before"));
 			if (!paged) {
 				const message = "The page cursor (before) is not valid. Open the first page of Runs and follow its links.";
-				send(400, { error: message }, () => layout(page, "Bad page cursor", `<p>${escapeHtml(message)} <a href="/">First page</a>.</p>`));
+				send(400, { error: message }, () =>
+					layout(page, {
+						title: "Bad page cursor",
+						nav: "pulls",
+						body: `<p>${escapeHtml(message)}</p><p class="pager"><a href="/">First page</a></p>`,
+					}),
+				);
 				return;
 			}
 			const { runs: list, next } = paged;
@@ -524,6 +540,12 @@ async function readForm(req: IncomingMessage): Promise<URLSearchParams | undefin
 	return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
+/** The one owner of the connected Repos; `undefined` when they have two owners or more. */
+function soleOwner(repos: readonly string[]): string | undefined {
+	const owners = new Set(repos.map((repo) => repo.split("/")[0]!));
+	return owners.size === 1 ? [...owners][0] : undefined;
+}
+
 function sameOrigin(origin: string, host: string | undefined, publicUrl: string | undefined): boolean {
 	try {
 		const url = new URL(origin);
@@ -534,11 +556,16 @@ function sameOrigin(origin: string, host: string | undefined, publicUrl: string 
 	}
 }
 
+export const CONTENT_SECURITY_POLICY =
+	"default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https://avatars.githubusercontent.com; script-src 'unsafe-inline'; connect-src 'self'";
+
 function htmlHeaders(): Record<string, string> {
 	return {
 		"content-type": "text/html; charset=utf-8",
 		"cache-control": "no-store",
 		"x-frame-options": "DENY",
-		"content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
+		// The stylesheet, the font and the mark come from the asset route; the avatars come from GitHub. The only script is
+		// the inline live view of a Run, and it connects only to this host.
+		"content-security-policy": CONTENT_SECURITY_POLICY,
 	};
 }

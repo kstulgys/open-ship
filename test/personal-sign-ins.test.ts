@@ -210,7 +210,7 @@ describe("Personal sign-ins in the Instance config", () => {
 
 		expect((await browser.page("/me/sign-in")).status).toBe(404);
 		expect((await browser.post("/me/sign-in/connect", { provider: "scripted-sub" })).status).toBe(405);
-		expect((await browser.page("/")).body).not.toContain("My sign-in");
+		expect((await browser.page("/")).body).not.toContain('href="/me/sign-in"');
 	});
 
 	it("refuse to boot without the dashboard", async () => {

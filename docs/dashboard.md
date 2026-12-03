@@ -66,6 +66,12 @@ The proxy must remove each `X-Open-Ship-Sign-In` header that comes from the brow
 
 Each person still sees only the Runs of connected Repos where they have read access. With Personal sign-ins on, "My sign-in" works as with GitHub sign-in. Each write needs the CSRF token from the page. With proxy sign-in there is no session cookie. The token then belongs to the login, and it stops working one hour after the page made it.
 
+## The top bar and the assets
+
+Each signed-in page has a top bar: the Open Ship mark, the organization, the nav and the avatar of the person who is signed in. With GitHub sign-in, the organization is `organization`. With proxy sign-in, it is the owner of the connected Repos when all of them have the same owner; otherwise the top bar shows no organization. The menu of the avatar has "Sign out" only with GitHub sign-in.
+
+The pages load their stylesheet, the Geist font (SIL Open Font License 1.1) and the Open Ship mark from `/assets/`. Each file name carries a hash of its content, so a browser keeps the file for one year. The asset route needs no sign-in, because the files hold no data, and it answers 404 for any other path. The Content Security Policy of each page allows only these files, the avatars from `avatars.githubusercontent.com` and the inline script of the live view.
+
 ## Writes and the live view
 
 The dashboard cannot change settings or start Runs: it answers only GET and HEAD requests (ADR 0002). The one exception: with Personal sign-ins on, "My sign-in" takes POST requests to connect or disconnect the Member's own Personal sign-in (ADR 0004). The live view uses a WebSocket at `/live`. After a reconnect or a restart of the Instance, the page connects again and shows the current state of the Run. Streamed text reaches storage within about 1 second, so a crash can lose the last second of streamed text from the view.

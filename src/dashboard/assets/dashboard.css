@@ -1,0 +1,983 @@
+/*
+ * The stylesheet of the Open Ship dashboard. It copies the visual world of app.openship.run: the shadcn base-nova
+ * tokens with the neutral base colour, Geist, white cards with a 1px ring on a light grey page, and one near-black
+ * primary action. Light theme only. Each part below copies the classes of its shadcn base-nova component.
+ *
+ * Geist: Copyright 2024 The Geist Project Authors, SIL Open Font License 1.1: geist-ofl.txt.
+ */
+
+@font-face {
+	font-family: "Geist";
+	font-style: normal;
+	font-display: swap;
+	font-weight: 100 900;
+	src: url("geist.woff2") format("woff2-variations");
+	unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+		U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+	--background: oklch(1 0 0);
+	--foreground: oklch(0.145 0 0);
+	--card: oklch(1 0 0);
+	--card-foreground: oklch(0.145 0 0);
+	--popover: oklch(1 0 0);
+	--popover-foreground: oklch(0.145 0 0);
+	--primary: oklch(0.205 0 0);
+	--primary-foreground: oklch(0.985 0 0);
+	--secondary: oklch(0.97 0 0);
+	--secondary-foreground: oklch(0.205 0 0);
+	--muted: oklch(0.97 0 0);
+	--muted-foreground: oklch(0.556 0 0);
+	--accent: oklch(0.97 0 0);
+	--accent-foreground: oklch(0.205 0 0);
+	--destructive: oklch(0.577 0.245 27.325);
+	--border: oklch(0.922 0 0);
+	--input: oklch(0.922 0 0);
+	--ring: oklch(0.708 0 0);
+	--radius: 0.625rem;
+	--radius-sm: calc(var(--radius) * 0.6);
+	--radius-md: calc(var(--radius) * 0.8);
+	--radius-lg: var(--radius);
+	--radius-xl: calc(var(--radius) * 1.4);
+	--radius-4xl: calc(var(--radius) * 2.6);
+	/* Fog: the page behind the cards (bg-muted/40). */
+	--page: color-mix(in oklch, var(--muted) 40%, var(--background));
+	/* The 1px ring of a card (ring-foreground/10). */
+	--ring-card: 0 0 0 1px color-mix(in oklch, var(--foreground) 10%, transparent);
+	/* The 3px focus ring (ring-3 ring-ring/50). */
+	--ring-focus: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+	--font-sans: "Geist", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+	--font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+	--column: 64rem;
+	color-scheme: light;
+}
+
+/* Base: the Tailwind preflight that the parts need. */
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+	border: 0 solid var(--border);
+	margin: 0;
+	padding: 0;
+}
+html {
+	font-family: var(--font-sans);
+	-webkit-text-size-adjust: 100%;
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
+	text-rendering: optimizeLegibility;
+}
+body {
+	min-height: 100svh;
+	background: var(--page);
+	color: var(--foreground);
+	font-size: 0.875rem;
+	line-height: 1.5;
+	overflow-wrap: break-word;
+}
+a {
+	color: inherit;
+	text-decoration: none;
+}
+:focus-visible {
+	outline: 2px solid color-mix(in oklch, var(--ring) 50%, transparent);
+	outline-offset: 2px;
+}
+img,
+svg {
+	display: block;
+	max-width: 100%;
+}
+button,
+input {
+	font: inherit;
+	color: inherit;
+}
+button {
+	cursor: pointer;
+	background: none;
+}
+h1,
+h2,
+h3 {
+	font-size: inherit;
+	font-weight: inherit;
+	text-wrap: balance;
+}
+p {
+	text-wrap: pretty;
+}
+code,
+pre,
+.mono {
+	font-family: var(--font-mono);
+	font-size: 0.8125rem;
+}
+pre {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+table {
+	border-collapse: collapse;
+}
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+}
+.muted {
+	color: var(--muted-foreground);
+}
+.prose-link,
+.prose a:not([class]) {
+	text-decoration: underline;
+	text-underline-offset: 4px;
+	text-decoration-color: color-mix(in oklch, var(--foreground) 30%, transparent);
+	border-radius: var(--radius-sm);
+}
+.prose-link:hover,
+.prose a:not([class]):hover {
+	text-decoration-color: currentColor;
+}
+
+/* Top bar (AppShell): the mark, "/ <organization>", the nav and the avatar menu. Under 640px the nav becomes a row of
+   tabs under the bar. */
+.top-bar {
+	background: var(--background);
+	border-bottom: 1px solid var(--border);
+}
+.top-bar-inner {
+	display: grid;
+	grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
+	grid-template-areas: "start nav end";
+	align-items: center;
+	column-gap: 1rem;
+	min-height: 3.5rem;
+	width: 100%;
+	max-width: var(--column);
+	margin: 0 auto;
+	padding: 0 1.5rem;
+}
+.top-bar-start {
+	grid-area: start;
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: 0.5rem;
+}
+.mark {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: 0.5rem;
+	border-radius: var(--radius-md);
+	font-size: 1rem;
+	font-weight: 600;
+	letter-spacing: -0.025em;
+	outline: none;
+}
+.mark svg {
+	width: 1.5rem;
+	height: 1.5rem;
+}
+.mark:focus-visible,
+.organization:focus-visible {
+	box-shadow: var(--ring-focus);
+}
+.separator-slash {
+	color: var(--muted-foreground);
+}
+.organization {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	padding: 0.125rem 0.25rem;
+	border-radius: var(--radius-md);
+	font-weight: 500;
+	outline: none;
+}
+a.organization:hover {
+	background: var(--muted);
+}
+.nav {
+	grid-area: nav;
+	display: flex;
+	align-items: center;
+	gap: 0.25rem;
+	min-width: 0;
+}
+.nav-link {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	height: 2rem;
+	padding: 0 0.625rem;
+	border: 1px solid transparent;
+	border-radius: var(--radius-lg);
+	color: var(--muted-foreground);
+	font-weight: 500;
+	white-space: nowrap;
+	outline: none;
+	transition: background-color 150ms, color 150ms;
+}
+.nav-link:hover,
+.nav-link[aria-current="page"] {
+	background: var(--muted);
+	color: var(--foreground);
+}
+.nav-link:focus-visible {
+	border-color: var(--ring);
+	box-shadow: var(--ring-focus);
+}
+.top-bar .user-menu {
+	grid-area: end;
+}
+@media (max-width: 639.98px) {
+	.top-bar-inner {
+		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-rows: 3.5rem auto;
+		grid-template-areas: "start end" "nav nav";
+		padding: 0 1rem;
+	}
+	.nav {
+		gap: 0;
+		margin: 0 -1rem;
+		padding: 0.375rem 0.5rem;
+		font-size: 0.8125rem;
+		border-top: 1px solid var(--border);
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+	.nav-link {
+		padding: 0 0.375rem;
+	}
+}
+
+/* User menu (DropdownMenu on a <details>): the avatar, the login and Sign out. */
+.user-menu {
+	position: relative;
+	flex-shrink: 0;
+}
+.user-menu > summary {
+	list-style: none;
+}
+.user-menu > summary::-webkit-details-marker {
+	display: none;
+}
+.user-menu-trigger {
+	height: 2.25rem;
+	gap: 0.5rem;
+	padding: 0 0.25rem;
+}
+.user-menu-login {
+	display: none;
+	max-width: 10rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+@media (min-width: 640px) {
+	.user-menu-trigger {
+		padding-right: 0.625rem;
+	}
+	.user-menu-login {
+		display: inline;
+	}
+}
+.menu {
+	position: absolute;
+	right: 0;
+	top: calc(100% + 0.25rem);
+	z-index: 50;
+	display: flex;
+	flex-direction: column;
+	width: 14rem;
+	padding: 0.25rem;
+	border-radius: var(--radius-lg);
+	background: var(--popover);
+	color: var(--popover-foreground);
+	box-shadow:
+		0 4px 6px -1px rgb(0 0 0 / 0.1),
+		0 2px 4px -2px rgb(0 0 0 / 0.1),
+		var(--ring-card);
+}
+.menu-label {
+	display: flex;
+	flex-direction: column;
+	gap: 0.125rem;
+	padding: 0.25rem 0.375rem;
+	color: var(--muted-foreground);
+	font-size: 0.75rem;
+	font-weight: 500;
+}
+.menu-label strong {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--foreground);
+	font-size: 0.875rem;
+	font-weight: 500;
+}
+.menu-separator {
+	height: 1px;
+	margin: 0.25rem -0.25rem;
+	background: var(--border);
+}
+.menu-item {
+	display: flex;
+	align-items: center;
+	gap: 0.375rem;
+	padding: 0.25rem 0.375rem;
+	border-radius: var(--radius-md);
+	outline: none;
+}
+.menu-item:hover,
+.menu-item:focus-visible {
+	background: var(--accent);
+	color: var(--accent-foreground);
+}
+.menu-item svg {
+	width: 1rem;
+	height: 1rem;
+}
+
+/* Avatar: the GitHub picture over the initials, which show when the picture does not load. */
+.avatar {
+	position: relative;
+	display: flex;
+	flex-shrink: 0;
+	width: 1.5rem;
+	height: 1.5rem;
+	border-radius: 9999px;
+	user-select: none;
+}
+.avatar::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border: 1px solid var(--border);
+	border-radius: 9999px;
+	mix-blend-mode: darken;
+}
+.avatar-fallback {
+	display: flex;
+	width: 100%;
+	height: 100%;
+	align-items: center;
+	justify-content: center;
+	border-radius: 9999px;
+	background: var(--muted);
+	color: var(--secondary-foreground);
+	font-size: 0.75rem;
+}
+.avatar img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	border-radius: 9999px;
+	object-fit: cover;
+}
+
+/* The content column of a signed-in page. */
+.page {
+	display: flex;
+	flex-direction: column;
+	gap: 1.5rem;
+	width: 100%;
+	max-width: var(--column);
+	margin: 0 auto;
+	padding: 2rem 1rem;
+}
+@media (min-width: 640px) {
+	.page {
+		padding: 2.5rem 1.5rem;
+	}
+}
+.page-header {
+	display: flex;
+	flex-direction: column;
+	gap: 0.375rem;
+	min-width: 0;
+}
+.page-title {
+	font-size: 1.5rem;
+	font-weight: 600;
+	line-height: 1.33;
+	letter-spacing: -0.025em;
+	overflow-wrap: anywhere;
+}
+.page-description {
+	max-width: 42rem;
+	color: var(--muted-foreground);
+	overflow-wrap: anywhere;
+}
+.stack {
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
+}
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+.section-title {
+	font-size: 1rem;
+	font-weight: 500;
+	line-height: 1.375;
+}
+
+/* Button: primary, outline, ghost and destructive, 2rem high. */
+.button,
+.pager a,
+.month-picker a {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	gap: 0.375rem;
+	height: 2rem;
+	padding: 0 0.625rem;
+	border: 1px solid transparent;
+	border-radius: var(--radius-lg);
+	background-clip: padding-box;
+	font-size: 0.875rem;
+	font-weight: 500;
+	white-space: nowrap;
+	user-select: none;
+	outline: none;
+	transition: background-color 150ms, color 150ms, border-color 150ms, box-shadow 150ms;
+}
+.button:focus-visible,
+.pager a:focus-visible,
+.month-picker a:focus-visible {
+	border-color: var(--ring);
+	box-shadow: var(--ring-focus);
+}
+.button:active {
+	transform: translateY(1px);
+}
+.button:disabled {
+	pointer-events: none;
+	opacity: 0.5;
+}
+.button svg {
+	width: 1rem;
+	height: 1rem;
+	flex-shrink: 0;
+}
+.button-primary {
+	background: var(--primary);
+	color: var(--primary-foreground);
+}
+.button-primary:hover {
+	background: color-mix(in oklch, var(--primary) 80%, transparent);
+}
+.button-outline,
+.pager a,
+.month-picker a {
+	border-color: var(--border);
+	background: var(--background);
+}
+.button-outline:hover,
+.pager a:hover,
+.month-picker a:hover {
+	background: var(--muted);
+}
+.button-ghost:hover,
+.user-menu[open] > .button-ghost {
+	background: var(--muted);
+}
+.button-destructive {
+	background: color-mix(in oklch, var(--destructive) 10%, transparent);
+	color: var(--destructive);
+}
+.button-destructive:hover {
+	background: color-mix(in oklch, var(--destructive) 20%, transparent);
+}
+.button-destructive:focus-visible {
+	border-color: color-mix(in oklch, var(--destructive) 40%, transparent);
+	box-shadow: 0 0 0 3px color-mix(in oklch, var(--destructive) 20%, transparent);
+}
+.button-sm {
+	height: 1.75rem;
+	font-size: 0.8rem;
+	border-radius: min(var(--radius-md), 12px);
+}
+.pager,
+.month-picker {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+/* Card: white, 0.875rem corners, a 1px ring and no shadow. */
+.card {
+	display: flex;
+	flex-direction: column;
+	gap: 1rem;
+	min-width: 0;
+	overflow: hidden;
+	padding: 1rem 0;
+	border-radius: var(--radius-xl);
+	background: var(--card);
+	color: var(--card-foreground);
+	box-shadow: var(--ring-card);
+}
+.card:has(> .card-footer) {
+	padding-bottom: 0;
+}
+.card-header {
+	display: grid;
+	gap: 0.25rem;
+	padding: 0 1rem;
+}
+.card-header:has(> .card-action) {
+	grid-template-columns: 1fr auto;
+}
+.card-action {
+	grid-column: 2;
+	grid-row: 1 / span 2;
+	align-self: start;
+}
+/* The title of a card is its h2 or h3. */
+.card-title,
+.card-header > h2,
+.card-header > h3 {
+	font-size: 1rem;
+	font-weight: 500;
+	line-height: 1.375;
+	overflow-wrap: anywhere;
+}
+.card-description {
+	color: var(--muted-foreground);
+	overflow-wrap: anywhere;
+}
+.card-content {
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
+	min-width: 0;
+	padding: 0 1rem;
+}
+.card-footer {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 1rem;
+	border-top: 1px solid var(--border);
+	background: color-mix(in oklch, var(--muted) 50%, var(--card));
+}
+
+/* Badge: a pill, 1.25rem high. */
+.badge {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	gap: 0.25rem;
+	width: fit-content;
+	height: 1.25rem;
+	padding: 0.125rem 0.5rem;
+	overflow: hidden;
+	border: 1px solid transparent;
+	border-radius: var(--radius-4xl);
+	font-size: 0.75rem;
+	font-weight: 500;
+	line-height: 1;
+	white-space: nowrap;
+}
+.badge-default {
+	background: var(--primary);
+	color: var(--primary-foreground);
+}
+.badge-secondary {
+	background: var(--secondary);
+	color: var(--secondary-foreground);
+}
+.badge-outline {
+	border-color: var(--border);
+	color: var(--foreground);
+}
+.badge-destructive {
+	border-color: color-mix(in oklch, var(--destructive) 30%, transparent);
+	background: var(--background);
+	color: var(--destructive);
+}
+.badge-dot {
+	width: 0.375rem;
+	height: 0.375rem;
+	border-radius: 9999px;
+	background: currentColor;
+}
+
+/* Table: hairline rows; under 640px each row becomes a stack of label and value. */
+.table-wrap {
+	position: relative;
+	width: 100%;
+	overflow-x: auto;
+}
+.table {
+	width: 100%;
+	font-size: 0.875rem;
+}
+.table thead tr,
+.table tbody tr {
+	border-bottom: 1px solid var(--border);
+}
+.table tbody tr:last-child {
+	border-bottom: 0;
+}
+.table tbody tr:hover {
+	background: color-mix(in oklch, var(--muted) 50%, transparent);
+}
+.table th {
+	height: 2.5rem;
+	padding: 0 0.5rem;
+	color: var(--muted-foreground);
+	font-weight: 500;
+	text-align: left;
+	vertical-align: middle;
+	white-space: nowrap;
+}
+.table td {
+	padding: 0.5rem;
+	vertical-align: middle;
+	overflow-wrap: break-word;
+}
+.table .cell-block,
+.table time {
+	overflow-wrap: anywhere;
+}
+.table time {
+	white-space: nowrap;
+}
+.table th:first-child,
+.table td:first-child {
+	padding-left: 1rem;
+}
+.table th:last-child,
+.table td:last-child {
+	padding-right: 1rem;
+}
+.table .numeric {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.table tfoot tr {
+	border-top: 1px solid var(--border);
+}
+.table tfoot {
+	font-weight: 500;
+}
+.table tfoot th,
+.table tfoot td {
+	color: var(--foreground);
+	padding-top: 0.5rem;
+	padding-bottom: 0.5rem;
+}
+.card-content .table th:first-child,
+.card-content .table td:first-child {
+	padding-left: 0;
+}
+.card-content .table th:last-child,
+.card-content .table td:last-child {
+	padding-right: 0;
+}
+.card > .table-wrap .table thead tr {
+	border-top: 1px solid var(--border);
+}
+@media (max-width: 639.98px) {
+	.table thead {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+	}
+	.table,
+	.table tbody,
+	.table tfoot,
+	.table tr,
+	.table th,
+	.table td {
+		display: block;
+		width: 100%;
+	}
+	.table tr {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		padding: 0.75rem 1rem;
+	}
+	.table tbody tr:last-child {
+		border-bottom: 0;
+	}
+	.card > .table-wrap {
+		border-top: 1px solid var(--border);
+	}
+	.card-content .table tr {
+		padding-left: 0;
+		padding-right: 0;
+	}
+	.table th,
+	.table td,
+	.table th:first-child,
+	.table td:first-child,
+	.table th:last-child,
+	.table td:last-child {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 1rem;
+		height: auto;
+		padding: 0;
+		text-align: right;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	.table th:first-child,
+	.table td:first-child {
+		color: var(--foreground);
+		font-weight: 500;
+		text-align: left;
+		justify-content: flex-start;
+	}
+	.table [data-label]:not(:first-child)::before {
+		content: attr(data-label);
+		flex-shrink: 0;
+		color: var(--muted-foreground);
+		font-weight: 400;
+		text-align: left;
+	}
+	.table td.cell-block {
+		display: block;
+		text-align: left;
+	}
+	.table td.cell-block::before {
+		display: block;
+		margin-bottom: 0.25rem;
+	}
+}
+
+/* Field and input. */
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	width: 100%;
+}
+.field-label {
+	font-weight: 500;
+	line-height: 1.375;
+}
+.field-description {
+	color: var(--muted-foreground);
+}
+.input {
+	width: 100%;
+	min-width: 0;
+	height: 2rem;
+	padding: 0.25rem 0.625rem;
+	border: 1px solid var(--input);
+	border-radius: var(--radius-lg);
+	background: transparent;
+	font-size: 1rem;
+	outline: none;
+	transition: border-color 150ms, box-shadow 150ms;
+}
+.input::placeholder {
+	color: var(--muted-foreground);
+}
+.input:focus-visible {
+	border-color: var(--ring);
+	box-shadow: var(--ring-focus);
+}
+@media (min-width: 768px) {
+	.input {
+		font-size: 0.875rem;
+	}
+}
+.inline-form {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+/* Alert: a bordered callout; the destructive one is red. */
+.alert {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	column-gap: 0.5rem;
+	row-gap: 0.125rem;
+	width: 100%;
+	padding: 0.5rem 0.625rem;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
+	background: var(--card);
+	color: var(--card-foreground);
+}
+.alert > svg {
+	grid-row: span 2;
+	width: 1rem;
+	height: 1rem;
+	transform: translateY(0.125rem);
+}
+.alert-title {
+	grid-column: 2;
+	font-weight: 500;
+}
+.alert-description {
+	grid-column: 2;
+	color: var(--muted-foreground);
+}
+.alert-description p:not(:last-child) {
+	margin-bottom: 0.5rem;
+}
+.alert-destructive {
+	color: var(--destructive);
+}
+.alert-destructive .alert-description {
+	color: color-mix(in oklch, var(--destructive) 90%, transparent);
+}
+
+/* Empty state: an icon, a title, one sentence and an action. */
+.empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 1rem;
+	padding: 1.5rem;
+	border-radius: var(--radius-xl);
+	text-align: center;
+	text-wrap: balance;
+}
+.empty-header {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.5rem;
+	max-width: 24rem;
+}
+.empty-media {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 2rem;
+	height: 2rem;
+	margin-bottom: 0.5rem;
+	border-radius: var(--radius-lg);
+	background: var(--muted);
+	color: var(--foreground);
+}
+.empty-media svg {
+	width: 1rem;
+	height: 1rem;
+}
+.empty-title {
+	font-weight: 500;
+	letter-spacing: -0.025em;
+}
+.empty-description {
+	color: var(--muted-foreground);
+	line-height: 1.625;
+}
+
+/* Status screens (StatusLayout and StatusScreen): the mark over one centred card of 28rem. */
+.status-layout {
+	display: flex;
+	min-height: 100svh;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 1.5rem;
+	padding: 2.5rem 1rem;
+}
+.status-column {
+	display: flex;
+	flex-direction: column;
+	gap: 1.5rem;
+	width: 100%;
+	max-width: 28rem;
+}
+.status-content {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 1rem;
+	padding: 1rem;
+	text-align: center;
+}
+.status-icon {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 2.75rem;
+	height: 2.75rem;
+	border-radius: 9999px;
+	background: var(--muted);
+	color: var(--foreground);
+}
+.status-icon svg {
+	width: 1.25rem;
+	height: 1.25rem;
+}
+.status-icon-error {
+	background: color-mix(in oklch, var(--destructive) 10%, transparent);
+	color: var(--destructive);
+}
+.status-text {
+	display: flex;
+	flex-direction: column;
+	gap: 0.375rem;
+}
+.status-text p {
+	color: var(--muted-foreground);
+}
+.status-footer {
+	flex-direction: column-reverse;
+}
+.status-footer > * {
+	width: 100%;
+}
+@media (min-width: 640px) {
+	.status-footer {
+		flex-direction: row;
+		justify-content: center;
+	}
+	.status-footer > * {
+		width: auto;
+	}
+}
+
+/* Folded content (<details>): the tool output of the live view. */
+.fold > summary {
+	cursor: pointer;
+	border-radius: var(--radius-sm);
+	color: var(--muted-foreground);
+}
+.fold > summary:hover {
+	color: var(--foreground);
+}
+
+/* Code block: the output of a tool, a setup script or a Finding. */
+.code-block {
+	padding: 0.5rem 0.75rem;
+	border-radius: var(--radius-lg);
+	background: var(--muted);
+	max-height: 32rem;
+	overflow: auto;
+}
