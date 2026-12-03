@@ -75,6 +75,14 @@ const STATUS_WORDS: Readonly<Record<string, { word: string; variant: BadgeVarian
 	aborted: { word: "Stopped", variant: "outline" },
 };
 
+/**
+ * Whether a Run still works: it runs, or it waits (sleeps) for an event. Its Spend can still grow, and its records are
+ * not all written. The status badge says "Running" for each of these.
+ */
+export function isRunning(status: string): boolean {
+	return status === "running" || status === "waiting" || status === "sleeping";
+}
+
 /** The status of a Run in plain words: Done, Running, Failed or Stopped. */
 export function statusWord(status: string): string {
 	return STATUS_WORDS[status]?.word ?? status;

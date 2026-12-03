@@ -13,6 +13,7 @@ import {
 	findingViews,
 	githubPullUrl,
 	icon,
+	isRunning,
 	linkButton,
 	problemCount,
 	pushList,
@@ -20,7 +21,6 @@ import {
 	runHref,
 	type RunRow,
 	statusBadge,
-	statusWord,
 	table,
 	timeTag,
 	usd,
@@ -60,7 +60,8 @@ function reviewCard(data: PullPageData, now: number): string {
 	const startedAt = (name: string) => data.runs.find((r) => r.name === name)?.startedAt;
 	const reviews = [...data.findings].sort((a, b) => (startedAt(b.run) ?? 0) - (startedAt(a.run) ?? 0));
 	const [newest, ...earlier] = reviews;
-	const running = data.runs.some((r) => r.workflow === "openship.review" && statusWord(r.status) === "Running");
+	const runningReviews = data.runs.filter((r) => r.workflow === "openship.review" && isRunning(r.status));
+	const running = runningReviews.length > 0;
 	if (!newest && running)
 		return card({
 			title: "Review",
@@ -91,8 +92,13 @@ function reviewCard(data: PullPageData, now: number): string {
 			: `<p class="muted">This Review recorded no problems in a form that the dashboard can read. <a class="prose-link" href="${runHref(run)}">Open the Run</a> to see its activity.</p>`;
 	};
 	const count = findingViews(newest.findings).length;
-	const description =
-		count === 0
+	// A Review that runs now and started after the shown one: its problems are not known yet, so the shown ones are older.
+	const newer = runningReviews.some((r) => r.name !== newest.run && (r.startedAt ?? 0) > (startedAt(newest.run) ?? 0));
+	const description = newer
+		? count === 0
+			? `A new Review is running. The earlier Review, which started${when(newest.run)}, found no problems.`
+			: `A new Review is running. The ${problemCount(count)} below come from the earlier Review, which started${when(newest.run)}.`
+		: count === 0
 			? `The newest Review started${when(newest.run)}.`
 			: `The newest Review found ${problemCount(count)}. It started${when(newest.run)}.`;
 	const older =

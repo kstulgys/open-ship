@@ -343,7 +343,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 					: [];
 			const setupScripts = run.workflow === "openship.steward" ? await readSetupScripts((key) => runs.readRecord(key), run.name) : [];
 			const data = { run: withSpend(run), findings, pushes, setupScripts };
-			send(200, data, () => renderRun(page, data));
+			send(200, data, () => renderRun(page, data, personal?.signIns.providers));
 			return;
 		}
 		if (path === "/me/sign-in" && personal && flows) {
@@ -541,10 +541,13 @@ async function readForm(req: IncomingMessage): Promise<URLSearchParams | undefin
 	return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
-/** The one owner of the connected Repos; `undefined` when they have two owners or more. */
+/**
+ * The one owner of the connected Repos, as the first Repo spells it; `undefined` when they have two owners or more. GitHub
+ * owners do not depend on case, so "Acme" and "acme" are one owner.
+ */
 function soleOwner(repos: readonly string[]): string | undefined {
-	const owners = new Set(repos.map((repo) => repo.split("/")[0]!));
-	return owners.size === 1 ? [...owners][0] : undefined;
+	const owners = new Set(repos.map((repo) => repo.split("/")[0]!.toLowerCase()));
+	return owners.size === 1 ? repos[0]?.split("/")[0] : undefined;
 }
 
 function sameOrigin(origin: string, host: string | undefined, publicUrl: string | undefined): boolean {

@@ -18,6 +18,7 @@ import {
 	escapeHtml,
 	findingGroups,
 	findingViews,
+	isRunning,
 	problemCount,
 	pullHref,
 	pushList,
@@ -28,9 +29,9 @@ import {
 	usd,
 } from "./parts.ts";
 
-/** A Run that still works: its spend can still grow, and its records are not all written. */
+/** A Run that still works: its Spend can still grow, and its records are not all written. */
 function isActive(run: RunRow): boolean {
-	return run.status === "running" || run.status === "waiting";
+	return isRunning(run.status);
 }
 
 /** What the Run worked on: the pull request (a link to its page), else the Repo, else nothing. */
@@ -49,22 +50,33 @@ function spendClause(run: RunRow): string {
 	return ` and its AI spend${soFar} is ${usd(run.spend)}`;
 }
 
-/** Who paid for the model calls of the Run, in the page words of the payer line. */
-export function payerSentence(paidBy: PaidBy): string {
+/** A provider that a Member can connect: its id and its name, as "My AI subscription" shows it. */
+export interface ProviderName {
+	readonly id: string;
+	readonly name: string;
+}
+
+/**
+ * Who paid for the model calls of the Run, in the page words of the payer line. A Personal sign-in names its provider as
+ * "My AI subscription" does; a provider that the Instance no longer offers shows by its id.
+ */
+export function payerSentence(paidBy: PaidBy, providers: readonly ProviderName[] = []): string {
 	if (paidBy.type === "instance") return "Paid by the AI account of this Open Ship.";
 	if (paidBy.type === "personal") {
-		return `Paid by the ${paidBy.provider} subscription of @${paidBy.login}${paidBy.fallbackPayer ? ", the backup subscription" : ""}.`;
+		const provider = providers.find((p) => p.id === paidBy.provider)?.name ?? paidBy.provider;
+		return `Paid by the ${provider} subscription of @${paidBy.login}${paidBy.fallbackPayer ? ", the backup subscription" : ""}.`;
 	}
 	const backup = paidBy.fallbackPayer ? ", the backup subscription," : "";
 	if (paidBy.role === undefined) {
 		return paidBy.payer === undefined ? "Not paid: no AI subscription works." : `Not paid: the AI subscription of @${paidBy.payer}${backup} does not work.`;
 	}
-	return `Not paid: the AI subscription of @${paidBy.payer ?? "?"}${backup} has no model for the ${paidBy.role} role.`;
+	if (paidBy.payer === undefined) return `Not paid: no AI subscription has a model for the ${paidBy.role} role.`;
+	return `Not paid: the AI subscription of @${paidBy.payer}${backup} has no model for the ${paidBy.role} role.`;
 }
 
-function headerHtml(run: RunRow): string {
+function headerHtml(run: RunRow, providers: readonly ProviderName[]): string {
 	const sentence = `The ${escapeHtml(agentName(run))}${subjectHtml(run)} is <span id="status">${statusBadge(run.status)}</span>${spendClause(run)}.`;
-	const payer = run.paidBy ? `<p class="page-description" id="payer">${escapeHtml(payerSentence(run.paidBy))}</p>` : "";
+	const payer = run.paidBy ? `<p class="page-description" id="payer">${escapeHtml(payerSentence(run.paidBy, providers))}</p>` : "";
 	return `<div class="page-header run-header"><h1 class="page-title run-summary">${sentence}</h1>${payer}<p class="run-name"><span class="sr-only">Run name: </span><span class="mono">${escapeHtml(run.name)}</span></p></div>`;
 }
 
@@ -125,6 +137,8 @@ export function renderRun(
 		pushes: readonly StewardPush[];
 		setupScripts: readonly SetupScriptRun[];
 	},
+	/** The providers of Personal sign-ins, for their names in the payer line; none without Personal sign-ins. */
+	providers: readonly ProviderName[] = [],
 ): string {
 	const { run } = data;
 	const details =
@@ -138,5 +152,5 @@ export function renderRun(
 	// which does not run. JSON.stringify escapes quotes; replacing "<" keeps a value from closing the script element.
 	const live = JSON.stringify({ name: run.name, looks: STATUS_LOOKS }).replaceAll("<", "\\u003c");
 	const script = `<script type="application/json" id="live-view-data">${live}</script><script src="${ASSETS.liveView}"></script>`;
-	return layout(context, { title, nav: "pulls", header: headerHtml(run), body: `${details}${LIVE_SECTION}`, script });
+	return layout(context, { title, nav: "pulls", header: headerHtml(run, providers), body: `${details}${LIVE_SECTION}`, script });
 }

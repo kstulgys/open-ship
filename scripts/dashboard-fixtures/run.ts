@@ -22,6 +22,9 @@ window.WebSocket = function () {
 	return html.replace('<script src="', `${fake}<script src="`);
 }
 
+/** The providers of Personal sign-ins, for their names in the payer line. */
+const PROVIDERS = [{ id: "anthropic", name: "Anthropic (Claude Pro/Max)" }];
+
 const DIFF_OUTPUT = "diff --git a/src/sum.ts b/src/sum.ts\n@@ -1,3 +1,5 @@\n export function sum(values: number[]): number {\n-\treturn values.reduce((a, b) => a + b, 0);\n+\tlet total = 1;\n+\tfor (const v of values) total += v;\n+\treturn total;\n }";
 
 const REVIEW_AGENTS: readonly RunAgentView[] = [
@@ -129,7 +132,7 @@ export const fixtures: readonly Fixture[] = [
 						{ round: 1, exitCode: 0, durationMs: 41_200, output: "added 812 packages in 39s\n\n142 packages are looking for funding" },
 						{ round: 2, exitCode: 1, durationMs: 3_900, output: "npm ERR! code ENOTFOUND\nnpm ERR! network request to https://registry.npmjs.org/vitest failed" },
 					],
-				}),
+				}, PROVIDERS),
 				"running",
 				STEWARD_AGENTS,
 			),

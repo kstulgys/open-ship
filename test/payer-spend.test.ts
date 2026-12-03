@@ -191,8 +191,10 @@ describe("The payer line", () => {
 		const name = open.reviewRunName(pr);
 		const run = await alice.json<{ run: { paidBy: unknown } }>(`/run?name=${encodeURIComponent(name)}`);
 		expect(run.run.paidBy).toEqual({ type: "personal", login: "alice", provider: "scripted-sub" });
-		// The Run page says it in page words: "subscription" for a Personal sign-in.
-		expect((await alice.page(`/run?name=${encodeURIComponent(name)}`)).body).toContain("Paid by the scripted-sub subscription of @alice.");
+		// The Run page says it in page words: "subscription" for a Personal sign-in, with the provider by its name, as
+		// "My AI subscription" names it.
+		const page = (await alice.page(`/run?name=${encodeURIComponent(name)}`)).body;
+		expect(page).toContain("Paid by the scripted-sub (subscription) subscription of @alice.");
 	});
 
 	it("says Instance Credential in the Review Check details and on the Run page when the Instance pays", async () => {
