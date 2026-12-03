@@ -4,6 +4,8 @@ A Steward session must often install private dependencies or call a test service
 
 Amended 2026-11-30 by [ADR 0009](0009-repo-config-can-set-its-sandbox-setup.md): with `sandbox.repo_environments: true`, a Repo config can define the Sandbox environment of its own Steward rounds (`steward.sandbox`). It names Sandbox secrets only from the list that the Operator allows in `sandbox.repo_secrets`, and the Instance reads it only from the base branch.
 
+Superseded in part by ADR 0007 and commit be38f7e (`remote` backend): a Sandbox environment on the `sprites` or `remote` backend has no image, and its setup script prepares the Sandbox.
+
 ## Considered Options
 
 - No secrets in the Sandbox, only a per-Repo image and setup script. This is safer, but the Steward then cannot fix pull requests in Repos that need a private registry or a service token to build.

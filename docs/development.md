@@ -17,7 +17,7 @@ npm run ci                  # npm ci, the railway.json check, typecheck, tests, 
 SKIP_IMAGE=1 npm run ci     # with no Docker: install, railway.json check, typecheck and tests only
 ```
 
-With Docker, the tests also run the Steward in the Docker Sandbox. Without Docker, that test is skipped.
+With Docker, the tests also run the Steward in the Docker Sandbox, a Sandbox environment in Docker, and a round through a remote Docker host (`tcp://` with TLS, which also needs openssl, and `ssh://`, which also needs sshd). Without Docker, these tests are skipped.
 
 ## Contract tests against real GitHub
 

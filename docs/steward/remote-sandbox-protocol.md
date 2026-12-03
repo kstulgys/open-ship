@@ -42,7 +42,7 @@ The body names the Sandbox and its Sandbox environment:
 
 ```json
 {
-  "id": "steward-acme-app-12-1",
+  "id": "steward-4f1c2a9e8b7d6c5b4a3f2e1d",
   "environment": {
     "name": "node-private",
     "setup": "npm ci\n",
@@ -62,7 +62,7 @@ A service with sizes gives a request with no `size` its default size. It also gi
 
 ```json
 {
-  "id": "steward-acme-app-12-1",
+  "id": "steward-4f1c2a9e8b7d6c5b4a3f2e1d",
   "environment": { "name": "default", "setup": null, "network": "on", "env": {} },
   "size": "large"
 }
@@ -71,7 +71,7 @@ A service with sizes gives a request with no `size` its default size. It also gi
 The Sandbox JSON:
 
 ```json
-{ "id": "steward-acme-app-12-1", "environment": "node-private", "network": "off" }
+{ "id": "steward-4f1c2a9e8b7d6c5b4a3f2e1d", "environment": "node-private", "network": "off" }
 ```
 
 `network` is the network setting that the service enforces. When the Sandbox environment has `network: off` and the service reports another value, the Instance destroys the Sandbox and the round stops before the model runs. The Instance reads the setting again after a restart, before it uses the Sandbox of a round.
@@ -116,7 +116,7 @@ For each round of a Steward session, the Instance:
 1. Gets the Sandbox of the round. When it exists and has the ready marker, the round continues in it. For `network: off`, the Instance checks the `network` of the answer before the round continues.
 2. Otherwise, destroys a half-made Sandbox with the same id, then creates the Sandbox, with the Sandbox size of the Repo config when it sets one. A create that gets `429` runs again after the `Retry-After` time, for at most 30 minutes (see [Sandbox limit](#sandbox-limit)). For `network: off`, the Instance gets the Sandbox and checks its `network` before it runs a command.
 3. Runs `sh -c 'printf "%s\n%s\n" "$HOME" "$PATH"'` to find the home folder and `PATH`.
-4. Makes `~/workspace` and `~/.open-ship/tmp`, runs `uname -m`, and puts the pi-env daemon in `~/.open-ship/pi-env`.
+4. Makes `~/workspace` and `~/.open-ship/tmp`, runs `uname -m`, puts the pi-env daemon in `~/.open-ship/pi-env` and runs `chmod 755` on it.
 5. Puts the code bundle in `~/.open-ship/tmp`, makes the checkout in `~/workspace` with git, and writes the ready marker `~/.open-ship/ready` last. The ready marker holds the name of the Sandbox environment.
 6. Runs the setup script of the Sandbox environment as a command in `~/workspace`, then the model's commands. The Instance runs the setup script. The service does not run it.
 7. Gets the bundle of the new commits, and pushes them with the app token. The Sandbox never gets the Forge token (ADR 0003).

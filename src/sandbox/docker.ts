@@ -1,4 +1,4 @@
-// The docker Sandbox backend: one container per Steward session, with resource limits. Network egress is on unless the
+// The docker Sandbox backend: one container for each Steward round, with resource limits. Network egress is on unless the
 // Sandbox environment turns it off. The container gets no Forge token, and only the Instance variables that its
 // environment names. A container of a `network: off` environment runs with no network, and the Sandbox lifecycle reads
 // the network mode of the container back.

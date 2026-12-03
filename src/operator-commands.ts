@@ -34,7 +34,7 @@ export interface CheckConfigOptions extends CreateModelsOptions {
 
 /**
  * `check-config`: one test call for each Credential, then the Personal sign-in settings. It makes no call on a
- * Personal sign-in, and no call on a Credential with `fallback: none`. Then the backend check: one Sandbox of the default
+ * Personal sign-in, and no call on a Credential with `fallback: none` or `payer`. Then the backend check: one Sandbox of the default
  * Sandbox environment runs `git --version`. Last, the warnings of the Sandbox backend, which `serve` logs at boot. Exit code 1 when a Credential or the backend check fails, or when the
  * Models module refuses the config. `configSource` is what `instanceConfigSource` gives: the config file, or
  * `OPEN_SHIP_CONFIG_YAML`.

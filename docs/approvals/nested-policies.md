@@ -21,7 +21,7 @@ rules:
 
 ## Nested Policies
 
-A Nested Policy is a Policy in `.open-ship/approvals.yml` (or `.open-ship/approvals.yaml`) of a folder below the Repo root, for example `services/billing/.open-ship/approvals.yml`. With it, the team that owns a folder writes the Rules for that folder. Open Ship reads Nested Policies only in a Repo that has a root Policy, and only from the default branch.
+A Nested Policy is a Policy in `.open-ship/approvals.yml` (or `.open-ship/approvals.yaml`) of a folder below the Repo root, for example `services/billing/.open-ship/approvals.yml`. With it, the team that owns a folder writes the Rules for that folder. Open Ship reads Nested Policies only in a Repo that has a root Policy or the Default Policy, and only from the default branch.
 
 ```yaml
 # services/billing/.open-ship/approvals.yml

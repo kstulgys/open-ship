@@ -87,8 +87,8 @@ const ID_KEY = "open-ship.sandbox";
  * The E2B timeout of a Sandbox: E2B removes it this long after it starts or after the last time Open Ship extends it.
  * Open Ship extends it while a round uses the Sandbox: when `open` finds it, before a command, and while a pi-env
  * session is open. One hour is the longest timeout on the E2B Hobby plan. The E2B SDK says that a Sandbox lives at most
- * one hour on Hobby and at most 24 hours on Pro, whatever the extensions. A Sandbox that E2B removed is made again by
- * the next round.
+ * one hour on Hobby and at most 24 hours on Pro, whatever the extensions. When E2B removes the Sandbox during a round,
+ * the round fails with an error and the Steward session ends.
  */
 const LIFETIME_MS = 60 * 60 * 1000;
 /** How often Open Ship extends the E2B timeout of a Sandbox that a round uses, at most. */

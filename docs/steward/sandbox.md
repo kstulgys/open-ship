@@ -56,7 +56,7 @@ steward:
 - The Repo config check comment lists a `steward.environment` that the Instance config does not define. A Steward round on such a Repo config posts an error comment and runs no model.
 - `check-config` prints each environment with the names of its variables, never their values.
 
-**Warning:** model-written code can read every secret of a Sandbox environment and send it out. The network is on by default, and a setup script or a test can also send a value out. Give an environment only scoped, low-risk secrets, such as a read-only package registry token, and never a token that can push code or change settings. The Forge token never enters a Sandbox. It is an installation token that Open Ship makes at run time, and no environment variable holds it. The GitHub App keys, the webhook secret, the dashboard client secret, the sign-in key, the API key of each Credential, the remote Docker host settings, the E2B API key, the Sprites token and the remote Sandbox token also never enter a Sandbox: `serve` and `check-config` refuse an environment that names one of their variables (ADR 0005, ADR 0006, ADR 0007).
+**Warning:** model-written code can read every secret of a Sandbox environment and send it out. The network is on by default, and a setup script or a test can also send a value out. Give an environment only scoped, low-risk secrets, such as a read-only package registry token, and never a token that can push code or change settings. The Forge token never enters a Sandbox. It is an installation token that Open Ship makes at run time, and no environment variable holds it. The GitHub App keys, the webhook secret, the dashboard client secret, the dashboard proxy secret, the Instance token of the GitHub token broker, the sign-in key, the API key of each Credential, the remote Docker host settings, the E2B API key, the Sprites token and the remote Sandbox token also never enter a Sandbox: `serve` and `check-config` refuse an environment that names one of their variables (ADR 0005, ADR 0006, ADR 0007).
 
 ## Network off
 
@@ -70,7 +70,7 @@ An environment with `network: off` gets a Sandbox with no network on every backe
 The Instance does not trust the start of the Sandbox alone. Every backend except `local` reads the network back from the platform: the network mode of the container from Docker, the internet access of the Sandbox from E2B, the network policy of the Sprite from Fly, and the network setting of the Sandbox from the service. The Instance reads it back at three times:
 
 - When it makes the Sandbox of a round, before any command runs in it.
-- When a round uses its Sandbox again after an Instance restart, before the round runs a command in it.
+- When a round opens its Sandbox again, in a later step or after an Instance restart, before the round runs a command in it.
 - In `check-config`, in the Sandbox that the check starts.
 
 When a Sandbox does not report the network off, the Instance destroys it. The round stops before the model runs, and the Steward posts an error comment. `check-config` prints `failing` with the error.

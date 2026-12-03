@@ -25,11 +25,11 @@ A dashboard sign-in that a trusted proxy in front of the Instance does. The prox
 _Avoid_: SSO, header auth, forward auth
 
 **Setup state**:
-The state of an Instance that has no GitHub App. In it, the Instance answers only the setup page and the health check, and does no work for a Repo.
+The state of an Instance that has no GitHub App and no Token broker. In it, the Instance answers only the setup page and the health check, and does no work for a Repo.
 _Avoid_: setup mode, first-run mode
 
 **Setup token**:
-A one-time secret that an Instance with no GitHub App writes to its log. Only a person with the Setup token can create the GitHub App from the setup page of the Instance.
+A one-time secret that an Instance in Setup state writes to its log. Only a person with the Setup token can create the GitHub App from the setup page of the Instance.
 _Avoid_: password, admin key
 
 **Member**:
@@ -37,7 +37,7 @@ A person who signs in to the dashboard of an Instance. With GitHub sign-in, only
 _Avoid_: user, account, developer
 
 **Instance config**:
-The settings file of an Instance: the GitHub App, Credentials, Model roles, connected Repos, the Default Repo config, the Default Policy, the Agents that are on, Sandbox environments, the default Review level, the Instance Spend limit, the dashboard and Personal sign-ins.
+The settings file of an Instance: the GitHub App or a Token broker, Credentials, custom model providers, Model roles, connected Repos, the Default Repo config, the Default Policy, the Agents that are on, the trigger phrase, the Sandbox backend and Sandbox environments, the default Review level, the Instance Spend limit, the dashboard and Personal sign-ins.
 _Avoid_: server settings, env
 
 **Forge**:
@@ -157,7 +157,7 @@ A Run in which the Steward watches one pull request and pushes fixes, from its s
 _Avoid_: job, watch, loop
 
 **Steward round**:
-One turn of a Steward session in which the model works. The round works in its own Sandbox, runs the setup script, and gives the model the failing checks, merge conflicts, review comments, Findings and instructions that no round tried yet. The Sandbox is removed when the round ends. The merge that `steward.update_branch: behind` makes has no model call, so it is not a round.
+One turn of a Steward session in which the model works. The round works in its own Sandbox, runs the setup script, and gives the model the failing checks, merge conflicts, review comments, Findings, failing Classifier answers and instructions that no round tried yet. The Sandbox is removed when the round ends. The merge that `steward.update_branch: behind` makes has no model call, so it is not a round.
 _Avoid_: iteration, attempt, pass
 
 **Paused**:
