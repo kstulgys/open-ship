@@ -2,6 +2,7 @@
 # Release the Open Ship image to the GitHub container registry. The repository does not use GitHub Actions:
 # run this script on your own computer. It runs scripts/ci.sh, then builds the image for linux/amd64 and linux/arm64
 # and pushes ghcr.io/<owner>/open-ship:<version> and ghcr.io/<owner>/open-ship:latest. When CI fails, it pushes nothing.
+# After a push, it prints the steps that are still to do: the hosting docs, the tag and the Railway template.
 # Before a push, sign in to ghcr.io with a token that has the write:packages scope (see "Prebuilt image" in docs/hosting.md).
 # Usage: scripts/release.sh <owner> <version>              (CI, build, push)
 #        scripts/release.sh --no-push <owner> <version>    (CI and build only, no push)
@@ -37,3 +38,4 @@ if [ "$push" = 0 ]; then
 fi
 docker buildx build --platform "$platforms" --tag "$image:$version" --tag "$image:latest" --push .
 echo "Pushed $image:$version and $image:latest"
+echo "Next: name $version in docs/hosting/*.md, tag v$version on that commit, and set the image of the Railway template to $image:$version."

@@ -14,6 +14,7 @@ import {
 	githubPullUrl,
 	icon,
 	isUnfinished,
+	isWaiting,
 	linkButton,
 	paidBySubscription,
 	problemCount,
@@ -61,11 +62,17 @@ function reviewCard(data: PullPageData, now: number): string {
 	if (!newest && unfinishedReviews.length > 0)
 		return card({
 			title: "Review",
-			body: emptyState({
-				icon: "search",
-				title: "Review running",
-				description: "Open Ship reviews this pull request now. When the Review ends, the problems that it found show here.",
-			}),
+			body: unfinishedReviews.every((r) => isWaiting(r.status))
+				? emptyState({
+						icon: "search",
+						title: "Review waiting",
+						description: "The Review of this pull request waits for its next event. When the Review ends, the problems that it found show here.",
+					})
+				: emptyState({
+						icon: "search",
+						title: "Review running",
+						description: "Open Ship reviews this pull request now. When the Review ends, the problems that it found show here.",
+					}),
 		});
 	if (!newest)
 		return card({
@@ -92,8 +99,8 @@ function reviewCard(data: PullPageData, now: number): string {
 	const newer = unfinishedReviews.some((r) => r.name !== newest.run && (r.startedAt ?? 0) > (startedAt(newest.run) ?? 0));
 	const description = newer
 		? count === 0
-			? `A new Review is running. The earlier Review, which started${when(newest.run)}, found no problems.`
-			: `A new Review is running. The ${problemCount(count)} below come from the earlier Review, which started${when(newest.run)}.`
+			? `A new Review started. The earlier Review, which started${when(newest.run)}, found no problems.`
+			: `A new Review started. The ${problemCount(count)} below come from the earlier Review, which started${when(newest.run)}.`
 		: count === 0
 			? `The newest Review started${when(newest.run)}.`
 			: `The newest Review found ${problemCount(count)}. It started${when(newest.run)}.`;

@@ -86,12 +86,12 @@ function headerHtml(run: RunRow, providers: readonly ProviderName[]): string {
 function findingsCard(run: RunRow, findings: Json): string {
 	const title = "Problems found";
 	if (!Array.isArray(findings)) {
-		return card({
-			title,
-			body: isUnfinished(run.status)
-				? emptyState({ icon: "search", title: "Review running", description: "The Review has not finished. Its problems show here when it ends." })
-				: emptyState({ icon: "search", title: "No problems recorded", description: "This Review recorded no problems." }),
-		});
+		const empty = isWaiting(run.status)
+			? { title: "Review waiting", description: "The Review waits for its next event. Its problems show here when it ends." }
+			: isUnfinished(run.status)
+				? { title: "Review running", description: "The Review has not finished. Its problems show here when it ends." }
+				: { title: "No problems recorded", description: "This Review recorded no problems." };
+		return card({ title, body: emptyState({ icon: "search", ...empty }) });
 	}
 	const views = findingViews(findings);
 	if (views.length === 0) return card({ title, body: emptyState({ icon: "check", title: "No problems found", description: "The Review found no problems." }) });

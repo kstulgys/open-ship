@@ -68,6 +68,9 @@ describe("scripts/release.sh", () => {
 			"docker buildx build --platform linux/amd64,linux/arm64 --tag ghcr.io/acme/open-ship:1.2.0 --tag ghcr.io/acme/open-ship:latest --push .",
 		]);
 		expect(result.stdout).toContain("Pushed ghcr.io/acme/open-ship:1.2.0 and ghcr.io/acme/open-ship:latest");
+		expect(result.stdout).toContain(
+			"Next: name 1.2.0 in docs/hosting/*.md, tag v1.2.0 on that commit, and set the image of the Railway template to ghcr.io/acme/open-ship:1.2.0.",
+		);
 	});
 
 	it("with --no-push, runs scripts/ci.sh and builds for both platforms, and pushes nothing", async () => {
@@ -78,5 +81,6 @@ describe("scripts/release.sh", () => {
 			"docker buildx build --platform linux/amd64,linux/arm64 --tag ghcr.io/acme/open-ship:1.2.0 --tag ghcr.io/acme/open-ship:latest .",
 		]);
 		expect(result.stdout).toContain("--no-push: built ghcr.io/acme/open-ship:1.2.0 for linux/amd64 and linux/arm64. Nothing was pushed.");
+		expect(result.stdout).not.toContain("Railway template");
 	});
 });

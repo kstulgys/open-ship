@@ -112,7 +112,7 @@ describe("the Review card of the pull request page", () => {
 			},
 		});
 		const text = textOf(await page("/pulls/acme/app/1"));
-		expect(text).toContain("A new Review is running. The 2 problems below come from the earlier Review, which started 1 hour ago.");
+		expect(text).toContain("A new Review started. The 2 problems below come from the earlier Review, which started 1 hour ago.");
 		expect(text).not.toContain("The newest Review found");
 	});
 });
@@ -160,7 +160,23 @@ describe("a Run that waits for its next event", () => {
 		});
 		const text = textOf(await page("/run?name=review-1"));
 		expect(text).toContain("The Review of acme/app#1 is Waiting and its AI spend so far is $0.00.");
-	});});
+	});
+
+	it("says that a waiting Review with no problems yet waits, on the pull request page and on the Run page", async () => {
+		const page = await serve({
+			repos: ["acme/app"],
+			runs: [run({ name: "review-1", workflow: "openship.review", status: "waiting" })],
+		});
+		const pull = textOf(await page("/pulls/acme/app/1"));
+		expect(pull).toContain("Review waiting");
+		expect(pull).toContain("The Review of this pull request waits for its next event.");
+		expect(pull).not.toContain("Review running");
+		const runPage = textOf(await page("/run?name=review-1"));
+		expect(runPage).toContain("Review waiting");
+		expect(runPage).toContain("The Review waits for its next event.");
+		expect(runPage).not.toContain("Review running");
+	});
+});
 
 describe("the month picker of the AI spend and Reviews pages", () => {
 	for (const path of ["/spend", "/review"]) {
