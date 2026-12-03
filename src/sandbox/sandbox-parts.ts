@@ -351,7 +351,7 @@ export function spawnCollect(
 	return new Promise((resolve, reject) => {
 		const child = spawn(command, argv, {
 			cwd: options.cwd,
-			env: options.env,
+			env: options.env as NodeJS.ProcessEnv,
 			stdio: [options.input ? "pipe" : "ignore", "pipe", "pipe"],
 		});
 		const out: Buffer[] = [];

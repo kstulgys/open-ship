@@ -33,6 +33,10 @@ import {
 	type SandboxStartOptions,
 } from "./sandbox-parts.ts";
 
+// The WebSocket of Node takes headers in its second argument. The DOM type of a WebSocket does not know that option, and a
+// project that types this file with the DOM library (open-ship-cloud imports the Instance config) sees only that type.
+const NodeWebSocket = WebSocket as unknown as new (url: string, init: { headers: Record<string, string> }) => WebSocket;
+
 /**
  * The Sandbox service of the `remote` backend, which talks the protocol of docs/steward/remote-sandbox-protocol.md. Only
  * the Instance's own calls to the service use the token: it never enters a Sandbox.
@@ -231,7 +235,7 @@ export function remoteDriver(service: RemoteSandboxSettings, dataDir: string, cl
 
 	function openExec(id: string): WebSocket {
 		const url = `${sandboxUrl(id)}/exec`.replace(/^http/, "ws");
-		const ws = new WebSocket(url, { headers: { authorization } });
+		const ws = new NodeWebSocket(url, { headers: { authorization } });
 		ws.binaryType = "arraybuffer";
 		return ws;
 	}
