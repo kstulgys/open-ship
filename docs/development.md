@@ -25,7 +25,8 @@ With Docker, the tests also run the Steward in the Docker Sandbox, a Sandbox env
 
 ```sh
 node scripts/dashboard-fixtures.ts                 # writes dist/dashboard-fixtures/: one HTML file for each page and state, the assets and index.html
-node scripts/dashboard-fixtures.ts --serve 4400    # also serves the folder on port 4400
+node scripts/dashboard-fixtures.ts --serve 4400    # also serves the folder on 127.0.0.1:4400, for this machine only
+node scripts/dashboard-fixtures.ts --serve 4400 --host 0.0.0.0   # serves it to the network too, for a browser on another machine
 ```
 
 The states of each page are in `scripts/dashboard-fixtures/<page>.ts`, one file for each module in `src/dashboard/pages/`. To add a state, add a fixture to the file of its page. The shared fixture data (the clock, the top bar of each sign-in mode, Runs and Spend totals) is in `scripts/dashboard-fixtures/data.ts`.

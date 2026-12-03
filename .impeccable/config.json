@@ -7,7 +7,7 @@
         "rule": "overused-font",
         "value": "geist",
         "createdAt": "2026-12-03T15:17:26.857Z",
-        "reason": "Geist is the font of the Open Ship design (DESIGN.md of open-ship-cloud), which the dashboard matches"
+        "reason": "Geist is the font that the Open Ship design sets for the dashboard and for the other Open Ship pages"
       }
     ]
   }

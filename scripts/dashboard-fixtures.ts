@@ -1,9 +1,10 @@
 // Render each page of the dashboard in each of its states to static HTML, with fixture data: no Instance, no GitHub
 // and no sign-in. Each page module has its states in scripts/dashboard-fixtures/<page>.ts; add a state there.
 //
-// Usage: node scripts/dashboard-fixtures.ts [--out <folder>] [--serve <port>]
+// Usage: node scripts/dashboard-fixtures.ts [--out <folder>] [--serve <port>] [--host <address>]
 //   --out    the folder for the HTML files and the assets (default: dist/dashboard-fixtures)
-//   --serve  after the render, serve the folder on 0.0.0.0:<port>, so a browser can open index.html
+//   --serve  after the render, serve the folder on <port>, so a browser can open index.html
+//   --host   the address that --serve listens on (default: 127.0.0.1, only this machine); 0.0.0.0 opens it to the network
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, normalize } from "node:path";
@@ -22,7 +23,7 @@ import { fixtures as status } from "./dashboard-fixtures/status.ts";
 
 const FIXTURES: readonly Fixture[] = [...pullRequests, ...pullRequest, ...run, ...spend, ...reviews, ...myAiSubscription, ...status, ...layout];
 
-const { values } = parseArgs({ options: { out: { type: "string" }, serve: { type: "string" } } });
+const { values } = parseArgs({ options: { out: { type: "string" }, serve: { type: "string" }, host: { type: "string" } } });
 const out = values.out ?? "dist/dashboard-fixtures";
 
 /** The file name of a fixture: "pull-requests--empty.html". */
@@ -40,6 +41,7 @@ console.log(`Rendered ${FIXTURES.length} fixture pages to ${out}`);
 
 if (values.serve !== undefined) {
 	const port = Number(values.serve);
+	const host = values.host ?? "127.0.0.1";
 	const types: Record<string, string> = { html: "text/html; charset=utf-8", css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8", woff2: "font/woff2", svg: "image/svg+xml", txt: "text/plain; charset=utf-8" };
 	createServer((req, res) => {
 		const path = normalize(decodeURIComponent(new URL(req.url ?? "/", "http://localhost").pathname)).replace(/^(\.\.[/\\])+/, "");
@@ -50,5 +52,5 @@ if (values.serve !== undefined) {
 		} catch {
 			res.writeHead(404).end("not found");
 		}
-	}).listen(port, "0.0.0.0", () => console.log(`Serving ${out} on http://0.0.0.0:${port}/`));
+	}).listen(port, host, () => console.log(`Serving ${out} on http://${host}:${port}/`));
 }
