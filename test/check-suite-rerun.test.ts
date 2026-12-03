@@ -90,7 +90,7 @@ describe("Re-run all checks", () => {
 	it("works on a fork pull request, whose suite GitHub sends with no pull requests", async () => {
 		const t = await start();
 		// A fork pull request gets no automatic Review: a maintainer asks for one.
-		const pr = t.forge.addPullRequest({ repo: REPO, number: 2, headRepo: "outsider/app" });
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 2, fork: true });
 		await t.sendPullRequest("opened", pr);
 		t.lens.replyWithFindings([]);
 		await t.sendComment(pr, "@open-ship review");

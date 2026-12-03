@@ -343,7 +343,7 @@ describe("Tip comments", () => {
 		const t = instance;
 		t.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const draft = t.forge.addPullRequest({ repo: "acme/app", number: 6, draft: true });
-		const fork = t.forge.addPullRequest({ repo: "acme/app", number: 7, headRepo: "contributor/app", author: "contributor" });
+		const fork = t.forge.addPullRequest({ repo: "acme/app", number: 7, fork: true, author: "contributor" });
 
 		await t.sendPullRequest("opened", draft);
 		await t.sendPullRequest("opened", fork);

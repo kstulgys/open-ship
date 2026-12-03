@@ -303,7 +303,7 @@ export function createDispatcher(options: {
 		await startReview(
 			{
 				repo,
-				pullRequest: pullRequestInfo(repo, pr),
+				pullRequest: pullRequestInfo(pr),
 				deliveryId,
 				level,
 				trigger: "command",
@@ -429,7 +429,7 @@ export function createDispatcher(options: {
 		await startReview(
 			{
 				repo: event.repo,
-				pullRequest: pullRequestInfo(event.repo, pr),
+				pullRequest: pullRequestInfo(pr),
 				deliveryId: event.deliveryId,
 				level,
 				trigger: "command",
@@ -692,13 +692,13 @@ function stewardStartsOn(config: RepoConfig, pr: PullRequestInfo): boolean {
 	return !authors.exclude.includes(author);
 }
 
-function pullRequestInfo(repo: RepoRef, pr: PullRequest): PullRequestInfo {
+function pullRequestInfo(pr: PullRequest): PullRequestInfo {
 	return {
 		number: pr.number,
 		title: pr.title,
 		body: pr.body,
 		draft: pr.draft,
-		fork: pr.headRepo.toLowerCase() !== repoFullName(repo).toLowerCase(),
+		fork: pr.fork,
 		author: pr.author,
 		authorIsBot: pr.authorIsBot,
 		headRef: pr.headRef,

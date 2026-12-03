@@ -53,7 +53,7 @@ describe("Re-run from the Review Check", () => {
 
 	it("works on the Review Check of a fork pull request, which GitHub sends with no pull requests", async () => {
 		const t = await start();
-		const pr = t.forge.addPullRequest({ repo: REPO, number: 5, headRepo: "outsider/app" });
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 5, fork: true });
 		t.lens.replyWithFindings([]);
 		await t.sendComment(pr, "@open-ship review", { author: MAINTAINER });
 		await t.reviewCompleted(pr);

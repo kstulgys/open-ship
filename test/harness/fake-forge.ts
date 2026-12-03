@@ -43,8 +43,8 @@ export interface FakePullRequest {
 	readonly author: string;
 	readonly authorType: "User" | "Bot";
 	readonly draft: boolean;
-	/** `owner/name` of the repository with the head branch; another name makes a fork pull request. */
-	readonly headRepo: string;
+	/** The head branch is in a fork, which belongs to the author, and not in the Repo. */
+	readonly fork: boolean;
 	readonly headRef: string;
 	readonly headSha: string;
 	readonly baseRef: string;
@@ -262,7 +262,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 			author: "octocat",
 			authorType: "User",
 			draft: false,
-			headRepo: pr.repo,
+			fork: false,
 			headRef: `feature-${pr.number}`,
 			headSha: `head${pr.number}`.padEnd(40, "0"),
 			baseRef: "main",
@@ -632,7 +632,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 		for (const [key, pull] of this.#pulls) {
 			if (pull.repo !== repo) continue;
 			if (pull.baseRef === branch) this.#pulls.set(key, { ...pull, baseSha: sha });
-			if (pull.headRepo === repo && pull.headRef === branch) this.#pulls.set(key, { ...pull, headSha: sha });
+			if (!pull.fork && pull.headRef === branch) this.#pulls.set(key, { ...pull, headSha: sha });
 		}
 		this.#changed();
 		return sha;
@@ -885,7 +885,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 			authorIsBot: p.authorType === "Bot",
 			headRef: p.headRef,
 			headSha: p.headSha,
-			headRepo: p.headRepo,
+			fork: p.fork,
 			baseRef: p.baseRef,
 			baseSha: p.baseSha,
 			changedFiles: p.changedFiles ?? changedPaths(p.diff).length,
@@ -1168,7 +1168,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 	notePush(repo: string, branch: string, oldSha: string, newSha: string): void {
 		this.pushes.push({ repo, branch, oldSha, newSha });
 		for (const [key, pull] of this.#pulls) {
-			if (pull.repo === repo && pull.headRepo === pull.repo && pull.headRef === branch) {
+			if (pull.repo === repo && !pull.fork && pull.headRef === branch) {
 				this.#pulls.set(key, { ...pull, headSha: newSha });
 			}
 		}

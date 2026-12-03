@@ -158,7 +158,7 @@ describe.skipIf(!ENABLED)("GitHub Forge contract (real GitHub)", () => {
 
 	it("counts the changed files and commits of a pull request, and finds it by its head commit", async () => {
 		const pull = await forge.getPullRequest(pr);
-		expect(pull).toMatchObject({ changedFiles: 1, commits: 1, headSha });
+		expect(pull).toMatchObject({ changedFiles: 1, commits: 1, headSha, fork: false });
 		expect(await forge.listOpenPullRequestsWithHead(repo, headSha)).toEqual([pr.number]);
 	}, SLOW);
 

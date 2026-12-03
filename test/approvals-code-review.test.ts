@@ -273,7 +273,7 @@ describe("open-ship/code_review where the Repo config allows no automatic Review
 		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, RELAX_ON_CLEAN_REVIEW);
 		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
-		const pr = t.forge.addPullRequest({ repo: REPO, number: 30, headRepo: "outsider/app", headSha: "f00d".padEnd(40, "3") });
+		const pr = t.forge.addPullRequest({ repo: REPO, number: 30, fork: true, headSha: "f00d".padEnd(40, "3") });
 		await t.sendPullRequest("opened", pr);
 		await t.approvalsCheck(pr, "Waiting on a maintainer to vouch for this commit");
 

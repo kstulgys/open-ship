@@ -105,7 +105,7 @@ export class FakeGitHubRestApi {
 						draft: p.draft,
 						state: p.open ? "open" : "closed",
 						user: { login: p.author, type: p.authorIsBot ? "Bot" : "User" },
-						head: { ref: p.headRef, sha: p.headSha, repo: { full_name: p.headRepo } },
+						head: { ref: p.headRef, sha: p.headSha, repo: { full_name: p.fork ? `${p.author}/${repo.name}` : full } },
 						base: { ref: p.baseRef, sha: p.baseSha, repo: { full_name: full } },
 						mergeable: p.mergeable,
 						changed_files: p.changedFiles,

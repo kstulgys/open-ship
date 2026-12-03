@@ -75,7 +75,7 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 	const { forge, run, ref, pr, mode, policies, files, head, loaded, requestReview, startClassifier } = context;
 	const { repo } = ref;
 	// On a fork pull request, no Classifier answer counts until a maintainer vouches for the head commit.
-	const fork = pr.headRepo.toLowerCase() !== `${repo.owner}/${repo.name}`.toLowerCase();
+	const { fork } = pr;
 	const vouched = !fork || (await isVouched(run, ref, pr.headSha));
 	const round = await classifierRound(run, ref, pr.headSha);
 	let codeReview: Promise<CodeReviewResult> | undefined;

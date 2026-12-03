@@ -170,8 +170,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 			const loaded = await repoConfigOf(ref.repo, pr.baseRef);
 			if (loaded.kind !== "ok") return false;
 			const repoConfig = loaded.config;
-			const fork = pr.headRepo.toLowerCase() !== repoFullName(ref.repo).toLowerCase();
-			if (repoConfig.review.trigger === "manual" || pr.draft || fork) return false;
+			if (repoConfig.review.trigger === "manual" || pr.draft || pr.fork) return false;
 			const account = { agent: "review" as const, repo: repoFullName(ref.repo), pullRequest: ref.number, baseRef: pr.baseRef };
 			const request: ReviewRequest = {
 				repo: ref.repo,
@@ -180,7 +179,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 					title: pr.title,
 					body: pr.body,
 					draft: pr.draft,
-					fork,
+					fork: pr.fork,
 					author: pr.author,
 					authorIsBot: pr.authorIsBot,
 					headRef: pr.headRef,

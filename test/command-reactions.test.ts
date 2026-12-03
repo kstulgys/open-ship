@@ -50,7 +50,7 @@ describe("Reactions on Commands", () => {
 	});
 
 	const refusals = [
-		{ name: "a fork pull request", pr: { headRepo: "stranger/app" } },
+		{ name: "a fork pull request", pr: { fork: true } },
 		{ name: "a pull request that a bot opened", pr: { author: "dependabot[bot]", authorType: "Bot" as const } },
 		{ name: "a pull request whose author has no write access", pr: { author: "newcomer" } },
 		{ name: "a closed pull request", pr: { open: false } },
