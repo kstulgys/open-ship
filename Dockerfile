@@ -17,8 +17,8 @@ COPY src ./src
 # /app/open-ship.yml. Point OPEN_SHIP_CONFIG at it. The example is always present.
 COPY open-ship.example.yml open-ship.yml* ./
 
-# The user bun has uid 1000, as the user node of the earlier Node image had. So a data volume of the Node image works
-# with no change of owner.
+# The `bun` user (uid 1000) has the uid of the `node` user of the earlier Node image. So a data volume of the Node
+# image works with no change of owner.
 RUN mkdir /data && chown bun:bun /data
 USER bun
 WORKDIR /data

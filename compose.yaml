@@ -19,7 +19,7 @@ services:
       # group_add below only when the Instance config sets sandbox.docker_host (a remote Docker host), or when
       # you run the Steward on the local backend, which is for development only.
       - /var/run/docker.sock:/var/run/docker.sock
-    # The bun user (uid 1000) needs the group that owns the Docker socket. Find its ID with: stat -c %g /var/run/docker.sock
+    # The `bun` user (uid 1000) needs the group that owns the Docker socket. Find its ID with: stat -c %g /var/run/docker.sock
     group_add:
       - "${DOCKER_GID:-999}"
     # The Instance writes only to /data.
