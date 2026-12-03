@@ -49,6 +49,7 @@ import {
 	resolvedNotes,
 } from "./continuity.ts";
 import { instructionsPrompt, readReviewInstructions, type ReviewInstructions } from "./instructions.ts";
+import { newestReviewKey, reviewAnsweredKey, reviewFindingsKey, reviewLevelKey, reviewResolvedKey, reviewRunName } from "./result.ts";
 import { FOLLOW_UP_INSTRUCTIONS, LEVEL_LENSES, lensInstructions, VERIFIER_INSTRUCTIONS } from "./lenses.ts";
 
 export const REVIEW_CHECK_NAME = "Open Ship Review";
@@ -228,23 +229,6 @@ export interface ReviewEngine {
 	 * no result. It has its own external ID, so it never replaces the Check of a Review that ran.
 	 */
 	skip(request: ReviewRequest, stop: SpendStop): Promise<void>;
-}
-
-export function reviewRunName(repo: RepoRef, number: number, headSha: string): string {
-	return `${repo.owner}/${repo.name}#${number}/review/${headSha}`;
-}
-
-/**
- * The record that holds when the Review that last wrote the Review Check with this external ID completed with a result,
- * in epoch milliseconds: the time of the `open-ship/code_review` answer, for `max_age`.
- */
-export function reviewAnsweredKey(externalId: string): string {
-	return `${externalId}/answered-at`;
-}
-
-/** The record that holds the Review level of the Review that last wrote the Review Check with this external ID. */
-export function reviewLevelKey(externalId: string): string {
-	return `${externalId}/level`;
 }
 
 export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): ReviewEngine {
@@ -692,24 +676,6 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			}
 		},
 	};
-}
-
-/** The record that holds the Findings a Review posted, for the dashboard. */
-export function reviewFindingsKey(runName: string): string {
-	return `${runName}/findings`;
-}
-
-/** The record that holds the IDs of the Finding threads of earlier Reviews that a Review resolved, for the dashboard. */
-export function reviewResolvedKey(runName: string): string {
-	return `${runName}/resolved`;
-}
-
-/**
- * The record that names the newest Review of a head commit that wrote its Findings. A second Review of the same head
- * commit has the Run name `<name>/2`, and so on.
- */
-export function newestReviewKey(repo: RepoRef, number: number, headSha: string): string {
-	return `${reviewRunName(repo, number, headSha)}/newest`;
 }
 
 /** A Finding thread that a follow-up disproved, with the number of comments the thread had then. */

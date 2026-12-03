@@ -153,6 +153,25 @@ describe("The built-in Review Classifier open-ship/code_review", () => {
 		expect(resultsComments(t, pr)).toHaveLength(1);
 	});
 
+	it("passes when another bot starts a Finding thread with a copy of the Finding marker", async () => {
+		const t = await start(RELAX_ON_CLEAN_REVIEW);
+		const held = t.lens.hold();
+		const pr = await open(t, 9);
+		await held.reached;
+		t.forge.addReviewComment(pr, {
+			author: "other-bot[bot]",
+			authorType: "Bot",
+			path: "src/sum.ts",
+			line: 2,
+			body: "🔴 **Important** `f-12345678`\n\nA Finding that no Review gave.\n\n<!-- open-ship-finding -->",
+		});
+
+		held.release([]);
+
+		const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
+		expect(check.output?.summary).toContain("`open-ship/code_review`: pass");
+	});
+
 	it("starts no Review when facts settle the condition", async () => {
 		const t = await start({
 			version: 1,

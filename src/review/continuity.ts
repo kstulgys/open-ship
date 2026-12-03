@@ -40,10 +40,7 @@ export function earlierFinding(thread: ReviewThread): EarlierFinding {
 	const [first, ...rest] = thread.comments;
 	const parsed = parseFindingComment(first?.body ?? "");
 	const body = parsed?.text ?? (first?.body ?? "").replace(FINDING_MARKER, "").trim();
-	const replies = rest
-		.filter((c) => !c.body.includes(FINDING_MARKER))
-		.slice(-MAX_REPLIES)
-		.map((c) => ({ author: c.author, body: c.body.length > MAX_REPLY_CHARS ? `${c.body.slice(0, MAX_REPLY_CHARS)} [cut]` : c.body }));
+	const replies = followUpReplies(rest);
 	return {
 		threadId: thread.id,
 		path: thread.path,
@@ -53,6 +50,14 @@ export function earlierFinding(thread: ReviewThread): EarlierFinding {
 		status: "open",
 		...(parsed?.id !== undefined && { findingId: parsed.id }),
 	};
+}
+
+/** The replies of a Finding thread that a model reads: no Finding comment, only the last ones, each cut to a length. */
+export function followUpReplies(replies: readonly ThreadReply[]): ThreadReply[] {
+	return replies
+		.filter((c) => !c.body.includes(FINDING_MARKER))
+		.slice(-MAX_REPLIES)
+		.map((c) => ({ author: c.author, body: c.body.length > MAX_REPLY_CHARS ? `${c.body.slice(0, MAX_REPLY_CHARS)} [cut]` : c.body }));
 }
 
 function repliesText(replies: readonly ThreadReply[]): string {

@@ -250,6 +250,26 @@ export function severityLine(counts: SeverityCounts): string {
 	return `<!-- open-ship-severity: ${JSON.stringify(counts)} -->`;
 }
 
+const SEVERITY_LINE = /<!-- open-ship-severity: (\{.*?\}) -->/;
+
+/**
+ * The Severity counts of the Severity line of the Check details. Undefined when the Check has no Severity line, or one
+ * that does not parse: a Review with no result writes no Severity line.
+ */
+export function readSeverityLine(text: string): SeverityCounts | undefined {
+	const line = SEVERITY_LINE.exec(text);
+	if (!line) return undefined;
+	let counts: { important?: unknown; nit?: unknown; pre_existing?: unknown } | null;
+	try {
+		counts = JSON.parse(line[1]!) as typeof counts;
+	} catch {
+		return undefined;
+	}
+	if (!Number.isInteger(counts?.important)) return undefined;
+	const count = (n: unknown) => (Number.isInteger(n) ? (n as number) : 0);
+	return { important: counts!.important as number, nit: count(counts!.nit), pre_existing: count(counts!.pre_existing) };
+}
+
 /**
  * The Check title and details. `null` Findings means the Review has no result, so the Severity line is left out.
  * `payerLine` says who paid for the Review; it goes before the Severity line. `errors`: with `null` Findings, why no

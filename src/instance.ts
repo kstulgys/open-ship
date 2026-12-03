@@ -6,7 +6,7 @@ import { createApprovalsEngine } from "./approvals/approvals.ts";
 import { createClassifierEngine } from "./approvals/classifiers.ts";
 import { createDashboard, type Dashboard } from "./dashboard/dashboard.ts";
 import { createDispatcher } from "./dispatcher/dispatcher.ts";
-import { type Clock, type DurableRuntime, openDurableRuntime, storageAnswers } from "./durable/durable.ts";
+import { type Clock, type DurableRuntime, type Json, openDurableRuntime, storageAnswers } from "./durable/durable.ts";
 import { type Forge, type ForgeSignIn, openerOf, type PullRequestRef, repoFullName } from "./forge/forge.ts";
 import { createGitHubSignIn } from "./forge/github-sign-in.ts";
 import { readSetupState, SETUP_PATH, startSetupState } from "./forge/setup-page.ts";
@@ -25,7 +25,8 @@ import {
 } from "./instance-config/instance-config.ts";
 import { createInstanceModels, type CreateModelsOptions } from "./models/models.ts";
 import { createRepoConfigCheck } from "./repo-config/config-check.ts";
-import { createReviewEngine, type ReviewRequest, reviewRunName } from "./review/review.ts";
+import { createReviewEngine, type ReviewRequest } from "./review/review.ts";
+import { reviewRunName } from "./review/result.ts";
 import { resolveWorkspaceEnvironment } from "./sandbox/environment.ts";
 import { backendDefinition } from "./sandbox/backends.ts";
 import { createSandboxBackend } from "./sandbox/sandbox.ts";
@@ -58,6 +59,11 @@ export interface StartInstanceOptions {
 	readonly signIn?: ForgeSignIn;
 	/** The clock that sleeping Runs wake on; default the system clock. Tests move a clock forward. */
 	readonly clock?: Clock;
+	/**
+	 * Gets a reader of the Durable records when the Durable runtime opens. Only tests pass it: they read what a Review
+	 * wrote. A record with no value reads as `null`.
+	 */
+	readonly onRecords?: (readRecord: (key: string) => Promise<Json>) => void;
 }
 
 /**
@@ -73,6 +79,7 @@ export async function bootInstance(options: {
 	readonly now?: StartInstanceOptions["now"];
 	readonly signIn?: ForgeSignIn;
 	readonly clock?: Clock;
+	readonly onRecords?: StartInstanceOptions["onRecords"];
 	/** Where an Instance in setup state listens when its config has no `server` block. Tests use port 0. */
 	readonly defaultServer?: { readonly host?: string; readonly port?: number };
 }): Promise<Instance> {
@@ -99,6 +106,7 @@ export async function bootInstance(options: {
 		now: options.now,
 		signIn: options.signIn,
 		clock: options.clock,
+		onRecords: options.onRecords,
 	});
 }
 
@@ -249,6 +257,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		mySignInUrl: `${config.dashboard?.publicUrl ?? ""}/me/sign-in`,
 	});
 	runtimeReady(runtime);
+	options.onRecords?.((key) => runtime.readRecord(key));
 	const subscriptionKey = (pr: PullRequestRef) => `${repoFullName(pr.repo)}#${pr.number}/review-subscription`;
 	const dispatcher = createDispatcher({
 		repos: config.repos,
