@@ -4,6 +4,7 @@
 // person asks (`@open-ship steward` or the `open-ship-steward` label), and sends later events and Commands
 // (`@open-ship stop`, `@open-ship <instruction>`) to the session.
 import { changedPaths } from "../forge/diff.ts";
+import { postCommentOnce } from "../forge/marked-comment.ts";
 import { type CheckRun, canWrite, type CommentReaction, type Forge, openerOf, type PullRequestRef, type RepoRef, repoFullName } from "../forge/forge.ts";
 import type { ApprovalsRequest } from "../approvals/approvals.ts";
 import type { MergeGroupRequest } from "../approvals/merge-queue.ts";
@@ -189,7 +190,7 @@ export function createDispatcher(options: {
 		if ((!push || signalled === "no-run") && agents.on("steward")) {
 			const config = await repoConfig(repo, pr.baseRef);
 			if (config.kind === "ok" && stewardStartsOn(config.config, pr)) {
-				// The Repo config starts the session, so the opener pays, as for an automatic Review.
+				// The Repo config starts the session, so the opener pays, as for an Automatic Review.
 				const request = { pr: ref, deliveryId: event.deliveryId, automatic: true, payer: openerOf(pr), ...(push && { onPush: true }) };
 				await startSteward(request, pr.baseRef, pr.headSha, config.config.spendLimits);
 			}
@@ -518,7 +519,7 @@ export function createDispatcher(options: {
 	): Promise<StewardRequestResult> {
 		const { pr } = request;
 		const account: SpendAccount = { agent: "steward", repo: repoFullName(pr.repo), pullRequest: pr.number, baseRef };
-		return targets.startSteward(request, () => spendStopped(account, limits, headSha, "the Steward"));
+		return targets.startSteward(request, () => spendStopped(account, limits, headSha));
 	}
 
 	/**
@@ -528,12 +529,11 @@ export function createDispatcher(options: {
 		account: SpendAccount,
 		limits: RepoSpendLimits | undefined,
 		headSha: string,
-		what: string,
 	): Promise<boolean> {
 		const stop = await options.spend?.check(account, limits);
 		if (!stop || account.pullRequest === undefined) return false;
 		const ref: PullRequestRef = { repo: repoRef(account.repo), number: account.pullRequest };
-		await postSpendNotice(forge, ref, account.agent, headSha, what, stop);
+		await postSpendNotice(forge, ref, account.agent, headSha, stop);
 		return true;
 	}
 
@@ -543,13 +543,10 @@ export function createDispatcher(options: {
 	 */
 	async function stewardOff(ref: PullRequestRef, config: LoadedRepoConfig, baseRef: string): Promise<boolean> {
 		if (config.kind !== "ok" || config.config.steward.mode !== "off") return false;
-		const marker = "<!-- open-ship-tip: steward-off -->";
-		if (!(await forge.listComments(ref)).some((c) => c.body.includes(marker))) {
-			const text = config.fromDefaults
-				? `The Open Ship Steward is off in this repository: it has no \`${REPO_CONFIG_PATH}\` on \`${baseRef}\`, and \`steward.mode\` is \`off\` in the Default Repo config of this Open Ship. A maintainer can add the file with \`steward.mode: manual\` to allow sessions on request.`
-				: `The Open Ship Steward is off in this repository: \`steward.mode\` is \`off\` in \`${REPO_CONFIG_PATH}\` on \`${baseRef}\`. A maintainer can set it to \`manual\` to allow sessions on request.`;
-			await forge.postComment(ref, `${text}\n\n${marker}`);
-		}
+		const text = config.fromDefaults
+			? `The Open Ship Steward is off in this repository: it has no \`${REPO_CONFIG_PATH}\` on \`${baseRef}\`, and \`steward.mode\` is \`off\` in the Default Repo config of this Open Ship. A maintainer can add the file with \`steward.mode: manual\` to allow sessions on request.`
+			: `The Open Ship Steward is off in this repository: \`steward.mode\` is \`off\` in \`${REPO_CONFIG_PATH}\` on \`${baseRef}\`. A maintainer can set it to \`manual\` to allow sessions on request.`;
+		await postCommentOnce(forge, ref, "<!-- open-ship-tip: steward-off -->", text);
 		return true;
 	}
 }

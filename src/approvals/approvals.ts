@@ -62,7 +62,7 @@ export interface ApprovalsRequest {
 
 export interface ApprovalsEngineOptions {
 	/** The Review start, which starts the Review of a head commit for a Policy that reads `open-ship/code_review`. */
-	readonly reviewStart?: Pick<ReviewStart, "start">;
+	readonly reviewStart?: ReviewStart;
 	/** Send an event to the running Steward session of a pull request, if one runs. */
 	readonly wakeSteward?: (pr: PullRequestRef, requestId: string, event: StewardEvent) => Promise<unknown>;
 	/** Start an Approvals Run, as an event would: for another pull request, or for this one at a later time. */

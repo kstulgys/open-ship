@@ -509,7 +509,7 @@ export function createGitHubForge(settings: GitHubSettings, options: GitHubForge
 				headRef: data.head.ref,
 				headSha: data.head.sha,
 				// A deleted fork has no head repository; it is still not this Repo.
-				fork: data.head.repo?.full_name.toLowerCase() !== `${pr.repo.owner}/${pr.repo.name}`.toLowerCase(),
+				fork: data.head.repo?.full_name.toLowerCase() !== repoFullName(pr.repo).toLowerCase(),
 				baseRef: data.base.ref,
 				baseSha: data.base.sha,
 				mergeable: data.mergeable ?? null,

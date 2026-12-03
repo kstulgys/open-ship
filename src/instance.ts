@@ -152,7 +152,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 		review,
 		runtime: () => opened,
 		spend: spendGuard,
-		on: config.agents.review,
+		reviewOn: config.agents.review,
 		tips: config.tips,
 		triggerPhrase: config.triggerPhrase,
 		reviewLevel: config.review.level,

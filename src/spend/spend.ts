@@ -5,6 +5,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Forge, PullRequestRef } from "../forge/forge.ts";
+import { postCommentOnce } from "../forge/marked-comment.ts";
 import type { ReviewLevel } from "../instance-config/instance-config.ts";
 
 export const SPEND_AGENTS = ["review", "steward", "approvals"] as const;
@@ -101,21 +102,18 @@ export function spendMarker(agent: SpendAgent, headSha: string): string {
 	return `<!-- open-ship-spend: ${agent} ${headSha} -->`;
 }
 
-/**
- * The Spend notice: say on the pull request that a Spend limit stopped `what` (such as "a Review"), once per head
- * commit and Agent.
- */
+/** What the Spend notice says a Spend limit stopped, for each Agent. */
+const STOPPED_RUNS: Record<SpendAgent, string> = { review: "a Review", steward: "the Steward", approvals: "a Classifier run" };
+
+/** The Spend notice: say on the pull request that a Spend limit stopped a Run of `agent`, once per head commit and Agent. */
 export async function postSpendNotice(
 	forge: Pick<Forge, "listComments" | "postComment">,
 	pr: PullRequestRef,
 	agent: SpendAgent,
 	headSha: string,
-	what: string,
 	stop: SpendStop,
 ): Promise<void> {
-	const marker = spendMarker(agent, headSha);
-	if ((await forge.listComments(pr)).some((c) => c.body.includes(marker))) return;
-	await forge.postComment(pr, `**Open Ship** did not start ${what}: ${stop.message}\n\n${marker}`);
+	await postCommentOnce(forge, pr, spendMarker(agent, headSha), `**Open Ship** did not start ${STOPPED_RUNS[agent]}: ${stop.message}`);
 }
 
 /** Answers "may this Run start?" and "may this Run continue?" against the Repo and Instance Spend limits. */

@@ -653,7 +653,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 		async skip(request, stop) {
 			const { repo, pullRequest: pr } = request;
 			const ref: PullRequestRef = { repo, number: pr.number };
-			await postSpendNotice(forge, ref, "review", pr.headSha, "a Review", stop);
+			await postSpendNotice(forge, ref, "review", pr.headSha, stop);
 			const externalId = `${reviewRunName(repo, pr.number, pr.headSha)}${SKIPPED_SUFFIX}`;
 			const output = {
 				title: SKIPPED_REVIEW_TITLE,

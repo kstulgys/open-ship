@@ -6,6 +6,7 @@
 // for, posts the Spend notice at a limit and posts the draft and fork tips.
 import type { DurableRuntime, StartRunResult } from "../durable/durable.ts";
 import { type Forge, openerOf, type PullRequestRef, repoFullName } from "../forge/forge.ts";
+import { postCommentOnce } from "../forge/marked-comment.ts";
 import { type PullRequestEvent, type PullRequestInfo, pullRequestInfo } from "../forge/webhooks.ts";
 import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
 import type { LoadedRepoConfig, RepoConfigLoader } from "../repo-config/repo-config.ts";
@@ -24,19 +25,13 @@ import type { ReviewEngine, ReviewRequest } from "./review.ts";
  * - `command`: `@open-ship review` from a person with write access, who pays.
  * - `rerun`: the re-run button of the Review Check or the Skipped Check. The person who clicked pays. `check` is the
  *   external ID of the Review Check that the Review completes.
- * A Command and a re-run give the pull request as the caller read it, and the request ID of the delivery.
+ * A Command and a re-run carry a Delivery: the pull request as the caller read it, and the request ID of the delivery.
  */
 export type ReviewCause =
 	| { readonly kind: "event"; readonly event: PullRequestEvent }
 	| { readonly kind: "policy"; readonly headSha: string; readonly asked?: AskedLevel }
-	| { readonly kind: "command"; readonly commenter: string; readonly pullRequest: PullRequestInfo; readonly deliveryId: string }
-	| {
-			readonly kind: "rerun";
-			readonly clicker: string;
-			readonly check: string;
-			readonly pullRequest: PullRequestInfo;
-			readonly deliveryId: string;
-	  };
+	| ({ readonly kind: "command"; readonly commenter: string } & Delivery)
+	| ({ readonly kind: "rerun"; readonly clicker: string; readonly check: string } & Delivery);
 
 /** The Review level that a Policy asks for, and the level of the Review that ran too low, if one ran. */
 export interface AskedLevel {
@@ -71,7 +66,7 @@ export function createReviewStart(options: {
 	 */
 	readonly reviewSubscription: (pr: PullRequestRef) => Promise<{ readonly payer?: string } | undefined>;
 	/** Whether the Review Agent is on. With Review off, no cause starts a Review, and the module posts nothing. */
-	readonly on: boolean;
+	readonly reviewOn: boolean;
 	/** Whether to post tip comments. Default: true. */
 	readonly tips?: boolean;
 	readonly triggerPhrase: string;
@@ -81,7 +76,7 @@ export function createReviewStart(options: {
 	const { forge } = options;
 	return {
 		async start(pr, cause) {
-			if (!options.on) return "refused";
+			if (!options.reviewOn) return "refused";
 			const delivery = await deliveryOf(pr, cause);
 			if (delivery === undefined) return "refused";
 			const config = await options.repoConfigOf(pr.repo, delivery.pullRequest.baseRef);
@@ -107,10 +102,10 @@ export function createReviewStart(options: {
 		if (cause.kind === "rerun") return { ...base, trigger: "command", payer: cause.clicker, check: cause.check };
 		const push = cause.kind === "event" && cause.event.kind === "pull_request.synchronize";
 		const automatic = cause.kind === "policy" ? policyRequest(base, cause.asked) : { ...base, trigger: "automatic" as const };
-		// The opener of the pull request pays for an automatic Review.
+		// The opener of the pull request pays for an Automatic Review.
 		const payer = openerOf(info);
-		// A subscription is a person's request, so it also covers drafts, forks and Repos without a Repo config. The
-		// person who subscribed pays for its Reviews.
+		// A subscription is a person's request, so it also covers drafts, forks, Repos without a Repo config and the
+		// Review trigger `manual`. The person who subscribed pays for its Reviews.
 		const subscription = push || cause.kind === "policy" ? await options.reviewSubscription(pr) : undefined;
 		if (subscription) return { ...automatic, payer: subscription.payer ?? payer };
 		if (config.kind !== "ok") return undefined;
@@ -163,30 +158,27 @@ export function createReviewStart(options: {
 			const stop = await options.spend?.check(account, limits, { reviewLevel });
 			if (!stop) return false;
 			if (stop.skip) await options.review.skip(request, stop);
-			else await postSpendNotice(forge, ref, "review", info.headSha, "a Review", stop);
+			else await postSpendNotice(forge, ref, "review", info.headSha, stop);
 			return true;
 		};
 		return resultOf(await options.review.start(await options.runtime(), request, spendStopped));
 	}
 
-	/** Say once per pull request and reason why no automatic Review started, unless the Instance config turns tips off. */
-	async function postTip(ref: PullRequestRef, pr: PullRequestInfo): Promise<void> {
+	/** Say once per pull request and reason why no Automatic Review started, unless the Instance config turns tips off. */
+	async function postTip(ref: PullRequestRef, info: PullRequestInfo): Promise<void> {
 		if (options.tips === false) return;
-		const reason = pr.fork ? "fork" : "draft";
-		const marker = `<!-- open-ship-tip: review-${reason} -->`;
-		const comments = await forge.listComments(ref);
-		if (comments.some((c) => c.body.includes(marker))) return;
+		const reason = info.fork ? "fork" : "draft";
 		const phrase = options.triggerPhrase;
 		const text =
 			reason === "fork"
 				? `Open Ship does not review pull requests from forks automatically. A maintainer with write access can comment \`${phrase} review\` to request a Review.`
 				: `Open Ship does not review draft pull requests automatically. It reviews this pull request when it is marked ready for review, or when you comment \`${phrase} review\`.`;
-		await forge.postComment(ref, `${text}\n\n${marker}`);
+		await postCommentOnce(forge, ref, `<!-- open-ship-tip: review-${reason} -->`, text);
 	}
 }
 
 /** The pull request of a cause, and the request ID of its delivery. */
-interface Delivery {
+export interface Delivery {
 	readonly pullRequest: PullRequestInfo;
 	readonly deliveryId: string;
 }

@@ -99,7 +99,7 @@ describe("The draft and fork tips", () => {
 		expect(tips(t, draft)).toEqual(tips(t, plain));
 	});
 
-	it("a Policy-started Review refuses a fork with the same tip as a push-started Review", async () => {
+	it("a Policy-started Review refuses a fork with the same tip as a push-started Review, once per pull request", async () => {
 		const t = await start({ review: { trigger: "once" } });
 		const plain = t.forge.addPullRequest({ repo: PLAIN, number: 3, fork: true, author: "contributor" });
 		await t.sendPullRequest("opened", plain);
@@ -112,8 +112,16 @@ describe("The draft and fork tips", () => {
 		await t.sendComment(fork, `@open-ship approvals rerun ${fork.headSha}`);
 		await t.approvalsCheck(fork, NO_RESULT);
 		await t.settle();
+		// A push and a second vouch evaluate the Policy again. It asks for the Review again and posts no second tip.
+		const pushed = t.forge.push(fork, { headSha: sha("f00d5") });
+		await t.sendPullRequest("synchronize", pushed);
+		await t.approvalsCheck(pushed, "Waiting on a maintainer to vouch for this commit");
+		await t.sendComment(pushed, `@open-ship approvals rerun ${pushed.headSha}`);
+		await t.approvalsCheck(pushed, NO_RESULT);
+		await t.settle();
 
 		expect(reviewChecks(t, fork)).toEqual([]);
+		expect(reviewChecks(t, pushed)).toEqual([]);
 		expect(tips(t, plain)).toHaveLength(1);
 		expect(tips(t, fork)).toEqual(tips(t, plain));
 	});
