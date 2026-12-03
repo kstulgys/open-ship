@@ -269,7 +269,7 @@ export function renderReview(user: PageUser, data: { month: string; repos: reado
 		user,
 		`Review ${data.month}`,
 		`${monthLinks("/review", data.month)}
-<p>The Reviews that started in ${escapeHtml(data.month)} (UTC), in the Repos you can read. "Resolved by a later Review" counts the Finding threads of earlier Reviews that these Reviews resolved. The average cost counts only the Reviews with a cost: a reused Review and a Review on a Subscription sign-in have none.</p>
+<p>The Reviews that started in ${escapeHtml(data.month)} (UTC), in the Repos you can read. "Resolved by a later Review" counts the Finding threads of earlier Reviews that these Reviews resolved. The average cost counts only the Reviews with a cost: a reused Review and a Review that a Personal or Subscription sign-in paid for in full have none.</p>
 ${table}`,
 	);
 }

@@ -106,7 +106,10 @@ export interface CheckResult {
 	readonly kept?: Kept;
 	/** When the next approval or Classifier answer that counts gets older than `max_age`: evaluate again then. */
 	readonly expiresAt?: number;
-	/** While the Check waits on people: the Seats that no one fills yet. */
+	/**
+	 * While the Check waits on people, or on a Classifier with Seats open: the Seats that no one fills yet. While it
+	 * waits on a Classifier, these are the Seats of the Verdicts that hold until the Classifier answers.
+	 */
 	readonly openSeats?: number;
 }
 
@@ -485,7 +488,7 @@ async function decide(
 	// While a Classifier runs, the Check never passes and Open Ship never approves: a late result can ask for more.
 	else if (waitingOn !== undefined) {
 		const title = classifiers.get(waitingOn) === "unvouched" ? TITLES.waitingOnVouch() : TITLES.waitingOnClassifier(waitingOn);
-		outcome = result("in_progress", undefined, title);
+		outcome = { ...result("in_progress", undefined, title), ...(firstOpen && { openSeats: needed - filled }) };
 	}
 	else if (firstOpen) {
 		outcome = { ...result("in_progress", undefined, TITLES.waiting(describePeople(firstOpen.from), filled, needed)), openSeats: needed - filled };

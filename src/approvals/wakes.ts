@@ -109,13 +109,21 @@ async function blockingClassifiers(
 
 /**
  * Whether `trial` is nearer to a pass than `current`: it passes where `current` does not, it does not fail where
- * `current` fails, or both wait on people and `trial` waits on fewer Seats.
+ * `current` fails, or both wait on people and `trial` waits on fewer Seats. A trial that reads a Classifier that
+ * `current` never read waits on it, because the trial starts no run: it then counts the Seats of the Verdicts that
+ * hold until that Classifier answers.
  */
 function nearerToPass(trial: CheckResult, current: CheckResult): boolean {
 	if (current.conclusion === "success") return false;
 	if (trial.conclusion === "success") return true;
 	if (current.conclusion === "failure") return trial.conclusion !== "failure";
+	if (waitingOn(current).length > 0 || waitingOn(trial).some((call) => current.classifiers.has(call))) return false;
 	return trial.openSeats !== undefined && current.openSeats !== undefined && trial.openSeats < current.openSeats;
+}
+
+/** The Classifier calls that a result waits on. */
+function waitingOn(result: CheckResult): string[] {
+	return [...result.classifiers].filter(([, value]) => value === "pending" || value === "unvouched").map(([call]) => call);
 }
 
 /** Each answer that differs from `answer` in one output: every other word, or the ends of a numeric range. */

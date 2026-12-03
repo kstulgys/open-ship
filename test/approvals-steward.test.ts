@@ -238,4 +238,32 @@ describe("The Steward and the Approvals Check", () => {
 		expect(task).toContain("risk = high");
 		expect(t.forge.pushes).toHaveLength(0);
 	});
+
+	it("wakes the Steward session for a Classifier answer when another answer reads a Classifier this evaluation never read", async () => {
+		const { t, pr } = await waitingSession(8);
+		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
+		// As in tutorial 05: `high` matches the first override, so the evaluation never reads `open-ship/code_review`.
+		// With `low`, the second override reads it, and every answer of the Review asks for fewer Seats than `high`.
+		t.forge.setPolicy(REPO, {
+			...SEATS_BY_RISK,
+			rules: [
+				{
+					...SEATS_BY_RISK.rules[0],
+					override: [...SEATS_BY_RISK.rules[0]!.override, { if: "open-ship/code_review = pass", verdict: { open_ship: "approves" } }],
+				},
+			],
+		});
+		t.classifier.replyWithClassification({ risk: "high" });
+		let task = "";
+		t.steward.reply((context) => {
+			task = userText(context);
+			return toolCall("finish_steward", { summary: "Only a person can decide the risk." });
+		});
+		await t.sendPullRequest("opened", pr);
+		await t.approvalsCheck(pr, "Waiting on human review from any person who is not an author (0/2)");
+
+		await t.forge.waitFor(() => t.steward.calls === 1 && t.steward.pending === 0);
+		expect(task).toContain("repo/change_risk");
+		expect(task).toContain("risk = high");
+	});
 });
