@@ -25,6 +25,7 @@ export function renderReview(context: PageContext, data: { month: string; repos:
 		description: "What the Review found in the Repos you can read.",
 		path: "/review",
 		month: data.month,
+		now: context.now,
 	});
 	const reviews = data.repos.reduce((n, r) => n + r.reviews, 0);
 	const body =

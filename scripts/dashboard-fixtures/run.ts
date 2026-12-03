@@ -139,6 +139,21 @@ export const fixtures: readonly Fixture[] = [
 	},
 	{
 		page: "run",
+		state: "steward waiting",
+		html: () =>
+			withLiveView(
+				renderRun(GITHUB, {
+					run: run({ agent: "steward", status: "waiting", ago: 4 * 60 * MINUTE, cost: 0, tokens: 0, paidBy: { type: "instance" } }),
+					findings: null,
+					pushes: [],
+					setupScripts: [],
+				}),
+				"waiting",
+				[],
+			),
+	},
+	{
+		page: "run",
 		state: "steward stopped",
 		html: () =>
 			renderRun(GITHUB, {

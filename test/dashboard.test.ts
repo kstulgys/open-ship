@@ -692,11 +692,11 @@ describe("Review page", () => {
 		const back = monthStep(page.body, `/review?month=${earlier}`);
 		expect(back.name).toBe(`Earlier month: ${monthName(earlier)}`);
 		expect(back.visible).toContain(monthName(earlier));
-		const next = new Date(start);
-		next.setUTCMonth(next.getUTCMonth() + 1);
-		const nextMonth = next.toISOString().slice(0, 7);
-		const forward = monthStep(page.body, `/review?month=${nextMonth}`);
-		expect(forward.name).toBe(`Later month: ${monthName(nextMonth)}`);
-		expect(forward.visible).toContain(monthName(nextMonth));
+		// The current month (UTC) has no link to the later month, because that month has not started.
+		expect(page.body).not.toContain("Later month");
+		const earlierPage = await browser.page(`/review?month=${earlier}`);
+		const forward = monthStep(earlierPage.body, `/review?month=${later}`);
+		expect(forward.name).toBe(`Later month: ${monthName(later)}`);
+		expect(forward.visible).toContain(monthName(later));
 	});
 });

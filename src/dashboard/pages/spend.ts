@@ -32,6 +32,7 @@ export function renderSpend(
 		description: "What Open Ship spent on AI in the Repos you can read.",
 		path: "/spend",
 		month: data.month,
+		now: context.now,
 	});
 	const body =
 		data.repos.length === 0
