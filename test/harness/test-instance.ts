@@ -1,6 +1,8 @@
 import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import * as Layer from "effect/Layer";
+import * as EffectTestClock from "effect/testing/TestClock";
 import { stringify } from "yaml";
 import { instanceConfigSource, loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
 import { createGitHubForge } from "../../src/forge/github.ts";
@@ -20,7 +22,12 @@ import {
 	type ReviewRunResult,
 } from "../../src/review/result.ts";
 import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakePush, type FakeReviewComment } from "./fake-forge.ts";
+import { selfHostConfigSource } from "../../src/program/config-source.ts";
+import { ignoreDeliveries } from "../../src/program/deliveries.ts";
+import { SELF_HOSTED } from "../../src/program/instance-id.ts";
+import { serveProgram } from "../../src/program/serve.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
+import { InMemoryControlPlane, inMemoryHosts } from "./program-hosts.ts";
 import { TestClock } from "./test-clock.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
 import { checkRunPayload, checkRunRerequestedPayload, checkSuiteRerequestedPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
@@ -29,10 +36,20 @@ export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
 
+/**
+ * The two runtimes that the harness boots: `old`, the Instance process with pi-durable on a SQLite file, and `alchemy`,
+ * the Instance program on the in-memory Domain and AI hosts. A test that passes on both runs under
+ * `describe.each(RUNTIMES)`.
+ */
+export const RUNTIMES = ["old", "alchemy"] as const;
+export type Runtime = (typeof RUNTIMES)[number];
+
 // biome-ignore lint: the config is free-form YAML that tests edit.
 export type ConfigObject = Record<string, any>;
 
 export interface TestInstanceOptions {
+	/** The runtime to boot; default `old`. */
+	readonly runtime?: Runtime;
 	/** Edit the Instance config before boot. The default connects `acme/app` and maps the lens role to a scripted model. */
 	readonly config?: (config: ConfigObject) => void;
 	/** Extra or replaced environment variables for boot. `undefined` removes one. */
@@ -104,6 +121,9 @@ export class TestInstance {
 	now: Date | undefined;
 	/** Messages the Instance logged, oldest first. A message with an error is also printed. */
 	readonly logs: string[] = [];
+	readonly runtime: Runtime;
+	/** The control plane of the Instance program. */
+	readonly #controlPlane = new InMemoryControlPlane();
 	#instance: Instance | undefined;
 	/** Reads the Durable records of the running Instance. */
 	#readRecord: ReadRecord | undefined;
@@ -115,7 +135,9 @@ export class TestInstance {
 		forge: FakeForge,
 		dataDir: string,
 		githubApi: FakeGitHubRestApi | undefined,
+		runtime: Runtime,
 	) {
+		this.runtime = runtime;
 		this.forge = forge;
 		this.githubApi = githubApi;
 		// Reviews get their time from the Instance clock, so `max_age` follows `clock.advance`.
@@ -180,7 +202,7 @@ export class TestInstance {
 			...options.env,
 		};
 		const dataDir = resolve(folder, String(config.data_dir));
-		const harness = new TestInstance(folder, configPath, env, forge, dataDir, githubApi);
+		const harness = new TestInstance(folder, configPath, env, forge, dataDir, githubApi, options.runtime ?? "old");
 		try {
 			if (options.restoreData) await cp(options.restoreData, harness.dataDir, { recursive: true });
 			options.prepare?.(harness);
@@ -208,6 +230,10 @@ export class TestInstance {
 
 	async boot(): Promise<void> {
 		if (this.#instance) throw new Error("The Instance is already running");
+		if (this.runtime === "alchemy") {
+			this.#instance = await this.#bootProgram();
+			return;
+		}
 		this.#instance = await bootInstance({
 			configPath: this.configPath,
 			env: this.env,
@@ -233,6 +259,44 @@ export class TestInstance {
 				this.#readRecord = readRecord;
 			},
 		});
+	}
+
+	/** Boot the Instance program on the in-memory hosts. Its Effect test clock starts at the Instance clock and follows it. */
+	async #bootProgram(): Promise<Instance> {
+		const server = await serveProgram({
+			program: Layer.mergeAll(
+				selfHostConfigSource({ configPath: this.configPath, env: this.env, log: (message) => this.logs.push(message) }),
+				this.#controlPlane.layer,
+				ignoreDeliveries,
+				inMemoryHosts({ instances: new Set([SELF_HOSTED]) }),
+			),
+			host: "127.0.0.1",
+			port: 0,
+		});
+		await server.run(EffectTestClock.setTime(this.clock.now()));
+		const unfollow = this.clock.follow((ms) => void server.run(EffectTestClock.adjust(ms)));
+		return {
+			url: server.url,
+			async close() {
+				unfollow();
+				await server.close();
+			},
+			get spend(): Instance["spend"] {
+				throw new Error("The Instance program has no Spend ledger yet");
+			},
+		};
+	}
+
+	/**
+	 * Take away the state of the running Instance: the SQLite files go, as they do when a volume comes off the host, or
+	 * the control plane of the Instance program stops answering.
+	 */
+	async breakStorage(): Promise<void> {
+		if (this.runtime === "alchemy") {
+			this.#controlPlane.down();
+			return;
+		}
+		for (const suffix of ["", "-wal", "-shm"]) await rm(join(this.dataDir, `state.sqlite${suffix}`), { force: true });
 	}
 
 	/** The Spend ledger of the running Instance. */

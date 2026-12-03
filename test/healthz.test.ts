@@ -1,10 +1,8 @@
-import { rm } from "node:fs/promises";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { RUNTIMES, TestInstance } from "./harness/test-instance.ts";
 
-describe("GET /healthz", () => {
+describe.each(RUNTIMES)("GET /healthz (%s runtime)", (runtime) => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -17,7 +15,7 @@ describe("GET /healthz", () => {
 	}
 
 	it("answers 200 with status ok on a running Instance, with no sign-in and no log line", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await TestInstance.start({ runtime, config: withDashboard, env: DASHBOARD_ENV });
 		const logged = instance.logs.length;
 
 		const answer = await healthz();
@@ -26,11 +24,10 @@ describe("GET /healthz", () => {
 		expect(instance.logs).toHaveLength(logged);
 	});
 
-	it("answers 503 when the SQLite storage cannot be read", async () => {
-		instance = await TestInstance.start();
+	it("answers 503 when the state of the Instance cannot be read", async () => {
+		instance = await TestInstance.start({ runtime });
 		const logged = instance.logs.length;
-		// Take the storage files away, as a volume that comes off the host would.
-		for (const suffix of ["", "-wal", "-shm"]) await rm(join(instance.dataDir, `state.sqlite${suffix}`), { force: true });
+		await instance.breakStorage();
 
 		const answer = await healthz();
 
