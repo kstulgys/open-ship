@@ -312,3 +312,24 @@ describe("Spend limits and the payer line of other Runs on a Personal sign-in", 
 		expect(check.output?.summary).toContain("`repo/change_risk`: risk = low · Paid by @alice (scripted-sub subscription)");
 	});
 });
+
+describe("AI spend of a pull request on a Personal sign-in", () => {
+	it("shows Paid by subscription on the pull request page when the calls have tokens and no cost", async () => {
+		const open = await start((c) => {
+			personalSignIns(c);
+			c.model_roles.verifier.personal = { "scripted-sub": "scripted" };
+		});
+		const alice = await member(open, "alice");
+		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		open.subscription.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		open.subscription.fallback((context) => verdictMessage(candidateOf(context), "confirmed"));
+		await commandReview(open, 8, "alice");
+
+		const data = await alice.json<{ spend: { cost: number | null; totalTokens: number } }>("/pulls/acme/app/8");
+		expect(data.spend.cost).toBeNull();
+		expect(data.spend.totalTokens).toBeGreaterThan(0);
+		const page = await alice.page("/pulls/acme/app/8");
+		expect(page.body).toContain("Paid by subscription");
+		expect(page.body).not.toContain("$0.00");
+	});
+});
