@@ -23,6 +23,8 @@ const ICON_PATHS = {
 	"external-link": '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
 	"arrow-left": '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
 	"arrow-right": '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+	"chevron-left": '<path d="m15 18-6-6 6-6"/>',
+	"chevron-right": '<path d="m9 18 6-6-6-6"/>',
 	"git-pull-request": '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/>',
 	"triangle-alert": '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
 	check: '<path d="M20 6 9 17l-5-5"/>',
@@ -174,9 +176,19 @@ export function shiftMonth(month: string, months: number): string {
 	return monthOf(date);
 }
 
-/** The month selector of a page by month: links to the earlier and the later month, with the `month` parameter. */
+/** The month picker of a page by month: the month by name, between links to the earlier and the later month (the `month` parameter). */
 export function monthLinks(path: string, month: string): string {
-	return `<nav class="month-picker" aria-label="Month"><a href="${path}?month=${shiftMonth(month, -1)}">Earlier month</a><a href="${path}?month=${shiftMonth(month, 1)}">Later month</a></nav>`;
+	const step = (to: string, rel: "prev" | "next") => {
+		const name = monthName(to);
+		const label = rel === "prev" ? "Earlier month" : "Later month";
+		return `<a class="month-picker-step" href="${path}?month=${to}" rel="${rel}" title="${name}">${icon(rel === "prev" ? "chevron-left" : "chevron-right")}<span class="sr-only">${label}: ${name}</span></a>`;
+	};
+	return `<nav class="month-picker" aria-label="Month">${step(shiftMonth(month, -1), "prev")}<span class="month-picker-current" aria-current="date">${monthName(month)}</span>${step(shiftMonth(month, 1), "next")}</nav>`;
+}
+
+/** The page header of a page by month: the h1 and one sentence (HTML), with the month picker beside them. */
+export function monthPageHeader(parts: { title: string; description: string; path: string; month: string }): string {
+	return `<div class="page-header-row"><div class="page-header"><h1 class="page-title">${escapeHtml(parts.title)}</h1><p class="page-description">${parts.description}</p></div>${monthLinks(parts.path, parts.month)}</div>`;
 }
 
 /** A card: white, with a 1px ring. Each part is HTML; `table` goes edge to edge under the header. */

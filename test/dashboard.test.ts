@@ -15,6 +15,22 @@ afterEach(async () => {
 	instance = undefined;
 });
 
+/** A dollar amount as the dashboard writes it: two decimals, or four under one cent. */
+function dollarText(cost: number): string {
+	return cost > 0 && cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`;
+}
+
+/** The name of a month (`YYYY-MM`, UTC): "November 2026". */
+function monthName(month: string): string {
+	return new Date(`${month}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+/** A link to `href` whose text holds `text`. */
+function monthLink(href: string, text: string): RegExp {
+	const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return new RegExp(`<a [^>]*href="${escape(href)}"[^>]*>(?:(?!</a>).)*${escape(text)}`);
+}
+
 async function startDashboard(): Promise<TestInstance> {
 	instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
 	return instance;
@@ -269,7 +285,10 @@ describe("Spend page", () => {
 			{ repo: "acme/app", total: november.total, agents: november.agents },
 		]);
 		const page = await browser.page("/spend?month=2026-11");
-		expect(page.body).toContain(`${tokens} tokens`);
+		expect(page.body).toContain("November 2026");
+		expect(page.body).toContain(`id="total">${dollarText(cost)}<`);
+		// The calls have a cost, so the page shows dollars and no tokens.
+		expect(page.body).not.toContain(`${tokens.toLocaleString("en-US")} tokens`);
 
 		const october = await browser.json("/spend?month=2026-10");
 		expect(october.total.totalTokens).toBe(0);
@@ -313,8 +332,8 @@ describe("Spend page and Repos a user cannot read", () => {
 		expect(spend.total.totalTokens).toBe(readableTokens);
 		expect(spend.agents.review.totalTokens).toBe(readableTokens);
 		const page = await alice.page("/spend?month=2026-11");
-		expect(page.body).toContain(`${readableTokens} tokens`);
-		expect(page.body).not.toContain(`${allTokens}`);
+		expect(page.body).toContain(`id="total">${dollarText(readableCost)}<`);
+		expect(page.body).not.toContain(dollarText(allCost));
 		expect(page.body).not.toContain("acme/secret");
 
 		const { browser: bob } = await signIn(open, "bob");
@@ -606,9 +625,11 @@ describe("Review page", () => {
 		expect(current.month).toBe(later);
 		expect(current.repos).toMatchObject([{ repo: "acme/app", reviews: 2 }]);
 		const page = await browser.page(`/review?month=${later}`);
-		expect(page.body).toContain(`<a href="/review?month=${earlier}">Earlier month</a>`);
+		expect(page.body).toContain(monthName(later));
+		expect(page.body).toMatch(monthLink(`/review?month=${earlier}`, `Earlier month: ${monthName(earlier)}`));
 		const next = new Date(start);
 		next.setUTCMonth(next.getUTCMonth() + 1);
-		expect(page.body).toContain(`<a href="/review?month=${next.toISOString().slice(0, 7)}">Later month</a>`);
+		const nextMonth = next.toISOString().slice(0, 7);
+		expect(page.body).toMatch(monthLink(`/review?month=${nextMonth}`, `Later month: ${monthName(nextMonth)}`));
 	});
 });
