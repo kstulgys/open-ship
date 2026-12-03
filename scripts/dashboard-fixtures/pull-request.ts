@@ -7,6 +7,7 @@ const REPO = "pexx-me/pexx-saas";
 const REVIEW = run({ agent: "review", ago: 30 * MINUTE });
 const EARLIER_REVIEW = run({ agent: "review", ago: 2 * HOUR, name: `${REPO}#118/review/1f2e3d4c5b6a79880716253443526170819a0b1c` });
 const STEWARD = run({ agent: "steward", ago: 20 * MINUTE, cost: 0.92 });
+const WAITING_STEWARD = run({ agent: "steward", ago: 4 * HOUR, status: "waiting", cost: 0, tokens: 0 });
 const APPROVALS = run({ agent: "approvals", ago: 3 * MINUTE, status: "running", cost: 0.0042, tokens: 2_100 });
 const NEW_REVIEW = run({ agent: "review", ago: 2 * MINUTE, status: "running", name: `${REPO}#118/review/aa11bb22cc33dd44ee55ff6600112233445566778` });
 const CHECK = run({ agent: "check", ago: 2 * HOUR + 5 * MINUTE, cost: 0, tokens: 0 });
@@ -43,6 +44,19 @@ export const fixtures: readonly Fixture[] = [
 				],
 				pushes: [PUSH, SECOND_PUSH],
 				spend: spend(1.3413, 160_000),
+			}),
+	},
+	{
+		page: "pull-request",
+		state: "steward waiting",
+		html: () =>
+			renderPull(GITHUB, {
+				repo: REPO,
+				pullRequest: 118,
+				runs: [WAITING_STEWARD, REVIEW],
+				findings: [{ run: REVIEW.name, findings: FINDINGS }],
+				pushes: [],
+				spend: spend(0.4213, 115_541),
 			}),
 	},
 	{

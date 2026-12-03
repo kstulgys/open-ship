@@ -1,6 +1,7 @@
 // The dashboard over HTTP with Run listings that the test gives in place of the Durable runtime. These cases cover states
 // that a TestInstance does not reach on its own: a Run whose payer record has a Model role and no payer, a Review that
-// runs while an earlier one has Findings, and connected Repos whose owner has two spellings.
+// runs while an earlier one has Findings, connected Repos whose owner has two spellings, a Steward session that waits for
+// its next event, and the month picker on the current month.
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -9,6 +10,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDashboard, type Dashboard } from "../src/dashboard/dashboard.ts";
 import { type Json, type RunSummary, SYSTEM_CLOCK } from "../src/durable/durable.ts";
+import type { RunStatus } from "../src/durable/runs.ts";
 import { reviewFindingsKey } from "../src/review/result.ts";
 import type { SpendTotal } from "../src/spend/spend.ts";
 import { proxySignInHeader, PROXY_SECRET } from "./harness/dashboard.ts";
@@ -121,4 +123,66 @@ describe("the organization in the top bar with proxy sign-in", () => {
 		const header = /<header[\s\S]*?<\/header>/.exec(await page("/"))?.[0] ?? "";
 		expect(header).toContain('<span class="organization">Acme</span>');
 	});
+});
+
+describe("a Run that waits for its next event", () => {
+	// The Durable runtime records a Run that waits as "waiting"; an older record can say "sleeping".
+	for (const status of ["waiting", "sleeping"] as RunStatus[]) {
+		it(`shows as Waiting, with no pulsing dot, when its status is ${status}`, async () => {
+			const page = await serve({
+				repos: ["acme/app"],
+				runs: [run({ name: "steward-1", workflow: "openship.steward", status })],
+			});
+			for (const path of ["/", "/pulls/acme/app/1", "/run?name=steward-1"]) {
+				const html = await page(path);
+				const text = textOf(html);
+				expect(text, path).toContain("Waiting");
+				expect(text, path).not.toContain("Running");
+				expect(html, path).not.toContain("badge-dot");
+			}
+		});
+	}
+
+	it("says on the Run page that a waiting Steward waits for the next change and can still push a fix", async () => {
+		const page = await serve({
+			repos: ["acme/app"],
+			runs: [run({ name: "steward-1", workflow: "openship.steward", status: "waiting", paidBy: { type: "instance" } })],
+		});
+		const text = textOf(await page("/run?name=steward-1"));
+		expect(text).toContain("The Steward of acme/app#1 is Waiting for the next change and its AI spend so far is $0.00.");
+		expect(text).toContain("No fixes yet");
+	});
+
+	it("says on the Run page only that another waiting Agent is Waiting", async () => {
+		const page = await serve({
+			repos: ["acme/app"],
+			runs: [run({ name: "review-1", workflow: "openship.review", status: "waiting", paidBy: { type: "instance" } })],
+		});
+		const text = textOf(await page("/run?name=review-1"));
+		expect(text).toContain("The Review of acme/app#1 is Waiting and its AI spend so far is $0.00.");
+	});});
+
+describe("the month picker of the AI spend and Reviews pages", () => {
+	for (const path of ["/spend", "/review"]) {
+		it(`offers no later month on ${path} for the current month (UTC), and offers it for an earlier month`, async () => {
+			const page = await serve({ repos: ["acme/app"], runs: [] });
+			for (const current of [path, `${path}?month=2026-12`]) {
+				const html = await page(current);
+				expect(html, current).toContain(`href="${path}?month=2026-11"`);
+				expect(html, current).not.toContain(`href="${path}?month=2027-01"`);
+				expect(html, current).not.toContain("Later month");
+			}
+			const earlier = await page(`${path}?month=2026-11`);
+			expect(earlier).toContain(`href="${path}?month=2026-10"`);
+			expect(earlier).toContain(`href="${path}?month=2026-12"`);
+		});
+
+		it(`answers a future month on ${path} with that month, and offers only the earlier month`, async () => {
+			const page = await serve({ repos: ["acme/app"], runs: [] });
+			const html = await page(`${path}?month=2027-03`);
+			expect(textOf(html)).toContain("March 2027");
+			expect(html).toContain(`href="${path}?month=2027-02"`);
+			expect(html).not.toContain(`href="${path}?month=2027-04"`);
+		});
+	}
 });

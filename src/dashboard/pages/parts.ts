@@ -62,28 +62,36 @@ export function badge(text: string, variant: BadgeVariant = "secondary", dot = f
 	return `<span class="badge badge-${variant}">${dot ? '<span class="badge-dot" aria-hidden="true"></span>' : ""}${escapeHtml(text)}</span>`;
 }
 
-/** The status words of a Run, in plain words. A Run that waits (sleeps) is still running. Any other status shows as it is. */
+/**
+ * The status words of a Run, in plain words. "Running" means that the Agent works now, so it has the pulsing dot. A Run
+ * that waits (sleeps) for its next event is "Waiting", with no dot. Any other status shows as it is.
+ */
 const STATUS_WORDS: Readonly<Record<string, { word: string; variant: BadgeVariant; dot?: boolean }>> = {
 	completed: { word: "Done", variant: "secondary" },
 	running: { word: "Running", variant: "outline", dot: true },
-	waiting: { word: "Running", variant: "outline", dot: true },
-	sleeping: { word: "Running", variant: "outline", dot: true },
+	waiting: { word: "Waiting", variant: "outline" },
+	sleeping: { word: "Waiting", variant: "outline" },
 	failed: { word: "Failed", variant: "destructive" },
 	stopped: { word: "Stopped", variant: "outline" },
 	aborted: { word: "Stopped", variant: "outline" },
 };
 
 /**
- * Whether a Run still works: it runs, or it waits (sleeps) for an event. Its Spend can still grow, and its records are
- * not all written. The status badge says "Running" for each of these.
+ * Whether a Run is not over: the Agent works now, or the Run waits (sleeps) for its next event. Its Spend can still
+ * grow, and its records are not all written. The status badge says "Running" or "Waiting".
  */
-export function isRunning(status: string): boolean {
-	return status === "running" || status === "waiting" || status === "sleeping";
+export function isUnfinished(status: string): boolean {
+	return status === "running" || isWaiting(status);
+}
+
+/** Whether a Run waits (sleeps) for its next event: the Agent does not work now. The status badge says "Waiting". */
+export function isWaiting(status: string): boolean {
+	return status === "waiting" || status === "sleeping";
 }
 
 /**
- * The status of a Run as its badge shows it: the word (Done, Running, Failed or Stopped), the badge variant and the dot
- * of a state that still changes. Any other status shows as it is. Each status badge reads its look here.
+ * The status of a Run as its badge shows it: the word (Done, Running, Waiting, Failed or Stopped), the badge variant
+ * and the dot of a state that still changes. Any other status shows as it is. Each status badge reads its look here.
  */
 export function statusLook(status: string): { word: string; variant: BadgeVariant; dot: boolean } {
 	const known = STATUS_WORDS[status];
@@ -218,9 +226,10 @@ export function shiftMonth(month: string, months: number): string {
 
 /**
  * The month picker of a page by month: the month by name, between links to the earlier and the later month (the `month`
- * parameter). Each link shows its month by name ("October 2026"), or by its short name ("Oct") on a phone.
+ * parameter). Each link shows its month by name ("October 2026"), or by its short name ("Oct") on a phone. The current
+ * month (UTC) of `now`, or a later month, has no link to the later month, because that month has not started.
  */
-export function monthLinks(path: string, month: string): string {
+export function monthLinks(path: string, month: string, now: number): string {
 	const step = (to: string, rel: "prev" | "next") => {
 		const name = monthName(to);
 		const label = rel === "prev" ? "Earlier month" : "Later month";
@@ -228,12 +237,13 @@ export function monthLinks(path: string, month: string): string {
 		const chevron = icon(rel === "prev" ? "chevron-left" : "chevron-right");
 		return `<a class="month-picker-step month-picker-${rel}" href="${path}?month=${to}" rel="${rel}" aria-label="${label}: ${name}">${rel === "prev" ? chevron + names : names + chevron}</a>`;
 	};
-	return `<nav class="month-picker" aria-label="Month">${step(shiftMonth(month, -1), "prev")}<span class="month-picker-current" aria-current="date">${monthName(month)}</span>${step(shiftMonth(month, 1), "next")}</nav>`;
+	const later = month < monthOf(new Date(now)) ? step(shiftMonth(month, 1), "next") : "";
+	return `<nav class="month-picker" aria-label="Month">${step(shiftMonth(month, -1), "prev")}<span class="month-picker-current" aria-current="date">${monthName(month)}</span>${later}</nav>`;
 }
 
 /** The page header of a page by month: the h1 and one sentence (HTML), with the month picker beside them. */
-export function monthPageHeader(parts: { title: string; description: string; path: string; month: string }): string {
-	return `<div class="page-header-row"><div class="page-header"><h1 class="page-title">${escapeHtml(parts.title)}</h1><p class="page-description">${parts.description}</p></div>${monthLinks(parts.path, parts.month)}</div>`;
+export function monthPageHeader(parts: { title: string; description: string; path: string; month: string; now: number }): string {
+	return `<div class="page-header-row"><div class="page-header"><h1 class="page-title">${escapeHtml(parts.title)}</h1><p class="page-description">${parts.description}</p></div>${monthLinks(parts.path, parts.month, parts.now)}</div>`;
 }
 
 /** A card: white, with a 1px ring. Each part is HTML; `table` goes edge to edge under the header. */
@@ -365,15 +375,15 @@ export function viewRunButton(name: string): string {
 
 /**
  * The "Steward fixes" card of the pull request page and the Run page: each commit that the Steward pushed, with its
- * comment. `waiting`: the Steward can still push (the pull request page, or a Run that still works), so the empty
+ * comment. `canStillPush`: the Steward can still push (the pull request page, or a Run that is not over), so the empty
  * state says "No fixes yet". `runLinks`: each fix links to its Run.
  */
-export function stewardFixesCard(parts: { repo: string | undefined; pushes: readonly StewardPush[]; waiting: boolean; runLinks?: boolean }): string {
+export function stewardFixesCard(parts: { repo: string | undefined; pushes: readonly StewardPush[]; canStillPush: boolean; runLinks?: boolean }): string {
 	const title = "Steward fixes";
 	if (parts.pushes.length === 0) {
 		return card({
 			title,
-			body: parts.waiting
+			body: parts.canStillPush
 				? emptyState({ icon: "git-pull-request", title: "No fixes yet", description: "When the Steward pushes a fix, the fix shows here." })
 				: emptyState({ icon: "git-pull-request", title: "No fixes", description: "The Steward pushed no fix." }),
 		});

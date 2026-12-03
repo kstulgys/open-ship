@@ -20,6 +20,7 @@ const RUNS = [
 	run({ agent: "steward", status: "running", ago: 9 * MINUTE, cost: 0.0042, tokens: 2_301 }),
 	run({ agent: "review", status: "failed", ago: 40 * MINUTE, cost: 0.12 }),
 	run({ agent: "review", repo: "pexx-me/pexx.com", pullRequest: 2928, status: "failed", ago: 3 * HOUR, cost: 0.31 }),
+	run({ agent: "steward", repo: "pexx-me/pexx.com", pullRequest: 2936, status: "waiting", ago: 4 * HOUR, cost: 0, tokens: 0 }),
 	POLICY_CHANGE,
 	run({ agent: "steward", repo: "pexx-me/pexx.com", pullRequest: 2928, status: "stopped", ago: 26 * HOUR, cost: 1.2 }),
 	run({ agent: "review", repo: "pexx-me/a-very-long-repository-name-for-the-phone", pullRequest: 10234, status: "waiting", ago: 2 * DAY, cost: 0.0731 }),

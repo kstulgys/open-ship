@@ -13,7 +13,7 @@ import {
 	findingViews,
 	githubPullUrl,
 	icon,
-	isRunning,
+	isUnfinished,
 	linkButton,
 	paidBySubscription,
 	problemCount,
@@ -56,9 +56,9 @@ function reviewCard(data: PullPageData, now: number): string {
 	const startedAt = (name: string) => data.runs.find((r) => r.name === name)?.startedAt;
 	const reviews = [...data.findings].sort((a, b) => (startedAt(b.run) ?? 0) - (startedAt(a.run) ?? 0));
 	const [newest, ...earlier] = reviews;
-	const runningReviews = data.runs.filter((r) => r.workflow === "openship.review" && isRunning(r.status));
-	const running = runningReviews.length > 0;
-	if (!newest && running)
+	// A Review that is not over: it works now, or it waits for its next event.
+	const unfinishedReviews = data.runs.filter((r) => r.workflow === "openship.review" && isUnfinished(r.status));
+	if (!newest && unfinishedReviews.length > 0)
 		return card({
 			title: "Review",
 			body: emptyState({
@@ -88,8 +88,8 @@ function reviewCard(data: PullPageData, now: number): string {
 			: `<p class="muted">This Review recorded no problems in a form that the dashboard can read. <a class="prose-link" href="${runHref(run)}">Open the Run</a> to see its activity.</p>`;
 	};
 	const count = findingViews(newest.findings).length;
-	// A Review that runs now and started after the shown one: its problems are not known yet, so the shown ones are older.
-	const newer = runningReviews.some((r) => r.name !== newest.run && (r.startedAt ?? 0) > (startedAt(newest.run) ?? 0));
+	// A Review that is not over and started after the shown one: its problems are not known yet, so the shown ones are older.
+	const newer = unfinishedReviews.some((r) => r.name !== newest.run && (r.startedAt ?? 0) > (startedAt(newest.run) ?? 0));
 	const description = newer
 		? count === 0
 			? `A new Review is running. The earlier Review, which started${when(newest.run)}, found no problems.`
@@ -148,6 +148,6 @@ export function renderPull(context: PageContext, data: PullPageData): string {
 		title: `${data.repo}#${data.pullRequest}`,
 		nav: "pulls",
 		header,
-		body: `${spendCard(data.spend)}${reviewCard(data, context.now)}${stewardFixesCard({ repo: data.repo, pushes: data.pushes, waiting: true, runLinks: true })}${runsCard(data.runs, context.now)}`,
+		body: `${spendCard(data.spend)}${reviewCard(data, context.now)}${stewardFixesCard({ repo: data.repo, pushes: data.pushes, canStillPush: true, runLinks: true })}${runsCard(data.runs, context.now)}`,
 	});
 }

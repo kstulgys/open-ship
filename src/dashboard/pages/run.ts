@@ -19,7 +19,8 @@ import {
 	emptyState,
 	findingGroups,
 	findingViews,
-	isRunning,
+	isUnfinished,
+	isWaiting,
 	paidBySubscription,
 	problemCount,
 	pullHref,
@@ -41,8 +42,8 @@ function subjectHtml(run: RunRow): string {
 /** The Spend part of the summary sentence; empty for a Run that made no model calls. */
 function spendClause(run: RunRow): string {
 	if (run.paidBy === undefined && run.spend.totalTokens === 0) return "";
-	const soFar = isRunning(run.status) ? " so far" : "";
-	if (paidBySubscription(run.spend)) return isRunning(run.status) ? " and a subscription pays its AI spend" : " and a subscription paid its AI spend";
+	const soFar = isUnfinished(run.status) ? " so far" : "";
+	if (paidBySubscription(run.spend)) return isUnfinished(run.status) ? " and a subscription pays its AI spend" : " and a subscription paid its AI spend";
 	return ` and its AI spend${soFar} is ${dollarsOrSubscription(run.spend)}`;
 }
 
@@ -70,8 +71,13 @@ export function payerSentence(paidBy: PaidBy, providers: readonly ProviderName[]
 	return `Not paid: the AI subscription of @${paidBy.payer}${backup} has no model for the ${paidBy.role} role.`;
 }
 
+/** What a waiting Run waits for, after its status badge: a Steward session waits for the next change on its pull request. */
+function waitClause(run: RunRow): string {
+	return run.workflow === "openship.steward" && isWaiting(run.status) ? " for the next change" : "";
+}
+
 function headerHtml(run: RunRow, providers: readonly ProviderName[]): string {
-	const sentence = `The ${escapeHtml(agentName(run))}${subjectHtml(run)} is <span id="status">${statusBadge(run.status)}</span>${spendClause(run)}.`;
+	const sentence = `The ${escapeHtml(agentName(run))}${subjectHtml(run)} is <span id="status">${statusBadge(run.status)}</span>${waitClause(run)}${spendClause(run)}.`;
 	const payer = run.paidBy ? `<p class="page-description" id="payer">${escapeHtml(payerSentence(run.paidBy, providers))}</p>` : "";
 	return `<div class="page-header run-header"><h1 class="page-title run-summary">${sentence}</h1>${payer}<p class="run-name"><span class="sr-only">Run name: </span><span class="mono">${escapeHtml(run.name)}</span></p></div>`;
 }
@@ -82,7 +88,7 @@ function findingsCard(run: RunRow, findings: Json): string {
 	if (!Array.isArray(findings)) {
 		return card({
 			title,
-			body: isRunning(run.status)
+			body: isUnfinished(run.status)
 				? emptyState({ icon: "search", title: "Review running", description: "The Review has not finished. Its problems show here when it ends." })
 				: emptyState({ icon: "search", title: "No problems recorded", description: "This Review recorded no problems." }),
 		});
@@ -128,7 +134,7 @@ export function renderRun(
 		run.workflow === "openship.review"
 			? findingsCard(run, data.findings)
 			: run.workflow === "openship.steward"
-				? stewardFixesCard({ repo: run.repo, pushes: data.pushes, waiting: isRunning(run.status) }) + setupScriptsCard(data.setupScripts)
+				? stewardFixesCard({ repo: run.repo, pushes: data.pushes, canStillPush: isUnfinished(run.status) }) + setupScriptsCard(data.setupScripts)
 				: "";
 	const title = run.repo !== undefined && run.pullRequest !== undefined ? `${agentName(run)} of ${run.repo}#${run.pullRequest}` : agentName(run);
 	// The live view script comes from the asset route; it reads the Run name and the status badges from this data block,
