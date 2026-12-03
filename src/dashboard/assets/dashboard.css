@@ -1150,3 +1150,99 @@ a.organization:hover {
 	padding-top: 0.75rem;
 	border-top: 1px solid var(--border);
 }
+
+/* Run page: the summary sentence, the Run name, lists of items, and the live activity. */
+.run-summary {
+	max-width: 48rem;
+	font-size: 1.25rem;
+	font-weight: 500;
+	line-height: 1.5;
+	text-wrap: pretty;
+}
+.run-summary .badge {
+	vertical-align: 0.2em;
+}
+.run-name {
+	color: var(--muted-foreground);
+	overflow-wrap: anywhere;
+}
+.run-name .mono {
+	font-size: 0.75rem;
+}
+.section-header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+}
+.item-list {
+	display: flex;
+	flex-direction: column;
+	list-style: none;
+}
+.item {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	min-width: 0;
+}
+.item + .item {
+	margin-top: 0.75rem;
+	padding-top: 0.75rem;
+	border-top: 1px solid var(--border);
+}
+.item-title {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+	font-weight: 500;
+}
+.item-title .muted {
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
+}
+/* Text from a model, a Finding or a comment: its line breaks kept, long words broken. */
+.text-block {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.fold {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	min-width: 0;
+}
+.fold > summary:focus-visible {
+	outline: none;
+	box-shadow: var(--ring-focus);
+}
+.fold pre {
+	padding: 0.5rem 0.75rem;
+	border-radius: var(--radius-lg);
+	background: var(--muted);
+	max-height: 32rem;
+	overflow: auto;
+}
+.transcript {
+	gap: 1rem;
+}
+.message {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	min-width: 0;
+}
+.message-label {
+	color: var(--muted-foreground);
+	font-size: 0.75rem;
+	font-weight: 500;
+}
+.live-failure {
+	padding: 0.5rem 0.625rem;
+	border: 1px solid color-mix(in oklch, var(--destructive) 30%, transparent);
+	border-radius: var(--radius-lg);
+	color: var(--destructive);
+	overflow-wrap: anywhere;
+}
