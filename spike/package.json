@@ -1,0 +1,21 @@
+{
+  "name": "open-ship-spike-01",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "alchemy": "2.0.0-beta.88",
+    "@alchemy.run/ai": "2.0.0-beta.88",
+    "@alchemy.run/pi": "2.0.0-beta.88",
+    "@alchemy.run/domain": "2.0.0-beta.88",
+    "@alchemy.run/rivet": "2.0.0-beta.88",
+    "@alchemy.run/docker": "2.0.0-beta.88",
+    "effect": "4.2.0",
+    "@effect/platform-bun": "4.2.0",
+    "@effect/platform-node": "4.2.0",
+    "@effect/ai-openai": "4.2.0",
+    "@effect/ai-anthropic": "4.2.0",
+    "rivetkit": "3.1.2",
+    "ws": "8.23.0"
+  },
+  "devDependencies": { "vitest": "5.1.2", "@types/bun": "1.4.5" }
+}
