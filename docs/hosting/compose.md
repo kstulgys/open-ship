@@ -70,7 +70,7 @@ You need:
    - The `open-ship` service is the same as on the [Home server page](home-server.md). `image` is a version tag, so a restart does not change the version. To deploy a newer version, see [Deploy a newer version](#deploy-a-newer-version).
    - `restart: unless-stopped` starts the container again after a crash and when the VPS boots.
    - `replicas: 1` keeps one container (see [Run one replica only](../hosting.md#run-one-replica-only)).
-   - The volume `open-ship-data` keeps the SQLite storage, the Setup token and the GitHub App keys at `/data`. Docker makes it owned by the `node` user of the image, so you need no `chown`. The `name` line keeps the name `open-ship-data`. The backup commands of the Home server page use this name.
+   - The volume `open-ship-data` keeps the SQLite storage, the Setup token and the GitHub App keys at `/data`. Docker makes it owned by the `bun` user of the image, so you need no `chown`. The `name` line keeps the name `open-ship-data`. The backup commands of the Home server page use this name.
    - `:ro` mounts the Instance config read-only, and `OPEN_SHIP_CONFIG` gives its path in the container.
    - Port 3000 opens only on `127.0.0.1`. Only Caddy and the commands on the VPS reach it.
    - The `caddy` service publishes ports 80 and 443. It gets the certificate and renews it before it expires. The volume `caddy-data` keeps the certificates. Thus a new Caddy container does not ask Let's Encrypt for a new certificate. Let's Encrypt limits how many certificates it gives for one name in a week.
@@ -200,7 +200,7 @@ The `compose.yaml` at the root of this repository builds the image from the `Doc
 
 ```sh
 git clone https://github.com/kstulgys/open-ship.git && cd open-ship
-mkdir data && sudo chown 1000:1000 data    # the node user of the image is uid 1000
+mkdir data && sudo chown 1000:1000 data    # the bun user of the image is uid 1000
 cp open-ship.example.env .env              # then edit .env
 docker compose build
 ```

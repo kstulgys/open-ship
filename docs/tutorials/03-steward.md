@@ -37,7 +37,7 @@ This tutorial continues on the Instance of tutorial 01, on Fly. The Operator tur
    **Done when:** `fly logs --no-tail` shows `Open Ship listening on`, and `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`. To check that the Sprites token works, run `check-config` on the Machine. It reads the Fly secrets, and it makes a call in a Sprite:
 
    ```sh
-   fly ssh console -C "node /app/src/cli.ts check-config"
+   fly ssh console -C "bun /app/src/cli.ts check-config"
    ```
 
    The last line is `Sandbox backend sprites, environment default: working`, with the git version of the Sprite. When `SPRITES_TOKEN` is not set, the Instance does not start, and `fly logs --no-tail` shows `sandbox.sprites.token_env: the environment variable SPRITES_TOKEN is not set`.

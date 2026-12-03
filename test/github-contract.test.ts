@@ -1,5 +1,5 @@
 // Contract tests: the GitHub Forge against real GitHub, on a scratch Repo. Opt-in and local only (never GitHub Actions).
-// Run: OPEN_SHIP_GITHUB_CONTRACT=1 OPEN_SHIP_CONTRACT_PRIVATE_KEY="<PEM or base64 of PEM>" npm test -- test/github-contract.test.ts
+// Run: OPEN_SHIP_GITHUB_CONTRACT=1 OPEN_SHIP_CONTRACT_PRIVATE_KEY="<PEM or base64 of PEM>" bun run test test/github-contract.test.ts
 // The test opens a pull request on a new branch, then closes it, deletes the branch and deletes the comments it wrote.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

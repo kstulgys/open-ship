@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # Local CI for Open Ship. The repository does not use GitHub Actions: run this script before you push.
 # It installs the dependencies, checks that railway.json is valid JSON, checks the types, runs the tests, then checks compose.yaml, builds the image and runs the image smoke test.
-# Usage: scripts/ci.sh            (needs Node 24 or later, Docker and curl)
-#        SKIP_IMAGE=1 scripts/ci.sh   (no Docker: only the install, railway.json check, typecheck and test steps)
+# Usage: scripts/ci.sh            (needs Bun 1.4.5 or later, Docker and curl)
+#        SKIP_IMAGE=1 scripts/ci.sh   (no Docker: only the install, railway.json check, typecheck and test steps; needs only Bun)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 step() { printf '\n== %s\n' "$*"; }
 
-step "npm ci"
-npm ci
+step "bun install"
+bun install --frozen-lockfile
 step "check railway.json"
-node -e 'JSON.parse(require("node:fs").readFileSync("railway.json", "utf8"))'
+bun -e 'JSON.parse(require("node:fs").readFileSync("railway.json", "utf8"))'
 step "typecheck"
-npm run typecheck
+bun run typecheck
 step "test"
-npm test
+bun run test
 
 if [ "${SKIP_IMAGE:-}" = 1 ]; then
 	echo "SKIP_IMAGE=1: the image steps did not run."

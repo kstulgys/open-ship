@@ -33,9 +33,9 @@ import {
 	type SandboxStartOptions,
 } from "./sandbox-parts.ts";
 
-// The WebSocket of Node takes headers in its second argument. The DOM type of a WebSocket does not know that option, and a
+// The WebSocket of Bun takes headers in its second argument. The DOM type of a WebSocket does not know that option, and a
 // project that types this file with the DOM library (open-ship-cloud imports the Instance config) sees only that type.
-const NodeWebSocket = WebSocket as unknown as new (url: string, init: { headers: Record<string, string> }) => WebSocket;
+const HeaderWebSocket = WebSocket as unknown as new (url: string, init: { headers: Record<string, string> }) => WebSocket;
 
 /**
  * The Sandbox service of the `remote` backend, which talks the protocol of docs/steward/remote-sandbox-protocol.md. Only
@@ -235,7 +235,7 @@ export function remoteDriver(service: RemoteSandboxSettings, dataDir: string, cl
 
 	function openExec(id: string): WebSocket {
 		const url = `${sandboxUrl(id)}/exec`.replace(/^http/, "ws");
-		const ws = new NodeWebSocket(url, { headers: { authorization } });
+		const ws = new HeaderWebSocket(url, { headers: { authorization } });
 		ws.binaryType = "arraybuffer";
 		return ws;
 	}

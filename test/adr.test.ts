@@ -56,6 +56,15 @@ describe("ADR 0009: a Repo config can set the setup script of its Steward Sandbo
 	});
 });
 
+describe("ADR 0010: the Instance runs on Bun", () => {
+	it("exists, and is linked from ADR 0001, which it amends", () => {
+		const target = adrFile("0010");
+		expect(target, "ADR 0010").toBeDefined();
+		expect(adrText("0010")).toMatch(/^# The Instance runs on Bun\n/);
+		expect(relativeLinks(adrText("0001"))).toContain(target);
+	});
+});
+
 describe("the glossary", () => {
 	it.each(["Control plane", "Token broker", "Proxy sign-in", "Sandbox service"])("defines %s, with an Avoid line", (term) => {
 		const glossary = readFileSync(join(ROOT, "GLOSSARY.md"), "utf8");

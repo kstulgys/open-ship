@@ -206,7 +206,7 @@ export class LiveClient {
 	}
 
 	static open(url: URL, headers: Record<string, string>): Promise<LiveClient> {
-		// Node's WebSocket takes headers, which browsers set from their cookie store.
+		// Bun's WebSocket takes headers, which browsers set from their cookie store.
 		const socket = new WebSocket(url, { headers } as never);
 		return new Promise((resolve, reject) => {
 			socket.onopen = () => resolve(new LiveClient(socket));

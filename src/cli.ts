@@ -1,4 +1,4 @@
-#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
+#!/usr/bin/env bun
 // The open-ship command line. Commands: serve, setup, login, check-config, personal-sign-ins.
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline";

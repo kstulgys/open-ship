@@ -123,7 +123,7 @@ describe("the sandbox mapping", () => {
 
 
 /**
- * The compiler matches each backend definition with the settings of its own backend. `npm run typecheck` checks this
+ * The compiler matches each backend definition with the settings of its own backend. `bun run typecheck` checks this
  * function, and no test calls it.
  */
 export function definitionTypes(e2b: SandboxSettingsOf<"e2b">): void {

@@ -25,7 +25,7 @@ export class FakeDocker {
 		await mkdir(join(folder, "bin"));
 		await mkdir(join(folder, "containers"));
 		const docker = join(folder, "bin", "docker");
-		await writeFile(docker, `#!/bin/sh\nexec ${[process.execPath, "--no-warnings", CLI, folder].map(shellQuote).join(" ")} "$@"\n`);
+		await writeFile(docker, `#!/bin/sh\nexec ${[process.execPath, CLI, folder].map(shellQuote).join(" ")} "$@"\n`);
 		await chmod(docker, 0o755);
 		return new FakeDocker(folder);
 	}
