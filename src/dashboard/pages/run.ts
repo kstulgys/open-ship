@@ -1,5 +1,5 @@
 // The page of one Run (`/run?name=...`). It opens with one sentence: which Agent ran, on which pull request, with
-// which status and AI spend, and who paid. The Run name is secondary text under it. Then the Findings of a Review, or
+// which status and Spend, and who paid. The Run name is secondary text under it. Then the Findings of a Review, or
 // the pushes and the setup scripts of a Steward session, then the live view ("Live activity"). The live view is a small
 // script that opens the WebSocket, draws one card for each conversation with textContent only, folds the tool
 // output in <details>, and connects again after a close. The script is an asset (assets/live-view.js), so the Content
@@ -8,31 +8,27 @@ import type { Json } from "../../durable/durable.ts";
 import type { RunStatus } from "../../durable/runs.ts";
 import type { PaidBy } from "../../models/models.ts";
 import type { SetupScriptRun } from "../../steward/setup-record.ts";
+import { escapeHtml } from "../../shared/html.ts";
 import { ASSETS } from "../assets.ts";
 import { layout, type PageContext } from "./layout.ts";
 import {
 	agentName,
 	badge,
 	card,
+	dollarsOrSubscription,
 	emptyState,
-	escapeHtml,
 	findingGroups,
 	findingViews,
 	isRunning,
+	paidBySubscription,
 	problemCount,
 	pullHref,
-	pushList,
 	type RunRow,
 	type StewardPush,
 	statusBadge,
 	statusLook,
-	usd,
+	stewardFixesCard,
 } from "./parts.ts";
-
-/** A Run that still works: its Spend can still grow, and its records are not all written. */
-function isActive(run: RunRow): boolean {
-	return isRunning(run.status);
-}
 
 /** What the Run worked on: the pull request (a link to its page), else the Repo, else nothing. */
 function subjectHtml(run: RunRow): string {
@@ -42,12 +38,12 @@ function subjectHtml(run: RunRow): string {
 	return run.repo !== undefined ? ` of ${escapeHtml(run.repo)}` : "";
 }
 
-/** The AI spend part of the summary sentence; empty for a Run that made no model calls. */
+/** The Spend part of the summary sentence; empty for a Run that made no model calls. */
 function spendClause(run: RunRow): string {
 	if (run.paidBy === undefined && run.spend.totalTokens === 0) return "";
-	const soFar = isActive(run) ? " so far" : "";
-	if (run.spend.cost === null && run.spend.totalTokens > 0) return isActive(run) ? " and a subscription pays its AI spend" : " and a subscription paid its AI spend";
-	return ` and its AI spend${soFar} is ${usd(run.spend)}`;
+	const soFar = isRunning(run.status) ? " so far" : "";
+	if (paidBySubscription(run.spend)) return isRunning(run.status) ? " and a subscription pays its AI spend" : " and a subscription paid its AI spend";
+	return ` and its AI spend${soFar} is ${dollarsOrSubscription(run.spend)}`;
 }
 
 /** A provider that a Member can connect: its id and its name, as "My AI subscription" shows it. */
@@ -86,7 +82,7 @@ function findingsCard(run: RunRow, findings: Json): string {
 	if (!Array.isArray(findings)) {
 		return card({
 			title,
-			body: isActive(run)
+			body: isRunning(run.status)
 				? emptyState({ icon: "search", title: "Review running", description: "The Review has not finished. Its problems show here when it ends." })
 				: emptyState({ icon: "search", title: "No problems recorded", description: "This Review recorded no problems." }),
 		});
@@ -94,19 +90,6 @@ function findingsCard(run: RunRow, findings: Json): string {
 	const views = findingViews(findings);
 	if (views.length === 0) return card({ title, body: emptyState({ icon: "check", title: "No problems found", description: "The Review found no problems." }) });
 	return card({ title, description: problemCount(views.length), body: findingGroups(views) });
-}
-
-/** The "Steward pushes" card: each commit that the Steward pushed, with the comment it posted, as on the pull request page. */
-function pushesCard(run: RunRow, pushes: readonly StewardPush[]): string {
-	if (pushes.length === 0) {
-		return card({
-			title: "Steward pushes",
-			body: isActive(run)
-				? emptyState({ icon: "git-pull-request", title: "No pushes yet", description: "The Steward has pushed no commit yet." })
-				: emptyState({ icon: "git-pull-request", title: "No pushes", description: "The Steward pushed no commit." }),
-		});
-	}
-	return card({ title: "Steward pushes", body: pushList(run.repo, pushes) });
 }
 
 /** The "Setup scripts" card of a Steward Run page: each round with its exit code, duration and the end of the output. */
@@ -145,7 +128,7 @@ export function renderRun(
 		run.workflow === "openship.review"
 			? findingsCard(run, data.findings)
 			: run.workflow === "openship.steward"
-				? pushesCard(run, data.pushes) + setupScriptsCard(data.setupScripts)
+				? stewardFixesCard({ repo: run.repo, pushes: data.pushes, waiting: isRunning(run.status) }) + setupScriptsCard(data.setupScripts)
 				: "";
 	const title = run.repo !== undefined && run.pullRequest !== undefined ? `${agentName(run)} of ${run.repo}#${run.pullRequest}` : agentName(run);
 	// The live view script comes from the asset route; it reads the Run name and the status badges from this data block,

@@ -1,8 +1,9 @@
 // The Reviews page (`/review`): the Review numbers of one month in the Repos that the person can read, as totals and
 // by Repo.
 import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../../review/findings.ts";
+import { escapeHtml } from "../../shared/html.ts";
 import { layout, type PageContext } from "./layout.ts";
-import { card, dollars, emptyState, escapeHtml, monthName, monthPageHeader, table } from "./parts.ts";
+import { card, dollars, emptyState, monthName, monthPageHeader, table } from "./parts.ts";
 
 /** The Review numbers of one Repo in one month. */
 export interface ReviewStats {

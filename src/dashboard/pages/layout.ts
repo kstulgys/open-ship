@@ -1,8 +1,9 @@
 // The two layouts of the dashboard. A signed-in page gets the shell: the top bar (the Open Ship mark, the organization,
 // the nav and the avatar menu) over one content column. A sign-in or error page gets the status layout: the mark over
 // one centred card with a title, one sentence and one button. Both link the stylesheet and the mark from the asset route.
+import { escapeHtml } from "../../shared/html.ts";
 import { ASSETS, MARK_SVG } from "../assets.ts";
-import { buttonClass, type ButtonVariant, escapeHtml, icon, type IconName } from "./parts.ts";
+import { buttonClass, type ButtonVariant, icon, type IconName } from "./parts.ts";
 
 /** What the shell of a signed-in page shows about the person and the Instance. */
 export interface PageContext {
@@ -12,7 +13,7 @@ export interface PageContext {
 	/** The home URL of the Instance (`dashboard.home_url`): with one, the organization in the top bar links to it. */
 	readonly homeUrl?: string;
 	/** The Instance has Personal sign-ins on: the nav links to "My AI subscription". */
-	readonly mySignIn?: boolean;
+	readonly myAiSubscription?: boolean;
 	/** Show "Sign out": false when a trusted proxy signs people in, because the dashboard cannot sign them out. */
 	readonly signOut?: boolean;
 	/** The time of the request (Instance clock, ms), for relative times. */
@@ -66,7 +67,7 @@ function navHtml(context: PageContext, current: NavItem | undefined): string {
 		["pulls", "/", "Pull requests"],
 		["spend", "/spend", "AI spend"],
 		["reviews", "/review", "Reviews"],
-		...(context.mySignIn ? [["subscription", "/me/sign-in", "My AI subscription"] as [NavItem, string, string]] : []),
+		...(context.myAiSubscription ? [["subscription", "/me/sign-in", "My AI subscription"] as [NavItem, string, string]] : []),
 	];
 	const links = items
 		.map(([item, href, label]) => `<a class="nav-link" href="${href}"${item === current ? ' aria-current="page"' : ""}>${label}</a>`)

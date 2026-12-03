@@ -1,10 +1,10 @@
 // Fixture states of the "My AI subscription" page (`/me/sign-in`): each state of the Member's Personal sign-in, each
 // fallback, and each step of a connect flow.
-import { type MySignInData, renderMySignIn } from "../../src/dashboard/pages/my-ai-subscription.ts";
+import { type MyAiSubscriptionData, renderMyAiSubscription } from "../../src/dashboard/pages/my-ai-subscription.ts";
 import { DAY, GITHUB, NOW } from "./data.ts";
 import type { Fixture } from "./fixture.ts";
 
-const BASE: MySignInData = {
+const BASE: MyAiSubscriptionData = {
 	fallback: "instance",
 	csrf: "fixture-csrf",
 	providers: [
@@ -18,8 +18,8 @@ const CONNECTED = { provider: "anthropic", connectedAt: new Date(NOW - 12 * DAY)
 const NEEDS_RECONNECT = { ...CONNECTED, connectedAt: new Date(NOW - 40 * DAY).toISOString(), state: "needs-reconnect" };
 
 /** One state of the page. */
-function state(name: string, data: Partial<MySignInData>): Fixture {
-	return { page: "my-ai-subscription", state: name, html: () => renderMySignIn(GITHUB, { ...BASE, ...data } as MySignInData) };
+function state(name: string, data: Partial<MyAiSubscriptionData>): Fixture {
+	return { page: "my-ai-subscription", state: name, html: () => renderMyAiSubscription(GITHUB, { ...BASE, ...data } as MyAiSubscriptionData) };
 }
 
 export const fixtures: readonly Fixture[] = [

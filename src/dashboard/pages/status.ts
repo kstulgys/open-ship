@@ -1,7 +1,7 @@
 // The status screens of the dashboard: the sign-in and error pages. Each has a title, one sentence and at most one
 // button, in the status layout.
+import { escapeHtml } from "../../shared/html.ts";
 import { statusPage } from "./layout.ts";
-import { escapeHtml } from "./parts.ts";
 
 /** The GitHub sign-in failed; `reason` is a sentence that says why. */
 export function signInFailedPage(reason: string): string {

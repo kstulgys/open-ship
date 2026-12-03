@@ -21,10 +21,11 @@ import { escapeHtml } from "../shared/html.ts";
 import { ConnectFlows } from "./connect-flows.ts";
 import { ASSET_PREFIX, serveAsset } from "./assets.ts";
 import { layout, type PageContext } from "./pages/layout.ts";
-import { type MySignInData, renderMySignIn } from "./pages/my-ai-subscription.ts";
+import { type MyAiSubscriptionData, renderMyAiSubscription } from "./pages/my-ai-subscription.ts";
 import { renderPull } from "./pages/pull-request.ts";
 import { renderRuns } from "./pages/pull-requests.ts";
 import { type ReviewStats, renderReview } from "./pages/reviews.ts";
+import type { StewardPush } from "./pages/parts.ts";
 import { renderRun } from "./pages/run.ts";
 import { renderSpend } from "./pages/spend.ts";
 import {
@@ -82,13 +83,6 @@ const PAGE_SIZE = 50;
 /** How long a Repo permission answer from the Forge is reused. */
 const PERMISSION_TTL_MS = 60_000;
 const STATE_SECONDS = 600;
-
-/** A Steward push, as its comment on the pull request records it. */
-export interface StewardPush {
-	readonly run: string;
-	readonly sha: string;
-	readonly comment: string;
-}
 
 /** The marker names the Steward Run, or one round of it (`<run> round <n>`). */
 const PUSH_MARKER = /<!-- open-ship-steward: (.+?) push ([0-9a-f]{7,64}) -->/;
@@ -292,7 +286,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			login: user.login,
 			...(organization !== undefined && { organization }),
 			...(settings.homeUrl !== undefined && { homeUrl: settings.homeUrl }),
-			mySignIn: flows !== undefined,
+			myAiSubscription: flows !== undefined,
 			signOut: github !== undefined,
 			now: clock.now(),
 		};
@@ -348,14 +342,14 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		}
 		if (path === "/me/sign-in" && personal && flows) {
 			const signIn = await personal.signIns.read(user.login);
-			const data: MySignInData = {
+			const data: MyAiSubscriptionData = {
 				csrf: csrfToken(req, user),
 				...personalFallback(personal),
 				providers: personal.signIns.providers,
 				signIn: signIn ? { provider: signIn.provider, connectedAt: new Date(signIn.connectedAt).toISOString(), state: signIn.state } : null,
 				flow: flows.view(user.login) ?? null,
 			};
-			send(200, data, () => renderMySignIn(page, data));
+			send(200, data, () => renderMyAiSubscription(page, data));
 			return;
 		}
 		if (path === "/spend") {

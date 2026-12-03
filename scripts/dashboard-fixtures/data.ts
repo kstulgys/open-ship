@@ -11,9 +11,9 @@ export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
 
 /** The shell of a Member with GitHub sign-in and Personal sign-ins on. */
-export const GITHUB: PageContext = { login: "kstulgys", organization: "pexx-me", mySignIn: true, signOut: true, now: NOW };
+export const GITHUB: PageContext = { login: "kstulgys", organization: "pexx-me", myAiSubscription: true, signOut: true, now: NOW };
 /** The shell with proxy sign-in, connected Repos of two owners (no organization) and Personal sign-ins off. */
-export const PROXY: PageContext = { login: "a-very-long-github-login-name", mySignIn: false, signOut: false, now: NOW };
+export const PROXY: PageContext = { login: "a-very-long-github-login-name", myAiSubscription: false, signOut: false, now: NOW };
 
 /** A Spend total: `cost` in dollars, or `null` for calls that a subscription paid for. */
 export function spend(cost: number | null, totalTokens = 0): SpendTotal {

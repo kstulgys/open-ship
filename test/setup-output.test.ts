@@ -116,7 +116,7 @@ describe("The output of a setup script", () => {
 
 		const { json, html } = await stewardRunPage(instance, pr);
 		expect(json.setupScripts).toEqual([]);
-		expect(html).toContain("<h2>Steward pushes</h2>");
+		expect(html).toContain("<h2>Steward fixes</h2>");
 		expect(html).not.toContain("Setup scripts");
 	});
 });

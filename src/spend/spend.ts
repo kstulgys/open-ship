@@ -25,6 +25,20 @@ export interface SpendTotal extends SpendTokens {
 	readonly cost: number | null;
 }
 
+/** Several Spend totals added up: the tokens of all, and the cost of those that have one (`null` when none has). */
+export function sumSpendTotals(totals: readonly SpendTotal[]): SpendTotal {
+	const costs = totals.map((t) => t.cost).filter((c): c is number => c !== null);
+	const sum = (pick: (t: SpendTotal) => number) => totals.reduce((total, t) => total + pick(t), 0);
+	return {
+		input: sum((t) => t.input),
+		output: sum((t) => t.output),
+		cacheRead: sum((t) => t.cacheRead),
+		cacheWrite: sum((t) => t.cacheWrite),
+		totalTokens: sum((t) => t.totalTokens),
+		cost: costs.length === 0 ? null : costs.reduce((a, b) => a + b, 0),
+	};
+}
+
 /** What a Run spends on: its Agent, its Repo (`owner/name`) and, for most Runs, its pull request. */
 export interface SpendAccount {
 	readonly agent: SpendAgent;

@@ -4,11 +4,9 @@
 import type { Json, RunSummary } from "../../durable/durable.ts";
 import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../../review/findings.ts";
 import { escapeHtml } from "../../shared/html.ts";
-import { monthOf, type SpendTotal } from "../../spend/spend.ts";
+import { monthOf, type SpendAgent, type SpendTotal } from "../../spend/spend.ts";
 
-export { escapeHtml };
-
-/** A Run with its AI spend, as the pages list it. */
+/** A Run with its Spend, as the pages list it. */
 export type RunRow = RunSummary & { spend: SpendTotal };
 
 // Icons: lucide paths, drawn with the current text colour.
@@ -83,12 +81,10 @@ export function isRunning(status: string): boolean {
 	return status === "running" || status === "waiting" || status === "sleeping";
 }
 
-/** The status of a Run in plain words: Done, Running, Failed or Stopped. */
-export function statusWord(status: string): string {
-	return STATUS_WORDS[status]?.word ?? status;
-}
-
-/** The status of a Run as its badge shows it: the word, the badge variant and the dot of a state that still changes. */
+/**
+ * The status of a Run as its badge shows it: the word (Done, Running, Failed or Stopped), the badge variant and the dot
+ * of a state that still changes. Any other status shows as it is. Each status badge reads its look here.
+ */
 export function statusLook(status: string): { word: string; variant: BadgeVariant; dot: boolean } {
 	const known = STATUS_WORDS[status];
 	return known ? { word: known.word, variant: known.variant, dot: known.dot === true } : { word: status, variant: "outline", dot: false };
@@ -96,16 +92,15 @@ export function statusLook(status: string): { word: string; variant: BadgeVarian
 
 /** The status of a Run as a badge. */
 export function statusBadge(status: string): string {
-	const known = STATUS_WORDS[status];
-	return known ? badge(known.word, known.variant, known.dot) : badge(status, "outline");
+	const look = statusLook(status);
+	return badge(look.word, look.variant, look.dot);
 }
 
 /** The status of the newest Run of an Agent as a badge: "Review: Done". */
 export function agentBadge(agent: string, status: string): string {
-	const known = STATUS_WORDS[status];
-	const variant = known?.variant ?? "outline";
-	const dot = known?.dot ? '<span class="badge-dot" aria-hidden="true"></span>' : "";
-	return `<span class="badge badge-${variant} agent-badge">${dot}<span class="badge-agent">${escapeHtml(agent)}</span><span class="sr-only">:</span> ${escapeHtml(known?.word ?? status)}</span>`;
+	const look = statusLook(status);
+	const dot = look.dot ? '<span class="badge-dot" aria-hidden="true"></span>' : "";
+	return `<span class="badge badge-${look.variant} agent-badge">${dot}<span class="badge-agent">${escapeHtml(agent)}</span><span class="sr-only">:</span> ${escapeHtml(look.word)}</span>`;
 }
 
 const AGENT_NAMES: Readonly<Record<string, string>> = {
@@ -123,19 +118,29 @@ export function agentName(run: Pick<RunSummary, "workflow">): string {
 	return AGENT_NAMES[run.workflow] ?? run.workflow;
 }
 
+/** The name of an Agent of the Spend ledger ("review"), as GitHub shows it ("Review"). */
+export function spendAgentName(agent: SpendAgent | string): string {
+	return AGENT_NAMES[`openship.${agent}`] ?? agent;
+}
+
+/** A Repo (`owner/name`) as a URL path, each part encoded. */
+function repoPath(repo: string): string {
+	return repo.split("/").map(encodeURIComponent).join("/");
+}
+
 /** The dashboard page of a pull request. */
 export function pullHref(repo: string, number: number): string {
-	return `/pulls/${repo.split("/").map(encodeURIComponent).join("/")}/${number}`;
+	return `/pulls/${repoPath(repo)}/${number}`;
 }
 
 /** The pull request on GitHub. */
 export function githubPullUrl(repo: string, number: number): string {
-	return `https://github.com/${repo.split("/").map(encodeURIComponent).join("/")}/pull/${number}`;
+	return `https://github.com/${repoPath(repo)}/pull/${number}`;
 }
 
 /** A commit on GitHub. */
 export function githubCommitUrl(repo: string, sha: string): string {
-	return `https://github.com/${repo.split("/").map(encodeURIComponent).join("/")}/commit/${encodeURIComponent(sha)}`;
+	return `https://github.com/${repoPath(repo)}/commit/${encodeURIComponent(sha)}`;
 }
 
 /** The dashboard page of a Run. */
@@ -148,10 +153,15 @@ export function dollars(cost: number): string {
 	return cost > 0 && cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`;
 }
 
-/** The AI spend of a total: dollars, or "Paid by subscription" when the calls have tokens and no cost. */
-export function usd(total: SpendTotal): string {
-	if (total.cost === null) return total.totalTokens > 0 ? "Paid by subscription" : "$0.00";
-	return dollars(total.cost);
+/** Whether a subscription paid for the calls of a Spend total: they have tokens and no cost. */
+export function paidBySubscription(total: SpendTotal): boolean {
+	return total.cost === null && total.totalTokens > 0;
+}
+
+/** A Spend total as the pages show it: dollars, or "Paid by subscription" when a subscription paid for the calls. */
+export function dollarsOrSubscription(total: SpendTotal): string {
+	if (paidBySubscription(total)) return "Paid by subscription";
+	return dollars(total.cost ?? 0);
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -340,18 +350,47 @@ export function problemCount(count: number): string {
 	return count === 1 ? "1 problem" : `${count} problems`;
 }
 
-/** A commit that the Steward pushed, with the comment it posted. */
+/** A commit that the Steward pushed, with the comment it posted on the pull request. */
 export interface StewardPush {
+	/** The Steward Run that pushed it. */
 	readonly run: string;
 	readonly sha: string;
 	readonly comment: string;
 }
 
+/** A link to the Run page, as a small button. */
+export function viewRunButton(name: string): string {
+	return `<a class="${buttonClass("ghost", "sm")}" href="${runHref(name)}">View Run${icon("arrow-right")}</a>`;
+}
+
+/**
+ * The "Steward fixes" card of the pull request page and the Run page: each commit that the Steward pushed, with its
+ * comment. `waiting`: the Steward can still push (the pull request page, or a Run that still works), so the empty
+ * state says "No fixes yet". `runLinks`: each fix links to its Run.
+ */
+export function stewardFixesCard(parts: { repo: string | undefined; pushes: readonly StewardPush[]; waiting: boolean; runLinks?: boolean }): string {
+	const title = "Steward fixes";
+	if (parts.pushes.length === 0) {
+		return card({
+			title,
+			body: parts.waiting
+				? emptyState({ icon: "git-pull-request", title: "No fixes yet", description: "When the Steward pushes a fix, the fix shows here." })
+				: emptyState({ icon: "git-pull-request", title: "No fixes", description: "The Steward pushed no fix." }),
+		});
+	}
+	const count = parts.pushes.length === 1 ? "1 fix" : `${parts.pushes.length} fixes`;
+	return card({
+		title,
+		description: `The Steward pushed ${count}.`,
+		body: pushList(parts.repo, parts.pushes, parts.runLinks ? (p) => viewRunButton(p.run) : undefined),
+	});
+}
+
 /**
  * The Steward pushes as a list: each short commit (a link to the commit on GitHub when the Repo is known), its comment
- * and, with `action`, a control beside the commit. The pull request page and the Run page use it.
+ * and, with `action`, a control beside the commit.
  */
-export function pushList(repo: string | undefined, pushes: readonly StewardPush[], action?: (push: StewardPush) => string): string {
+function pushList(repo: string | undefined, pushes: readonly StewardPush[], action?: (push: StewardPush) => string): string {
 	const items = pushes
 		.map((p) => {
 			const sha = `<code>${escapeHtml(p.sha.slice(0, 12))}</code>`;

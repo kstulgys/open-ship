@@ -5,12 +5,13 @@
 // the dashboard spec: a Personal sign-in is "your AI subscription", the Fallback Payer is "the backup subscription" and
 // the Instance Credential is "the AI account of this Open Ship".
 import type { PersonalFallback } from "../../instance-config/instance-config.ts";
+import { escapeHtml } from "../../shared/html.ts";
 import type { FlowView } from "../connect-flows.ts";
 import { layout, type PageContext } from "./layout.ts";
-import { alert, badge, buttonClass, card, escapeHtml, field, icon, linkButton, timeTag } from "./parts.ts";
+import { alert, badge, buttonClass, card, field, icon, linkButton, timeTag } from "./parts.ts";
 
 /** The "My AI subscription" page of the signed-in Member. The fallback tells what pays when the Member has no working Personal sign-in. */
-export type MySignInData = PersonalFallback & {
+export type MyAiSubscriptionData = PersonalFallback & {
 	readonly csrf: string;
 	readonly providers: readonly { readonly id: string; readonly name: string }[];
 	/** `connectedAt` as an ISO time. */
@@ -30,7 +31,7 @@ function withoutSignIn(data: PersonalFallback, youPay: boolean): string {
 }
 
 /** The name of a provider as the Instance offers it; its id when the Instance no longer offers it. */
-function providerName(data: MySignInData, id: string): string {
+function providerName(data: MyAiSubscriptionData, id: string): string {
 	return data.providers.find((p) => p.id === id)?.name ?? id;
 }
 
@@ -43,7 +44,7 @@ function openFlow(flow: FlowView | null): boolean {
 const SPINNER =
 	'<svg class="spinner" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
 
-export function renderMySignIn(context: PageContext, data: MySignInData): string {
+export function renderMyAiSubscription(context: PageContext, data: MyAiSubscriptionData): string {
 	const csrf = `<input type="hidden" name="csrf" value="${escapeHtml(data.csrf)}">`;
 	const connectForm = (provider: string, label: string, variant: "primary" | "outline") =>
 		`<form method="post" action="/me/sign-in/connect">${csrf}<input type="hidden" name="provider" value="${escapeHtml(provider)}"><button class="${buttonClass(variant)}">${escapeHtml(label)}</button></form>`;
@@ -108,7 +109,7 @@ export function renderMySignIn(context: PageContext, data: MySignInData): string
 }
 
 /** The connect flow as one step card: the steps for the Member, then Cancel. A failed flow shows its error and Close. */
-function flowCard(data: MySignInData, flow: FlowView, csrf: string): string {
+function flowCard(data: MyAiSubscriptionData, flow: FlowView, csrf: string): string {
 	const name = escapeHtml(providerName(data, flow.provider));
 	const end = (label: string) =>
 		`<form method="post" action="/me/sign-in/cancel">${csrf}<button class="${buttonClass("outline")}">${label}</button></form>`;

@@ -1,14 +1,15 @@
 // The home page (`/`): the pull requests of the current page of Runs, one row each, newest activity first. Each row
-// shows the Repo, the pull request number with a link to GitHub, a badge for each Agent that ran, the AI spend and the
+// shows the Repo, the pull request number with a link to GitHub, a badge for each Agent that ran, the Spend and the
 // time of the newest activity. A Run with no pull request is a row of its own. The paging stays by Runs.
-import type { SpendTotal } from "../../spend/spend.ts";
+import { sumSpendTotals } from "../../spend/spend.ts";
+import { escapeHtml } from "../../shared/html.ts";
 import { layout, type PageContext } from "./layout.ts";
 import {
 	agentBadge,
 	agentName,
 	card,
+	dollarsOrSubscription,
 	emptyState,
-	escapeHtml,
 	githubPullUrl,
 	icon,
 	pullHref,
@@ -16,7 +17,6 @@ import {
 	type RunRow,
 	table,
 	timeTag,
-	usd,
 } from "./parts.ts";
 
 /** The Agents that get a badge on a row, in the order of the badges. The Repo config check and the Classifier do not. */
@@ -32,6 +32,11 @@ interface PullRow {
 /** The time of the newest activity of a Run: its end, or its start while it runs. */
 function activityOf(run: RunRow): number {
 	return Math.max(run.startedAt ?? 0, run.endedAt ?? 0);
+}
+
+/** The time of the newest activity of a row: the newest activity of its Runs. */
+function newestActivity(row: PullRow): number {
+	return Math.max(...row.runs.map(activityOf));
 }
 
 /** The Runs grouped by pull request, newest activity first. `runs` comes newest first, as the paging gives it. */
@@ -52,22 +57,7 @@ function pullRows(runs: readonly RunRow[]): PullRow[] {
 			rows.push(added);
 		}
 	}
-	const newest = (row: PullRow) => Math.max(...row.runs.map(activityOf));
-	return rows.sort((a, b) => newest(b) - newest(a));
-}
-
-/** The AI spend of several Runs: the tokens added up, and the cost of the Runs that have one (`null` when none has). */
-function spendOf(runs: readonly RunRow[]): SpendTotal {
-	const costs = runs.map((r) => r.spend.cost).filter((c): c is number => c !== null);
-	const sum = (pick: (s: SpendTotal) => number) => runs.reduce((total, r) => total + pick(r.spend), 0);
-	return {
-		input: sum((s) => s.input),
-		output: sum((s) => s.output),
-		cacheRead: sum((s) => s.cacheRead),
-		cacheWrite: sum((s) => s.cacheWrite),
-		totalTokens: sum((s) => s.totalTokens),
-		cost: costs.length === 0 ? null : costs.reduce((a, b) => a + b, 0),
-	};
+	return rows.sort((a, b) => newestActivity(b) - newestActivity(a));
 }
 
 /** The first cell: a link that opens the row (the pull request page, or the Run page), and the link to GitHub. */
@@ -93,7 +83,7 @@ function badgesCell(row: PullRow): string {
 
 /** The newest activity of a row, as a relative time. */
 function timeCell(context: PageContext, row: PullRow): string {
-	const newest = Math.max(...row.runs.map(activityOf));
+	const newest = newestActivity(row);
 	return timeTag(newest > 0 ? newest : undefined, context.now);
 }
 
@@ -102,7 +92,7 @@ export function renderRuns(context: PageContext, runs: readonly RunRow[], next: 
 	const rows = pullRows(runs);
 	const list = table(
 		[{ label: "Pull request" }, { label: "Agents" }, { label: "AI spend", numeric: true }, { label: "Last activity", numeric: true }],
-		rows.map((row) => [pullCell(row), badgesCell(row), usd(spendOf(row.runs)), timeCell(context, row)]),
+		rows.map((row) => [pullCell(row), badgesCell(row), dollarsOrSubscription(sumSpendTotals(row.runs.map((r) => r.spend))), timeCell(context, row)]),
 	);
 	const empty = emptyState({
 		icon: "git-pull-request",

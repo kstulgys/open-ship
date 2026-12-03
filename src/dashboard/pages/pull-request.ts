@@ -1,29 +1,31 @@
-// The page of one pull request (`/pulls/<owner>/<repo>/<number>`), as a story: the AI spend and a link to GitHub at the
+// The page of one pull request (`/pulls/<owner>/<repo>/<number>`), as a story: the Spend and a link to GitHub at the
 // top, then the Findings of the newest Review by Severity, then the Steward pushes, then all the Runs of the pull request.
 import type { Json } from "../../durable/durable.ts";
 import type { SpendTotal } from "../../spend/spend.ts";
+import { escapeHtml } from "../../shared/html.ts";
 import { layout, type PageContext } from "./layout.ts";
 import {
 	agentName,
-	buttonClass,
 	card,
+	dollarsOrSubscription,
 	emptyState,
-	escapeHtml,
 	findingGroups,
 	findingViews,
 	githubPullUrl,
 	icon,
 	isRunning,
 	linkButton,
+	paidBySubscription,
 	problemCount,
-	pushList,
 	relativeTime,
 	runHref,
 	type RunRow,
+	type StewardPush,
 	statusBadge,
+	stewardFixesCard,
 	table,
 	timeTag,
-	usd,
+	viewRunButton,
 } from "./parts.ts";
 
 export interface PullPageData {
@@ -31,27 +33,21 @@ export interface PullPageData {
 	pullRequest: number;
 	runs: readonly RunRow[];
 	findings: readonly { run: string; findings: Json }[];
-	pushes: readonly { run: string; sha: string; comment: string }[];
+	pushes: readonly StewardPush[];
 	spend: SpendTotal;
 }
 
-/** A link to the Run page, as a small button. */
-function runLink(name: string): string {
-	return `<a class="${buttonClass("ghost", "sm")}" href="${runHref(name)}">View Run${icon("arrow-right")}</a>`;
-}
-
-/** The AI spend of the pull request: one large number, or "Paid by subscription". */
+/** The Spend of the pull request: one large number, or "Paid by subscription". */
 function spendCard(total: SpendTotal): string {
-	const note =
-		total.cost === null && total.totalTokens > 0
-			? "An AI subscription paid for the AI calls of this pull request, so they have no dollar cost."
-			: total.totalTokens === 0
-				? "Open Ship made no AI calls for this pull request yet."
-				: "What Open Ship spent on AI for this pull request.";
+	const note = paidBySubscription(total)
+		? "An AI subscription paid for the AI calls of this pull request, so they have no dollar cost."
+		: total.totalTokens === 0
+			? "Open Ship made no AI calls for this pull request yet."
+			: "What Open Ship spent on AI for this pull request.";
 	return card({
 		title: "AI spend",
 		description: note,
-		body: `<p class="stat"><span class="stat-value">${usd(total)}</span></p>`,
+		body: `<p class="stat"><span class="stat-value">${dollarsOrSubscription(total)}</span></p>`,
 	});
 }
 
@@ -109,36 +105,18 @@ function reviewCard(data: PullPageData, now: number): string {
 						(r) =>
 							`<section class="earlier-review"><div class="item-header"><h3 class="section-title">Review${
 								startedAt(r.run) === undefined ? "" : `, ${escapeHtml(relativeTime(startedAt(r.run)!, now))}`
-							}</h3>${runLink(r.run)}</div>${problems(r.run, r.findings)}</section>`,
+							}</h3>${viewRunButton(r.run)}</div>${problems(r.run, r.findings)}</section>`,
 					)
 					.join("")}</div></details>`;
 	return card({
 		title: "Review",
 		description,
-		action: runLink(newest.run),
+		action: viewRunButton(newest.run),
 		body: `${problems(newest.run, newest.findings)}${older}`,
 	});
 }
 
-/** The Steward pushes, each with its short commit, its comment and a link to its Run. */
-function pushesCard(data: PullPageData): string {
-	if (data.pushes.length === 0)
-		return card({
-			title: "Steward fixes",
-			body: emptyState({
-				icon: "git-pull-request",
-				title: "No fixes yet",
-				description: "When the Steward pushes a fix to this pull request, the fix shows here.",
-			}),
-		});
-	return card({
-		title: "Steward fixes",
-		description: `The Steward pushed ${data.pushes.length === 1 ? "1 fix" : `${data.pushes.length} fixes`} to this pull request.`,
-		body: pushList(data.repo, data.pushes, (p) => runLink(p.run)),
-	});
-}
-
-/** All the Runs of the pull request: Agent, status, start time and AI spend, each with a link to its Run page. */
+/** All the Runs of the pull request: Agent, status, start time and Spend, each with a link to its Run page. */
 function runsCard(runs: readonly RunRow[], now: number): string {
 	if (runs.length === 0)
 		return card({
@@ -156,7 +134,7 @@ function runsCard(runs: readonly RunRow[], now: number): string {
 				}</span></a>`,
 				statusBadge(r.status),
 				timeTag(r.startedAt, now),
-				usd(r.spend),
+				dollarsOrSubscription(r.spend),
 			]),
 		),
 	});
@@ -170,6 +148,6 @@ export function renderPull(context: PageContext, data: PullPageData): string {
 		title: `${data.repo}#${data.pullRequest}`,
 		nav: "pulls",
 		header,
-		body: `${spendCard(data.spend)}${reviewCard(data, context.now)}${pushesCard(data)}${runsCard(data.runs, context.now)}`,
+		body: `${spendCard(data.spend)}${reviewCard(data, context.now)}${stewardFixesCard({ repo: data.repo, pushes: data.pushes, waiting: true, runLinks: true })}${runsCard(data.runs, context.now)}`,
 	});
 }
