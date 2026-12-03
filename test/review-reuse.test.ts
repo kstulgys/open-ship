@@ -1,6 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 function reviewChecks(t: TestInstance, pr: FakePullRequest) {
 	return t.forge.checks(pr.repo).filter((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
@@ -19,7 +26,10 @@ index 3333333..4444444 100644
  }
 `;
 
-describe("A push that leaves the diff the same", () => {
+describe.each(RUNTIMES)("A push that leaves the diff the same (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -27,7 +37,7 @@ describe("A push that leaves the diff the same", () => {
 	});
 
 	async function reviewed(number: number) {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
 		const pr = t.forge.addPullRequest({ repo: "acme/app", number });
 		t.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
@@ -95,7 +105,10 @@ describe("A push that leaves the diff the same", () => {
 });
 
 
-describe("Reuse after a resolved Important thread", () => {
+describe.each(RUNTIMES)("Reuse after a resolved Important thread (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -103,7 +116,7 @@ describe("Reuse after a resolved Important thread", () => {
 	});
 
 	async function reviewed(number: number, severity: "important" | "nit") {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
 		const pr = t.forge.addPullRequest({ repo: "acme/app", number });
 		t.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1.", severity }]);
@@ -151,3 +164,4 @@ describe("Reuse after a resolved Important thread", () => {
 		expect(t.lens.calls).toBe(calls);
 	});
 });
+

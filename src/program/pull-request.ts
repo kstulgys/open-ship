@@ -1,0 +1,207 @@
+// The pull request aggregate: the Review Runs of one pull request, and the records that its Reviews keep, such as the
+// last Review, the Findings of each Run and the Review subscription. Its id is the Instance id, a slash and
+// `owner/repo#number`, so two Instances on one Instance stack never share one.
+import * as Domain from "@alchemy.run/domain";
+import * as Schema from "effect/Schema";
+import { type InstanceId, objectKey } from "./instance-id.ts";
+
+/** A JSON value: the input and the state of a Run, and the value of a record. */
+const Json = Schema.Unknown;
+
+/** The id of a pull request aggregate: `<Instance id>/<owner>/<repo>#<number>`. */
+export const PullRequestId = Schema.String;
+
+/**
+ * The id of the pull request aggregate that a Run name or a record key belongs to. Each one starts with
+ * `owner/repo#number`, as `owner/repo#12/review/<sha>` does. `undefined` for a key that names no pull request.
+ */
+export function pullRequestOf(instance: InstanceId, key: string): string | undefined {
+	const match = /^([^/#\s]+\/[^/#\s]+#\d+)(?:\/|$)/.exec(key);
+	return match ? objectKey(instance, match[1]!) : undefined;
+}
+
+/** How a Run ended. `stopped`: a Spend limit or a refused payment ended it before its last step. */
+export const RunOutcome = Schema.Literals(["done", "failed", "stopped"]);
+
+const Run = Schema.Struct({
+	/** The Durable workflow that the Run carries out, by name. */
+	workflow: Schema.String,
+	input: Json,
+	/** What pays for the model calls of the Run, decided when it started. */
+	paidBy: Json,
+	/** The step that runs next, and the state that it gets. */
+	phase: Schema.String,
+	state: Json,
+	/** How many steps the Run has recorded. A step result for another count comes from a step that ran twice. */
+	steps: Schema.Number,
+	status: Schema.Literals(["running", "done", "failed", "stopped"]),
+});
+
+export const PullRequestState = Schema.Struct({
+	/** The request IDs (webhook deliveries) that started a Run. */
+	requests: Schema.Array(Schema.String),
+	/** Every Run of the pull request, by Run name. */
+	runs: Schema.Record(Schema.String, Run),
+	/** For a Run name that started again: how many Runs it has, and the name of the latest (`<name>/<count>`). */
+	series: Schema.Record(Schema.String, Schema.Struct({ count: Schema.Number, latest: Schema.String })),
+	/** The records of the Reviews, by key. */
+	records: Schema.Record(Schema.String, Json),
+});
+export type PullRequestState = typeof PullRequestState.Type;
+
+export const INITIAL_STATE: PullRequestState = { requests: [], runs: {}, series: {}, records: {} };
+
+export class RunStarted extends Domain.Event("RunStarted", {
+	run: Schema.String,
+	requestId: Schema.String,
+	/** The Run name that a person asked for again, and the number of this Run of it. */
+	again: Schema.optional(Schema.Struct({ name: Schema.String, count: Schema.Number })),
+	workflow: Schema.String,
+	phase: Schema.String,
+	input: Json,
+	paidBy: Json,
+}) {}
+
+export class StepRecorded extends Domain.Event("StepRecorded", {
+	run: Schema.String,
+	steps: Schema.Number,
+	phase: Schema.String,
+	state: Json,
+}) {}
+
+export class RunEnded extends Domain.Event("RunEnded", { run: Schema.String, outcome: RunOutcome }) {}
+
+export class RecordWritten extends Domain.Event("RecordWritten", { key: Schema.String, value: Json }) {}
+
+/** The request ID started a Run before: GitHub delivered the webhook again. */
+export class DuplicateRequest extends Domain.Rejection("DuplicateRequest") {}
+/** A Run of this name exists, and the request does not ask for another. */
+export class RunExists extends Domain.Rejection("RunExists") {}
+/** The latest Run of this name still runs. */
+export class RunActive extends Domain.Rejection("RunActive") {}
+/** The Run ended, or the step was recorded before: a step that runs again after a restart records nothing. */
+export class StaleStep extends Domain.Rejection("StaleStep") {}
+
+/**
+ * Start a Run of a Durable workflow. `again: "never"`: a Run of this name that exists blocks the start. `"when-idle"`:
+ * when every earlier Run of the name has ended, start another one, named `<name>/2` and so on.
+ */
+export class StartRun extends Domain.Command("StartRun", {
+	input: {
+		pullRequest: PullRequestId,
+		name: Schema.String,
+		requestId: Schema.String,
+		again: Schema.Literals(["never", "when-idle"]),
+		workflow: Schema.String,
+		phase: Schema.String,
+		input: Json,
+		paidBy: Json,
+	},
+	events: [RunStarted],
+	rejects: [DuplicateRequest, RunExists, RunActive],
+	reply: { run: Schema.String },
+}) {}
+
+/** Record the result of the step that ran after `steps` steps: the next step and its state. */
+export class RecordStep extends Domain.Command("RecordStep", {
+	input: { pullRequest: PullRequestId, run: Schema.String, steps: Schema.Number, phase: Schema.String, state: Json },
+	events: [StepRecorded],
+	rejects: [StaleStep],
+}) {}
+
+/** End the Run after its step number `steps`. */
+export class EndRun extends Domain.Command("EndRun", {
+	input: { pullRequest: PullRequestId, run: Schema.String, steps: Schema.Number, outcome: RunOutcome },
+	events: [RunEnded],
+	rejects: [StaleStep],
+}) {}
+
+export class WriteRecord extends Domain.Command("WriteRecord", {
+	input: { pullRequest: PullRequestId, key: Schema.String, value: Json },
+	events: [RecordWritten],
+}) {}
+
+/** Why a request to start a Run would start nothing; `undefined` when it would start one. */
+export function startBlocked(
+	state: PullRequestState,
+	request: { readonly name: string; readonly requestId: string; readonly again: "never" | "when-idle" },
+): "duplicate-request" | "run-exists" | "run-active" | undefined {
+	if (state.requests.includes(request.requestId)) return "duplicate-request";
+	if (state.runs[request.name] === undefined) return undefined;
+	if (request.again !== "when-idle") return "run-exists";
+	const latest = state.series[request.name]?.latest ?? request.name;
+	return state.runs[latest]?.status === "running" ? "run-active" : undefined;
+}
+
+/** A step result or an end of the Run fits only the Run that is running, after exactly `steps` steps. */
+function current(state: PullRequestState, run: string, steps: number): boolean {
+	const found = state.runs[run];
+	return found?.status === "running" && found.steps === steps;
+}
+
+export class PullRequest extends Domain.Aggregate("PullRequest", {
+	id: PullRequestId,
+	state: PullRequestState,
+	initial: INITIAL_STATE,
+	commands: [StartRun, RecordStep, EndRun, WriteRecord],
+	keyOf: (command) => command.pullRequest,
+	decide: {
+		StartRun: (state, command) => {
+			const blocked = startBlocked(state, command);
+			if (blocked === "duplicate-request") return new DuplicateRequest();
+			if (blocked === "run-exists") return new RunExists();
+			if (blocked === "run-active") return new RunActive();
+			const { requestId, workflow, phase, input, paidBy } = command;
+			const count = state.runs[command.name] === undefined ? undefined : (state.series[command.name]?.count ?? 1) + 1;
+			const run = count === undefined ? command.name : `${command.name}/${count}`;
+			return [
+				new RunStarted({
+					run,
+					requestId,
+					...(count !== undefined && { again: { name: command.name, count } }),
+					workflow,
+					phase,
+					input,
+					paidBy,
+				}),
+			];
+		},
+		RecordStep: (state, { run, steps, phase, state: next }) =>
+			current(state, run, steps) ? [new StepRecorded({ run, steps: steps + 1, phase, state: next })] : new StaleStep(),
+		EndRun: (state, { run, steps, outcome }) => (current(state, run, steps) ? [new RunEnded({ run, outcome })] : new StaleStep()),
+		WriteRecord: (_state, { key, value }) => [new RecordWritten({ key, value })],
+	},
+	evolve: {
+		RunStarted: (state, event) => ({
+			...state,
+			requests: [...state.requests, event.requestId],
+			runs: {
+				...state.runs,
+				[event.run]: {
+					workflow: event.workflow,
+					input: event.input,
+					paidBy: event.paidBy,
+					phase: event.phase,
+					state: null,
+					steps: 0,
+					status: "running" as const,
+				},
+			},
+			series: event.again ? { ...state.series, [event.again.name]: { count: event.again.count, latest: event.run } } : state.series,
+		}),
+		StepRecorded: (state, event) => {
+			const run = state.runs[event.run];
+			if (!run) return state;
+			return { ...state, runs: { ...state.runs, [event.run]: { ...run, phase: event.phase, state: event.state, steps: event.steps } } };
+		},
+		RunEnded: (state, event) => {
+			const run = state.runs[event.run];
+			if (!run) return state;
+			return { ...state, runs: { ...state.runs, [event.run]: { ...run, status: event.outcome } } };
+		},
+		RecordWritten: (state, event) => ({ ...state, records: { ...state.records, [event.key]: event.value } }),
+	},
+	reply: {
+		StartRun: (_state, events) => ({ run: events.find((e): e is RunStarted => e._tag === "RunStarted")?.run ?? "" }),
+	},
+}) {}

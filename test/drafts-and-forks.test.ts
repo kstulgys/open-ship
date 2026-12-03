@@ -1,12 +1,22 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 function reviewChecks(t: TestInstance, pr: FakePullRequest) {
 	return t.forge.checks(pr.repo).filter((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
 }
 
-describe("Draft and fork pull requests", () => {
+describe.each(RUNTIMES)("Draft and fork pull requests (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -14,7 +24,7 @@ describe("Draft and fork pull requests", () => {
 	});
 
 	it("skips an automatic Review of a draft and posts one tip comment that says why", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 1, draft: true });
 
@@ -30,7 +40,7 @@ describe("Draft and fork pull requests", () => {
 	});
 
 	it("reviews a draft once it is marked ready for review", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const draft = instance.forge.addPullRequest({ repo: "acme/app", number: 2, draft: true });
 		await instance.sendPullRequest("opened", draft);
@@ -44,7 +54,7 @@ describe("Draft and fork pull requests", () => {
 	});
 
 	it("skips an automatic Review of a fork pull request and posts a tip comment", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 3, fork: true, author: "contributor" });
 
@@ -58,7 +68,7 @@ describe("Draft and fork pull requests", () => {
 	});
 
 	it("posts no tip in a Repo set to manual, where no automatic Review was expected", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 4, draft: true });
 
@@ -72,7 +82,7 @@ describe("Draft and fork pull requests", () => {
 		["draft", { draft: true }],
 		["fork", { fork: true, author: "contributor" }],
 	])("reviews a %s pull request on a Command", async (_kind, fields) => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		instance.forge.setPermission("acme/app", "maintainer", "write");
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 5, ...fields });
@@ -84,3 +94,4 @@ describe("Draft and fork pull requests", () => {
 		expect(reviewChecks(instance, pr)).toHaveLength(1);
 	});
 });
+
