@@ -50,8 +50,10 @@ export interface FakePullRequest {
 	readonly baseRef: string;
 	readonly baseSha: string;
 	readonly diff: string;
-	/** False once `close` closed the pull request. */
+	/** False once `close` or `merge` closed the pull request. */
 	readonly open: boolean;
+	/** True once `merge` merged the pull request. */
+	readonly merged?: boolean;
 	/** Every file of the head commit, by path. */
 	readonly files: Readonly<Record<string, FakeFile>>;
 	/** The changed-file count that `getPullRequest` reports; without it, the files of `diff`. */
@@ -312,6 +314,11 @@ export class FakeForge implements Forge, ForgeSignIn {
 		const old = this.#pull({ repo: parseRepo(pr.repo), number: pr.number });
 		if (commitDiff !== undefined) this.#commitDiffs.set(`${old.repo}@${old.headSha}...${fields.headSha}`, { diff: commitDiff, linear: !merge });
 		return this.addPullRequest({ ...old, ...fields });
+	}
+
+	/** Merge a pull request, as a person does on GitHub: it is closed and merged. */
+	merge(pr: FakePullRequest): FakePullRequest {
+		return this.addPullRequest({ ...this.#pull({ repo: parseRepo(pr.repo), number: pr.number }), open: false, merged: true });
 	}
 
 	/** Close a pull request, as a person does on GitHub. */
@@ -881,6 +888,7 @@ export class FakeForge implements Forge, ForgeSignIn {
 			body: p.body,
 			draft: p.draft,
 			open: p.open,
+			merged: p.merged === true,
 			author: p.author,
 			authorIsBot: p.authorType === "Bot",
 			headRef: p.headRef,
