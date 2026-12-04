@@ -35,6 +35,7 @@ import { InstanceAggregate, instanceAggregateId } from "../../src/program/instan
 import type { SignInStore } from "../../src/models/sign-in-store.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
 import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeRuns, resumeSagas } from "./program-hosts.ts";
+import { deliveryPending, resumeDeliveries } from "./delivery-hosts.ts";
 import { resumeStewardSessions } from "../../src/program/steward-work.ts";
 import { TestClock } from "./test-clock.ts";
 import type { SandboxDriver } from "../../src/sandbox/sandbox-parts.ts";
@@ -50,6 +51,8 @@ export const WEBHOOK_SECRET = "test-webhook-secret";
 interface Instance {
 	readonly url: string;
 	readonly spend: InstanceSpendView;
+	/** Whether the Dispatcher did not finish with the delivery `deliveryId` yet. */
+	dispatching(deliveryId: string): Promise<boolean>;
 	close(): Promise<void>;
 }
 
@@ -333,6 +336,7 @@ export class TestInstance {
 			await server.run(resumeRuns(kept.domain));
 			await server.run(resumeSagas(kept));
 			await server.run(resumeStewardSessions(kept.domain.control.commits.filter((c) => c.aggregate === "StewardSession").map((c) => c.id)));
+			await server.run(resumeDeliveries(kept.domain));
 		}
 		kept.booted = true;
 		const unfollow = this.clock.follow((ms) => void server.run(EffectTestClock.adjust(ms)).then(() => server.run(kept.domain.control.drain)));
@@ -381,6 +385,7 @@ export class TestInstance {
 		};
 		return {
 			url: server.url,
+			dispatching: (deliveryId) => server.run(deliveryPending(kept.domain, deliveryId)),
 			async close() {
 				unfollow();
 				await server.close();
@@ -587,7 +592,21 @@ export class TestInstance {
 			body,
 		});
 		await response.arrayBuffer();
+		if (response.status === 202) await this.#dispatched(deliveryId);
 		return { status: response.status };
+	}
+
+	/**
+	 * Wait until the Dispatcher finished with a delivery that the Instance accepted, as a test reads the Forge after a
+	 * delivery. A stop of the Instance ends the wait: the next boot dispatches the delivery.
+	 */
+	async #dispatched(deliveryId: string): Promise<void> {
+		const instance = this.#instance;
+		while (instance !== undefined && this.#instance === instance) {
+			const pending = await instance.dispatching(deliveryId).catch(() => false);
+			if (!pending) return;
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
 	}
 
 	/** Send a `pull_request` webhook for a pull request held by the fake Forge. */

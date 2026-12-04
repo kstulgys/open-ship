@@ -121,8 +121,13 @@ const webhook = (request: Request) =>
 		if (instance.kind === "setup") return text(503, SETUP_WAIT_TEXT);
 		const result = yield* Effect.promise(() => readWebhook(instance.config.github.webhookSecret, Object.fromEntries(request.headers), body));
 		if (!result.ok) return text(result.status, result.reason);
-		yield* (yield* Deliveries).deliver(id, result.event);
-		return text(202, "accepted");
+		// The answer comes once the delivery is kept, not once Open Ship acted on it. A delivery that was not kept gets 503,
+		// so the Forge can send it again.
+		const kept = yield* (yield* Deliveries).deliver(id, result.event).pipe(
+			Effect.as(true),
+			Effect.catchTag("DeliveryNotKept", () => Effect.succeed(false)),
+		);
+		return kept ? text(202, "accepted") : text(503, "try again later");
 	});
 
 /**

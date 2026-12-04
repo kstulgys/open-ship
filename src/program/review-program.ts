@@ -57,14 +57,13 @@ import { backendDefinition } from "../sandbox/backends.ts";
 import { resolveWorkspaceEnvironment } from "../sandbox/environment.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 import { createStewardEngine, type StewardEngine } from "../steward/steward.ts";
-import { errorText, ForgeAccessError } from "../shared/errors.ts";
+import { errorText } from "../shared/errors.ts";
 import { InstanceConfigSource, type LoadedInstance } from "./config-source.ts";
 import type { SetupAppStore } from "../forge/setup-page.ts";
 import type { SpendAccount } from "../spend/spend.ts";
 import { SignInStoreError } from "../models/sign-in-store.ts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { Deliveries } from "./deliveries.ts";
 import { InstanceAggregate } from "./instance-aggregate.ts";
 import { type InstanceId, instanceOfKey } from "./instance-id.ts";
 import { deviceIdOf, githubAppStore, type InstanceSpend, instanceSpend, signInRecords, subscriptionSignInStore } from "./instance-store.ts";
@@ -78,7 +77,8 @@ import { MergeQueueStamps, RepoConfigCheck, repoRunHandlers, RepoRunStarts, repo
 import { repoRunSettingsLive } from "./repo-runs-live.ts";
 import { HostStops, NeverStops } from "./saga-runs.ts";
 import { type AgentAsked, agentAskedKey, type ConversationUsage, HostToolRunner, ReviewAgents, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
-import { RequestClaims } from "./request-claims.ts";
+import { DeliveryInbox, Dispatch } from "./delivery-inbox.ts";
+import { DispatchLive, inboxDeliveriesLive } from "./dispatch-live.ts";
 import { RunInstances, runHost, runRecords, RunSteps, RunStepsLive } from "./runs.ts";
 import { configuredSandboxBackends, EXEC_TARGET, type OpenShipSandboxHandle, RoundSpecs, roundSandboxesLive, roundSpecsLive, SandboxBackends } from "./sandboxes.ts";
 import { StewardAgentsLive, stewardProcess, StewardTools } from "./steward-agent.ts";
@@ -164,7 +164,6 @@ type Instances = Context.Service.Shape<typeof InstanceAggregate>;
 interface DomainClients {
 	readonly prs: PullRequests;
 	readonly instances: Instances;
-	readonly claims: Context.Service.Shape<typeof RequestClaims>;
 	readonly pushes: Context.Service.Shape<typeof StewardPushes>;
 	readonly stewardSessions: Context.Service.Shape<typeof StewardSession>;
 	/** The Classifier runs, and the Findings that each Classifier posted. */
@@ -206,7 +205,6 @@ const bindDomain = Layer.effectDiscard(
 		const late = yield* LateDomain;
 		const prs = yield* PullRequest;
 		const instances = yield* InstanceAggregate;
-		const claims = yield* RequestClaims;
 		const pushes = yield* StewardPushes;
 		const stewardSessions = yield* StewardSession;
 		const classifierRuns = yield* ClassifierRun;
@@ -215,7 +213,7 @@ const bindDomain = Layer.effectDiscard(
 		const legacy = yield* LegacyRecords;
 		const approvals = { queues: yield* ApprovalsQueue, facts: yield* PullRequestApprovals, repos: yield* Repo };
 		const context = yield* Effect.context<never>();
-		late.bind({ prs, instances, claims, pushes, stewardSessions, classifierRuns, classifierFindings, runList, legacy, approvals, run: (effect) => Effect.runPromiseWith(context)(effect as Effect.Effect<never, unknown>) });
+		late.bind({ prs, instances, pushes, stewardSessions, classifierRuns, classifierFindings, runList, legacy, approvals, run: (effect) => Effect.runPromiseWith(context)(effect as Effect.Effect<never, unknown>) });
 	}),
 );
 
@@ -312,7 +310,7 @@ const instanceRuntimesLive = Layer.effect(
 		const sandboxBackends = yield* SandboxBackends;
 		const built = new Map<InstanceId, Promise<InstanceRuntime>>();
 		const build = async (instance: InstanceId, config: InstanceConfig): Promise<InstanceRuntime> => {
-			const { prs, instances, run, claims, pushes, stewardSessions, classifierRuns, classifierFindings, runList, legacy, approvals: approvalsClients } = await late.clients;
+			const { prs, instances, run, pushes, stewardSessions, classifierRuns, classifierFindings, runList, legacy, approvals: approvalsClients } = await late.clients;
 			const models = await createInstanceModels(config, {
 				...(options.extraProviders && { extraProviders: options.extraProviders }),
 				personalSignIns: (secret) => new PersonalSignInRecords(signInRecords({ instance, instances, run }), secret),
@@ -342,7 +340,6 @@ const host = runHost({
 				prs,
 				models,
 				run,
-				claims,
 				legacy,
 				now: options.now ?? Date.now,
 			});
@@ -742,13 +739,13 @@ const runInstancesLive = Layer.effect(
 );
 
 /**
- * The Domain model of the Instance program: the pull request aggregate, the policy that carries out its Runs, and the
- * list of the Runs of each Instance.
+ * The Domain model of the Instance program: the pull request aggregate, the policy that carries out its Runs, the
+ * inboxes of the webhook deliveries with the policy that dispatches them, and the list of the Runs of each Instance.
  */
 export class OpenShip extends Domain.Model("OpenShip", {
-	aggregates: [PullRequest, InstanceAggregate, RequestClaims, StewardPushes, Repo, StewardSession, ApprovalsQueue, PullRequestApprovals, ClassifierRun, ClassifierFindings],
+	aggregates: [PullRequest, InstanceAggregate, DeliveryInbox, StewardPushes, Repo, StewardSession, ApprovalsQueue, PullRequestApprovals, ClassifierRun, ClassifierFindings],
 	views: [RunList],
-	policies: [RunSteps, RepoConfigCheck, MergeQueueStamps, StewardWork, ApprovalsEvaluations, PolicyChangeStart, ClassifierRuns],
+	policies: [RunSteps, Dispatch, RepoConfigCheck, MergeQueueStamps, StewardWork, ApprovalsEvaluations, PolicyChangeStart, ClassifierRuns],
 	sagas: [StampMergeGroup, StewardLook, StewardRound, StewardUpdate, StewardEnd, EvaluateApprovals, PolicyChange, RunClassifier],
 }) {}
 
@@ -763,58 +760,40 @@ export class RunRecords extends Context.Service<
 	{ readonly read: (instance: InstanceId, key: string) => Effect.Effect<Json, unknown> }
 >()("open-ship/RunRecords") {}
 
-/** The Deliveries of the Instance program: each checked webhook goes to the Dispatcher of its Instance. */
-const reviewDeliveries = Layer.effect(
-	Deliveries,
-	Effect.gen(function* () {
-		const runtimes = yield* InstanceRuntimes;
-		const repoRuns = yield* RepoRunStarts;
-		const dispatchers = new Map<InstanceId, Dispatcher>();
-		const dispatcherOf = (instance: InstanceId, runtime: InstanceRuntime): Dispatcher => {
-			const found = dispatchers.get(instance);
-			if (found) return found;
-			const { config, forge, reviewStart, approvals, steward, host, log } = runtime;
-			const repoConfigOf = repoConfigLoader(forge, config.repoDefaults, repoConfigOptions(config.sandbox));
-			const dispatcher = createDispatcher({
-				repos: config.repos,
-				repoConfigOf,
-				agents: config.agents,
-				triggerPhrase: config.triggerPhrase,
-				forge,
-				reviewStart,
-				spend: runtime.spend.guard,
-				log: (message) => log(message),
-				targets: {
-					checkRepoConfig: (request) => repoRuns.checkRepoConfig(instance, request),
-					evaluateApprovals: (request) => approvals.start(request),
-					stampMergeGroup: (request) => repoRuns.stampMergeGroup(instance, request),
-					policyChanged: (request) => approvals.policyChanged(request),
-					setReviewSubscription: (pr, payer) => host.writeRecord(subscriptionKey(pr), payer ?? false),
-					startSteward: (request, spendStopped) => steward.request(host, request, spendStopped),
-					signalSteward: (pr, deliveryId, event) => steward.signal(host, pr, deliveryId, event),
-					stewardBaseMoved: (repo, branch, deliveryId) => steward.baseMoved(host, repo, branch, deliveryId),
-				},
-			});
-			dispatchers.set(instance, dispatcher);
-			return dispatcher;
-		};
-		return {
-			deliver: (instance, delivery) =>
-				Effect.gen(function* () {
-					const runtime = yield* runtimes.of(instance);
-					yield* Effect.promise(() =>
-						dispatcherOf(instance, runtime)
-							.dispatch(delivery)
-							.catch((error: unknown) => {
-								// A later delivery or event starts the work again.
-								if (error instanceof ForgeAccessError) runtime.log(`${error.message}. Open Ship did not act on this delivery.`);
-								else runtime.log(`Delivery ${delivery.deliveryId} failed: ${errorText(error)}`, error);
-							}),
-					);
-				}).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(`Delivery for ${instance} failed`, cause)))),
-		};
-	}),
-);
+/**
+ * The Dispatcher of an Instance, as the `Dispatch` policy runs it. `forge` is the Forge External System, so the reads
+ * of the Dispatcher, its reactions and its refusal comments go through it. The targets start the Runs of a Repo with a
+ * command on the Repo (`repoRuns`), and the other Runs on the Run host of the Instance.
+ */
+export function instanceDispatcher(
+	instance: InstanceId,
+	runtime: InstanceRuntime,
+	forge: Forge,
+	repoRuns: Context.Service.Shape<typeof RepoRunStarts>,
+): Dispatcher {
+	const { config, reviewStart, approvals, steward, host, log } = runtime;
+	const repoConfigOf = repoConfigLoader(forge, config.repoDefaults, repoConfigOptions(config.sandbox));
+	return createDispatcher({
+		repos: config.repos,
+		repoConfigOf,
+		agents: config.agents,
+		triggerPhrase: config.triggerPhrase,
+		forge,
+		reviewStart,
+		spend: runtime.spend.guard,
+		log: (message) => log(message),
+		targets: {
+			checkRepoConfig: (request) => repoRuns.checkRepoConfig(instance, request),
+			evaluateApprovals: (request) => approvals.start(request),
+			stampMergeGroup: (request) => repoRuns.stampMergeGroup(instance, request),
+			policyChanged: (request) => approvals.policyChanged(request),
+			setReviewSubscription: (pr, payer) => host.writeRecord(subscriptionKey(pr), payer ?? false),
+			startSteward: (request, spendStopped) => steward.request(host, request, spendStopped),
+			signalSteward: (pr, deliveryId, event) => steward.signal(host, pr, deliveryId, event),
+			stewardBaseMoved: (repo, branch, deliveryId) => steward.baseMoved(host, repo, branch, deliveryId),
+		},
+	});
+}
 
 const runRecordsLive = Layer.effect(
 	RunRecords,
@@ -860,8 +839,8 @@ export function reviewProgram(
 	// Only the Steward tools see the `AI.Sandboxes` Layer: a harness that sees one opens a Sandbox of its own for each call.
 	const tools = stewardToolsLive.pipe(Layer.provide(roundSandboxesLive.pipe(Layer.provideMerge(roundSpecsLive))));
 	const agents = Layer.mergeAll(ReviewAgentsLive, StewardAgentsLive).pipe(Layer.provide(processes), Layer.provideMerge(tools));
-	const domain = OpenShip.layer(Layer.mergeAll(RunStepsLive, repoRunHandlers, stewardWorkLive, approvalsHandlers, classifierHandlers));
-	const program = Layer.mergeAll(reviewDeliveries.pipe(Layer.provide(repoRunStartsLive)), runRecordsLive, bindDomain, dashboardsLive, stewardLegacyReader, approvalsLegacyReader, classifierLegacyReader).pipe(
+	const domain = OpenShip.layer(Layer.mergeAll(RunStepsLive, DispatchLive.pipe(Layer.provide(repoRunStartsLive)), repoRunHandlers, stewardWorkLive, approvalsHandlers, classifierHandlers));
+	const program = Layer.mergeAll(inboxDeliveriesLive, runRecordsLive, bindDomain, dashboardsLive, stewardLegacyReader, approvalsLegacyReader, classifierLegacyReader).pipe(
 		Layer.provideMerge(domain),
 		// The Forge External System and the stops of the host are for the sagas.
 		Layer.provide(
