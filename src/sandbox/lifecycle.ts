@@ -4,6 +4,7 @@
 // step fails.
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { packagedDaemon } from "@earendil-works/pi-env";
 import type { SandboxEnvironment } from "../instance-config/instance-config.ts";
 import {
@@ -77,7 +78,7 @@ export function sandboxLifecycle(driver: SandboxDriver): SandboxBackend {
 		await must(["mkdir", "-p", layout.workspace, layout.tmp]);
 		if (driver.target(id, layout, environment).kind !== "host") {
 			const arch = daemonArch(await must(["uname", "-m"]));
-			await driver.writeFile(id, layout.daemon, await readFile(packagedDaemon({ platform: "linux", arch })));
+			await driver.writeFile(id, layout.daemon, await readDaemon(arch));
 			await must(["chmod", "755", layout.daemon]);
 		}
 		const bundle = `${layout.tmp}/open-ship-import.bundle`;
@@ -147,4 +148,26 @@ export function sandboxLifecycle(driver: SandboxDriver): SandboxBackend {
 			return sandbox(spec.id, layout, spec.environment);
 		},
 	};
+}
+
+/**
+ * The folder of an installed pi-env package, for an Instance program that runs as a bundle. pi-env finds its daemon
+ * builds next to its own module file, and a bundle has no pi-env folder next to it. The node image of an Instance stack
+ * installs pi-env and names its folder in this variable.
+ */
+export const PI_ENV_PACKAGE_ENV = "OPEN_SHIP_PI_ENV_PACKAGE";
+
+/** The file of the Linux pi-env daemon for `arch`: in OPEN_SHIP_PI_ENV_PACKAGE when it is set, else in the pi-env package. */
+export function daemonFile(arch: "x64" | "arm64", env: Readonly<Record<string, string | undefined>> = process.env): string {
+	const root = env[PI_ENV_PACKAGE_ENV];
+	return root ? join(root, "bin", `pi-env-linux-${arch}`, "pi-env") : packagedDaemon({ platform: "linux", arch });
+}
+
+async function readDaemon(arch: "x64" | "arm64"): Promise<Buffer> {
+	const file = daemonFile(arch);
+	try {
+		return await readFile(file);
+	} catch (error) {
+		throw new Error(`No pi-env daemon for linux-${arch} at ${file} (${(error as Error).message}). A bundled Instance program needs ${PI_ENV_PACKAGE_ENV}: the folder of an installed @earendil-works/pi-env package.`);
+	}
 }
