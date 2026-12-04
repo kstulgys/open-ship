@@ -318,9 +318,6 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			if (governing.kind !== "usable" || !governing.readsReview) return;
 			await start({ repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` });
 		},
-		/** Evaluate the Policy again after a custom Classifier run stored its result. */
-		afterClassifier: (pr: PullRequestRef, headSha: string, runName: string): Promise<void> =>
-			start({ repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` }),
 		/** Evaluate each open pull request of a Repo again after a push changed the Policy. A redelivered push starts nothing. */
 		policyChanged: (request: PolicyChangeRequest): Promise<void> => options.requests.policyChanged(request),
 		/** Request an evaluation of the Policy for a head commit of a pull request. */

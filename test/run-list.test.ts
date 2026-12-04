@@ -3,6 +3,7 @@
 // record key from the new state of a Run kind that moved, and from the aggregate records for the rest.
 import * as Domain from "@alchemy.run/domain";
 import { ApprovalsQueue } from "../src/approvals/approvals-state.ts";
+import { ClassifierRun } from "../src/approvals/classifier-run.ts";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -19,7 +20,7 @@ import { StewardSession } from "../src/program/steward-session.ts";
 const INSTANCE = instanceId("acme");
 const PR = "acme/acme/app#7";
 
-class Runs extends Domain.Model("Runs", { aggregates: [PullRequest, Repo, StewardSession, ApprovalsQueue], views: [RunList] }) {}
+class Runs extends Domain.Model("Runs", { aggregates: [PullRequest, Repo, StewardSession, ApprovalsQueue, ClassifierRun], views: [RunList] }) {}
 
 const program = Runs.layer(Layer.empty).pipe(Layer.provideMerge(Domain.InMemory), Layer.provideMerge(RuntimeContext.phantom));
 

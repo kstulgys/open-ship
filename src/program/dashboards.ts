@@ -43,14 +43,14 @@ export const dashboardsLive = Layer.effect(
 		const build = async (instance: InstanceId, runtime: Effect.Success<ReturnType<typeof runtimes.of>>) => {
 			const { config, forge, models, spend } = runtime;
 			if (!config.dashboard) return undefined;
-			const { prs, instances, run, runList, legacy, stewardSessions } = await late.clients;
+			const { prs, instances, run, runList, legacy, stewardSessions, classifierRuns } = await late.clients;
 			return createDashboard({
 				settings: config.dashboard,
 				sessionKey: sessionKeyOf({ instance, instances, run }),
 				repos: config.repos,
 				forge,
 				signIn: options.signIn?.(instance, config) ?? createGitHubSignIn(config.github),
-				runs: programRuns({ instance, prs, runList, legacy, agents, steward, stewardSessions, run, workflows: runtime.workflows, models }),
+				runs: programRuns({ instance, prs, runList, legacy, agents, steward, stewardSessions, classifierRuns, run, workflows: runtime.workflows, models }),
 				spend: () => spend.read(),
 				log: options.log,
 				...(models.personalSignIns &&
