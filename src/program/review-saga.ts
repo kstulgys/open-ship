@@ -89,6 +89,13 @@ export interface ReviewRunHost {
 	readonly mySignInUrl: string;
 	readonly now: () => number;
 	readonly log: (message: string, error?: unknown) => void;
+	/**
+	 * How long an agent activity that runs again waits before it calls the session of its agent. After a SIGKILL of a
+	 * Rivet node, the session resumes the turn that the kill cut off with its own alarm, about 30 s later. A call that
+	 * comes before that alarm stops the resume: the session stays at work, and a prompt waits until its action times
+	 * out. 0 on a host whose sessions resume when they open (the in-memory host of the tests).
+	 */
+	readonly resumedAgentGraceMs: number;
 }
 
 export class ReviewRunHosts extends Context.Service<ReviewRunHosts, { readonly of: (instance: InstanceId) => Effect.Effect<ReviewRunHost, unknown> }>()(
@@ -292,6 +299,11 @@ export const ReviewRunSagaLive = ReviewRunSaga.toLayer(
 					execute: untilStopped(
 						Effect.gen(function* () {
 							const { host, forge, run } = yield* context;
+							// An agent that this Run started before: the activity runs again after a stop of the host.
+							const seen = yield* Effect.orDie(agentsOfRuns.get(id));
+							if (host.resumedAgentGraceMs > 0 && seen.agents.some((agent) => agent.key === ask.key)) {
+								yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, host.resumedAgentGraceMs)));
+							}
 							const prompt = yield* attempts(ask.key, host, () => ask.prompt(forge));
 							yield* attempts(ask.key, host, () =>
 								run(

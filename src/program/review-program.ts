@@ -610,17 +610,30 @@ const runInstancesLive = Layer.effect(
 	}),
 );
 
+/** On Rivet, the wait of an agent activity that runs again after a restart (see `ReviewRunHost.resumedAgentGraceMs`). */
+const RESUMED_AGENT_GRACE_MS = 30_000;
+
 /** The Instance runtimes as the ReviewRun saga reads them. */
-const reviewRunHostsLive = Layer.effect(
-	ReviewRunHosts,
-	Effect.gen(function* () {
-		const runtimes = yield* InstanceRuntimes;
-		return {
-			of: (instance) =>
-				Effect.map(runtimes.of(instance), (r) => ({ steps: r.review.steps, forge: r.forge, models: r.models, spend: r.spend.guard, mySignInUrl: r.mySignInUrl, now: r.now, log: r.log })),
-		};
-	}),
-);
+const reviewRunHostsLive = (resumedAgentGraceMs: number) =>
+	Layer.effect(
+		ReviewRunHosts,
+		Effect.gen(function* () {
+			const runtimes = yield* InstanceRuntimes;
+			return {
+				of: (instance) =>
+					Effect.map(runtimes.of(instance), (r) => ({
+						steps: r.review.steps,
+						forge: r.forge,
+						models: r.models,
+						spend: r.spend.guard,
+						mySignInUrl: r.mySignInUrl,
+						now: r.now,
+						log: r.log,
+						resumedAgentGraceMs,
+					})),
+			};
+		}),
+	);
 
 /**
  * The Domain model of the Instance program: the pull request aggregate, the policy that carries out its Runs, and the
@@ -748,7 +761,10 @@ export function reviewProgram(
 	const program = Layer.mergeAll(reviewDeliveries, runRecordsLive, bindDomain, dashboardsLive, reviewRecordsReader).pipe(
 		Layer.provideMerge(domain),
 		// The Forge External System and the stops of the host are for the sagas.
-		Layer.provide(Layer.mergeAll(agents, runInstancesLive, reviewRunHostsLive, GitHubForgeLive, options.stops ?? NeverStops)),
+		// A host with stops of its own (the tests) resumes a session when it opens: its agent activities need no grace.
+		Layer.provide(
+			Layer.mergeAll(agents, runInstancesLive, reviewRunHostsLive(options.stops ? 0 : RESUMED_AGENT_GRACE_MS), GitHubForgeLive, options.stops ?? NeverStops),
+		),
 		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive)),
 		Layer.provideMerge(instanceRuntimesLive),
 		Layer.provideMerge(setupEndsLive),
