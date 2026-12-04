@@ -14,6 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { DockerPool } from "./docker-pool.ts";
 import { ENGINE_IMAGE } from "./engine-image.ts";
+import { FlyPool, HetznerPool, RivetCloudPool } from "./node-pools.ts";
 import { type HostName, hostName, isProtectedStage, nodeCount, protectedStages } from "./host.ts";
 
 export { ENGINE_IMAGE };
@@ -51,9 +52,9 @@ export const InstanceControlPlane: Layer.Layer<Rivet.Cluster, never, any> = Laye
 
 const pools = {
 	docker: (replicas: number) => DockerPool("Nodes", { replicas }),
-	fly: (replicas: number) => RivetFly.MachinePool("Nodes", { replicas }),
-	hetzner: (replicas: number) => RivetHetzner.ServerPool("Nodes", { replicas }),
-	"rivet-cloud": (nodeCount: number) => RivetCloud.Pool("Nodes", { nodeCount }),
+	fly: (replicas: number) => FlyPool("Nodes", { replicas }),
+	hetzner: (replicas: number) => HetznerPool("Nodes", { replicas }),
+	"rivet-cloud": (nodeCount: number) => RivetCloudPool("Nodes", { nodeCount }),
 } satisfies Record<HostName, (nodes: number) => Layer.Layer<PoolHost, never, any>>;
 
 /** The pool of nodes that runs every Durable Object of the Instance program. OPEN_SHIP_NODES sets its size. */

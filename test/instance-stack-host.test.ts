@@ -2,7 +2,10 @@
 // Instance config hold secrets that the stack copies to the server and the nodes.
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import * as Effect from "effect/Effect";
 import { ENGINE_IMAGE } from "../src/stack/instance-pool.ts";
+import { PI_ENV_PACKAGE, rivetCloudNodeDockerfile } from "../src/stack/node-pools.ts";
+import { alchemyPoolHost } from "../src/stack/pool-host.js";
 import { isProtectedStage, secretNames } from "../src/stack/host.ts";
 
 describe("Protected stages", () => {
@@ -21,6 +24,24 @@ describe("The Rivet engine of the control plane", () => {
 	it("runs the engine image of the rivetkit version that the nodes run", async () => {
 		const rivetkit = JSON.parse(await readFile(new URL("../node_modules/rivetkit/package.json", import.meta.url), "utf8"));
 		expect(ENGINE_IMAGE).toBe(`rivetdev/engine:${rivetkit.version}`);
+	});
+});
+
+describe("The nodes of a pool", () => {
+	// A Sandbox backend copies the pi-env daemon into each Sandbox, and the bundle of the Instance program has none.
+	it("on Rivet Cloud, install pi-env at the version of the deploy and name its folder in OPEN_SHIP_PI_ENV_PACKAGE", () => {
+		const dockerfile = rivetCloudNodeDockerfile("3.1.2", "0.9.1");
+
+		expect(dockerfile).toContain(`RUN bun add rivetkit@3.1.2 ${PI_ENV_PACKAGE}@0.9.1`);
+		expect(dockerfile).toContain(`ENV OPEN_SHIP_PI_ENV_PACKAGE=/app/node_modules/${PI_ENV_PACKAGE}`);
+		expect(dockerfile).toContain(". /etc/rivet-env");
+	});
+
+	// The pools load the helpers of Alchemy from the installed package, which is also where open-ship is a dependency.
+	it("load the pool helpers of Alchemy from the installed @alchemy.run/rivet", async () => {
+		const internal = await Effect.runPromise(alchemyPoolHost);
+
+		expect([typeof internal.makePoolLayer, typeof internal.bundleNodes, typeof internal.secretNodeEnvironment]).toEqual(["function", "function", "function"]);
 	});
 });
 
