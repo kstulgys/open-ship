@@ -22,6 +22,8 @@ With Docker, the tests also run the Steward in the Docker Sandbox, a Sandbox env
 
 `patches/alchemy@2.0.0-beta.88.patch` changes how Alchemy packs a Redacted value into the environment of a runtime, so the stack state keeps each secret sealed. open-ship-cloud has the same file. When you change the patch or the `alchemy` version, change both repositories together.
 
+`pi-durable-harness` in `package.json` is `@earendil-works/pi-durable` at the version that `@alchemy.run/pi` pins. The Pi harness stores its sessions in the records of that version, so `src/program/rivet-storage.ts` imports its SQLite storage from it. When you change the `@alchemy.run/pi` version, set `pi-durable-harness` to the pi-durable version that it pins.
+
 ## Dashboard fixture pages
 
 `scripts/dashboard-fixtures.ts` renders each page of the dashboard in each of its states to static HTML, with fixture data. It needs no Instance, no GitHub and no sign-in. Use it to check a change to the look of the dashboard:

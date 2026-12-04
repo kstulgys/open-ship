@@ -5,7 +5,7 @@ import * as DomainInMemory from "@alchemy.run/domain/InMemory";
 import * as Pi from "@alchemy.run/pi";
 import * as Option from "effect/Option";
 // The Pi harness stores its sessions with the pi-durable version that @alchemy.run/pi pins, not the one of the Instance.
-import { MemoryStorage } from "../../node_modules/@alchemy.run/pi/node_modules/@earendil-works/pi-durable/dist/storage/memory.js";
+import { MemoryStorage } from "pi-durable-harness/storage/memory";
 import {
 	bindState,
 	type ListOptions,

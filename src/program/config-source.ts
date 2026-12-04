@@ -66,7 +66,7 @@ export const selfHostConfigSource = (options: SelfHostOptions): Layer.Layer<Inst
 	Layer.effect(
 		InstanceConfigSource,
 		Effect.gen(function* () {
-			const loaded = yield* Effect.tryPromise({ try: () => loadSelfHosted(options), catch: (error) => error }).pipe(
+			const loaded = yield* Effect.tryPromise({ try: () => loadInstance(options), catch: (error) => error }).pipe(
 				Effect.catch((error) => (error instanceof InstanceConfigError ? Effect.fail(error) : Effect.die(error))),
 			);
 			const only = Effect.succeed(Option.some(SELF_HOSTED));
@@ -80,7 +80,13 @@ export const selfHostConfigSource = (options: SelfHostOptions): Layer.Layer<Inst
 		}),
 	);
 
-async function loadSelfHosted(options: SelfHostOptions): Promise<LoadedInstance> {
+/**
+ * An Instance as the Instance config at `configPath` (or in `OPEN_SHIP_CONFIG_YAML` of `env`) and the secrets in `env`
+ * give it: ready, or in setup state with the sign-in key and `withApp` filled in. A config source that reads the config
+ * from elsewhere, such as the Control plane of Open Ship Cloud, gives the YAML in `OPEN_SHIP_CONFIG_YAML`. Rejects with
+ * `InstanceConfigError` when the config is not valid.
+ */
+export async function loadInstance(options: SelfHostOptions): Promise<LoadedInstance> {
 	const settings = await readSetupState(options.configPath, options.env);
 	if (settings) {
 		return {
