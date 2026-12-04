@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { executionEnv } from "../src/program/coding-tools.ts";
 import type { SandboxEnvironment } from "../src/instance-config/instance-config.ts";
 import { EXEC_TARGET, type OpenShipSandboxHandle, RoundSpecs, roundSandboxesLive, roundSpecsLive } from "../src/program/sandboxes.ts";
+import { DEFAULT_SANDBOX_IMAGE } from "../src/sandbox/docker.ts";
 import { createSandboxBackend, type SandboxBackend, type SandboxSpec } from "../src/sandbox/sandbox.ts";
 import { FakeForge } from "./harness/fake-forge.ts";
 import { type DriverCase, type DriverFixture, environment, sandboxSettings } from "./sandbox-drivers/driver-case.ts";
@@ -203,6 +204,8 @@ describe.skipIf(!DOCKER_DAEMON)("The Sandbox Layer on the docker driver with a r
 	it("reads and writes the files of the checkout through the environment of the coding tools", async () => {
 		const pr = await forge.addGitPullRequest({ repo: "acme/app", number: 1 }, { base: { "a.txt": "a\n" }, head: { "a.txt": "b\n" } });
 		const bundle = await forge.exportBranch(REPO, pr.headRef, pr.headSha);
-		await filesThroughCodingTools(backend, { id: "steward-layer-docker-files", bundle, branch: pr.headRef, sha: pr.headSha, environment: environment() });
+		// An image with git: the checkout runs git in the Sandbox, and the debian:12 of the fake drivers has none.
+		const from = process.env.OPEN_SHIP_TEST_DOCKER_IMAGE ?? DEFAULT_SANDBOX_IMAGE;
+		await filesThroughCodingTools(backend, { id: "steward-layer-docker-files", bundle, branch: pr.headRef, sha: pr.headSha, environment: environment({ from }) });
 	}, 300_000);
 });

@@ -1,7 +1,7 @@
 // Drive an Instance stack the way an Operator does: `bun alchemy plan`, `deploy` and `destroy` from the repo root. Each
 // stack has its own stack state folder (ALCHEMY_DIR), its own ports and, with the fake docker CLI, its own fake Docker
 // state, so tests do not share a stack with each other or with the Operator's own .alchemy folder.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -33,18 +33,34 @@ function isFree(port: number): Promise<boolean> {
 	});
 }
 
+/** Put the Docker engine in swarm mode when it is not; true when this call did it. */
+function joinSwarm(): boolean {
+	const state = spawnSync("docker", ["info", "--format", "{{.Swarm.LocalNodeState}}"], { encoding: "utf8" });
+	if (state.stdout.trim() === "active") return false;
+	const init = spawnSync("docker", ["swarm", "init", "--advertise-addr", "127.0.0.1"], { encoding: "utf8" });
+	if (init.status !== 0) throw new Error(`docker swarm init failed: ${init.stderr}`);
+	return true;
+}
+
 export class StackCli {
 	readonly folder: string;
 	readonly stage: string;
 	readonly env: Record<string, string>;
+	/** True when this stack put the Docker engine in swarm mode, so that dispose() takes it out again. */
+	private readonly joinedSwarm: boolean;
 
-	private constructor(folder: string, stage: string, env: Record<string, string>) {
+	private constructor(folder: string, stage: string, env: Record<string, string>, joinedSwarm: boolean) {
 		this.folder = folder;
 		this.stage = stage;
 		this.env = env;
+		this.joinedSwarm = joinedSwarm;
 	}
 
-	/** The Docker option of the Instance stack for `stage`, on the fake docker CLI unless `docker` is "real". */
+	/**
+	 * The Docker option of the Instance stack for `stage`, on the fake docker CLI unless `docker` is "real". The Docker
+	 * option runs swarm services on overlay networks, so on real Docker the engine must be in swarm mode: when it is not,
+	 * this runs `docker swarm init`, and dispose() leaves the swarm again (as test/stack/smoke.sh does).
+	 */
 	static async docker(options: { stage: string; env?: Record<string, string>; docker?: "fake" | "real" }): Promise<StackCli> {
 		const folder = await mkdtemp(join(tmpdir(), "open-ship-stack-"));
 		const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OPEN_SHIP_") && !key.startsWith("ALCHEMY_")));
@@ -59,7 +75,7 @@ export class StackCli {
 			...(options.docker === "real" ? {} : { DOCKER_BIN: FAKE_DOCKER, FAKE_DOCKER_STATE: join(folder, "docker") }),
 			...options.env,
 		};
-		return new StackCli(folder, options.stage, env);
+		return new StackCli(folder, options.stage, env, options.docker === "real" && joinSwarm());
 	}
 
 	/** The URL of the Instance's HTTP server on this machine. */
@@ -82,6 +98,7 @@ export class StackCli {
 	/** Destroy what is left of the stack, then delete its folders. */
 	async dispose(): Promise<void> {
 		await this.destroy({ OPEN_SHIP_PROTECTED_STAGES: "none" });
+		if (this.joinedSwarm) spawnSync("docker", ["swarm", "leave", "--force"], { stdio: "ignore" });
 		await rm(this.folder, { recursive: true, force: true });
 	}
 
