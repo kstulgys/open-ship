@@ -10,6 +10,7 @@ import { ApprovalsQueue } from "../approvals/approvals-state.ts";
 import { instanceOfKey } from "./instance-id.ts";
 import { PullRequest } from "./pull-request.ts";
 import { Repo, type RepoRunOutcome } from "./repo.ts";
+import { StewardSession } from "./steward-session.ts";
 
 /** The status of a Run as the dashboard shows it (`RunStatus` of `src/runs/views.ts`). */
 const RunListStatus = Schema.Literals(["running", "waiting", "completed", "stopped", "failed"]);
@@ -73,8 +74,8 @@ function repoRunRow(kind: string, source: { readonly id: string }, event: { read
 
 /** The Runs of each Instance, keyed by the Instance id. */
 export class RunList extends Domain.View("RunList", {
-	version: 2,
-	from: [PullRequest, Repo, ApprovalsQueue],
+	version: 3,
+	from: [PullRequest, Repo, StewardSession, ApprovalsQueue],
 	key: Schema.String,
 	keyOf: {
 		RunStarted: instanceOf,
@@ -86,6 +87,10 @@ export class RunList extends Domain.View("RunList", {
 		ConfigCheckEnded: instanceOf,
 		StampRequested: instanceOf,
 		StampEnded: instanceOf,
+		StewardSessionStarted: instanceOf,
+		StewardStepRecorded: instanceOf,
+		StewardSessionWoke: instanceOf,
+		StewardSessionEnded: instanceOf,
 		EvaluationBegan: instanceOf,
 		ApprovalsEvaluated: instanceOf,
 		PolicyChangeStarted: instanceOf,
@@ -118,6 +123,28 @@ export class RunList extends Domain.View("RunList", {
 		ConfigCheckEnded: (state, event) => changed(state, event.run, { status: endedStatus(event.outcome), endedAt: event.at }),
 		StampRequested: (state, event, { source }) => ({ runs: { ...state.runs, [event.run]: repoRunRow("openship.merge-queue-stamp", source, event) } }),
 		StampEnded: (state, event) => changed(state, event.run, { status: endedStatus(event.outcome), endedAt: event.at }),
+		// A Steward session: one Run for each session of a pull request.
+		StewardSessionStarted: (state, event, { source }) => ({
+			runs: {
+				...state.runs,
+				[event.run]: {
+					kind: "openship.steward",
+					owner: source.id,
+					status: "running" as const,
+					input: event.input,
+					paidBy: event.paidBy,
+					repo: `${event.input.owner}/${event.input.repo}`,
+					pullRequest: event.input.number,
+					agent: "steward",
+					startedAt: event.at,
+				},
+			},
+		}),
+		StewardStepRecorded: (state, event) =>
+			changed(state, event.run, { status: event.status === "Watching" || event.status === "Paused" ? "waiting" : "running" }),
+		StewardSessionWoke: (state, event) => changed(state, event.run, { status: "running" }),
+		StewardSessionEnded: (state, event) =>
+			changed(state, event.run, { status: event.outcome === "done" ? "completed" : event.outcome, endedAt: event.at }),
 		// An Approvals evaluation (`owner/repo#n/approvals/<sha>/<request ID>`) on the queue of its pull request.
 		EvaluationBegan: (state, { request }, { source, at }) => {
 			const pr = /^(.+)#(\d+)$/.exec(runOfId(source.id));

@@ -14,11 +14,12 @@ import { EndRun, PullRequest, RecordStep, StartRun, WriteRecord } from "../src/p
 import { EndStamp, Repo, RequestConfigCheck, RequestStamp } from "../src/program/repo.ts";
 import { RunList } from "../src/program/run-list.ts";
 import { runRecords } from "../src/program/runs.ts";
+import { StewardSession } from "../src/program/steward-session.ts";
 
 const INSTANCE = instanceId("acme");
 const PR = "acme/acme/app#7";
 
-class Runs extends Domain.Model("Runs", { aggregates: [PullRequest, Repo, ApprovalsQueue], views: [RunList] }) {}
+class Runs extends Domain.Model("Runs", { aggregates: [PullRequest, Repo, StewardSession, ApprovalsQueue], views: [RunList] }) {}
 
 const program = Runs.layer(Layer.empty).pipe(Layer.provideMerge(Domain.InMemory), Layer.provideMerge(RuntimeContext.phantom));
 
