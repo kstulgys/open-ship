@@ -259,7 +259,7 @@ export async function startInstance(options: StartInstanceOptions): Promise<Inst
 				forge,
 				signIn: options.signIn ?? createGitHubSignIn(config.github),
 				runs: runtime,
-				spend: ledger,
+				spend: async () => ledger,
 				log,
 				...(models.personalSignIns &&
 					config.personalSignIns && {

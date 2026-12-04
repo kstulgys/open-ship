@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	Browser,
 	connectPersonalSignIn,
@@ -12,7 +12,14 @@ import {
 	withProxySignIn,
 } from "./harness/dashboard.ts";
 import { PROXY_CSRF_SECONDS } from "../src/dashboard/proxy-sign-in.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 let instance: TestInstance | undefined;
 
@@ -22,11 +29,14 @@ afterEach(async () => {
 });
 
 async function startProxied(): Promise<TestInstance> {
-	instance = await TestInstance.start({ config: withProxySignIn, env: PROXY_ENV });
+	instance = await startOn({ config: withProxySignIn, env: PROXY_ENV });
 	return instance;
 }
 
-describe("trusted proxy sign-in", () => {
+describe.each(RUNTIMES)("trusted proxy sign-in (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("reads the Runs and the Spend as the login that the signed header names", async () => {
 		const open = await startProxied();
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 1 });
@@ -85,9 +95,12 @@ describe("trusted proxy sign-in", () => {
 	});
 });
 
-describe("Personal sign-ins with trusted proxy sign-in", () => {
+describe.each(RUNTIMES)("Personal sign-ins with trusted proxy sign-in (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	async function startPersonal(): Promise<TestInstance> {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => {
 				withProxySignIn(c);
 				c.personal_sign_ins = {};
@@ -143,25 +156,31 @@ describe("Personal sign-ins with trusted proxy sign-in", () => {
 	});
 });
 
-describe("GitHub sign-in without sign_in: proxy", () => {
+describe.each(RUNTIMES)("GitHub sign-in without sign_in: proxy (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("ignores a sign-in header and sends the visitor to GitHub sign-in", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: { ...DASHBOARD_ENV, ...PROXY_ENV } });
+		instance = await startOn({ config: withDashboard, env: { ...DASHBOARD_ENV, ...PROXY_ENV } });
 		const response = await fetch(new URL("/", instance.url), { headers: proxySignInHeader("alice", instance.clock.now()), redirect: "manual" });
 		expect(response.status).toBe(302);
 		expect(response.headers.get("location")).toBe("/auth/login");
 	});
 });
 
-describe("the Instance config of proxy sign-in", () => {
+describe.each(RUNTIMES)("the Instance config of proxy sign-in (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("stops boot when the proxy secret is not set", async () => {
-		await expect(TestInstance.start({ config: withProxySignIn })).rejects.toThrow(
+		await expect(startOn({ config: withProxySignIn })).rejects.toThrow(
 			"dashboard.proxy_secret_env: the environment variable OPEN_SHIP_PROXY_SECRET is not set",
 		);
 	});
 
 	it("stops boot when the dashboard block mixes proxy sign-in and GitHub sign-in keys", async () => {
 		await expect(
-			TestInstance.start({
+			startOn({
 				config: (c) => {
 					withProxySignIn(c);
 					c.dashboard.client_id = "Iv1.x";
@@ -170,7 +189,7 @@ describe("the Instance config of proxy sign-in", () => {
 			}),
 		).rejects.toThrow("dashboard.client_id: is not used with sign_in: proxy");
 		await expect(
-			TestInstance.start({
+			startOn({
 				config: (c) => {
 					withDashboard(c);
 					c.dashboard.proxy_secret_env = "OPEN_SHIP_PROXY_SECRET";

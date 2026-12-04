@@ -15,8 +15,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { createDispatcher, type Dispatcher } from "../dispatcher/dispatcher.ts";
-import type { DurableRuntime, Json, Workflow } from "../durable/durable.ts";
-import { type Forge, type PullRequestRef, repoFullName } from "../forge/forge.ts";
+import type { Clock, DurableRuntime, Json, Workflow } from "../durable/durable.ts";
+import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "../forge/forge.ts";
 import { createGitHubForge } from "../forge/github.ts";
 import { type InstanceConfig, repoConfigCheckOptions, repoConfigOptions } from "../instance-config/instance-config.ts";
 import { createInstanceModels, INSTANCE_PAYS, type InstanceModels, type PaidBy } from "../models/models.ts";
@@ -35,9 +35,10 @@ import { createStewardEngine, type StewardEngine } from "../steward/steward.ts";
 import { errorText, ForgeAccessError } from "../shared/errors.ts";
 import { InstanceConfigSource } from "./config-source.ts";
 import { Deliveries } from "./deliveries.ts";
-import { InstanceAggregate } from "./instance-aggregate.ts";
+import { InstanceAggregate, instanceAggregateId, TrackRunOwner } from "./instance-aggregate.ts";
 import { type InstanceId, instanceOfKey } from "./instance-id.ts";
-import { type InstanceSpend, instanceSpend, signInRecords } from "./instance-store.ts";
+import { deviceIdOf, type InstanceSpend, instanceSpend, signInRecords } from "./instance-store.ts";
+import { dashboardsLive } from "./dashboards.ts";
 import { PullRequest, runOwnerOf } from "./pull-request.ts";
 import { type AgentAsked, agentAskedKey, HostToolRunner, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
 import { RequestClaims } from "./request-claims.ts";
@@ -57,6 +58,10 @@ export class ProgramOptions extends Context.Service<
 		readonly now?: () => number;
 		/** The time that sets the month of each Spend entry. Default: the system clock. */
 		readonly spendNow?: () => Date;
+		/** The dashboard sign-in of an Instance. Default: GitHub OAuth through the GitHub App of its Instance config. */
+		readonly signIn?: (instance: InstanceId, config: InstanceConfig) => ForgeSignIn;
+		/** The clock of the dashboard: the time of a proxy sign-in and the time limit of a connect flow. Default: the system clock. */
+		readonly clock?: Clock;
 		readonly log: (message: string, error?: unknown) => void;
 	}
 >()("open-ship/ProgramOptions") {}
@@ -73,7 +78,7 @@ export const githubProgramOptions = (log: (message: string, error?: unknown) => 
  * One Instance as the program runs it: its config, Forge, models, Spend, its engines (Review, Approvals, Classifiers,
  * Repo config check) and the Run host that they start Runs on.
  */
-interface InstanceRuntime {
+export interface InstanceRuntime {
 	readonly config: InstanceConfig;
 	readonly forge: Forge;
 	readonly models: InstanceModels;
@@ -158,6 +163,9 @@ const instanceRuntimesLive = Layer.effect(
 			const models = await createInstanceModels(config, {
 				...(options.extraProviders && { extraProviders: options.extraProviders }),
 				personalSignIns: (secret) => new PersonalSignInRecords(signInRecords({ instance, instances, run }), secret),
+				deviceId: deviceIdOf({ instance, instances, run }),
+				// The start of a node builds this runtime: a read of the Instance aggregate then would wait for the node itself.
+				personalProvidersAtStart: false,
 			});
 			const forge = options.forge(instance, config);
 			const repoConfigOf = repoConfigLoader(forge, config.repoDefaults, repoConfigOptions(config.sandbox));
@@ -173,7 +181,21 @@ const instanceRuntimesLive = Layer.effect(
 					return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 				},
 			});
-			const host = runHost({ instance, prs, models, run, claims });
+			// The aggregates that Runs started on, which this process noted before: noting one again changes nothing.
+			const tracked = new Set<string>();
+			const host = runHost({
+				instance,
+				prs,
+				models,
+				run,
+				claims,
+				now: options.now ?? Date.now,
+				async track(owner) {
+					if (tracked.has(owner)) return;
+					await run(instances.send(new TrackRunOwner({ instance: instanceAggregateId(instance), owner })));
+					tracked.add(owner);
+				},
+			});
 			// The engines call each other through these callbacks, as in `startInstance` of the old runtime.
 			const review = createReviewEngine(forge, {
 				checkoutDir: join(config.dataDir, "checkouts"),
@@ -573,7 +595,7 @@ export function reviewProgram(storage: Layer.Layer<Pi.Storage>, options: { reado
 	const tools = stewardToolsLive.pipe(Layer.provide(roundSandboxesLive.pipe(Layer.provideMerge(roundSpecsLive))));
 	const agents = Layer.mergeAll(ReviewAgentsLive, StewardAgentsLive).pipe(Layer.provide(processes), Layer.provideMerge(tools));
 	const domain = OpenShip.layer(RunStepsLive);
-	const program = Layer.mergeAll(reviewDeliveries, runRecordsLive, bindDomain).pipe(
+	const program = Layer.mergeAll(reviewDeliveries, runRecordsLive, bindDomain, dashboardsLive).pipe(
 		Layer.provideMerge(domain),
 		Layer.provide(Layer.mergeAll(agents, runInstancesLive)),
 		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive)),

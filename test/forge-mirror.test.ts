@@ -8,7 +8,14 @@ import { git } from "../src/git/git.ts";
 import { loadInstanceConfig } from "../src/instance-config/instance-config.ts";
 import { FakeControlPlane } from "./harness/fake-control-plane.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const REPO = "acme/app";
 const REPO_REF = { owner: "acme", name: "app" };
@@ -19,7 +26,7 @@ const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total
 
 /** An Instance that reaches the fake Forge through the fake GitHub API, with tokens from a fake token broker. */
 function startInstance(controlPlane: FakeControlPlane, boot = true): Promise<TestInstance> {
-	return TestInstance.start({
+	return startOn({
 		boot,
 		githubApi: controlPlane,
 		config: (c) => {
@@ -66,7 +73,10 @@ function pause(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-describe("The git mirror of a Repo", () => {
+describe.each(RUNTIMES)("The git mirror of a Repo (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let controlPlane: FakeControlPlane;
 	let instance: TestInstance | undefined;
 	beforeEach(async () => {

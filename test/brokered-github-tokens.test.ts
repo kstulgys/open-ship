@@ -6,20 +6,33 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeControlPlane } from "./harness/fake-control-plane.ts";
 import { findingsMessage } from "./harness/scripted-models.ts";
-import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const REPO = "acme/app";
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 const BROKER_TOKEN_ENV = "OPEN_SHIP_BROKER_TOKEN";
 
-/** Every file in a folder and its subfolders. */
+/** Every file in a folder and its subfolders; none when the folder does not exist, as before the first Run. */
 async function filesIn(folder: string): Promise<string[]> {
-	const entries = await readdir(folder, { recursive: true, withFileTypes: true });
+	const entries = await readdir(folder, { recursive: true, withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+		if (error.code === "ENOENT") return [];
+		throw error;
+	});
 	return entries.filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
 }
 
-describe("Brokered GitHub tokens", () => {
+describe.each(RUNTIMES)("Brokered GitHub tokens (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let controlPlane: FakeControlPlane;
 	let instance: TestInstance | undefined;
 	beforeEach(async () => {
@@ -33,7 +46,7 @@ describe("Brokered GitHub tokens", () => {
 
 	/** A TestInstance whose `github` section names the fake token broker, with no app ID and no private key. */
 	function start(config?: (c: ConfigObject) => void): Promise<TestInstance> {
-		return TestInstance.start({
+		return startOn({
 			githubApi: controlPlane,
 			config: (c) => {
 				c.github = { token_broker: { url: controlPlane.url, token_env: BROKER_TOKEN_ENV }, webhook_secret_env: "GITHUB_WEBHOOK_SECRET" };
@@ -183,13 +196,16 @@ describe("Brokered GitHub tokens", () => {
 	});
 });
 
-describe("A token broker in the Instance config", () => {
+describe.each(RUNTIMES)("A token broker in the Instance config (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	const broker = { url: "https://control-plane.example.com/github", token_env: BROKER_TOKEN_ENV };
 	const env = { [BROKER_TOKEN_ENV]: "instance-token" };
 
 	it("is refused with an App ID or an App private key", async () => {
 		await expect(
-			TestInstance.start({
+			startOn({
 				config: (c) => (c.github = { ...c.github, token_broker: broker }),
 				env,
 			}),
@@ -198,13 +214,13 @@ describe("A token broker in the Instance config", () => {
 
 	it("is refused when the variable of the Instance token is not set", async () => {
 		await expect(
-			TestInstance.start({ config: (c) => (c.github = { token_broker: broker, webhook_secret_env: "GITHUB_WEBHOOK_SECRET" }) }),
+			startOn({ config: (c) => (c.github = { token_broker: broker, webhook_secret_env: "GITHUB_WEBHOOK_SECRET" }) }),
 		).rejects.toThrow(`github.token_broker.token_env: the environment variable ${BROKER_TOKEN_ENV} is not set`);
 	});
 
 	it("is refused when its URL is not an http or https URL", async () => {
 		await expect(
-			TestInstance.start({
+			startOn({
 				config: (c) => (c.github = { token_broker: { ...broker, url: "control-plane.example.com" }, webhook_secret_env: "GITHUB_WEBHOOK_SECRET" }),
 				env,
 			}),
@@ -213,7 +229,7 @@ describe("A token broker in the Instance config", () => {
 
 	it("keeps the Instance token out of each Sandbox environment", async () => {
 		await expect(
-			TestInstance.start({
+			startOn({
 				config: (c) => {
 					c.github = { token_broker: broker, webhook_secret_env: "GITHUB_WEBHOOK_SECRET" };
 					c.sandbox = { ...c.sandbox, environments: { ci: { env: [BROKER_TOKEN_ENV] } } };

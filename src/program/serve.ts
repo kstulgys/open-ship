@@ -12,6 +12,7 @@ import { InstanceConfigSource } from "./config-source.ts";
 import type { ControlPlane } from "./control-plane.ts";
 import type { Deliveries } from "./deliveries.ts";
 import { httpApp } from "./routes.ts";
+import { Dashboards } from "./dashboards.ts";
 
 /** The services that the HTTP API needs. */
 export type ProgramServices = InstanceConfigSource | ControlPlane | Deliveries;
@@ -41,6 +42,9 @@ export async function serveProgram(options: {
 			const server = yield* Layer.buildWithScope(BunHttpServer.layer({ port: options.port, hostname: options.host }), scope);
 			const http = Context.get(server, HttpServer.HttpServer);
 			yield* http.serve(httpApp.pipe(Effect.provideContext(program))).pipe(Effect.provideService(Scope.Scope, scope));
+			// Added last, so it runs first at a stop: the live views close before the server stops, which waits for them.
+			const dashboards = Context.getOption(program as unknown as Context.Context<Dashboards>, Dashboards);
+			if (dashboards._tag === "Some") yield* Scope.addFinalizer(scope, dashboards.value.close);
 			const url = HttpServer.formatAddress(http.address);
 			yield* Context.get(program, InstanceConfigSource).started(url);
 			return { url, program };

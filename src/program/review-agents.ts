@@ -20,6 +20,7 @@ import * as Stream from "effect/Stream";
 import { CHECKOUT_TOOLS, checkoutEnv } from "../durable/checkout-tools.ts";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import { isPaymentRefusal, modelErrorText, paymentRefusalText } from "../models/models.ts";
+import { ForgeAccessError } from "../shared/errors.ts";
 import type { SpendStop } from "../spend/spend.ts";
 import { SEVERITIES } from "../review/findings.ts";
 import { CLASSIFICATION_DESCRIPTION, POSTING_TOOL_DESCRIPTIONS } from "../approvals/classifiers.ts";
@@ -114,6 +115,25 @@ export const MODEL_ERROR = "Open Ship model error: ";
  * limit of its Run. The Spend stop follows as JSON. The session ends there, and the Run stops.
  */
 export const SPEND_STOP = "Open Ship Spend limit reached: ";
+
+/**
+ * The answer of a session whose Spend check could not read the Forge, such as a Repo config through a token broker
+ * that fails: the Run stops as a Run of the old runtime stopped at a `ForgeAccessError`, and the next event starts it
+ * again. JSON of `ForgeFailure` follows it.
+ */
+export const FORGE_ERROR = "Open Ship Forge error: ";
+
+/** A `ForgeAccessError` as it crosses from a session to its Run. */
+export interface ForgeFailure {
+	readonly message: string;
+	readonly detail: string;
+}
+
+/** The `ForgeAccessError` of a failure that a session reported. */
+export function forgeErrorOf(failure: ForgeFailure): ForgeAccessError {
+	const head = failure.message.endsWith(`: ${failure.detail}`) ? failure.message.slice(0, -(failure.detail.length + 2)) : failure.message;
+	return new ForgeAccessError(head, failure.detail);
+}
 
 /** How many times a model call with a passing error (a 5xx, a rate limit) is made in all, and the waits between. */
 const MODEL_ATTEMPTS = 4;
@@ -264,7 +284,12 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 								const budget = models.asked.costUsd;
 								const cost = [...usage.values()].reduce((total, used) => total + used.cost, 0);
 								if (budget !== undefined && cost >= budget) return { spent: cost };
-								reached = await models.reached();
+								try {
+									reached = await models.reached();
+								} catch (error) {
+									if (error instanceof ForgeAccessError) return { forge: { message: error.message, detail: error.detail } satisfies ForgeFailure };
+									throw error;
+								}
 								return { answer };
 							}
 							const errorMessage = answer.errorMessage ?? "no message";
@@ -280,6 +305,7 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 						spent = answer.spent;
 						return textParts(`${BUDGET_STOP}${JSON.stringify({ cost: spent })}`);
 					}
+					if ("forge" in answer) return textParts(`${FORGE_ERROR}${JSON.stringify(answer.forge)}`);
 					if (answer.error !== undefined) return textParts(`${MODEL_ERROR}${answer.error}`);
 					return answerParts(answer.answer!);
 				});
@@ -626,13 +652,68 @@ export interface AgentAnswer {
 	readonly over?: "time" | "cost";
 	/** The cost of the conversation when its cost budget stopped it, in US dollars. */
 	readonly costUsd?: number;
+	/** The Forge failure that ended the agent with no output. */
+	readonly forge?: ForgeFailure;
 }
+
+/** What the live view of a Run shows of one agent session: whether it works now, and its transcript items after a point. */
+export interface AgentTranscript {
+	readonly working: boolean;
+	readonly items: readonly AI.SessionEntry[];
+}
+
+/**
+ * The record that names one agent of a Run for the live view: the Run, the agent key, and how to find its session (the
+ * Steward, or a Review agent by what the Run asked of it). The value names the Run, because the record key of an agent
+ * of Run `a` can start like the key of Run `a/2`.
+ */
+export interface LiveAgent {
+	readonly run: string;
+	readonly key: string;
+	readonly role: ModelRoleName;
+	/** Set for a Review agent or a Classifier: what the Run asked of it. */
+	readonly ask?: Pick<AgentAsk, "role" | "output" | "checkout" | "tools">;
+}
+
+/** The record key of the `LiveAgent` record of the agent `<run>/<key>`. */
+export function liveAgentKey(agent: string): string {
+	return `${agent}/live`;
+}
+
+/**
+ * The transcript of a session after `after` (all of it when `undefined`), and whether it works now. A session that never
+ * started has no items and does not work.
+ */
+export const readTranscript = (
+	session: { readonly status: AI.Session["status"]; readonly history: AI.Session["history"] },
+	after: number | undefined,
+): Effect.Effect<AgentTranscript, unknown, RuntimeContext> =>
+	Effect.gen(function* () {
+		const state = yield* session.status;
+		const items: AI.SessionEntry[] = [];
+		let cursor = after;
+		for (;;) {
+			const page = yield* session.history({ take: 100, ...(cursor !== undefined && { after: cursor }) });
+			items.push(...page.items);
+			if (page.next === undefined) break;
+			cursor = page.next;
+		}
+		return { working: state.status === "working", items };
+	});
 
 /** Runs the agents of Review Runs: one session for each agent key of a Run. */
 export class ReviewAgents extends Context.Service<
 	ReviewAgents,
 	{
 		readonly run: (instance: InstanceId, runName: string, key: string, ask: AgentAsk) => Effect.Effect<AgentAnswer, unknown, RuntimeContext>;
+		/** The transcript of the session of an agent of a Run after `after`, for the live view. */
+		readonly transcript: (
+			instance: InstanceId,
+			runName: string,
+			key: string,
+			ask: Pick<AgentAsk, "role" | "output" | "checkout" | "tools">,
+			after: number | undefined,
+		) => Effect.Effect<AgentTranscript, unknown, RuntimeContext>;
 	}
 >()("open-ship/ReviewAgents") {}
 
@@ -655,7 +736,7 @@ export const ReviewAgentsLive = Layer.effect(
 		const deepFollowUp = (yield* DeepFollowUp) as unknown as AnyClient;
 		const classifiers = new Map<string, AnyClient>();
 		for (const [name, { tag }] of CLASSIFIERS) classifiers.set(name, (yield* (tag as typeof Verifier)) as unknown as AnyClient);
-		const clientOf = (key: string, ask: AgentAsk): AnyClient | undefined => {
+		const clientOf = (key: string, ask: Pick<AgentAsk, "role" | "output" | "checkout" | "tools">): AnyClient | undefined => {
 			const deep = ask.role === "deep_verifier";
 			if (ask.output.name === "submit_findings") return lenses[key.slice(key.indexOf("/") + 1)];
 			if (ask.output.name === "submit_verdict") return deep ? deepVerifier : verifier;
@@ -667,6 +748,12 @@ export const ReviewAgentsLive = Layer.effect(
 			return undefined;
 		};
 		return {
+			transcript: (instance, runName, key, ask, after) =>
+				Effect.gen(function* () {
+					const client = clientOf(key, ask);
+					if (client === undefined) return { working: false, items: [] };
+					return yield* readTranscript(client.get(objectKey(instance, `${runName}/${key}`)), after);
+				}),
 			run: (instance, runName, key, ask) =>
 				Effect.gen(function* () {
 					const client = clientOf(key, ask);
@@ -690,6 +777,7 @@ export const ReviewAgentsLive = Layer.effect(
 					let error: string | undefined;
 					let stopped: SpendStop | undefined;
 					let spent: number | undefined;
+					let forge: ForgeFailure | undefined;
 					let after: number | undefined;
 					do {
 						const page = yield* session.history({ take: 100, ...(after !== undefined && { after }) });
@@ -700,12 +788,13 @@ export const ReviewAgentsLive = Layer.effect(
 							if (item.text.startsWith(MODEL_ERROR)) error = item.text.slice(MODEL_ERROR.length);
 							if (item.text.startsWith(SPEND_STOP)) stopped = JSON.parse(item.text.slice(SPEND_STOP.length)) as SpendStop;
 							if (item.text.startsWith(BUDGET_STOP)) spent = (JSON.parse(item.text.slice(BUDGET_STOP.length)) as { cost: number }).cost;
+							if (item.text.startsWith(FORGE_ERROR)) forge = JSON.parse(item.text.slice(FORGE_ERROR.length)) as ForgeFailure;
 						}
 						after = page.next;
 					} while (after !== undefined);
 					if (spent !== undefined) return { value: undefined, error: undefined, over: "cost" as const, costUsd: spent };
 					if (value !== undefined) return { value, error: undefined };
-					return { value, error, ...(stopped !== undefined && { stopped }) };
+					return { value, error, ...(stopped !== undefined && { stopped }), ...(forge !== undefined && { forge }) };
 				}),
 		};
 	}),

@@ -25,6 +25,7 @@ import {
 } from "./operator-commands.ts";
 import { importDataFolder } from "./program/import-0-3.ts";
 import { SELF_HOSTED } from "./program/instance-id.ts";
+import type { SignInCommand } from "./program/sign-in-commands.ts";
 
 const USAGE = `Usage: open-ship <command> [options]
 
@@ -47,7 +48,8 @@ Commands:
   personal-sign-ins list [--config <path>]
                             List the Personal sign-ins of the Members: login, provider, time of connection, state.
   personal-sign-ins remove <login> [--config <path>]
-                            Delete the Personal sign-in of a Member.
+                            Delete the Personal sign-in of a Member. When RIVET_ENDPOINT is set, both commands
+                            use the Instance on the Instance stack, as import-0.3 does; else the data folder.
   import-0.3 <data folder> [--config <path>]
                             Import the Personal sign-ins and the Spend of the current month (UTC) from the data
                             folder of a 0.3 Instance into the Instance on the Instance stack. Run history, Findings
@@ -181,12 +183,20 @@ const PERSONAL_SIGN_INS_USAGE = "Usage: open-ship personal-sign-ins list | remov
 async function personalSignIns(args: string[]): Promise<number> {
 	const { configPath, positionals } = configPathOf(args);
 	const [action, login, ...rest] = positionals;
-	if (action === "list" && login === undefined) return runCommand(configPath, listPersonalSignInsCommand);
-	if (action === "remove" && login !== undefined && rest.length === 0) {
-		return runCommand(configPath, (config) => removePersonalSignInCommand(config, login));
+	const command: SignInCommand | undefined =
+		action === "list" && login === undefined ? { action } : action === "remove" && login !== undefined && rest.length === 0 ? { action, login } : undefined;
+	if (command === undefined) {
+		console.error(`${PERSONAL_SIGN_INS_USAGE}\n\n${USAGE}`);
+		return 1;
 	}
-	console.error(`${PERSONAL_SIGN_INS_USAGE}\n\n${USAGE}`);
-	return 1;
+	// With an Instance stack, the Personal sign-ins are in the Instance aggregate; without one, in the data folder.
+	if (process.env.RIVET_ENDPOINT !== undefined) {
+		return runCommand(configPath, (config) => onInstanceStack(configPath, async () => {
+			const { personalSignInsCommand } = await import("./program/sign-in-commands.ts");
+			return personalSignInsCommand({ instance: SELF_HOSTED, config, command });
+		}));
+	}
+	return runCommand(configPath, (config) => (command.action === "list" ? listPersonalSignInsCommand(config) : removePersonalSignInCommand(config, command.login)));
 }
 
 const IMPORT_USAGE = "Usage: open-ship import-0.3 <data folder of the 0.3 Instance> [--config <path>]";
@@ -198,15 +208,23 @@ async function importFrom03(args: string[]): Promise<number> {
 		console.error(`${IMPORT_USAGE}\n\n${USAGE}`);
 		return 1;
 	}
-	return runCommand(configPath, async (config) => {
-		// Loaded only here: the module puts this process in Alchemy's runtime phase, where Durable Objects bind.
-		const { gatewayRuntime, rivetProgram } = await import("./program/rivet-program.ts");
-		const runtime = gatewayRuntime(process.env);
-		const program = rivetProgram({ configPath, env: process.env, log: (message) => console.error(message) }).pipe(Layer.provide(runtime));
-		const imported = importDataFolder({ folder: resolve(folder), instance: SELF_HOSTED, config, now: () => new Date() });
-		// The object host asks for the deploy providers in its type only: a caller deploys nothing.
-		return Effect.runPromise(imported.pipe(Effect.provide(Layer.merge(program, runtime))) as Effect.Effect<CommandOutput, unknown>);
-	});
+	return runCommand(configPath, (config) =>
+		onInstanceStack(configPath, async () => importDataFolder({ folder: resolve(folder), instance: SELF_HOSTED, config, now: () => new Date() })),
+	);
+}
+
+/**
+ * Run `command` on the Instance stack at RIVET_ENDPOINT: the Instance program reaches its Durable Objects through the
+ * gateway of the stack.
+ */
+async function onInstanceStack(configPath: string, command: () => Promise<Effect.Effect<CommandOutput, unknown, any>>): Promise<CommandOutput> {
+	// Loaded only here: the module puts this process in Alchemy's runtime phase, where Durable Objects bind.
+	const { gatewayRuntime, rivetProgram } = await import("./program/rivet-program.ts");
+	const runtime = gatewayRuntime(process.env);
+	const program = rivetProgram({ configPath, env: process.env, log: (message) => console.error(message) }).pipe(Layer.provide(runtime));
+	const effect = await command();
+	// The object host asks for the deploy providers in its type only: a caller deploys nothing.
+	return Effect.runPromise(effect.pipe(Effect.provide(Layer.merge(program, runtime))) as Effect.Effect<CommandOutput, unknown>);
 }
 
 /** Load the Instance config, run `command` on it and print what it gives. */

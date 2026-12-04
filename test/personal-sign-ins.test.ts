@@ -226,8 +226,7 @@ describe.each(RUNTIMES)("Personal sign-ins in the Instance config (%s)", (runtim
 	beforeEach(() => {
 		currentRuntime = runtime;
 	});
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("are off without personal_sign_ins: the dashboard has no My AI subscription page", async () => {
+	it("are off without personal_sign_ins: the dashboard has no My AI subscription page", async () => {
 		const open = await start(withDashboard);
 		const browser = await member(open, "alice");
 

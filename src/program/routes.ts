@@ -1,4 +1,5 @@
-// The HTTP API of the Instance program: the health check, the setup page and the GitHub webhook route.
+// The HTTP API of the Instance program: the health check, the setup page, the GitHub webhook route and the dashboard
+// with its live Run view.
 //
 // These routes run in a server process of their own: an Alchemy Server runtime beside the Rivet pool. A spike found two
 // reasons to keep them off the nodes of the pool. The Rivet gateway asks for the namespace token on each call, and
@@ -9,10 +10,13 @@ import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
+import { CloseEvent } from "effect/socket/Socket";
+import type { LiveConnection } from "../dashboard/dashboard.ts";
 import { isSetupPath, SETUP_WAIT_TEXT } from "../forge/setup-page.ts";
 import { readWebhook } from "../forge/webhooks.ts";
 import { InstanceConfigSource, type LoadedInstance } from "./config-source.ts";
 import { ControlPlane } from "./control-plane.ts";
+import { Dashboards } from "./dashboards.ts";
 import { Deliveries } from "./deliveries.ts";
 import type { InstanceId } from "./instance-id.ts";
 
@@ -34,14 +38,72 @@ export const handle = (request: Request) =>
 			return text(503, SETUP_WAIT_TEXT);
 		}
 		if (request.method === "GET" && path === HEALTH_PATH) return yield* health;
+		// The setup page answers only while no GitHub App is set.
+		if (isSetupPath(path) || path === WEBHOOK_PATH) return text(404, "not found");
+		const dashboard = yield* dashboardOf(loaded.value[0]);
+		if (dashboard !== undefined) return yield* Effect.promise(() => dashboard.fetch(request));
 		return text(404, "not found");
+	});
+
+/** The dashboard of an Instance, when the program serves dashboards and the Instance config turns it on. */
+const dashboardOf = (instance: InstanceId) =>
+	Effect.gen(function* () {
+		const dashboards = yield* Effect.serviceOption(Dashboards);
+		if (Option.isNone(dashboards)) return undefined;
+		return yield* dashboards.value.of(instance).pipe(Effect.orDie);
 	});
 
 /** The HTTP API as an Effect HTTP handler, as an Alchemy host serves it. */
 export const httpApp = Effect.gen(function* () {
-	const request = yield* HttpServerRequest.toWeb(yield* HttpServerRequest.HttpServerRequest);
+	const server = yield* HttpServerRequest.HttpServerRequest;
+	const request = yield* HttpServerRequest.toWeb(server);
+	if (new URL(request.url).pathname === LIVE_PATH && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+		return yield* liveView(server, request);
+	}
 	return HttpServerResponse.fromWeb(yield* handle(request));
 });
+
+/** The path of the live Run view, a WebSocket. */
+const LIVE_PATH = "/live";
+
+/**
+ * The live view of a Run: the dashboard checks who may watch the Run, then the server takes the WebSocket and sends a
+ * view of the Run at each change until either side closes it.
+ */
+const liveView = (server: HttpServerRequest.HttpServerRequest, request: Request) =>
+	Effect.gen(function* () {
+		const source = yield* InstanceConfigSource;
+		const loaded = yield* loadInstance(yield* source.byHost(request.headers.get("host") ?? ""));
+		if (Option.isNone(loaded) || loaded.value[1].kind !== "ready") return HttpServerResponse.empty({ status: 404 });
+		const dashboard = yield* dashboardOf(loaded.value[0]);
+		if (dashboard === undefined) return HttpServerResponse.empty({ status: 404 });
+		const checked = yield* Effect.promise(() => dashboard.live(request));
+		if (checked instanceof Response) return HttpServerResponse.fromWeb(checked);
+		const socket = yield* server.upgrade.pipe(Effect.orDie);
+		yield* Effect.scoped(
+			Effect.gen(function* () {
+				const writer = yield* socket.writer;
+				const context = yield* Effect.context<never>();
+				let closeConnection!: () => void;
+				const closed = new Promise<void>((resolve) => {
+					closeConnection = resolve;
+				});
+				const connection: LiveConnection = {
+					send: (text) => void Effect.runPromiseWith(context)(Effect.ignore(writer.write(text))),
+					close: (code = 1000) => {
+						void Effect.runPromiseWith(context)(Effect.ignore(writer.write(new CloseEvent(code)))).finally(closeConnection);
+					},
+					closed,
+				};
+				yield* Effect.promise(() => checked(connection));
+				// The live view takes no input: read until the client or the server closes the connection.
+				const reader = yield* socket.reader.pipe(Effect.option);
+				if (Option.isSome(reader)) yield* Effect.ignore(Effect.forever(reader.value.pull));
+				closeConnection();
+			}),
+		);
+		return HttpServerResponse.empty({ status: 101 });
+	});
 
 /**
  * A GitHub webhook delivery. It finds the Instance by the installation in the payload, then checks the signature with

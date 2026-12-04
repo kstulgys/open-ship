@@ -1,5 +1,6 @@
 // The Instance aggregate: what one Instance keeps for itself, apart from its pull requests. It holds the Spend entries
-// and the completed Reviews that the Spend limits read, and the sealed Personal sign-ins of the Members. Its id is the
+// and the completed Reviews that the Spend limits read, the sealed Personal sign-ins of the Members, the device ID of the
+// Instance, and the list of aggregates that Runs started on, which the dashboard reads. Its id is the
 // Instance id and `/instance`, so two Instances on one Instance stack never share one.
 import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
@@ -54,6 +55,10 @@ export const InstanceState = Schema.Struct({
 	reviews: Schema.Array(ReviewRowSchema),
 	/** The Personal sign-ins, by lower-case login. */
 	signIns: Schema.Record(Schema.String, SignInRecordSchema),
+	/** The aggregates that Runs started on (pull requests and Repos), in the order of their first Run. */
+	runOwners: Schema.optional(Schema.Array(Schema.String)),
+	/** The stable ID that some sign-in flows send for the Instance, made at the first sign-in. */
+	deviceId: Schema.optional(Schema.String),
 });
 export type InstanceState = typeof InstanceState.Type;
 
@@ -61,6 +66,8 @@ export const INITIAL_INSTANCE_STATE: InstanceState = { spend: {}, reviews: [], s
 
 export class SpendRecorded extends Domain.Event("SpendRecorded", { row: SpendRowSchema }) {}
 export class ReviewRecorded extends Domain.Event("ReviewRecorded", { review: ReviewRowSchema }) {}
+export class RunOwnerTracked extends Domain.Event("RunOwnerTracked", { owner: Schema.String }) {}
+export class DeviceIdSet extends Domain.Event("DeviceIdSet", { deviceId: Schema.String }) {}
 export class SignInWritten extends Domain.Event("SignInWritten", {
 	login: Schema.String,
 	revision: Schema.Number,
@@ -92,11 +99,24 @@ export class WriteSignIn extends Domain.Command("WriteSignIn", {
 	rejects: [StaleSignIn],
 }) {}
 
+/** Note an aggregate that a Run starts on, so the dashboard lists its Runs. Noting it again changes nothing. */
+export class TrackRunOwner extends Domain.Command("TrackRunOwner", {
+	input: { instance: Schema.String, owner: Schema.String },
+	events: [RunOwnerTracked],
+}) {}
+
+/** Keep `candidate` as the device ID of the Instance unless it has one; reply with the device ID that it keeps. */
+export class ClaimDeviceId extends Domain.Command("ClaimDeviceId", {
+	input: { instance: Schema.String, candidate: Schema.String },
+	events: [DeviceIdSet],
+	reply: { deviceId: Schema.String },
+}) {}
+
 export class InstanceAggregate extends Domain.Aggregate("Instance", {
 	id: Schema.String,
 	state: InstanceState,
 	initial: INITIAL_INSTANCE_STATE,
-	commands: [RecordSpend, RecordReview, WriteSignIn],
+	commands: [RecordSpend, RecordReview, WriteSignIn, TrackRunOwner, ClaimDeviceId],
 	keyOf: (command) => command.instance,
 	decide: {
 		RecordSpend: (state, { row }) => {
@@ -108,6 +128,8 @@ export class InstanceAggregate extends Domain.Aggregate("Instance", {
 			(state.signIns[login]?.revision ?? 0) === revision
 				? [new SignInWritten({ login, revision: revision + 1, ...(sealed !== undefined && { sealed }) })]
 				: new StaleSignIn(),
+		TrackRunOwner: (state, { owner }) => ((state.runOwners ?? []).includes(owner) ? [] : [new RunOwnerTracked({ owner })]),
+		ClaimDeviceId: (state, { candidate }) => (state.deviceId === undefined ? [new DeviceIdSet({ deviceId: candidate })] : []),
 	},
 	evolve: {
 		SpendRecorded: (state, { row }) => ({ ...state, spend: { ...state.spend, [rowKey(row)]: row } }),
@@ -115,6 +137,13 @@ export class InstanceAggregate extends Domain.Aggregate("Instance", {
 		SignInWritten: (state, { login, revision, sealed }) => ({
 			...state,
 			signIns: { ...state.signIns, [login]: { revision, ...(sealed !== undefined && { sealed }) } },
+		}),
+		RunOwnerTracked: (state, { owner }) => ({ ...state, runOwners: [...(state.runOwners ?? []), owner] }),
+		DeviceIdSet: (state, { deviceId }) => ({ ...state, deviceId }),
+	},
+	reply: {
+		ClaimDeviceId: (state, events) => ({
+			deviceId: events.find((e): e is DeviceIdSet => e._tag === "DeviceIdSet")?.deviceId ?? state.deviceId ?? "",
 		}),
 	},
 }) {}

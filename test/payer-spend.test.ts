@@ -164,8 +164,7 @@ describe.each(RUNTIMES)("My Spend (%s)", (runtime) => {
 	type SpendTotal = { totalTokens: number; cost: number | null };
 	type MySpend = { total: SpendTotal; agents: Record<string, SpendTotal>; repos: { repo: string; total: SpendTotal; agents: Record<string, SpendTotal> }[] };
 
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("shows the signed-in Member's own tokens by Agent and Repo, and not other Members' tokens", async () => {
+	it("shows the signed-in Member's own tokens by Agent and Repo, and not other Members' tokens", async () => {
 		const open = await start();
 		const alice = await member(open, "alice");
 		const bob = await member(open, "bob");
@@ -200,8 +199,7 @@ describe.each(RUNTIMES)("The payer line (%s)", (runtime) => {
 	beforeEach(() => {
 		currentRuntime = runtime;
 	});
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("names the Member and the provider in the Review Check details and on the Run page for a Personal sign-in", async () => {
+	it("names the Member and the provider in the Review Check details and on the Run page for a Personal sign-in", async () => {
 		const open = await start();
 		const alice = await member(open, "alice");
 		await connectPersonalSignIn(alice, "scripted-sub", "alice");
@@ -221,8 +219,7 @@ describe.each(RUNTIMES)("The payer line (%s)", (runtime) => {
 		expect(page).toContain("Paid by the scripted-sub (subscription) subscription of @alice.");
 	});
 
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("says Instance Credential in the Review Check details and on the Run page when the Instance pays", async () => {
+	it("says Instance Credential in the Review Check details and on the Run page when the Instance pays", async () => {
 		const open = await start();
 		const bob = await member(open, "bob");
 
@@ -320,8 +317,7 @@ describe.each(RUNTIMES)("Spend limits and the payer line of other Runs on a Pers
 		expect(comments.join("\n")).not.toContain("Spend limit");
 	});
 
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("runs the Classifier of an opener with a Personal sign-in at an Approvals Spend limit and names the opener beside the answer", async () => {
+	it("runs the Classifier of an opener with a Personal sign-in at an Approvals Spend limit and names the opener beside the answer", async () => {
 		const open = await start((c) => {
 			withDashboard(c);
 			c.personal_sign_ins = {};
@@ -356,8 +352,7 @@ describe.each(RUNTIMES)("AI spend of a pull request on a Personal sign-in (%s)",
 	beforeEach(() => {
 		currentRuntime = runtime;
 	});
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("shows Paid by subscription on the pull request page when the calls have tokens and no cost", async () => {
+	it("shows Paid by subscription on the pull request page when the calls have tokens and no cost", async () => {
 		const open = await start((c) => {
 			personalSignIns(c);
 			c.model_roles.verifier.personal = { "scripted-sub": "scripted" };

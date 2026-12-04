@@ -89,8 +89,7 @@ describe.each(RUNTIMES)("fallback: none (%s)", (runtime) => {
 	beforeEach(() => {
 		currentRuntime = runtime;
 	});
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("tells a Member with no sign-in, and a Member whose sign-in the provider rejected, that their Runs do not start", async () => {
+	it("tells a Member with no sign-in, and a Member whose sign-in the provider rejected, that their Runs do not start", async () => {
 		const open = await start("none");
 		const alice = await member(open, "alice");
 
@@ -305,12 +304,9 @@ describe.each(RUNTIMES)("A Personal sign-in that the provider rejects (%s)", (ru
 		const check = reviewCheck(open, pr);
 		expect(check).toMatchObject({ status: "completed", conclusion: "neutral" });
 		expect(check.output.title).toBe("Stopped: Personal sign-in rejected");
-		// The dashboard is not on the Instance program yet: ticket 08 moves it.
-		if (runtime === "old") {
-			const alice = await member(open, "alice");
-			expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
-			expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
-		}
+		const alice = await member(open, "alice");
+		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
+		expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
 	});
 
 	it("makes the next Run of that Member use the fallback, until the Member connects again", async () => {
@@ -365,8 +361,7 @@ describe.each(RUNTIMES)("A refresh that fails for a passing reason (%s)", (runti
 
 		expect(open.subscription.accessTokens).toEqual([]);
 		expect(signInComments(open, 19)).toEqual([]);
-		// The dashboard is not on the Instance program yet: ticket 08 moves it.
-		if (runtime === "old") expect((await (await member(open, "alice")).json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ state: "working" });
+		expect((await (await member(open, "alice")).json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ state: "working" });
 	});
 });
 
@@ -374,8 +369,7 @@ describe.each(RUNTIMES)("A usage-limit error on a Personal sign-in (%s)", (runti
 	beforeEach(() => {
 		currentRuntime = runtime;
 	});
-	// The dashboard and the live Run view are not on the Instance program yet: tickets 07 and 08 move them.
-	it.skipIf(runtime === "alchemy")("is reported as a model error and leaves the state working", async () => {
+	it("is reported as a model error and leaves the state working", async () => {
 		const open = await start(undefined);
 		const alice = await member(open, "alice");
 		await connectPersonalSignIn(alice, "scripted-sub", "alice");
@@ -649,8 +643,7 @@ describe.each(RUNTIMES)("fallback: payer, the payer line and the Spend (%s)", (r
 		c.spend_limit = 0;
 	}
 
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("shows the payer line on the Run page, and counts the tokens in the Fallback Payer's My Spend, not in the Spend limits", async () => {
+	it("shows the payer line on the Run page, and counts the tokens in the Fallback Payer's My Spend, not in the Spend limits", async () => {
 		const open = await startPayer({ review: { trigger: "manual" } }, noSpend);
 		open.now = new Date("2026-11-20T10:00:00Z");
 		const alice = await member(open, "alice");
@@ -719,8 +712,7 @@ describe.each(RUNTIMES)("fallback: payer on My AI subscription (%s)", (runtime) 
 	beforeEach(() => {
 		currentRuntime = runtime;
 	});
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("tells a Member with no sign-in that the Fallback Payer pays, and tells the Fallback Payer what their sign-in pays for", async () => {
+	it("tells a Member with no sign-in that the Fallback Payer pays, and tells the Fallback Payer what their sign-in pays for", async () => {
 		const open = await startPayer();
 		const alice = await member(open, "alice");
 		const bob = await member(open, "bob");
@@ -738,8 +730,7 @@ describe.each(RUNTIMES)("fallback: payer on My AI subscription (%s)", (runtime) 
 		);
 	});
 
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("tells a Member whose sign-in the provider rejected that the Fallback Payer pays until they connect again", async () => {
+	it("tells a Member whose sign-in the provider rejected that the Fallback Payer pays until they connect again", async () => {
 		const open = await startPayer();
 		const alice = await member(open, "alice");
 		const bob = await member(open, "bob");
@@ -752,8 +743,7 @@ describe.each(RUNTIMES)("fallback: payer on My AI subscription (%s)", (runtime) 
 		expect((await bob.page("/me/sign-in")).body).toContain("Until you do, the backup subscription of @alice pays for the Runs that you cause.");
 	});
 
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("tells the Fallback Payer with no sign-in that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
+	it("tells the Fallback Payer with no sign-in that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
 		const open = await startPayer();
 		const alice = await member(open, "alice");
 
@@ -767,8 +757,7 @@ describe.each(RUNTIMES)("fallback: payer on My AI subscription (%s)", (runtime) 
 		expect(page).not.toContain("backup subscription of @alice");
 	});
 
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("tells the Fallback Payer whose sign-in the provider rejected that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
+	it("tells the Fallback Payer whose sign-in the provider rejected that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
 		const open = await startPayer();
 		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
@@ -856,12 +845,9 @@ describe.each(RUNTIMES)("fallback: payer when the provider rejects the Fallback 
 		expect(comments[0]).toContain("scripted-sub rejected the Personal sign-in of @alice, so this Run ended. @alice, connect your subscription again on My AI subscription");
 		expect(comments[0]).not.toContain("@bob");
 		expect(reviewCheck(open, rejected)).toMatchObject({ conclusion: "neutral", output: { title: "Stopped: Personal sign-in rejected" } });
-		// The dashboard is not on the Instance program yet: ticket 08 moves it.
-		if (runtime === "old") {
-			const alice = await member(open, "alice");
-			expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
-			expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
-		}
+		const alice = await member(open, "alice");
+		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
+		expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
 		const refreshes = open.subscription.refreshes;
 
 		const next = await commandReview(open, 63, "bob");
