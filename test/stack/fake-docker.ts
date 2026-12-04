@@ -9,6 +9,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { getEnginePath } from "@rivetkit/engine-cli";
 
@@ -111,6 +112,8 @@ function networkOf(value: string) {
 }
 
 const isEngine = (image: string) => image.startsWith("rivetdev/engine");
+/** The engine image of the rivet-engine binary that the fake runs. The nodes run rivetkit of the same version. */
+const engineImage = `rivetdev/engine:${createRequire(import.meta.url)("@rivetkit/engine-cli/package.json").version}`;
 
 /** The ENV lines and the ENTRYPOINT of a Dockerfile that the fake built. */
 function readDockerfile(path: string): { env: Record<string, string>; entrypoint: string[] } {
@@ -130,6 +133,9 @@ function startTasks(state: State, service: Service) {
 	const replicas = service.Spec.Mode.Replicated.Replicas;
 	const image = state.images.find((i) => i.Id === spec.Image || i.RepoTags.includes(spec.Image) || i.RepoTags.includes(`${spec.Image}:latest`));
 	if (!isEngine(spec.Image) && !image) fail(`fake docker: the fake runs only the Rivet engine and images that it built, not ${spec.Image}`, 99);
+	// On a real Docker, an engine of another version than rivetkit answers each node with HTTP 500, and no node connects.
+	if (isEngine(spec.Image) && spec.Image.split("@")[0] !== engineImage)
+		fail(`fake docker: the nodes run rivetkit of ${engineImage}, and an engine of another version (${spec.Image}) refuses them`, 99);
 	const dockerfile = image ? readDockerfile(image.dockerfile) : { env: {}, entrypoint: [] };
 	// A container sees only its image's and its service's environment. PATH and HOME let Bun run.
 	const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", ...dockerfile.env };

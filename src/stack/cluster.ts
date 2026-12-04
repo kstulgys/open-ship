@@ -14,15 +14,21 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { type HostName, hostName, isProtectedStage, nodeCount, protectedStages } from "./host.ts";
 
+/**
+ * The image of the Rivet engine on each host that runs one (Docker, Fly, Hetzner). Its version must be the version of
+ * rivetkit in package.json, which the nodes run: an engine of another version answers each node with HTTP 500, and no
+ * node connects. The Alchemy default (rivetdev/engine:3.1.1) is older than rivetkit 3.1.2. Change both together.
+ */
+export const ENGINE_IMAGE = "rivetdev/engine:3.1.2";
 /** The port of the control plane API on the Docker host: OPEN_SHIP_RIVET_PORT, 6420 when it is not set. */
 const rivetPort = Config.Int("OPEN_SHIP_RIVET_PORT").pipe(Config.withDefault(6420));
 /** The Fly region or the Hetzner location: OPEN_SHIP_REGION, the Alchemy default of the host when it is not set. */
 const region = Config.String("OPEN_SHIP_REGION").pipe(Config.withDefault(undefined));
 
 const controlPlanes = {
-	docker: Effect.map(rivetPort, (port) => RivetDocker.SwarmControlPlane("Rivet", { port })),
-	fly: Effect.map(region, (region) => RivetFly.MachineControlPlane("Rivet", region === undefined ? {} : { region })),
-	hetzner: Effect.map(region, (location) => RivetHetzner.ServerControlPlane("Rivet", location === undefined ? {} : { location })),
+	docker: Effect.map(rivetPort, (port) => RivetDocker.SwarmControlPlane("Rivet", { port, image: ENGINE_IMAGE })),
+	fly: Effect.map(region, (region) => RivetFly.MachineControlPlane("Rivet", { image: ENGINE_IMAGE, ...(region === undefined ? {} : { region }) })),
+	hetzner: Effect.map(region, (location) => RivetHetzner.ServerControlPlane("Rivet", { image: ENGINE_IMAGE, ...(location === undefined ? {} : { location }) })),
 	"rivet-cloud": Effect.succeed(RivetCloud.ControlPlane("Rivet")),
 } satisfies Record<HostName, Effect.Effect<Layer.Layer<Rivet.Cluster, any, any>, any, any>>;
 
