@@ -12,6 +12,7 @@ import { FakeControlPlane } from "./harness/fake-control-plane.ts";
 import { FakeForge } from "./harness/fake-forge.ts";
 import { FakeGitHubRestApi } from "./harness/fake-github-rest-api.ts";
 import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
+import { SandboxContainers } from "./harness/sandbox-containers.ts";
 import { issueCommentPayload, signPayload } from "./harness/webhooks.ts";
 import { HostRelay } from "./stack/host-relay.ts";
 import { StackCli } from "./stack/stack-cli.ts";
@@ -39,8 +40,10 @@ describe.skipIf(!DOCKER_RUNS)("A Steward round with the docker Sandbox backend o
 	let api: FakeGitHubRestApi;
 	let models: OpenAICompatibleServer;
 	let relay: HostRelay | undefined;
+	let containers: SandboxContainers | undefined;
 
 	beforeAll(async () => {
+		containers = SandboxContainers.watch();
 		folder = await mkdtemp(join(tmpdir(), "open-ship-stack-sandbox-"));
 		const direct = process.env.OPEN_SHIP_TEST_HOST_ADDRESS;
 		const listen = direct ? "0.0.0.0" : "127.0.0.1";
@@ -81,6 +84,7 @@ describe.skipIf(!DOCKER_RUNS)("A Steward round with the docker Sandbox backend o
 
 	afterAll(async () => {
 		await stack?.dispose();
+		containers?.removeLeft();
 		await relay?.stop();
 		await models?.close();
 		await api?.stop();
@@ -90,7 +94,8 @@ describe.skipIf(!DOCKER_RUNS)("A Steward round with the docker Sandbox backend o
 	}, DEPLOY_MS);
 
 	it("fixes a failing check in a Sandbox container on the Docker host, and pushes the fix", async () => {
-		forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
+		// The Steward is off in a Repo with no `steward.mode`, and `@open-ship steward` then starts no session.
+		forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "manual" } });
 		const pr = await forge.addGitPullRequest({ repo: "acme/app", number: 1 }, { base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } });
 		forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "FAIL test/sum.test.ts > sum of no values\nexpected 1 to be 0" });
 		// The bash call leaves its proof of the container in the commit.
@@ -107,19 +112,23 @@ describe.skipIf(!DOCKER_RUNS)("A Steward round with the docker Sandbox backend o
 		});
 		expect(response.status).toBe(202);
 
-		await until(async () => (await forge.commitsSince("acme/app", pr.headRef, pr.headSha)).length > 0, 240_000, "the push of the Steward");
+		// A session that does not start or that stops says why in a comment, so a timeout shows the comments.
+		const comments = () => forge.comments("acme/app", pr.number).map((c) => c.body).join("\n---\n");
+		await until(async () => (await forge.commitsSince("acme/app", pr.headRef, pr.headSha)).length > 0, 240_000, "the push of the Steward", comments);
 		const [commit] = await forge.commitsSince("acme/app", pr.headRef, pr.headSha);
 		expect(commit).toMatchObject({ subject: "Start the sum at 0", parents: [pr.headSha] });
 		expect(await forge.fileAt("acme/app", commit!.sha, "where.txt")).toBe("/workspace");
 		expect(await forge.fileAt("acme/app", commit!.sha, "src/sum.ts")).toContain("let total = 0;");
+		// The round removes its Sandbox container from the Docker host after the push.
+		expect(await containers!.gone(60_000)).toEqual([]);
 	}, DEPLOY_MS);
 });
 
-async function until(check: () => Promise<boolean> | boolean, ms: number, what: string): Promise<void> {
+async function until(check: () => Promise<boolean> | boolean, ms: number, what: string, detail?: () => string): Promise<void> {
 	const end = Date.now() + ms;
 	while (Date.now() < end) {
 		if (await Promise.resolve().then(check).catch(() => false)) return;
 		await new Promise((resolve) => setTimeout(resolve, 1000));
 	}
-	throw new Error(`Timed out: ${what}.`);
+	throw new Error(`Timed out: ${what}.${detail ? `\n${detail()}` : ""}`);
 }

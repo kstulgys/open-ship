@@ -54,6 +54,12 @@ describe("The Instance stack on Docker, on the protected stage prod", () => {
 		expect(dockerfile).toMatch(/apt-get install .*\bgit\b/);
 		expect(dockerfile).toContain("download.docker.com/linux/static/stable");
 		expect(dockerfile).toContain("bun add rivetkit@${RIVETKIT_VERSION}");
+		// The bundle of the Instance program has no pi-env folder next to it: a Sandbox backend copies the daemon from here.
+		expect(dockerfile).toContain("bun add @earendil-works/pi-env@${PI_ENV_VERSION}");
+		expect(dockerfile).toContain("ENV OPEN_SHIP_PI_ENV_PACKAGE=/app/node_modules/@earendil-works/pi-env");
+		const calls = await readFile(join(stack.folder, "docker", "calls.log"), "utf8");
+		const pkg = JSON.parse(await readFile(join(import.meta.dirname, "..", "package.json"), "utf8"));
+		expect(calls).toContain(`PI_ENV_VERSION=${pkg.dependencies["@earendil-works/pi-env"]}`);
 	});
 
 	it("keeps no secret value in the stack state in plain text", async () => {
