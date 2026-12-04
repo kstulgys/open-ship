@@ -306,7 +306,7 @@ interface AgentTold {
  * reached a Spend limit, the provider rejected the Personal sign-in that pays, or the provider refused a call with 402.
  * The session told the Run the 402 with `RefusePayment` and the other stops with `AgentStopped`.
  */
-async function stopOnAnswer(paidBy: PaidBy, models: InstanceModels, told: AgentTold): Promise<void> {
+export async function stopOnAnswer(paidBy: PaidBy, models: InstanceModels, told: AgentTold): Promise<void> {
 	// The Spend check of the session could not read the Forge: the Run stops, and the next event starts it again.
 	if (told.stop?.reason === "forge") throw forgeErrorOfStop(told.stop);
 	if (told.stop?.reason === "spend") throw new SpendLimitReached(told.stop.stop);
@@ -334,7 +334,7 @@ function outcomeOf(result: StepResult<Json>): StepOutcome {
  * Forge, the Run ends and the next event starts it again. A limit that can lift later (a monthly Spend limit, a 402)
  * pauses a workflow that can pause, such as a Steward session; it stops any other Run.
  */
-async function runStep(
+export async function runStep(
 	workflow: Workflow<Json, Json>,
 	input: Json,
 	state: Json,
@@ -403,24 +403,16 @@ async function runStep(
 export class RunSteps extends Domain.Policy("RunSteps", {
 	from: PullRequest,
 	on: [RunStarted, StepRecorded, RunWoke, RunSignalled],
-	// The steps of one key run in order, one at a time, in one object on one node (see `stepKey`).
+	// The steps of one Run run in order, one at a time, in one object on one node. Each Run has its own key, so the Runs
+	// of one pull request run side by side.
 	key: Schema.String,
 	keyOf: {
-		RunStarted: ({ source, event }) => stepKey(source.id, event.run),
-		StepRecorded: ({ source, event }) => stepKey(source.id, event.run),
-		RunWoke: ({ source, event }) => stepKey(source.id, event.run),
-		RunSignalled: ({ source, event }) => stepKey(source.id, event.run),
+		RunStarted: ({ source, event }) => `${source.id}:${event.run}`,
+		StepRecorded: ({ source, event }) => `${source.id}:${event.run}`,
+		RunWoke: ({ source, event }) => `${source.id}:${event.run}`,
+		RunSignalled: ({ source, event }) => `${source.id}:${event.run}`,
 	},
 }) {}
-
-/**
- * The key whose steps run one at a time. Each Run has its own key, so the Runs of one pull request run side by side.
- * The Approvals Runs of one pull request (`owner/repo#n/approvals/...`) share one key: two evaluations of a pull
- * request never run at the same time, on any node of the pool, so neither writes a Check over the newer result.
- */
-export function stepKey(aggregate: string, run: string): string {
-	return /#\d+\/approvals\//.test(run) ? `${aggregate}:approvals` : `${aggregate}:${run}`;
-}
 
 export const RunStepsLive = Layer.unwrap(
 	Effect.gen(function* () {

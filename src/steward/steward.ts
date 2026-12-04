@@ -12,6 +12,7 @@
 // as a git bundle, checks them in a host mirror (the round workspace), and pushes them to the head branch only, as a
 // fast-forward.
 import { createHash } from "node:crypto";
+import type * as Types from "effect/Types";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { defineAgentOutput, defineHostTool, defineWorkflow, type DurableRuntime, type HostToolCall, type Json, type RunContext, type SignalRunResult, type StartRunResult } from "../runs/workflow.ts";
 import { stopVerb } from "../runs/stops.ts";
@@ -41,7 +42,21 @@ import {
 } from "../instance-config/instance-config.ts";
 import type { RepoConfigLoader, UpdateBranchMode } from "../repo-config/repo-config.ts";
 import { type ChangedFile, createRoundWorkspaces, type ImportedCommit } from "./round-workspace.ts";
-import { setupScriptsKey, withSetupScriptRun } from "./setup-record.ts";
+import type { SetupScriptRun } from "./setup-record.ts";
+import {
+	type ClassifierWork,
+	type Conflict,
+	type EndReason,
+	type Failure,
+	type FindingWork as KeptFinding,
+	INITIAL_WORK,
+	type ReviewCommentWork,
+	type StewardEvent,
+	type StewardStop,
+	type StewardWork,
+} from "./session-state.ts";
+
+export type { ClassifierWork, StewardEvent, StewardStop } from "./session-state.ts";
 
 /**
  * The label that starts a Steward session when a person adds it and ends it when a person removes it. Open Ship adds it
@@ -94,21 +109,37 @@ export interface PushRequest {
 	readonly newSha: string;
 }
 
-/** Why a Steward session ends before its time. */
-export type StewardStop = "command" | "label" | "closed";
-
-/** A Forge event or a Command for the Steward session of a pull request. */
-export type StewardEvent =
-	| { readonly type: "check-failed"; readonly name: string }
-	| { readonly type: "push" }
-	| { readonly type: "look"; readonly classifiers?: readonly ClassifierWork[] }
+/**
+ * The Steward sessions of an Instance, as the StewardSession aggregate keeps them. The engine starts and wakes sessions
+ * through it, and its steps and tools read and record what the aggregate holds.
+ */
+export interface StewardSessions {
 	/**
-	 * `@open-ship <instruction>`, or a person's reply in a review thread that a bot in `steward.bots` started
-	 * (`inBotThread`): the Steward never replies in a bot's thread, so the reply comes as an instruction.
+	 * Start a session on `pr` unless one runs (`run-active`): with the Payer of `payer`, after the Spend check
+	 * `spendStopped`. `onPush`: a push asks, which starts a session once for each pull request.
 	 */
-	| { readonly type: "instruction"; readonly text: string; readonly author: string; readonly inBotThread?: boolean }
-	| ({ readonly type: "review-comment" } & ReviewCommentWork)
-	| { readonly type: "stop"; readonly reason: StewardStop };
+	start(request: {
+		readonly pr: PullRequestRef;
+		readonly requestId: string;
+		readonly input: StewardInput;
+		readonly payer?: string;
+		readonly onPush?: boolean;
+		readonly spendStopped?: () => Promise<boolean>;
+	}): Promise<StartRunResult | "refused">;
+	/** Send an event to the session of `pr`; `no-run` when no session runs. A stop also keeps a later push from starting one. */
+	signal(pr: PullRequestRef, requestId: string, event: StewardEvent): Promise<SignalRunResult>;
+	/** The numbers of the pull requests of `repo` whose running session has the base branch `branch`. */
+	onBase(repo: RepoRef, branch: string): Promise<number[]>;
+	/** Whether the session `session` (its Run name) of `pr` has ended, or a person stopped it, or its pull request closed. */
+	ended(pr: PullRequestRef, session: string): Promise<boolean>;
+	/** The job of `check` that a round ran again on `headSha`; `null` for none. */
+	rerunOf(pr: PullRequestRef, headSha: string, check: string): Promise<number | null>;
+	/** Record that a round runs the job of `check` again on `headSha`; `false` when one did already. */
+	claimRerun(pr: PullRequestRef, headSha: string, check: string, jobId: number): Promise<boolean>;
+	releaseRerun(pr: PullRequestRef, headSha: string, check: string): Promise<void>;
+	/** Keep the setup script of a round of the session `session`, for the Run page. */
+	recordSetupScript(pr: PullRequestRef, session: string, entry: SetupScriptRun): Promise<void>;
+}
 
 export interface StewardEngine {
 	readonly workflows: readonly ReturnType<typeof defineWorkflow<any, any>>[];
@@ -118,7 +149,7 @@ export interface StewardEngine {
 	 * Start a Steward session on a pull request, or post a tip comment that says why the Steward will not work on it.
 	 * When a session runs already, it looks at the pull request again.
 	 */
-	/** Start a session, or wake the running one. `spendStopped`: the Spend check before the start, as `DurableRuntime.startRun` takes it. */
+	/** Start a session, or wake the running one. `spendStopped`: the Spend check before a start. */
 	request(runtime: DurableRuntime, request: StewardRequest, spendStopped?: () => Promise<boolean>): Promise<StewardRequestResult>;
 	/** Send an event to the session of a pull request; `no-run` when no session runs. */
 	signal(runtime: DurableRuntime, pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<SignalRunResult>;
@@ -136,109 +167,24 @@ export const STEWARD_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 const INSTRUCTION_FILES = [".open-ship/steward.md", "AGENTS.md", "CLAUDE.md"];
 const INSTRUCTION_FILE_CHARS = 20_000;
 
-type StewardInput = {
+export type StewardInput = {
 	owner: string;
 	repo: string;
 	number: number;
 	/** The base branch, where the Repo config with the Spend limits is read. */
-	baseRef?: string;
-};
-
-/** `jobId`: the GitHub Actions job that ran the check, which `rerun_failed_job` can run again. */
-type Failure = { name: string; summary: string; log: string; jobId?: number };
-
-/** A person's review comment that the next round answers, or a comment or review from a bot that `steward.bots` lists. */
-type ReviewCommentWork = {
-	readonly id: number;
-	/** The first comment of its thread: the Forge takes replies to that one. */
-	readonly replyTo: number;
-	readonly author: string;
-	readonly body: string;
-	readonly path: string;
-	readonly line: number | null;
-	/** From a bot that `steward.bots` lists: the round pushes a fix when one fits and never replies. A review has the path "". */
-	readonly bot?: boolean;
-};
-
-/** A custom Classifier whose answer holds the Approvals Check of a head commit, which the next round may change. */
-export type ClassifierWork = {
-	/** As a Rule reads it, such as `repo/has_tests`. */
-	readonly name: string;
-	/** The description of the Classifier. */
-	readonly question: string;
-	/** The answer, such as `has_tests = no`. */
-	readonly answer: string;
-	readonly headSha: string;
-};
-
-/**
- * An Important Finding that a Review posted, which the next round fixes: an open thread, or a Finding in the Review
- * body with no thread (its `threadId` starts with `body:`).
- */
-type FindingWork = {
-	readonly threadId: string;
-	readonly path: string;
-	readonly line: number;
-	readonly body: string;
-	readonly replies: { author: string; body: string }[];
+	baseRef: string;
 };
 
 /** The longest review comment text that a round reads. */
 const REVIEW_COMMENT_CHARS = 8_000;
 
-/** A merge conflict between the head commit and the base branch at `baseSha`. */
-type Conflict = { baseRef: string; baseSha: string; headSha: string };
-
 /** How often, and how far apart, a session asks again while the Forge computes whether a pull request conflicts. */
 const MERGE_CHECKS = 5;
 const MERGE_CHECK_MS = 30_000;
 
-type EndReason = StewardStop | "idle";
-
-type StewardState = {
-	/** The number of the next round. */
-	round: number;
-	/**
-	 * `<head sha>:<check name>` of each failure a round worked on, so a round does not repeat; `<head sha>:<check name>@<job>`
-	 * when the round ran the job again.
-	 */
-	attempted: string[];
-	/** Instructions that the next round follows. */
-	instructions: { text: string; author: string }[];
-	/** The head commit and the failures of the round that runs. */
-	head: { ref: string; sha: string } | null;
-	failures: Failure[];
-	/** The session ends at this time on the Instance clock unless an event comes first. */
-	idleUntil: number;
-	/** The stop count of the pull request when the session started; a higher count means the session has ended. */
-	stopsAtStart: number;
-	/** The session said once that it waits. */
-	announced: boolean;
-	end: { reason: EndReason; detail: string | null } | null;
-	/** The merge conflict that the round that runs resolves. Sessions from before ticket 09 lack the fields below. */
-	conflict?: Conflict | null;
-	/** Ask the Forge again at this time whether the pull request conflicts; it did not know yet. */
-	recheckAt?: number | null;
-	mergeChecks?: number;
-	/** People's review comments that the next round answers. */
-	reviewComments?: ReviewCommentWork[];
-	/** The Important Findings that the round that runs fixes. */
-	findings?: FindingWork[];
-	/** The custom Classifiers that hold the Approvals Check, for the next round. */
-	classifiers?: ClassifierWork[];
-	/** The base branch commit that the `update` step merges into a head branch that is behind it (`update_branch: behind`). */
-	update?: Conflict | null;
-	/** A monthly Spend limit or an HTTP 402 stopped the last round or the start of it, and the session said so. A round that runs clears it. */
-	paused?: boolean;
-	/** How many times the session said that it paused, so each pause comment has its own marker. */
-	pauses?: number;
-	/**
-	 * The Sandbox environment that `look` chose for the round that runs, from the Repo config on the base branch. The
-	 * round creates its Sandbox with it, and opens the Sandbox with it again after a restart, so a change on the base
-	 * branch reaches only the next round. Sessions from before the descriptor lack it: their round ends with an error.
-	 */
-	environment?: EnvironmentChoice | null;
-};
+/** What a session works on between its steps: the typed state that the StewardSession aggregate holds. */
+type StewardState = Types.DeepMutable<StewardWork>;
+type FindingWork = Types.DeepMutable<KeptFinding>;
 
 /** What the push tool reads and updates: the pull request and the head commit that the next push builds on. */
 type StewardScope = {
@@ -250,7 +196,8 @@ type StewardScope = {
 	sandboxId: string;
 	/** Names the round in the markers of push comments. */
 	runName: string;
-	stopsAtStart: number;
+	/** The Run name of the session: a tool refuses when this session has ended. */
+	session: string;
 	/** Files with merge conflicts when the round started. A push that leaves a conflict marker in them is refused. */
 	conflictFiles?: string[];
 	/** The review comments of the round, by comment ID: the comment that a reply goes to. */
@@ -282,24 +229,6 @@ At the end, call finish_steward once with a short summary.`;
 /** The name of the Steward session of a pull request. A later session of the same pull request gets `/2`, `/3`, ... */
 export function stewardRunName(repo: RepoRef, number: number): string {
 	return `${repo.owner}/${repo.name}#${number}/steward`;
-}
-
-/** How many times a session of this pull request was stopped. The push tool refuses after a stop. */
-function stopsKey(repo: RepoRef, number: number): string {
-	return `${repoFullName(repo)}#${number}/steward-stops`;
-}
-
-/**
- * Why a push no longer starts a session on a pull request: `started` when a push started one already, `stopped`
- * when a person stopped a session with the Command or the label. `null` when a push may start one.
- */
-function pushStartKey(repo: RepoRef, number: number): string {
-	return `${repoFullName(repo)}#${number}/steward-push-start`;
-}
-
-/** The running sessions of a Repo: pull request number to base branch, so a push to a base branch reaches them. */
-function sessionsKey(repo: RepoRef): string {
-	return `${repoFullName(repo)}/steward-sessions`;
 }
 
 function findingKey(threadId: string): string {
@@ -338,11 +267,6 @@ function failureKey(headSha: string, checkName: string, jobId?: number): string 
 	return jobId === undefined ? `${headSha}:${checkName}` : `${headSha}:${checkName}@${jobId}`;
 }
 
-/** The job that the Steward re-ran for a check on a head commit. It re-runs each job once per head commit. */
-function rerunKey(repo: RepoRef, headSha: string, checkName: string): string {
-	return `${repoFullName(repo)}@${headSha}/steward-rerun/${checkName}`;
-}
-
 function mergeKey(conflict: Conflict): string {
 	return `merge:${conflict.headSha}:${conflict.baseSha}`;
 }
@@ -376,8 +300,10 @@ export function createStewardEngine(options: {
 	 * rule. The Instance program checks the rules in the Domain model; without it, the checks of the push tool apply alone.
 	 */
 	readonly authorizePush?: (push: PushRequest) => Promise<void>;
+	/** The Steward sessions of the Instance. */
+	readonly sessions: StewardSessions;
 }): StewardEngine {
-	const { forge, sandboxes, triggerPhrase } = options;
+	const { forge, sandboxes, triggerPhrase, sessions } = options;
 	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
 	const role = mappedRole(options.roles, "steward");
 	const { repoConfigOf } = options;
@@ -431,17 +357,13 @@ export function createStewardEngine(options: {
 	 * the session (a stop or a removed label). `ended` is `undefined` while the session runs on. Also returns the pull
 	 * request as the Forge reports it now.
 	 */
-	async function endDuringRound(
-		scope: Pick<StewardScope, "owner" | "repo" | "number" | "stopsAtStart">,
-		readRecord: (key: string) => Promise<Json>,
-	): Promise<{ pull: PullRequest; ended?: string; merged?: boolean }> {
+	async function endDuringRound(scope: Pick<StewardScope, "owner" | "repo" | "number" | "session">): Promise<{ pull: PullRequest; ended?: string; merged?: boolean }> {
 		const repo = { owner: scope.owner, name: scope.repo };
 		const pull = await forge.getPullRequest({ repo, number: scope.number });
 		if (!pull.open) {
 			return pull.merged ? { pull, ended: "the pull request was merged", merged: true } : { pull, ended: "the pull request was closed" };
 		}
-		const stops = Number((await readRecord(stopsKey(repo, scope.number))) ?? 0);
-		if (stops > (scope.stopsAtStart ?? 0)) return { pull, ended: "a person stopped the session" };
+		if (await sessions.ended({ repo, number: scope.number }, scope.session)) return { pull, ended: "a person stopped the session" };
 		return { pull };
 	}
 
@@ -450,8 +372,8 @@ export function createStewardEngine(options: {
 	 * once, so nothing is pushed, posted or run again after it. `nothing` says what the tool did not do. The error names
 	 * why the session ended, so the summary of the round can say it. Returns the pull request as the Forge reports it now.
 	 */
-	async function refuseAfterEnd(scope: StewardScope, call: HostToolCall, nothing: string): Promise<PullRequest> {
-		const { pull, ended } = await endDuringRound(scope, (key) => call.readRecord(key));
+	async function refuseAfterEnd(scope: StewardScope, nothing: string): Promise<PullRequest> {
+		const { pull, ended } = await endDuringRound(scope);
 		if (ended !== undefined) {
 			throw new Error(
 				`Refused: the Steward session has ended, because ${ended} while this round ran. ${nothing} No change of this round can reach a branch: the working folder is deleted after the round. Call finish_steward, and say in the summary that the change is not on the pull request.`,
@@ -483,7 +405,7 @@ export function createStewardEngine(options: {
 			if (args.branch !== undefined && args.branch !== scope.headRef) {
 				throw new Error(`Refused: the Steward pushes only to the pull request head branch \`${scope.headRef}\`.`);
 			}
-			await refuseAfterEnd(scope, call, "Nothing was pushed.");
+			await refuseAfterEnd(scope, "Nothing was pushed.");
 			let pushed: { newSha: string; commits: number } | undefined;
 			try {
 				const environment = resolveWorkspaceEnvironment(options.sandbox, call.environment);
@@ -552,7 +474,7 @@ export function createStewardEngine(options: {
 			}
 			if (!args.body?.trim()) throw new Error("The reply is empty.");
 			const pr = { repo: { owner: scope.owner, name: scope.repo }, number: scope.number };
-			await refuseAfterEnd(scope, call, "Nothing was posted.");
+			await refuseAfterEnd(scope, "Nothing was posted.");
 			// A call that a restart cut off may have posted already.
 			const marker = `<!-- ${MARKER}: ${scope.runName} reply ${args.comment_id} -->`;
 			const threads = await forge.listReviewThreads(pr);
@@ -572,10 +494,10 @@ export function createStewardEngine(options: {
 		async execute(args, call) {
 			const scope = call.scope as StewardScope;
 			const repo = { owner: scope.owner, name: scope.repo };
-			const pull = await refuseAfterEnd(scope, call, "Nothing ran again.");
+			const pr = { repo, number: scope.number };
+			const pull = await refuseAfterEnd(scope, "Nothing ran again.");
 			const name = args.check_name?.trim() ?? "";
-			const key = rerunKey(repo, pull.headSha, name);
-			if ((await call.readRecord(key)) !== null) {
+			if ((await sessions.rerunOf(pr, pull.headSha, name)) !== null) {
 				throw new Error(
 					`Refused: the job of \`${name}\` ran again once on ${shortSha(pull.headSha)} already. A job runs again only once for each head commit. Fix the cause, or call finish_steward.`,
 				);
@@ -587,16 +509,13 @@ export function createStewardEngine(options: {
 			}
 			// The record comes first: a call that a restart cut off never runs the job a second time.
 			const jobId = failure.jobId;
-			let earlier: Json = null;
-			await call.updateRecord(key, (value) => {
-				earlier = value;
-				return value ?? jobId;
-			});
-			if (earlier !== null) throw new Error(`Refused: the job of \`${name}\` ran again once on ${shortSha(pull.headSha)} already.`);
+			if (!(await sessions.claimRerun(pr, pull.headSha, name, jobId))) {
+				throw new Error(`Refused: the job of \`${name}\` ran again once on ${shortSha(pull.headSha)} already.`);
+			}
 			try {
 				await forge.rerunJob(repo, jobId);
 			} catch (error) {
-				await call.updateRecord(key, () => null);
+				await sessions.releaseRerun(pr, pull.headSha, name);
 				throw new Error(`The Forge did not run the job again: ${errorText(error)}`);
 			}
 			return `The failed job of \`${name}\` runs again on ${shortSha(pull.headSha)}. It cannot run again a second time on this head commit.`;
@@ -607,17 +526,7 @@ export function createStewardEngine(options: {
 		name: "openship.steward",
 		version: 2,
 		start: "start",
-		initial: () => ({
-			round: 1,
-			attempted: [],
-			instructions: [],
-			head: null,
-			failures: [],
-			idleUntil: 0,
-			stopsAtStart: 0,
-			announced: false,
-			end: null,
-		}),
+		initial: () => INITIAL_WORK as StewardState,
 		spend: {
 			account: (input) => ({
 				agent: "steward",
@@ -627,9 +536,8 @@ export function createStewardEngine(options: {
 			}),
 			roles: () => [role],
 			// Only a round makes model calls.
-			free: ["start", "look", "update", "wait", "wake", "end"],
+			free: ["start", "look", "update", "end"],
 			async stop(input, state, run, stop) {
-				await unregister(run, input);
 				await clearLabels(input);
 				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
 				await disposeAtEnd(run, sandboxIdOf(`${run.runName} round ${state.round}`));
@@ -661,7 +569,6 @@ export function createStewardEngine(options: {
 			},
 		},
 		async fail(input, state, run, error) {
-			await unregister(run, input);
 			await clearLabels(input);
 			await postOnce(
 				run,
@@ -673,12 +580,9 @@ export function createStewardEngine(options: {
 			await releaseHead(input, state);
 		},
 		steps: {
-			async start(input, state, run) {
-				const stopsAtStart = Number((await run.readRecord(stopsKey(repoOf(input), input.number))) ?? 0);
-				const baseRef = input.baseRef ?? (await forge.getPullRequest(prOf(input))).baseRef;
-				await run.updateRecord(sessionsKey(repoOf(input)), (value) => ({ ...asObject(value), [String(input.number)]: baseRef }));
+			async start(input, state) {
 				await setLabel(input, STEWARD_LABEL, true);
-				return { next: "look", state: { ...state, stopsAtStart } };
+				return { next: "look", state };
 			},
 
 			/**
@@ -757,9 +661,9 @@ export function createStewardEngine(options: {
 				const next: StewardState = { ...state, update: null, attempted: [...state.attempted, updateKey(update.baseSha)] };
 				const repo = repoOf(input);
 				const pull = await forge.getPullRequest(prOf(input));
-				const stops = Number((await run.readRecord(stopsKey(repo, input.number))) ?? 0);
+				const stopped = await sessions.ended(prOf(input), run.runName);
 				// A new head commit or a stop since `look`: there is nothing to merge into, or no one wants it.
-				if (!pull.open || pull.headSha !== head.sha || stops > state.stopsAtStart) return { next: "look", state: next };
+				if (!pull.open || pull.headSha !== head.sha || stopped) return { next: "look", state: next };
 				const name = `${run.runName} update ${update.baseSha}`;
 				const sandboxId = sandboxIdOf(name);
 				// The merge runs only git, so the setup script does not run, and it asks for a small Sandbox whatever the Repo
@@ -780,7 +684,7 @@ export function createStewardEngine(options: {
 						headSha: head.sha,
 						sandboxId,
 						runName: name,
-						stopsAtStart: state.stopsAtStart,
+						session: run.runName,
 					};
 					try {
 						await pushSandbox(scope, environment, `Merge branch '${update.baseRef}' into ${head.ref}`);
@@ -790,35 +694,6 @@ export function createStewardEngine(options: {
 					}
 					return { next: "look", state: next };
 				});
-			},
-
-			async wait(_input, state) {
-				const until = state.recheckAt ? Math.min(state.idleUntil, state.recheckAt) : state.idleUntil;
-				return { next: "wake", state, sleep: { until } };
-			},
-
-			async wake(_input, state, run) {
-				const events = (await run.events()) as StewardEvent[];
-				if (events.length === 0) {
-					if (run.now() >= state.idleUntil) return { next: "end", state: { ...state, end: { reason: "idle", detail: null } } };
-					if (state.recheckAt && run.now() >= state.recheckAt) return { next: "look", state: { ...state, recheckAt: null } };
-					return { next: "wait", state };
-				}
-				const instructions = [...state.instructions];
-				const reviewComments = [...(state.reviewComments ?? [])];
-				const classifiers = [...(state.classifiers ?? [])];
-				for (const event of events) {
-					if (event.type === "look") {
-						for (const c of event.classifiers ?? []) if (!classifiers.some((k) => classifierKey(k) === classifierKey(c))) classifiers.push(c);
-					}
-					if (event.type === "stop") return { next: "end", state: { ...state, end: { reason: event.reason, detail: null } } };
-					if (event.type === "instruction") instructions.push({ text: event.text, author: event.author });
-					if (event.type === "review-comment") {
-						const { type: _, ...comment } = event;
-						reviewComments.push(comment);
-					}
-				}
-				return { next: "look", state: { ...state, instructions, reviewComments, classifiers } };
 			},
 
 			async fix(input, state, run) {
@@ -838,7 +713,7 @@ export function createStewardEngine(options: {
 				const setup = await workspace.setup();
 				if (setup.kind !== "none") {
 					const { exitCode, durationMs, output } = setup;
-					await run.updateRecord(setupScriptsKey(run.runName), (value) => withSetupScriptRun(value, { round: state.round, exitCode, durationMs, output }));
+					await sessions.recordSetupScript(prOf(input), run.runName, { round: state.round, exitCode, durationMs, output });
 				}
 				if (setup.kind === "failed") {
 					await postOnce(
@@ -861,7 +736,7 @@ export function createStewardEngine(options: {
 					headSha: head.sha,
 					sandboxId,
 					runName: roundName,
-					stopsAtStart: state.stopsAtStart,
+					session: run.runName,
 					conflictFiles,
 					// The Steward never replies to a bot.
 					replyTo: Object.fromEntries((state.reviewComments ?? []).filter((c) => !c.bot).map((c) => [String(c.id), c.replyTo])),
@@ -896,7 +771,7 @@ export function createStewardEngine(options: {
 						result?.summary ?? (error === undefined ? "The Steward ended without a summary." : `The model call failed: ${error}`);
 					// The summary of the model can ask people to push the change. When the session ended during the round, the
 					// headline says that the change is gone, so nobody waits for it.
-					const { ended, merged } = await endDuringRound(scope, (key) => run.readRecord(key));
+					const { ended, merged } = await endDuringRound(scope);
 					const headline =
 						ended === undefined
 							? "**Open Ship Steward** pushed no change."
@@ -909,7 +784,7 @@ export function createStewardEngine(options: {
 				// A failure whose job the round ran again is done only for that job: when the new run fails too, a round looks.
 				const attemptedFailures: string[] = [];
 				for (const f of state.failures) {
-					const reran = await run.readRecord(rerunKey(repo, head.sha, f.name));
+					const reran = await sessions.rerunOf(prOf(input), head.sha, f.name);
 					const again = f.jobId !== undefined && reran === f.jobId;
 					attemptedFailures.push(again ? failureKey(head.sha, f.name, f.jobId) : failureKey(head.sha, f.name));
 				}
@@ -917,7 +792,6 @@ export function createStewardEngine(options: {
 			},
 
 			async end(input, state, run) {
-				await unregister(run, input);
 				await clearLabels(input);
 				const reason = state.end?.reason ?? "idle";
 				const text: Record<EndReason, string | undefined> = {
@@ -946,13 +820,6 @@ export function createStewardEngine(options: {
 		} catch (error) {
 			log(`Steward: could not release the head branch of ${repoFullName(pr.repo)}#${pr.number}`, error);
 		}
-	}
-
-	async function unregister(run: RunContext, input: StewardInput): Promise<void> {
-		await run.updateRecord(sessionsKey(repoOf(input)), (value) => {
-			const { [String(input.number)]: _, ...rest } = asObject(value);
-			return rest;
-		});
 	}
 
 	/**
@@ -1045,29 +912,18 @@ export function createStewardEngine(options: {
 			}
 			const { repo, number } = request.pr;
 			// A push starts a session once for each pull request. Only a session that really starts uses up that start: a
-			// Spend stop does not.
-			if (request.onPush && (await runtime.readRecord(pushStartKey(repo, number))) !== null) return "refused";
-			const name = stewardRunName(repo, number);
-			const started = await runtime.startRun(session, {
-				name,
+			// Spend stop does not. A session that runs looks at the pull request again.
+			return sessions.start({
+				pr: request.pr,
 				requestId: request.deliveryId,
 				input: { owner: repo.owner, repo: repo.name, number, baseRef: pull.baseRef },
-				again: "when-idle",
-				payer: request.payer,
+				...(request.payer !== undefined && { payer: request.payer }),
+				...(request.onPush && { onPush: true }),
 				...(spendStopped && { spendStopped }),
 			});
-			if (request.onPush && started === "started") await runtime.writeRecord(pushStartKey(repo, number), "started");
-			if (started === "run-active") await runtime.signalRun(name, request.deliveryId, { type: "look" });
-			return started;
 		},
 		async signal(runtime, pr, deliveryId, event) {
-			if (event.type === "stop") {
-				const key = stopsKey(pr.repo, pr.number);
-				await runtime.writeRecord(key, Number((await runtime.readRecord(key)) ?? 0) + 1);
-				// A person stopped it, so a later push does not start a session again.
-				if (event.reason !== "closed") await runtime.writeRecord(pushStartKey(pr.repo, pr.number), "stopped");
-			}
-			const result = await runtime.signalRun(stewardRunName(pr.repo, pr.number), deliveryId, event as unknown as Json);
+			const result = await sessions.signal(pr, deliveryId, event);
 			// An instruction reaches only a running session; without one, the person learns that nothing took it.
 			// A reply in a bot's thread is a review comment for the person, so it gets no such comment.
 			if (event.type === "instruction" && !event.inBotThread && result === "no-run" && (await runtime.claimRequest(`${deliveryId}/no-steward-session`))) {
@@ -1078,11 +934,9 @@ export function createStewardEngine(options: {
 			}
 			return result;
 		},
-		async baseMoved(runtime, repo, branch, deliveryId) {
-			const sessions = asObject(await runtime.readRecord(sessionsKey(repo)));
-			for (const [number, baseRef] of Object.entries(sessions)) {
-				if (baseRef !== branch) continue;
-				await runtime.signalRun(stewardRunName(repo, Number(number)), `${deliveryId}/${number}`, { type: "look" });
+		async baseMoved(_runtime, repo, branch, deliveryId) {
+			for (const number of await sessions.onBase(repo, branch)) {
+				await sessions.signal({ repo, number }, `${deliveryId}/${number}`, { type: "look" });
 			}
 		},
 	};
@@ -1125,11 +979,7 @@ function chosenEnvironment(state: StewardState): EnvironmentChoice {
 	if (!state.environment) {
 		throw new Error(`The durable state of round ${state.round} has no Sandbox environment. The round started before an upgrade of the Instance.`);
 	}
-	return state.environment;
-}
-
-function asObject(value: Json): Record<string, Json> {
-	return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+	return state.environment as EnvironmentChoice;
 }
 
 function repoOf(input: StewardInput): RepoRef {

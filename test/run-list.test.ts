@@ -2,6 +2,7 @@
 // sagas one at a time. The Run list feeds the dashboard from the events of the aggregates; `recordOf` answers an old
 // record key from the new state of a Run kind that moved, and from the aggregate records for the rest.
 import * as Domain from "@alchemy.run/domain";
+import { ApprovalsQueue } from "../src/approvals/approvals-state.ts";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -10,14 +11,16 @@ import { describe, expect, it } from "vitest";
 import { instanceId } from "../src/program/instance-id.ts";
 import { LegacyRecords, legacyReader, legacyRecordsLive } from "../src/program/legacy-records.ts";
 import { EndRun, PullRequest, RecordStep, StartRun, WriteRecord } from "../src/program/pull-request.ts";
+import { EndStamp, Repo, RequestConfigCheck, RequestStamp } from "../src/program/repo.ts";
 import { ReviewRun } from "../src/program/review-run.ts";
 import { RunList } from "../src/program/run-list.ts";
 import { runRecords } from "../src/program/runs.ts";
+import { StewardSession } from "../src/program/steward-session.ts";
 
 const INSTANCE = instanceId("acme");
 const PR = "acme/acme/app#7";
 
-class Runs extends Domain.Model("Runs", { aggregates: [PullRequest, ReviewRun], views: [RunList] }) {}
+class Runs extends Domain.Model("Runs", { aggregates: [PullRequest, Repo, StewardSession, ApprovalsQueue, ReviewRun], views: [RunList] }) {}
 
 const program = Runs.layer(Layer.empty).pipe(Layer.provideMerge(Domain.InMemory), Layer.provideMerge(RuntimeContext.phantom));
 
@@ -46,6 +49,29 @@ describe("The RunList view", () => {
 		);
 		expect(list.runs["acme/app#7/review/abc1234"]).toMatchObject({ kind: "openship.review", owner: PR, status: "completed", startedAt: 1_000, endedAt: 3_000 });
 		expect(list.runs["acme/app#7/steward"]).toMatchObject({ status: "waiting", startedAt: 2_000 });
+	});
+
+	it("holds a row for each Run of the Repo: a Repo config check and a Merge queue stamp", async () => {
+		const REPO = "acme/acme/app";
+		const CHECK = "acme/app#7/repo-config-check/abc1234";
+		const STAMP = "acme/app/merge-queue/def5678/delivery-1";
+		const list = await run(
+			Effect.gen(function* () {
+				const repos = yield* Repo;
+				const view = yield* RunList;
+				yield* repos.send(new RequestConfigCheck({ repo: REPO, run: CHECK, pullRequest: 7, headSha: "abc1234" }));
+				yield* repos.send(new RequestStamp({ repo: REPO, run: STAMP, headSha: "def5678", headRef: "gh-readonly-queue/main/pr-7", baseRef: "main" }));
+				yield* repos.send(new EndStamp({ repo: REPO, run: STAMP, outcome: "failed" }));
+				for (let tries = 0; ; tries++) {
+					const state = Option.getOrUndefined(yield* view.get(INSTANCE));
+					if (state?.runs[STAMP]?.status === "failed" || tries === 100) return state!;
+					yield* Effect.sleep("20 millis");
+				}
+			}),
+		);
+		expect(list.runs[CHECK]).toMatchObject({ kind: "openship.repo-config-check", owner: REPO, status: "running", repo: "acme/app", pullRequest: 7, headSha: "abc1234" });
+		expect(list.runs[STAMP]).toMatchObject({ kind: "openship.merge-queue-stamp", owner: REPO, status: "failed", repo: "acme/app", headSha: "def5678" });
+		expect(list.runs[STAMP]?.pullRequest).toBeUndefined();
 	});
 
 	it("has no row for an Instance with no Run", async () => {

@@ -118,16 +118,30 @@ export class SagaStops {
 	#stopped = Deferred.makeUnsafe<void>();
 	/** The saga runs that a stop cut off, and that no boot resumed yet. */
 	readonly cut: CutRun[] = [];
+	#resume: (() => void) | undefined;
 
 	/** `HostStops` for one boot of the program. */
 	boot(): Layer.Layer<HostStops> {
 		const stopped = Deferred.makeUnsafe<void>();
 		this.#stopped = stopped;
-		return Layer.succeed(HostStops, { stopped: Deferred.await(stopped), cut: (run) => void this.cut.push(run) });
+		const cut = (run: CutRun) => {
+			this.cut.push(run);
+			this.#resume?.();
+		};
+		return Layer.succeed(HostStops, { stopped: Deferred.await(stopped), cut });
+	}
+
+	/**
+	 * A run that a stop cuts off after the next boot is up (a saga that a policy started as the Instance stopped) goes
+	 * to `resume` at once, as no later boot would resume it.
+	 */
+	resumeLate(resume: () => void): void {
+		this.#resume = resume;
 	}
 
 	/** Stop the activities in flight of the current boot. */
 	stop(): void {
+		this.#resume = undefined;
 		Deferred.doneUnsafe(this.#stopped, Effect.void);
 	}
 }

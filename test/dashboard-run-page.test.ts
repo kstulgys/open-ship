@@ -30,6 +30,30 @@ function heading(html: string): string {
 }
 
 describe("Run page", () => {
+	it("shows a Run with no agent, such as a Merge queue stamp, with its status", async () => {
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		const open = instance;
+		open.forge.addOrgMember("acme", "alice");
+		open.forge.setPolicy("acme/app", { version: 1, mode: "observe", rules: [] });
+		const group = open.forge.addMergeGroup([open.forge.addPullRequest({ repo: "acme/app", number: 10 })]);
+		await open.sendMergeGroup(group, { deliveryId: "queue-delivery" });
+		await open.mergeQueueStamp(group);
+
+		const { browser } = await signIn(open, "alice");
+		const name = `acme/app/merge-queue/${group.headSha}/queue-delivery`;
+		const page = await browser.page(`/run?name=${encodeURIComponent(name)}`);
+		expect(page.status).toBe(200);
+		const text = pageText(page.body);
+		expect(text).toContain(name);
+		expect(text).toContain("Merge queue stamp");
+		expect(text).toContain("Done");
+		// The live view follows the Run from the Run list: it has no agent.
+		const live = await browser.live(name);
+		const frame = await live.waitFor((f) => f.run?.status === "completed");
+		expect(frame.agents).toEqual([]);
+		live.close();
+	});
+
 	it("opens with one sentence: the Agent, the pull request, the status word and the AI spend; the Run name is secondary", async () => {
 		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;

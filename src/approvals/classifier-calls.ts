@@ -3,7 +3,6 @@
 // Policy with `run: parallel`, one at a time otherwise. `open-ship/code_review` reads the Review of the head commit,
 // and `open-ship/diff` compares the diff with the earlier head commit. On a fork pull request, no Classifier answer
 // counts until a maintainer vouches for the head commit.
-import type { RunContext } from "../runs/workflow.ts";
 import type { DiffFile } from "../forge/diff.ts";
 import { canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef } from "../forge/forge.ts";
 import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
@@ -38,7 +37,7 @@ import {
 	REPO_CLASSIFIER_PREFIX,
 } from "./conditions.ts";
 import { overrideReuse, type PlacedPolicy, type PolicyMode, reuseCondition, ruleConditions } from "./policy.ts";
-import { pullRequestKey } from "./records.ts";
+import type { ApprovalsRun } from "./records.ts";
 import { readDiff, type TrackedHead } from "./reuse.ts";
 import { type CountingRule, surelyApplies, walkRuleReach } from "./rule-reach.ts";
 
@@ -57,7 +56,7 @@ export interface EvaluationClassifiers {
 
 export interface EvaluationContext {
 	readonly forge: Forge;
-	readonly run: RunContext;
+	readonly run: ApprovalsRun;
 	readonly ref: PullRequestRef;
 	readonly pr: PullRequest;
 	readonly mode: PolicyMode;
@@ -76,8 +75,8 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 	const { repo } = ref;
 	// On a fork pull request, no Classifier answer counts until a maintainer vouches for the head commit.
 	const { fork } = pr;
-	const vouched = !fork || (await isVouched(run, ref, pr.headSha));
-	const round = await classifierRound(run, ref, pr.headSha);
+	const vouched = !fork || (await isVouched(run, pr.headSha));
+	const round = await classifierRound(run, pr.headSha);
 	let codeReview: Promise<CodeReviewResult> | undefined;
 	/** Why a custom Classifier run ended with no result, as it stored it, for the summary. */
 	const reasons = new Map<string, string>();
@@ -98,9 +97,9 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 	const levels = (calls.get(CODE_REVIEW) ?? []).map((call) => call?.level).filter((l) => typeof l === "string") as ReviewLevel[];
 	const reviewLevel = levels.length === 0 ? undefined : REVIEW_LEVELS[Math.max(...levels.map((l) => REVIEW_LEVELS.indexOf(l)))];
 	/** The custom Classifier runs started on this head commit; with `run: sequential`, one runs at a time. */
-	const startedKey = `${pullRequestKey(ref)}/classifier-runs/${pr.headSha.toLowerCase()}`;
+	const startedOn = pr.headSha.toLowerCase();
 	const oneRuns = async () => {
-		for (const name of ((await run.readRecord(startedKey)) ?? []) as string[]) {
+		for (const name of (await run.facts()).classifierRuns[startedOn] ?? []) {
 			if ((await run.readRecord(classifierResultKey(name))) === null) return true;
 		}
 		return false;
@@ -120,7 +119,7 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 			if (stored.status !== "answered" || stored.findingsTool !== true) return { value: answerOf(definition, stored), ...(reason !== undefined && { reason }) };
 			// A run that could post Findings: Rules read the Classifier's open Findings, as they are now.
 			const posted = (await run.readRecord(classifierFindingsKey(ref, definition.name, inputs))) as ClassifierFindingState[] | null;
-			return { value: answerOf(definition, stored, openClassifierFindings(posted, await readResolutions(run, ref))) };
+			return { value: answerOf(definition, stored, openClassifierFindings(posted, await readResolutions(run))) };
 		}
 		// The next Classifier starts when the one that runs stored its result, which evaluates the Policy again.
 		if (!atOnce && (await oneRuns())) return { value: "pending" };
@@ -137,10 +136,7 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 			post: await postingTools(definition),
 		}) ?? Promise.resolve(false));
 		if (!started) return { value: "error" };
-		await run.updateRecord(startedKey, (value) => {
-			const names = (value ?? []) as string[];
-			return names.includes(runName) ? names : [...names, runName];
-		});
+		await run.record({ type: "classifier-run-started", sha: startedOn, run: runName });
 		return { value: "pending" };
 	};
 	/**
@@ -174,7 +170,7 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 	const ask = async (name: ClassifierName, inputs?: CallInputs): Promise<ClassifierValue> => {
 		if (!vouched) return "unvouched";
 		if (name === CODE_REVIEW) {
-			const resolutions = await readResolutions(run, ref);
+			const resolutions = await readResolutions(run);
 			codeReview ??= readCodeReview(
 				ref,
 				pr.headSha,

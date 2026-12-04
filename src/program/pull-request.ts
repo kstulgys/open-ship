@@ -24,8 +24,8 @@ export function pullRequestOf(instance: InstanceId, key: string): string | undef
 
 /**
  * The aggregate that a Run name or a record key belongs to: its pull request, or the Repo for a Run that no one pull
- * request owns, such as a Policy change Run (`owner/repo/policy-change/...`) or a Merge queue stamp
- * (`owner/repo/merge-queue/...`). A Repo has an aggregate of the same kind, with the id `<Instance id>/<owner>/<repo>`.
+ * request owns, such as a Policy change Run (`owner/repo/policy-change/...`). A Repo has an aggregate of the same kind,
+ * with the id `<Instance id>/<owner>/<repo>`. The Merge queue stamps are on the `Repo` aggregate (`repo.ts`).
  */
 export function runOwnerOf(instance: InstanceId, key: string): string | undefined {
 	const pullRequest = pullRequestOf(instance, key);
