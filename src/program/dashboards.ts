@@ -45,7 +45,7 @@ export const dashboardsLive = Layer.effect(
 			const { config, forge, models, spend } = runtime;
 			if (!config.dashboard) return undefined;
 			const clients = await late.clients;
-			const { prs, instances, run, runList, legacy, stewardSessions } = clients;
+			const { prs, instances, run, runList, legacy, stewardSessions, classifierRuns } = clients;
 			return createDashboard({
 				settings: config.dashboard,
 				sessionKey: sessionKeyOf({ instance, instances, run }),
@@ -60,6 +60,7 @@ export const dashboardsLive = Layer.effect(
 					agents,
 					steward,
 					stewardSessions,
+					classifierRuns,
 					run,
 					workflows: runtime.workflows,
 					models,

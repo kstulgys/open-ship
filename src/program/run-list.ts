@@ -2,11 +2,12 @@
 // Runs into one view per Instance, so the dashboard reads one key and not every aggregate. The Runs of the step engine
 // feed it from the pull request aggregate. A Run kind that moves to a saga feeds it from the events of its own aggregate:
 // add that aggregate to `from`, add its events to `keyOf` and `evolve`, and bump `version`. The Repo aggregate feeds the
-// Repo config checks and the Merge queue stamps.
+// Repo config checks and the Merge queue stamps. The ClassifierRun aggregate feeds the Classifier runs.
 import * as Domain from "@alchemy.run/domain";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { ApprovalsQueue } from "../approvals/approvals-state.ts";
+import { ClassifierRun } from "../approvals/classifier-run.ts";
 import { instanceOfKey } from "./instance-id.ts";
 import { PullRequest } from "./pull-request.ts";
 import { Repo, type RepoRunOutcome } from "./repo.ts";
@@ -75,8 +76,8 @@ function repoRunRow(kind: string, source: { readonly id: string }, event: { read
 
 /** The Runs of each Instance, keyed by the Instance id. */
 export class RunList extends Domain.View("RunList", {
-	version: 4,
-	from: [PullRequest, Repo, StewardSession, ApprovalsQueue, ReviewRun],
+	version: 5,
+	from: [PullRequest, Repo, StewardSession, ApprovalsQueue, ClassifierRun, ReviewRun],
 	key: Schema.String,
 	keyOf: {
 		RunStarted: instanceOf,
@@ -96,6 +97,8 @@ export class RunList extends Domain.View("RunList", {
 		ApprovalsEvaluated: instanceOf,
 		PolicyChangeStarted: instanceOf,
 		PolicyChangeEnded: instanceOf,
+		ClassifierRunStarted: instanceOf,
+		ClassifierResultRecorded: instanceOf,
 		ReviewRunOpened: instanceOf,
 		ReviewRunEnded: instanceOf,
 	},
@@ -174,6 +177,27 @@ export class RunList extends Domain.View("RunList", {
 			},
 		}),
 		PolicyChangeEnded: (state, event) => changed(state, event.run, { status: "completed", endedAt: event.at }),
+		// A Classifier run, on its own aggregate. It spends on the Approvals Agent.
+		ClassifierRunStarted: (state, event, { source }) => {
+			const pr = /^(.+)#(\d+)$/.exec(event.pullRequest);
+			return {
+				runs: {
+					...state.runs,
+					[event.run]: {
+						kind: "openship.classifier",
+						owner: source.id,
+						status: "running" as const,
+						paidBy: event.paidBy,
+						...(pr && { repo: pr[1]!, pullRequest: Number(pr[2]) }),
+						headSha: event.headSha,
+						agent: "approvals",
+						startedAt: event.at,
+					},
+				},
+			};
+		},
+		ClassifierResultRecorded: (state, event, { source }) =>
+			changed(state, runOfId(source.id), { status: event.outcome === "done" ? "completed" : event.outcome, endedAt: event.at }),
 		ReviewRunOpened: (state, { run }, { source }) => ({
 			runs: {
 				...state.runs,

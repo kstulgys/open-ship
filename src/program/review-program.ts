@@ -1,6 +1,6 @@
 // The Review, Approvals and the Steward on the Instance program. A pull request event or a Command reaches the
-// Dispatcher, which starts a Run on the pull request aggregate: a Review, an Approvals evaluation, a Classifier run or a
-// Steward session. A Policy change Run starts on the aggregate of its Repo. The Repo aggregate holds the Repo config
+// Dispatcher, which starts a Run: a Review, an Approvals evaluation or a Steward session. An Approvals evaluation starts
+// the Classifier runs that it reads, each on its `ClassifierRun` aggregate with the `RunClassifier` saga. A Policy change Run starts on the aggregate of its Repo. The Repo aggregate holds the Repo config
 // checks and the Merge queue stamps, which a policy and a saga carry out (`repo-runs.ts`). The RunSteps policy carries each Run out, with the agent sessions for the Review, the Classifiers and the
 // Steward. A Steward round reaches its Sandbox through the `AI.Sandboxes` Layer of the Sandbox backend of its Instance.
 // The Instance aggregate keeps the Spend and the Personal sign-ins, and the Spend limits of the Instance config apply.
@@ -18,7 +18,7 @@ import { createDispatcher, type Dispatcher } from "../dispatcher/dispatcher.ts";
 import type { Clock, DurableRuntime, Json, Workflow } from "../runs/workflow.ts";
 import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "../forge/forge.ts";
 import { createGitHubForge } from "../forge/github.ts";
-import { type InstanceConfig, mappedRole, repoConfigOptions } from "../instance-config/instance-config.ts";
+import { type InstanceConfig, mappedRole, type ModelRoleName, repoConfigOptions } from "../instance-config/instance-config.ts";
 import { createInstanceModels, INSTANCE_PAYS, type InstanceModels, type PaidBy } from "../models/models.ts";
 import { PersonalSignInRecords } from "../models/personal-sign-ins.ts";
 import { repoConfigLoader } from "../repo-config/repo-config.ts";
@@ -38,7 +38,19 @@ import {
 	PolicyChange,
 	PolicyChangeStart,
 } from "../approvals/approvals-sagas.ts";
-import { createClassifierEngine } from "../approvals/classifiers.ts";
+import { type ClassifierEngine, createClassifierEngine } from "../approvals/classifiers.ts";
+import { ClassifierFindings, ClassifierRun } from "../approvals/classifier-run.ts";
+import {
+	classifierHandlers,
+	ClassifierHosts,
+	classifierLegacyReader,
+	classifierRunContext,
+	classifierRunModel,
+	ClassifierRuns,
+	classifierRunStore,
+	ClassifierWorkLive,
+	RunClassifier,
+} from "../approvals/classifier-sagas.ts";
 import { executionEnv } from "./coding-tools.ts";
 import { type HostTool } from "../runs/workflow.ts";
 import { backendDefinition } from "../sandbox/backends.ts";
@@ -48,6 +60,7 @@ import { createStewardEngine, type StewardEngine } from "../steward/steward.ts";
 import { errorText } from "../shared/errors.ts";
 import { InstanceConfigSource, type LoadedInstance } from "./config-source.ts";
 import type { SetupAppStore } from "../forge/setup-page.ts";
+import type { SpendAccount } from "../spend/spend.ts";
 import { SignInStoreError } from "../models/sign-in-store.ts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
@@ -67,7 +80,7 @@ import { Repo } from "./repo.ts";
 import { MergeQueueStamps, RepoConfigCheck, repoRunHandlers, RepoRunStarts, repoRunStartsLive, StampMergeGroup } from "./repo-runs.ts";
 import { repoRunSettingsLive } from "./repo-runs-live.ts";
 import { HostStops, NeverStops } from "./saga-runs.ts";
-import { type AgentAsked, agentAskedKey, type ConversationUsage, HostToolRunner, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
+import { type AgentAsked, agentAskedKey, type ConversationUsage, HostToolRunner, ReviewAgents, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
 import { DeliveryInbox, Dispatch } from "./delivery-inbox.ts";
 import { DispatchLive, inboxDeliveriesLive } from "./dispatch-live.ts";
 import { RunInstances, runHost, runRecords, RunSteps, RunStepsLive } from "./runs.ts";
@@ -129,6 +142,7 @@ export interface InstanceRuntime {
 	readonly review: ReviewEngine;
 	readonly reviewStart: ReviewStart;
 	readonly approvals: ApprovalsEngine;
+	readonly classifiers: ClassifierEngine;
 	readonly steward: StewardEngine;
 	/** The Sandbox backend of the Instance, with the Sandbox lifecycle around its driver. */
 	readonly sandboxes: SandboxBackend;
@@ -156,6 +170,9 @@ interface DomainClients {
 	readonly instances: Instances;
 	readonly pushes: Context.Service.Shape<typeof StewardPushes>;
 	readonly stewardSessions: Context.Service.Shape<typeof StewardSession>;
+	/** The Classifier runs, and the Findings that each Classifier posted. */
+	readonly classifierRuns: Context.Service.Shape<typeof ClassifierRun>;
+	readonly classifierFindings: Context.Service.Shape<typeof ClassifierFindings>;
 	readonly runList: Context.Service.Shape<typeof RunList>;
 	readonly reviewRuns: Context.Service.Shape<typeof ReviewRun>;
 	readonly runAgents: Context.Service.Shape<typeof RunAgents>;
@@ -197,6 +214,8 @@ const bindDomain = Layer.effectDiscard(
 		const instances = yield* InstanceAggregate;
 		const pushes = yield* StewardPushes;
 		const stewardSessions = yield* StewardSession;
+		const classifierRuns = yield* ClassifierRun;
+		const classifierFindings = yield* ClassifierFindings;
 		const runList = yield* RunList;
 		const legacy = yield* LegacyRecords;
 		const approvals = { queues: yield* ApprovalsQueue, facts: yield* PullRequestApprovals, repos: yield* Repo };
@@ -209,6 +228,8 @@ const bindDomain = Layer.effectDiscard(
 			instances,
 			pushes,
 			stewardSessions,
+			classifierRuns,
+			classifierFindings,
 			runList,
 			legacy,
 			approvals,
@@ -313,7 +334,7 @@ const instanceRuntimesLive = Layer.effect(
 		const sandboxBackends = yield* SandboxBackends;
 		const built = new Map<InstanceId, Promise<InstanceRuntime>>();
 		const build = async (instance: InstanceId, config: InstanceConfig): Promise<InstanceRuntime> => {
-			const { prs, instances, run, pushes, stewardSessions, runList, legacy, approvals: approvalsClients } = await late.clients;
+			const { prs, instances, run, pushes, stewardSessions, classifierRuns, classifierFindings, runList, legacy, approvals: approvalsClients } = await late.clients;
 			const models = await createInstanceModels(config, {
 				...(options.extraProviders && { extraProviders: options.extraProviders }),
 				personalSignIns: (secret) => new PersonalSignInRecords(signInRecords({ instance, instances, run }), secret),
@@ -409,11 +430,11 @@ const host = runHost({
 					return value === true ? {} : undefined;
 				},
 			});
+			// A stored Classifier result requests an Approvals evaluation (the `ClassifierRuns` policy).
 			const classifiers = createClassifierEngine(forge, {
 				checkoutDir: join(config.dataDir, "checkouts"),
 				roles: new Set(config.modelRoles.keys()),
-				// A stored Classifier result can change the Approvals Check, so the Policy is evaluated again.
-				onDone: async (pr, headSha, runName) => (config.agents.approvals ? approvals.afterClassifier(pr, headSha, runName) : undefined),
+				store: classifierRunStore({ instance, models, runs: classifierRuns, findings: classifierFindings, run }),
 			});
 			const approvals = createApprovalsEngine(forge, {
 				on: config.agents.approvals,
@@ -429,17 +450,12 @@ const host = runHost({
 					const loaded = await repoConfigOf(request.pr.repo, request.baseRef);
 					const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 					const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
-					const started = await classifiers.start(host, request, async () => (await spend.guard.check(account, limits)) !== undefined);
+					const started = await classifiers.start(request, async () => (await spend.guard.check(account, limits)) !== undefined);
 					return started !== "spend-stopped";
 				},
 				reviewStart,
 			});
-			const workflows = new Map(
-				[...classifiers.workflows].map((w) => [
-					w.name,
-					w as Workflow<any, any>,
-				]),
-			);
+			const workflows = new Map<string, Workflow<any, any>>();
 			return {
 				config,
 				forge,
@@ -449,6 +465,7 @@ const host = runHost({
 				review,
 				reviewStart,
 				approvals,
+				classifiers,
 				steward,
 				sandboxes,
 				host,
@@ -486,10 +503,18 @@ function runOfSession(runs: Readonly<Record<string, { readonly workflow: string;
 	return found === undefined ? undefined : { name: found, ...runs[found]! };
 }
 
-/** The models of a Steward round session, with its Payer, Spend account and stops from its StewardSession aggregate. */
-function stewardModels(runtime: InstanceRuntime, rest: string, steward: NonNullable<Awaited<ReturnType<typeof stewardRunModel>>>) {
+/**
+ * The models of the session of a saga Run (a Steward round, a Classifier run), with its Payer, Spend account and stops
+ * from the aggregate of the Run. `roles`: the Model roles of the Run, which decide whether the Spend limits apply.
+ */
+function sagaRunModels(
+	runtime: InstanceRuntime,
+	rest: string,
+	steward: Pick<NonNullable<Awaited<ReturnType<typeof stewardRunModel>>>, "name" | "paidBy" | "asked" | "refusePayment" | "stop"> & { readonly account: SpendAccount },
+	roles: readonly ModelRoleName[],
+) {
 	const { paidBy, account } = steward;
-	const limited = runtime.models.instanceMayPay(paidBy, [mappedRole(new Set(runtime.config.modelRoles.keys()), "steward")]);
+	const limited = runtime.models.instanceMayPay(paidBy, roles);
 	return {
 		asked: steward.asked as AgentAsked,
 		model: (role: Parameters<InstanceModels["role"]>[0]) => runtime.models.role(role, paidBy),
@@ -536,10 +561,13 @@ const runModelsLive = Layer.effect(
 					const rest = key.slice(instance.length + 1);
 					const pullRequest = runOwnerOf(instance, rest);
 					const clients = yield* Effect.promise(() => late.clients);
-					const { prs, run, stewardSessions } = clients;
+					const { prs, run, stewardSessions, classifierRuns } = clients;
 					// A Steward round keeps its session in the StewardSession aggregate.
 					const steward = yield* Effect.tryPromise(() => stewardRunModel(stewardSessions, run, instance, rest));
-					if (steward !== undefined) return stewardModels(runtime, rest, steward);
+					if (steward !== undefined) return sagaRunModels(runtime, rest, steward, [mappedRole(new Set(runtime.config.modelRoles.keys()), "steward")]);
+					// A Classifier run keeps its session in the ClassifierRun aggregate.
+					const classifier = yield* Effect.tryPromise(() => classifierRunModel(classifierRuns, run, instance, rest));
+					if (classifier !== undefined) return sagaRunModels(runtime, rest, classifier, classifier.roles);
 					// A session of a Review Run reads its Run from the Review Run aggregate.
 					const review = yield* Effect.tryPromise(() => run(reviewSessionRun(clients, instance, rest)));
 					const state = review !== undefined || pullRequest === undefined ? undefined : yield* Effect.tryPromise(() => run(prs.get(pullRequest)));
@@ -708,6 +736,34 @@ const approvalsWorkLive = ApprovalsWorkLive.pipe(
 	),
 );
 
+/** The Classifier engine of each Instance runtime, for the `RunClassifier` saga. Its agents are sessions of the Review agents. */
+const classifierWorkLive = ClassifierWorkLive.pipe(
+	Layer.provide(
+		Layer.effect(
+			ClassifierHosts,
+			Effect.gen(function* () {
+				const runtimes = yield* InstanceRuntimes;
+				const late = yield* LateDomain;
+				const agents = yield* ReviewAgents;
+				return {
+					of: (instance) =>
+						Effect.map(runtimes.of(instance), (runtime) => ({
+							engine: runtime.classifiers,
+							models: runtime.models,
+							spend: runtime.spend.guard,
+							mySignInUrl: runtime.mySignInUrl,
+							log: runtime.log,
+							context: async (runName: string, run: <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>) => {
+								const { classifierRuns } = await late.clients;
+								return classifierRunContext({ instance, runName, runs: classifierRuns, run, agents, models: runtime.models, now: runtime.now });
+							},
+						})),
+				};
+			}),
+		),
+	),
+);
+
 const runInstancesLive = Layer.effect(
 	RunInstances,
 	Effect.gen(function* () {
@@ -755,13 +811,15 @@ export class OpenShip extends Domain.Model("OpenShip", {
 		StewardSession,
 		ApprovalsQueue,
 		PullRequestApprovals,
+		ClassifierRun,
+		ClassifierFindings,
 		ReviewRun,
 		RunAgents,
 		SessionStops,
 	],
 	views: [RunList],
-	policies: [RunSteps, Dispatch, RepoConfigCheck, MergeQueueStamps, StewardWork, ApprovalsEvaluations, PolicyChangeStart, ReviewRuns],
-	sagas: [StampMergeGroup, StewardLook, StewardRound, StewardUpdate, StewardEnd, EvaluateApprovals, PolicyChange, ReviewRunSaga],
+	policies: [RunSteps, Dispatch, RepoConfigCheck, MergeQueueStamps, StewardWork, ApprovalsEvaluations, PolicyChangeStart, ClassifierRuns, ReviewRuns],
+	sagas: [StampMergeGroup, StewardLook, StewardRound, StewardUpdate, StewardEnd, EvaluateApprovals, PolicyChange, RunClassifier, ReviewRunSaga],
 }) {}
 
 /** The record that holds the `@open-ship review always` subscription of a pull request: the login of the commenter. */
@@ -857,9 +915,18 @@ export function reviewProgram(
 	const tools = stewardToolsLive.pipe(Layer.provide(roundSandboxesLive.pipe(Layer.provideMerge(roundSpecsLive))));
 	const agents = Layer.mergeAll(ReviewAgentsLive, StewardAgentsLive).pipe(Layer.provide(processes), Layer.provideMerge(tools));
 	const domain = OpenShip.layer(
-		Layer.mergeAll(RunStepsLive, DispatchLive.pipe(Layer.provide(repoRunStartsLive)), repoRunHandlers, stewardWorkLive, approvalsHandlers, reviewRunLayers),
+		Layer.mergeAll(RunStepsLive, DispatchLive.pipe(Layer.provide(repoRunStartsLive)), repoRunHandlers, stewardWorkLive, approvalsHandlers, classifierHandlers, reviewRunLayers),
 	);
-	const program = Layer.mergeAll(inboxDeliveriesLive, runRecordsLive, bindDomain, dashboardsLive, stewardLegacyReader, approvalsLegacyReader, reviewRecordsReader).pipe(
+	const program = Layer.mergeAll(
+		inboxDeliveriesLive,
+		runRecordsLive,
+		bindDomain,
+		dashboardsLive,
+		stewardLegacyReader,
+		approvalsLegacyReader,
+		classifierLegacyReader,
+		reviewRecordsReader,
+	).pipe(
 		Layer.provideMerge(domain),
 		// The Forge External System and the stops of the host are for the sagas.
 		// A host with stops of its own (the tests) resumes a session when it opens: its agent activities need no grace.
@@ -871,6 +938,7 @@ export function reviewProgram(
 				GitHubForgeLive,
 				repoRunSettingsLive,
 				approvalsWorkLive,
+				classifierWorkLive.pipe(Layer.provide(agents)),
 				options.stops ?? NeverStops,
 			),
 		),
