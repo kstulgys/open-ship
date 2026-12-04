@@ -2,7 +2,7 @@
 // test and on free ports, and the processes of its pool. `stop` kills each process and waits until it has ended, so no
 // engine or node outlives its test file.
 import { type ChildProcess, spawn } from "node:child_process";
-import { openSync } from "node:fs";
+import { mkdirSync, openSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { getEnginePath } from "@rivetkit/engine-cli";
@@ -11,6 +11,9 @@ const ROOT = join(import.meta.dirname, "..", "..");
 const TOKEN = "rivet-test-token";
 
 /** A port that nothing listens on now. */
+const LOGS = globalThis.process.env.OPEN_SHIP_RIVET_LOG;
+if (LOGS) mkdirSync(LOGS, { recursive: true });
+
 export function freePort(): Promise<number> {
 	return new Promise((resolve, reject) => {
 		const server = createServer();
@@ -65,10 +68,11 @@ export class RivetEngine {
 					RIVET__PEGBOARD__NODE_LOST_THRESHOLD: String(options.nodeLostMs),
 				}),
 			},
-			// OPEN_SHIP_RIVET_LOG names a file for the log of the engine, to debug a test.
-			stdio: globalThis.process.env.OPEN_SHIP_RIVET_LOG ? ["ignore", openSync(globalThis.process.env.OPEN_SHIP_RIVET_LOG, "a"), openSync(globalThis.process.env.OPEN_SHIP_RIVET_LOG, "a")] : "ignore",
+			// OPEN_SHIP_RIVET_LOG names a folder for the log of each engine, to debug a test.
+			stdio: LOGS ? ["ignore", openSync(join(LOGS, `engine-${guard}.log`), "a"), openSync(join(LOGS, `engine-${guard}.log`), "a")] : "ignore",
 		});
 		const engine = new RivetEngine(`http://127.0.0.1:${guard}`, process);
+		process.on("exit", (code, signal) => (engine.printed += `\n[the Rivet engine ended: ${signal ?? code}]\n`));
 		try {
 			await engine.until(async () => (await fetch(`${engine.endpoint}/health`)).ok, 30_000, "the Rivet engine");
 			await engine.until(async () => (await engine.api("/namespaces", { method: "POST", body: JSON.stringify({ name: "open-ship" }) })).ok, 30_000, "the namespace");
