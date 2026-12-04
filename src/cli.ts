@@ -1,8 +1,10 @@
 #!/usr/bin/env bun
-// The open-ship command line. Commands: serve, setup, login, check-config, personal-sign-ins.
-import { join } from "node:path";
+// The open-ship command line. Commands: serve, setup, login, check-config, personal-sign-ins, import-0.3.
+import { join, resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { parseArgs } from "node:util";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { createGitHubForge } from "./forge/github.ts";
 import { startSetup } from "./forge/setup.ts";
 import {
@@ -21,6 +23,8 @@ import {
 	listPersonalSignInsCommand,
 	removePersonalSignInCommand,
 } from "./operator-commands.ts";
+import { importDataFolder } from "./program/import-0-3.ts";
+import { SELF_HOSTED } from "./program/instance-id.ts";
 
 const USAGE = `Usage: open-ship <command> [options]
 
@@ -44,6 +48,12 @@ Commands:
                             List the Personal sign-ins of the Members: login, provider, time of connection, state.
   personal-sign-ins remove <login> [--config <path>]
                             Delete the Personal sign-in of a Member.
+  import-0.3 <data folder> [--config <path>]
+                            Import the Personal sign-ins and the Spend of the current month (UTC) from the data
+                            folder of a 0.3 Instance into the Instance on the Instance stack. Run history, Findings
+                            records and sleeping Runs are not imported. A second run imports nothing again. The
+                            command reaches the Instance stack at RIVET_ENDPOINT, with RIVET_TOKEN, RIVET_NAMESPACE
+                            and RIVET_POOL.
 
 The config path defaults to $OPEN_SHIP_CONFIG or ./open-ship.yml. When $OPEN_SHIP_CONFIG_YAML is set, the commands
 read the Instance config from it and not from a file, and setup does not run.
@@ -179,6 +189,26 @@ async function personalSignIns(args: string[]): Promise<number> {
 	return 1;
 }
 
+const IMPORT_USAGE = "Usage: open-ship import-0.3 <data folder of the 0.3 Instance> [--config <path>]";
+
+async function importFrom03(args: string[]): Promise<number> {
+	const { configPath, positionals } = configPathOf(args);
+	const [folder, ...rest] = positionals;
+	if (folder === undefined || rest.length > 0) {
+		console.error(`${IMPORT_USAGE}\n\n${USAGE}`);
+		return 1;
+	}
+	return runCommand(configPath, async (config) => {
+		// Loaded only here: the module puts this process in Alchemy's runtime phase, where Durable Objects bind.
+		const { gatewayRuntime, rivetProgram } = await import("./program/rivet-program.ts");
+		const runtime = gatewayRuntime(process.env);
+		const program = rivetProgram({ configPath, env: process.env, log: (message) => console.error(message) }).pipe(Layer.provide(runtime));
+		const imported = importDataFolder({ folder: resolve(folder), instance: SELF_HOSTED, config, now: () => new Date() });
+		// The object host asks for the deploy providers in its type only: a caller deploys nothing.
+		return Effect.runPromise(imported.pipe(Effect.provide(Layer.merge(program, runtime))) as Effect.Effect<CommandOutput, unknown>);
+	});
+}
+
 /** Load the Instance config, run `command` on it and print what it gives. */
 async function runCommand(configPath: string, command: (config: InstanceConfig) => Promise<CommandOutput>): Promise<number> {
 	let config: InstanceConfig;
@@ -294,6 +324,8 @@ async function main(argv: string[]): Promise<number> {
 			return checkConfig(rest);
 		case "personal-sign-ins":
 			return personalSignIns(rest);
+		case "import-0.3":
+			return importFrom03(rest);
 		case "setup":
 			return setup(rest);
 		case undefined:
