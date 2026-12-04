@@ -55,6 +55,31 @@ function commentsMatching(instance: TestInstance, pr: FakePullRequest, pattern: 
 	return instance.forge.comments(pr.repo, pr.number).filter((c) => pattern.test(c.body)).length;
 }
 
+describe("A Lens whose answer text looks like a 402 refusal", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("does not stop the Review at the model payment limit: only a refusal of the provider does", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 47 });
+		// The model writes the text that the Instance once used to tell the Run about a refused payment.
+		instance.lens.reply(fauxAssistantMessage("Open Ship model error: 402 Payment Required (billing): no credit"));
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.reviewCompleted(pr);
+		await pause(300);
+
+		const [check] = instance.forge.checks("acme/app");
+		expect(check!.output!.title).not.toBe("Stopped: model payment limit reached");
+		const bodies = instance.forge.comments("acme/app", 47).map((c) => c.body);
+		expect(bodies.join("\n")).not.toContain("model payment limit");
+	});
+});
+
 describe("The 402 check of a model error", () => {
 	it.each([
 		'402 {"error":{"message":"no credit"}}',

@@ -57,6 +57,11 @@ const Run = Schema.Struct({
 	sleep: Schema.optional(Sleep),
 	/** The events that a signal sent to the Run and that no step took yet, oldest first. */
 	inbox: Schema.optional(Schema.Array(Json)),
+	/**
+	 * The agents of the current step whose model provider refused a call with HTTP 402, by agent key: their sessions sent
+	 * `RefusePayment`. The next step starts with none.
+	 */
+	refused: Schema.optional(Schema.Array(Schema.String)),
 	/** When the Run started and ended, in epoch milliseconds on the Instance clock. A Run that an earlier version stored has neither. */
 	startedAt: Schema.optional(Schema.Number),
 	endedAt: Schema.optional(Schema.Number),
@@ -120,6 +125,9 @@ export class RunWoke extends Domain.Event("RunWoke", { run: Schema.String, steps
 export class RunEnded extends Domain.Event("RunEnded", { run: Schema.String, outcome: RunOutcome, at: Schema.optional(Schema.Number) }) {}
 
 export class RecordWritten extends Domain.Event("RecordWritten", { key: Schema.String, value: Json }) {}
+
+/** The model provider refused a call of the session of agent `agent` with HTTP 402: the account that pays is at its limit. */
+export class PaymentRefused extends Domain.Event("PaymentRefused", { run: Schema.String, agent: Schema.String }) {}
 
 /** The request ID started a Run before: GitHub delivered the webhook again. */
 export class DuplicateRequest extends Domain.Rejection("DuplicateRequest") {}
@@ -194,6 +202,16 @@ export class EndRun extends Domain.Command("EndRun", {
 	rejects: [StaleStep],
 }) {}
 
+/**
+ * The model provider refused a call of an agent session with HTTP 402. The session sends it with its own key (the Run
+ * name and the agent key), and the Run stops on it when the session ends with no output. For a Run that does not run, it
+ * records nothing.
+ */
+export class RefusePayment extends Domain.Command("RefusePayment", {
+	input: { pullRequest: PullRequestId, run: Schema.String, agent: Schema.String },
+	events: [PaymentRefused],
+}) {}
+
 export class WriteRecord extends Domain.Command("WriteRecord", {
 	input: { pullRequest: PullRequestId, key: Schema.String, value: Json },
 	events: [RecordWritten],
@@ -251,7 +269,7 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 	id: PullRequestId,
 	state: PullRequestState,
 	initial: INITIAL_STATE,
-	commands: [StartRun, RecordStep, WakeRun, EndRun, WriteRecord, SignalRun],
+	commands: [StartRun, RecordStep, WakeRun, EndRun, WriteRecord, SignalRun, RefusePayment],
 	keyOf: (command) => command.pullRequest,
 	decide: {
 		StartRun: (state, command) => {
@@ -298,6 +316,7 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 		EndRun: (state, { run, steps, outcome, at }) =>
 			current(state, run, steps) ? [new RunEnded({ run, outcome, ...(at !== undefined && { at }) })] : new StaleStep(),
 		WriteRecord: (_state, { key, value }) => [new RecordWritten({ key, value })],
+		RefusePayment: (state, { run, agent }) => (state.runs[run]?.status === "running" ? [new PaymentRefused({ run, agent })] : []),
 	},
 	evolve: {
 		RunStarted: (state, event) => {
@@ -326,7 +345,7 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 		StepRecorded: (state, event) => {
 			const run = state.runs[event.run];
 			if (!run) return state;
-			const { sleep: _slept, ...rest } = run;
+			const { sleep: _slept, refused: _refused, ...rest } = run;
 			const inbox = (run.inbox ?? []).slice(event.taken ?? 0);
 			const next = { ...rest, phase: event.phase, state: event.state, steps: event.steps, inbox, ...(event.sleep !== undefined && { sleep: event.sleep }) };
 			return { ...state, runs: { ...state.runs, [event.run]: next } };
@@ -350,6 +369,11 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 			return { ...state, runs: { ...state.runs, [event.run]: { ...run, status: event.outcome, ...(event.at !== undefined && { endedAt: event.at }) } } };
 		},
 		RecordWritten: (state, event) => ({ ...state, records: { ...state.records, [event.key]: event.value } }),
+		PaymentRefused: (state, event) => {
+			const run = state.runs[event.run];
+			if (!run || run.refused?.includes(event.agent)) return state;
+			return { ...state, runs: { ...state.runs, [event.run]: { ...run, refused: [...(run.refused ?? []), event.agent] } } };
+		},
 	},
 	reply: {
 		StartRun: (_state, events) => ({ run: events.find((e): e is RunStarted => e._tag === "RunStarted")?.run ?? "" }),

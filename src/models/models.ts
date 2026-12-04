@@ -107,7 +107,7 @@ export function isPaymentRefusal(response: FailedModelResponse): boolean {
 /**
  * The error text that marks a model response as a 402 refusal. pi-durable tries a model call again when its error text
  * looks transient, such as "Provider returned error". It never tries again when the text says "billing", so the mark
- * stops the retry. The mark also starts with 402, so `isPaymentRequired` finds it in the failure of the Run.
+ * stops the retry. The mark also starts with 402, so `isPaymentRequired` finds it in the text of the error.
  */
 export function paymentRefusalText(errorMessage: string | undefined): string {
 	return `402 Payment Required (billing): ${errorMessage ?? "no message"}`;

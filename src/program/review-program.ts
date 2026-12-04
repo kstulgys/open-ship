@@ -44,7 +44,7 @@ import { InstanceAggregate, instanceAggregateId, TrackRunOwner } from "./instanc
 import { type InstanceId, instanceOfKey } from "./instance-id.ts";
 import { deviceIdOf, githubAppStore, type InstanceSpend, instanceSpend, signInRecords, subscriptionSignInStore } from "./instance-store.ts";
 import { dashboardsLive } from "./dashboards.ts";
-import { PullRequest, runOwnerOf } from "./pull-request.ts";
+import { PullRequest, RefusePayment, runOwnerOf } from "./pull-request.ts";
 import { type AgentAsked, agentAskedKey, type ConversationUsage, HostToolRunner, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
 import { RequestClaims } from "./request-claims.ts";
 import { RunInstances, runHost, runRecords, RunSteps, RunStepsLive } from "./runs.ts";
@@ -468,6 +468,10 @@ const runModelsLive = Layer.effect(
 							});
 						},
 						reached: async () => (limited && account ? runtime.spend.guard.check(account) : undefined),
+						async refusePayment() {
+							if (found === undefined || pullRequest === undefined) return;
+							await run(prs.send(new RefusePayment({ pullRequest, run: found.name, agent: rest.slice(found.name.length + 1) })));
+						},
 					};
 				}),
 		};

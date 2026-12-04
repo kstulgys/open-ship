@@ -16,7 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { type DurableRuntime, type Json, type AgentRequest, type RunContext, type SignalRunResult, type StartRunResult, type StepResult, type Workflow } from "../runs/workflow.ts";
 import { ModelPaymentRefused, notPaidStop, PersonalSignInRejected, RunStopError, type RunStop, SpendLimitReached, spendStop } from "../runs/stops.ts";
-import { type InstanceModels, INSTANCE_PAYS, isPaymentRequired, type PaidBy } from "../models/models.ts";
+import { type InstanceModels, INSTANCE_PAYS, type PaidBy } from "../models/models.ts";
 import type { SpendGuard, SpendStop } from "../spend/spend.ts";
 import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
 import { type InstanceId, instanceOfKey } from "./instance-id.ts";
@@ -188,6 +188,11 @@ function runContext(options: {
 }): RunContext {
 	const { instance, runName, prs, agents, steward, run } = options;
 	const errors = new Map<string, string | undefined>();
+	/** Whether the session of agent `key` sent `RefusePayment` during this step. */
+	const paymentRefused = async (key: string) => {
+		const state = await run(prs.get(pullRequestIdOf(instance, runName)));
+		return state.runs[runName]?.refused?.includes(key) ?? false;
+	};
 	/** What the agent of `key` is asked, as `AgentRequest` gives it. */
 	const ask = (request: AgentRequest<unknown>): AgentAsk => ({
 		role: request.role,
@@ -236,7 +241,7 @@ function runContext(options: {
 				answer = await run(agents.run(instance, runName, key, ask(request)));
 			}
 			errors.set(key, answer.error);
-			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer);
+			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer, () => paymentRefused(key));
 			return answer.value as never;
 		},
 		async agentWithin(key, request, budget) {
@@ -257,7 +262,7 @@ function runContext(options: {
 			);
 			errors.set(key, answer.error);
 			if (answer.over !== undefined) return { value: undefined, stopped: answer.over, costUsd: answer.costUsd ?? 0 };
-			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer);
+			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer, () => paymentRefused(key));
 			return { value: answer.value as never, costUsd: 0 };
 		},
 		releaseWorkspace: (sandboxId) => steward.release(sandboxId),
@@ -280,11 +285,13 @@ function runContext(options: {
 /**
  * Stop the Run when an agent ended with no output for one of these reasons: a response
  * reached a Spend limit, the provider rejected the Personal sign-in that pays, or the provider refused a call with 402.
+ * `paymentRefused` reads the 402 from the aggregate of the Run, where the session sent `RefusePayment`.
  */
 async function stopOnAnswer(
 	paidBy: PaidBy,
 	models: InstanceModels,
 	answer: { readonly error: string | undefined; readonly stopped?: SpendStop; readonly forge?: ForgeFailure },
+	paymentRefused: () => Promise<boolean>,
 ): Promise<void> {
 	// The Spend check of the session could not read the Forge: the Run stops, and the next event starts it again.
 	if (answer.forge) throw forgeErrorOf(answer.forge);
@@ -294,7 +301,7 @@ async function stopOnAnswer(
 		const signIn = await models.personalSignIns?.read(paidBy.login).catch(() => undefined);
 		if (signIn?.state === "needs-reconnect") throw new PersonalSignInRejected(paidBy);
 	}
-	if (answer.error !== undefined && isPaymentRequired(answer.error)) throw new ModelPaymentRefused();
+	if (await paymentRefused()) throw new ModelPaymentRefused();
 }
 
 /** What a step gave: the next step and its state, or the end of the Run. `stopped`: a Spend limit or a refused payment ended it. */

@@ -69,6 +69,11 @@ export interface SessionModels {
 	/** The Spend limit that the Run reached, when its calls can go to the Instance Credential; `undefined` otherwise. */
 	reached(): Promise<SpendStop | undefined>;
 	/**
+	 * Tell the Run that the model provider refused a call of this session with HTTP 402: send `RefusePayment` with the
+	 * session key to the aggregate of the Run.
+	 */
+	refusePayment(): Promise<void>;
+	/**
 	 * What the Run asked of this agent, for a process that runs on the Model role that the Run names (a Classifier): the
 	 * Model role, and the cost budget of the conversation in US dollars.
 	 */
@@ -306,8 +311,12 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 								return { answer };
 							}
 							const errorMessage = answer.errorMessage ?? "no message";
-							// The account that pays has reached its payment limit: another call would be refused too.
-							if (isPaymentRefusal(answer)) return { error: modelErrorText(paymentRefusalText(answer.errorMessage)) };
+							// The account that pays has reached its payment limit: another call would be refused too. The Run learns it
+							// from the command, and the error text only says why the session ended.
+							if (isPaymentRefusal(answer)) {
+								await models.refusePayment();
+								return { error: modelErrorText(paymentRefusalText(answer.errorMessage)) };
+							}
 							if (attempt >= MODEL_ATTEMPTS || answer.stopReason === "aborted" || !isRetryableAssistantError(answer)) {
 								return { error: modelErrorText(errorMessage) };
 							}
