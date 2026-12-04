@@ -225,7 +225,8 @@ async function importFrom03(args: string[]): Promise<number> {
  * gateway of the stack.
  */
 async function onInstanceStack<A>(configPath: string, command: () => Promise<Effect.Effect<A, unknown, any>>): Promise<A> {
-	// Loaded only here: the module puts this process in Alchemy's runtime phase, where Durable Objects bind.
+	// Loaded only here: this process enters Alchemy's runtime phase, where Durable Objects bind.
+	await import("./program/runtime-phase.ts");
 	const { gatewayRuntime, rivetProgram } = await import("./program/rivet-program.ts");
 	const runtime = gatewayRuntime(process.env);
 	const program = rivetProgram({ configPath, env: process.env, log: (message) => console.error(message) }).pipe(Layer.provide(runtime));
@@ -267,7 +268,8 @@ async function serve(args: string[]): Promise<number> {
 			console.error(SERVE_WITHOUT_STACK);
 			return 1;
 		}
-		// Loaded only here: the module puts this process in Alchemy's runtime phase, where Durable Objects bind.
+		// Loaded only here: this process enters Alchemy's runtime phase, where Durable Objects bind.
+		await import("./program/runtime-phase.ts");
 		const { gatewayRuntime, rivetProgram } = await import("./program/rivet-program.ts");
 		const program = rivetProgram({ configPath, env: process.env, log: (message, error) => console.error(message, ...(error === undefined ? [] : [error])) });
 		server = await serveProgram({ program: program.pipe(Layer.provide(gatewayRuntime(process.env))) as never, host: address.host, port: address.port });

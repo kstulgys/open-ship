@@ -42,7 +42,8 @@ export class FakeGitHubRestApi {
 		this.#accepts = accepts;
 	}
 
-	async start(): Promise<void> {
+	/** Start the server on `host`; a container on Docker reaches it only on an address other than 127.0.0.1. */
+	async start(host = "127.0.0.1"): Promise<void> {
 		this.#server = createServer((req, res) => {
 			if ((req.url ?? "").startsWith("/git/")) {
 				this.#git(req, res).catch((error: unknown) => write(res, { status: 500, json: { message: String(error) } }));
@@ -55,7 +56,7 @@ export class FakeGitHubRestApi {
 					write(res, { status, json: { message: String((error as Error).message ?? error) } });
 				});
 		});
-		await new Promise<void>((resolve) => this.#server!.listen(0, "127.0.0.1", resolve));
+		await new Promise<void>((resolve) => this.#server!.listen(0, host, resolve));
 		this.url = `http://127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
 	}
 

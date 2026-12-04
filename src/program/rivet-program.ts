@@ -6,12 +6,14 @@
 //
 // The class deploys to the pool that `ProgramPool` names: the Instance stack gives `InstancePool`. With no
 // `ProgramPool`, the control plane and its pool run already, and building the class deploys nothing.
-import "./runtime-phase.ts";
+//
+// A process that runs this module without a bundle (a node or caller of a test, `open-ship serve`) imports
+// ./runtime-phase.ts first. The Instance stack imports this module to deploy, so the module itself must not.
 import { join } from "node:path";
 import * as DomainRivet from "@alchemy.run/domain/Rivet";
 import * as Rivet from "@alchemy.run/rivet";
 import { PoolHost } from "@alchemy.run/rivet/Host";
-import { RuntimeContext } from "alchemy/RuntimeContext";
+import { RuntimeContext, unwrapRedactedMarker } from "alchemy/RuntimeContext";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -44,6 +46,8 @@ export function rivetProgram(options: {
 	readonly configPath: string;
 	readonly env: Record<string, string | undefined>;
 	readonly log: (message: string, error?: unknown) => void;
+	/** Whether the control plane answers, for the health check. The default says yes. */
+	readonly controlPlane?: Layer.Layer<ControlPlane>;
 }) {
 	const Options = Layer.succeed(ProgramOptions, {
 		forge: (_instance, config) =>
@@ -51,7 +55,7 @@ export function rivetProgram(options: {
 		log: options.log,
 	});
 	const Config = selfHostConfigSource({ configPath: options.configPath, env: options.env, log: options.log });
-	const Answers = Layer.succeed(ControlPlane, { answers: Effect.succeed(true) });
+	const Answers = options.controlPlane ?? Layer.succeed(ControlPlane, { answers: Effect.succeed(true) });
 	return reviewProgram(RivetStorage).pipe(
 		Layer.provideMerge(Layer.mergeAll(Config, Options, Answers)),
 		Layer.provide(DomainRivet.layerDurableObjects().pipe(Layer.provideMerge(OpenShipObjects))),
@@ -60,8 +64,20 @@ export function rivetProgram(options: {
 
 const log = (message: string, error?: unknown) => console.log(message, ...(error === undefined ? [] : [error]));
 
-/** The program that a node of the pool hosts: the Instance config at OPEN_SHIP_CONFIG (default `open-ship.yml`). */
-export default rivetProgram({ configPath: process.env.OPEN_SHIP_CONFIG ?? "open-ship.yml", env: process.env, log });
+/**
+ * The environment of a node, with each secret that a deploy sealed as `{"_tag":"Redacted","value":...}` opened to its value.
+ */
+function nodeEnvironment(env: Record<string, string | undefined>): Record<string, string | undefined> {
+	return Object.fromEntries(Object.entries(env).map(([name, value]) => [name, value === undefined ? value : unwrapRedactedMarker(value)]));
+}
+
+const nodeEnv = nodeEnvironment(process.env);
+
+/**
+ * The program that a node of the pool hosts: the Instance config in OPEN_SHIP_CONFIG_YAML, which an Instance stack
+ * gives its nodes, or else in the file at OPEN_SHIP_CONFIG (default `open-ship.yml`).
+ */
+export default rivetProgram({ configPath: nodeEnv.OPEN_SHIP_CONFIG ?? "open-ship.yml", env: nodeEnv, log });
 
 /**
  * What a deploy binds into the environment of a caller of the `OpenShip` objects: the gateway of the control plane, from
