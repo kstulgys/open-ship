@@ -69,7 +69,26 @@ describe("Webhook deliveries", () => {
 		expect(instance.lens.calls).toBe(2);
 	});
 
-	it("forgets a delivery after the redelivery window, and still ignores a redelivery inside it", async () => {
+	it("dispatches a delivery after a stop cut its dispatch off", async () => {
+		instance = await TestInstance.start();
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 31 });
+		// The reply to the Command lands, and the stop comes before the reaction.
+		const held = instance.forge.holdNext("postComment");
+		const sent = instance.sendComment(pr, "@open-ship approvals resolve nonsense");
+		await held.reached;
+
+		await instance.restart();
+		const { status, commentId } = await sent;
+		await instance.forge.waitFor((f) => f.reactions("acme/app", commentId).length > 0);
+
+		expect(status).toBe(202);
+		expect(instance.forge.reactions("acme/app", commentId)).toEqual(["confused"]);
+		expect(instance.forge.comments("acme/app", 31).filter((c) => /did not resolve any Finding/.test(c.body))).toHaveLength(1);
+	});
+
+	// The platform keeps the receipt of each delivery ID for the redelivery window: 30 days on Rivet (`rivetProgram`).
+	// The in-memory platform of the harness keeps it with no end, so no test here sees the end of the window.
+	it("ignores a redelivery inside the redelivery window, also after a restart", async () => {
 		instance = await TestInstance.start();
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 21 });
 		await instance.sendComment(pr, "@open-ship review", { deliveryId: "old-delivery" });
@@ -78,53 +97,14 @@ describe("Webhook deliveries", () => {
 		expect(reviews()).toBe(1);
 
 		instance.clock.advance(29 * DAY);
-		await instance.restart();
-		await instance.sendComment(pr, "@open-ship review", { deliveryId: "old-delivery" });
-		await instance.settle();
-		expect(reviews()).toBe(1);
-
-		instance.clock.advance(2 * DAY);
 		const spend = instance.spend.total();
 		await instance.restart();
 		expect(instance.spend.total()).toEqual(spend);
-		await instance.sendComment(pr, "@open-ship review", { deliveryId: "old-delivery" });
-		await instance.settle();
-		expect(reviews()).toBe(2);
-	});
-
-	it("forgets each old day of deliveries, also when the clock moved back between them", async () => {
-		instance = await TestInstance.start();
-		const newer = instance.forge.addPullRequest({ repo: "acme/app", number: 23 });
-		const older = instance.forge.addPullRequest({ repo: "acme/app", number: 24 });
-		await instance.sendComment(newer, "@open-ship review", { deliveryId: "newer-delivery" });
-		await instance.reviewCompleted(newer);
-		// The clock moves back two days: the day of this delivery comes after a later day in the list.
-		instance.clock.advance(-2 * DAY);
-		await instance.sendComment(older, "@open-ship review", { deliveryId: "older-delivery" });
-		await instance.reviewCompleted(older);
-
-		// 31 days after the older delivery, 29 days after the newer one.
-		instance.clock.advance(2 * DAY + 29 * DAY);
-		await instance.restart();
-		await instance.sendComment(older, "@open-ship review", { deliveryId: "older-delivery" });
-		await instance.sendComment(newer, "@open-ship review", { deliveryId: "newer-delivery" });
+		const again = await instance.sendComment(pr, "@open-ship review", { deliveryId: "old-delivery" });
 		await instance.settle();
 
-		expect(instance.forge.reviews("acme/app", 24)).toHaveLength(2);
-		expect(instance.forge.reviews("acme/app", 23)).toHaveLength(1);
-	});
-
-	it("forgets old deliveries on a daily timer while the Instance runs", async () => {
-		instance = await TestInstance.start();
-		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 22 });
-		await instance.sendComment(pr, "@open-ship review", { deliveryId: "old-delivery" });
-		await instance.reviewCompleted(pr);
-
-		instance.clock.advance(32 * DAY);
-		await instance.settle();
-		await instance.sendComment(pr, "@open-ship review", { deliveryId: "old-delivery" });
-		await instance.settle();
-		expect(instance.forge.reviews("acme/app", 22)).toHaveLength(2);
+		expect(again.status).toBe(202);
+		expect(reviews()).toBe(1);
 	});
 });
 
