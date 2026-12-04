@@ -57,7 +57,7 @@ const Run = Schema.Struct({
 	sleep: Schema.optional(Sleep),
 	/** The events that a signal sent to the Run and that no step took yet, oldest first. */
 	inbox: Schema.optional(Schema.Array(Json)),
-	/** When the Run started and ended, in epoch milliseconds on the Instance clock. A Run from before ticket 08 has neither. */
+	/** When the Run started and ended, in epoch milliseconds on the Instance clock. A Run that an earlier version stored has neither. */
 	startedAt: Schema.optional(Schema.Number),
 	endedAt: Schema.optional(Schema.Number),
 });
