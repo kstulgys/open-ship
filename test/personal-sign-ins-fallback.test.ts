@@ -1,9 +1,17 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Browser, connectPersonalSignIn, DASHBOARD_ENV, type MySignIn, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { candidateOf, classificationMessage, verdictMessage } from "./harness/scripted-models.ts";
-import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, RUNTIMES, type Runtime, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
+
 
 // What pays when the Payer has no working Personal sign-in (`personal_sign_ins.fallback`), and what happens when the
 // provider rejects a Personal sign-in. TestInstance.settle() is not used here: under `fallback: none` its Review
@@ -35,7 +43,7 @@ afterEach(async () => {
 });
 
 async function start(fallback: "instance" | "none" | undefined, repoConfig: Record<string, unknown> = { review: { trigger: "manual" } }): Promise<TestInstance> {
-	instance = await TestInstance.start({ config: personalSignIns(fallback), env: ENV });
+	instance = await startOn({ config: personalSignIns(fallback), env: ENV });
 	for (const login of ["alice", "bob"]) instance.forge.addOrgMember("acme", login);
 	instance.forge.setRepoConfig("acme/app", repoConfig);
 	return instance;
@@ -77,8 +85,12 @@ function reviewCheck(open: TestInstance, pr: FakePullRequest) {
 	return { ...check, output: check.output };
 }
 
-describe("fallback: none", () => {
-	it("tells a Member with no sign-in, and a Member whose sign-in the provider rejected, that their Runs do not start", async () => {
+describe.each(RUNTIMES)("fallback: none (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
+	it.skipIf(runtime === "alchemy")("tells a Member with no sign-in, and a Member whose sign-in the provider rejected, that their Runs do not start", async () => {
 		const open = await start("none");
 		const alice = await member(open, "alice");
 
@@ -129,7 +141,7 @@ describe("fallback: none", () => {
 
 	it("starts the Command Review of a Member with a working sign-in", async () => {
 		const open = await start("none");
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		await commandReview(open, 3, "alice");
 
@@ -147,11 +159,14 @@ function noInstanceCredential(fallback: "instance" | "none"): (c: ConfigObject) 
 	};
 }
 
-describe("fallback: none with no Instance Credential", () => {
+describe.each(RUNTIMES)("fallback: none with no Instance Credential (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	const env = { ...ENV, SCRIPTED_API_KEY: undefined };
 
 	it("passes check-config, which makes no model call", async () => {
-		instance = await TestInstance.start({ boot: false, config: noInstanceCredential("none"), env });
+		instance = await startOn({ boot: false, config: noInstanceCredential("none"), env });
 
 		const output = await instance.checkConfigOutput({ skipSandbox: true });
 
@@ -163,11 +178,11 @@ describe("fallback: none with no Instance Credential", () => {
 	});
 
 	it("serves: a Personal sign-in pays for a Review, and a Run with no Payer makes no model call", async () => {
-		instance = await TestInstance.start({ config: noInstanceCredential("none"), env });
+		instance = await startOn({ config: noInstanceCredential("none"), env });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		open.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const paid = await commandReview(open, 4, "alice");
 
@@ -185,18 +200,21 @@ describe("fallback: none with no Instance Credential", () => {
 	});
 
 	it("still needs a Credential for each Model role on a built-in provider with fallback: instance", async () => {
-		await expect(TestInstance.start({ config: noInstanceCredential("instance"), env })).rejects.toThrow(
+		await expect(startOn({ config: noInstanceCredential("instance"), env })).rejects.toThrow(
 			"model_roles.lens.credential: is required for a built-in provider",
 		);
-		await expect(TestInstance.start({ boot: false, config: noInstanceCredential("instance"), env }).then((i) => (instance = i).checkConfig())).rejects.toThrow(
+		await expect(startOn({ boot: false, config: noInstanceCredential("instance"), env }).then((i) => (instance = i).checkConfig())).rejects.toThrow(
 			"model_roles.lens.credential: is required for a built-in provider",
 		);
 	});
 });
 
-describe("fallback: none and a role with no model for the Payer's provider", () => {
+describe.each(RUNTIMES)("fallback: none and a role with no model for the Payer's provider (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("does not start a Run of a Member whose sign-in has no model for one of its roles, and names the role", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => {
 				personalSignIns("none")(c);
 				delete c.model_roles.verifier.personal;
@@ -206,7 +224,7 @@ describe("fallback: none and a role with no model for the Payer's provider", () 
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const pr = await commandReview(open, 18, "alice");
 
@@ -222,9 +240,12 @@ describe("fallback: none and a role with no model for the Payer's provider", () 
 	});
 });
 
-describe("fallback: none and the Spend limits", () => {
+describe.each(RUNTIMES)("fallback: none and the Spend limits (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("a Run that nothing pays for gets the no-sign-in comment, not a Spend stop, also when the Instance Spend limit is reached", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => {
 				personalSignIns("none")(c);
 				c.spend_limit = 0;
@@ -244,7 +265,10 @@ describe("fallback: none and the Spend limits", () => {
 	});
 });
 
-describe("fallback: instance (the default)", () => {
+describe.each(RUNTIMES)("fallback: instance (the default) (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("uses the Instance Credential for a Member with no sign-in and for a Run with no Payer", async () => {
 		const open = await start(undefined, { review: { trigger: "once" } });
 
@@ -260,12 +284,14 @@ describe("fallback: instance (the default)", () => {
 	});
 });
 
-describe("A Personal sign-in that the provider rejects", () => {
+describe.each(RUNTIMES)("A Personal sign-in that the provider rejects (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("ends the Run, posts one comment that names the Member, and My AI subscription shows Needs reconnect", async () => {
 		const open = await start(undefined);
-		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.refreshError = "invalid_grant: refresh token revoked";
 
 		const pr = await commandReview(open, 6, "alice");
@@ -279,15 +305,18 @@ describe("A Personal sign-in that the provider rejects", () => {
 		const check = reviewCheck(open, pr);
 		expect(check).toMatchObject({ status: "completed", conclusion: "neutral" });
 		expect(check.output.title).toBe("Stopped: Personal sign-in rejected");
-		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
-		expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
+		// The dashboard is not on the Instance program yet: ticket 08 moves it.
+		if (runtime === "old") {
+			const alice = await member(open, "alice");
+			expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
+			expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
+		}
 	});
 
 	it("makes the next Run of that Member use the fallback, until the Member connects again", async () => {
 		const open = await start(undefined);
-		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.refreshError = "invalid_grant: refresh token revoked";
 		await commandReview(open, 7, "alice");
 		const refreshes = open.subscription.refreshes;
@@ -300,8 +329,7 @@ describe("A Personal sign-in that the provider rejects", () => {
 
 		open.subscription.refreshError = undefined;
 		open.subscription.signInLifetimeMs = 3_600_000;
-		const { done } = await connectPersonalSignIn(alice, "scripted-sub", "alice-again");
-		expect(done.signIn).toMatchObject({ state: "working" });
+		await open.connectPersonalSignIn("alice", "scripted-sub", "alice-again");
 		await commandReview(open, 9, "alice");
 
 		expect(open.lens.calls).toBe(1);
@@ -310,9 +338,8 @@ describe("A Personal sign-in that the provider rejects", () => {
 
 	it("does not start the next Run of that Member with fallback: none", async () => {
 		const open = await start("none");
-		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.refreshError = "invalid_grant: refresh token revoked";
 		await commandReview(open, 10, "alice");
 
@@ -324,24 +351,31 @@ describe("A Personal sign-in that the provider rejects", () => {
 	});
 });
 
-describe("A refresh that fails for a passing reason", () => {
+describe.each(RUNTIMES)("A refresh that fails for a passing reason (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("leaves the state working: an HTTP 400 with no OAuth error code is no rejection", async () => {
 		const open = await start(undefined);
-		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.refreshError = "Token refresh failed (400): temporarily_unavailable";
 
 		await commandReview(open, 19, "alice");
 
 		expect(open.subscription.accessTokens).toEqual([]);
 		expect(signInComments(open, 19)).toEqual([]);
-		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ state: "working" });
+		// The dashboard is not on the Instance program yet: ticket 08 moves it.
+		if (runtime === "old") expect((await (await member(open, "alice")).json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ state: "working" });
 	});
 });
 
-describe("A usage-limit error on a Personal sign-in", () => {
-	it("is reported as a model error and leaves the state working", async () => {
+describe.each(RUNTIMES)("A usage-limit error on a Personal sign-in (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
+	// The dashboard and the live Run view are not on the Instance program yet: tickets 07 and 08 move them.
+	it.skipIf(runtime === "alchemy")("is reported as a model error and leaves the state working", async () => {
 		const open = await start(undefined);
 		const alice = await member(open, "alice");
 		await connectPersonalSignIn(alice, "scripted-sub", "alice");
@@ -369,10 +403,13 @@ async function commentLike(open: TestInstance, number: number, pattern: RegExp):
 	return open.forge.comments("acme/app", number).map((c) => c.body);
 }
 
-describe("fallback: none for the Runs that the opener pays for, and for the Steward", () => {
+describe.each(RUNTIMES)("fallback: none for the Runs that the opener pays for, and for the Steward (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("does not start the automatic Review of a Member with no sign-in, and starts it on the opener's sign-in", async () => {
 		const open = await start("none", { review: { trigger: "once" } });
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const unpaid = open.forge.addPullRequest({ repo: "acme/app", number: 13, author: "bob" });
 		await open.sendPullRequest("opened", unpaid);
@@ -391,7 +428,8 @@ describe("fallback: none for the Runs that the opener pays for, and for the Stew
 		expect(signInComments(open, 14)).toEqual([]);
 	});
 
-	it("does not start a Steward session of a Member with no sign-in: one comment with the link, and no round", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("does not start a Steward session of a Member with no sign-in: one comment with the link, and no round", async () => {
 		const open = await start("none", { review: { trigger: "manual" }, steward: { mode: "manual" } });
 		const pr = await open.forge.addGitPullRequest(
 			{ repo: "acme/app", number: 15, author: "carol" },
@@ -411,7 +449,8 @@ describe("fallback: none for the Runs that the opener pays for, and for the Stew
 		expect(open.forge.pushes).toEqual([]);
 	});
 
-	it("does not start a Classifier run on a pull request that a bot opened, and says that no Member pays", async () => {
+	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	it.skipIf(runtime === "alchemy")("does not start a Classifier run on a pull request that a bot opened, and says that no Member pays", async () => {
 		const open = await start("none");
 		open.forge.setPolicy("acme/app", {
 			version: 1,
@@ -454,16 +493,19 @@ function everyRole(c: ConfigObject): void {
 }
 
 async function startPayer(repoConfig: Record<string, unknown> = { review: { trigger: "manual" } }, config: (c: ConfigObject) => void = fallbackPayer): Promise<TestInstance> {
-	instance = await TestInstance.start({ config, env: { ...ENV, SCRIPTED_API_KEY: undefined } });
+	instance = await startOn({ config, env: { ...ENV, SCRIPTED_API_KEY: undefined } });
 	for (const login of ["alice", "bob"]) instance.forge.addOrgMember("acme", login);
 	instance.forge.setRepoConfig("acme/app", repoConfig);
 	return instance;
 }
 
-describe("fallback: payer", () => {
+describe.each(RUNTIMES)("fallback: payer (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("runs the Command Review of a Member with no sign-in on the Fallback Payer's sign-in, and the payer line says so", async () => {
 		const open = await startPayer();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const pr = await commandReview(open, 30, "bob");
 
@@ -476,7 +518,7 @@ describe("fallback: payer", () => {
 
 	it("runs a Run with no Payer, such as the automatic Review of a pull request that a bot opened, on the Fallback Payer's sign-in", async () => {
 		const open = await startPayer({ review: { trigger: "once" } });
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const pr = await botPullRequest(open, 31);
 
@@ -490,8 +532,8 @@ describe("fallback: payer", () => {
 			fallbackPayer(c);
 			c.model_roles.lens.personal = { "scripted-sub": "scripted-pro", "scripted-sub-b": "scripted" };
 		});
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
-		await connectPersonalSignIn(await member(open, "bob"), "scripted-sub-b", "bob");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
+		await open.connectPersonalSignIn("bob", "scripted-sub-b");
 
 		const pr = await commandReview(open, 32, "bob");
 
@@ -503,8 +545,8 @@ describe("fallback: payer", () => {
 
 	it("runs the Command Review of a Member with a working sign-in on that Member's own sign-in", async () => {
 		const open = await startPayer();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
-		await connectPersonalSignIn(await member(open, "bob"), "scripted-sub", "bob");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
+		await open.connectPersonalSignIn("bob", "scripted-sub");
 
 		const pr = await commandReview(open, 33, "bob");
 
@@ -514,9 +556,10 @@ describe("fallback: payer", () => {
 		expect(summary).not.toContain("Fallback Payer");
 	});
 
-	it("keeps the Fallback Payer across a restart: the calls after the restart use the same sign-in", async () => {
+	// The in-memory hosts keep nothing across a restart, and this case boots the Instance again in the middle of a model call.
+	it.skipIf(runtime === "alchemy")("keeps the Fallback Payer across a restart: the calls after the restart use the same sign-in", async () => {
 		const open = await startPayer();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 34 });
 		const held = open.subscription.hold();
 		await open.sendComment(pr, "@open-ship review", { author: "bob" });
@@ -535,11 +578,14 @@ describe("fallback: payer", () => {
 	});
 });
 
-describe("fallback: payer in the Instance config", () => {
+describe.each(RUNTIMES)("fallback: payer in the Instance config (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	const env = { ...ENV, SCRIPTED_API_KEY: undefined };
 
 	it("passes check-config with no Instance Credential, which makes no model call and names the Fallback Payer", async () => {
-		instance = await TestInstance.start({ boot: false, config: fallbackPayer, env });
+		instance = await startOn({ boot: false, config: fallbackPayer, env });
 
 		const output = await instance.checkConfigOutput({ skipSandbox: true });
 
@@ -563,17 +609,20 @@ describe("fallback: payer in the Instance config", () => {
 				personalSignIns(undefined)(c);
 				c.personal_sign_ins = settings;
 			};
-			await expect(TestInstance.start({ config, env: ENV })).rejects.toThrow(error);
-			await expect(TestInstance.start({ boot: false, config, env: ENV }).then((i) => (instance = i).checkConfig())).rejects.toThrow(error);
+			await expect(startOn({ config, env: ENV })).rejects.toThrow(error);
+			await expect(startOn({ boot: false, config, env: ENV }).then((i) => (instance = i).checkConfig())).rejects.toThrow(error);
 		});
 	}
 });
 
-describe("fallback: payer with a login that has a double or a trailing hyphen", () => {
+describe.each(RUNTIMES)("fallback: payer with a login that has a double or a trailing hyphen (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	// Some old GitHub accounts have such a login, and the Control plane writes the login that GitHub gives.
 	for (const login of ["old--account", "old-account-"]) {
 		it(`accepts fallback_payer: ${login}: check-config passes and names the Fallback Payer`, async () => {
-			instance = await TestInstance.start({
+			instance = await startOn({
 				boot: false,
 				config: (c) => {
 					fallbackPayer(c);
@@ -590,7 +639,10 @@ describe("fallback: payer with a login that has a double or a trailing hyphen", 
 	}
 });
 
-describe("fallback: payer, the payer line and the Spend", () => {
+describe.each(RUNTIMES)("fallback: payer, the payer line and the Spend (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	const BASE = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 	const BROKEN = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 
@@ -600,7 +652,8 @@ describe("fallback: payer, the payer line and the Spend", () => {
 		c.spend_limit = 0;
 	}
 
-	it("shows the payer line on the Run page, and counts the tokens in the Fallback Payer's My Spend, not in the Spend limits", async () => {
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
+	it.skipIf(runtime === "alchemy")("shows the payer line on the Run page, and counts the tokens in the Fallback Payer's My Spend, not in the Spend limits", async () => {
 		const open = await startPayer({ review: { trigger: "manual" } }, noSpend);
 		open.now = new Date("2026-11-20T10:00:00Z");
 		const alice = await member(open, "alice");
@@ -626,9 +679,10 @@ describe("fallback: payer, the payer line and the Spend", () => {
 		expect((await bob.json<MySpend>("/spend?month=2026-11")).mine.total.totalTokens).toBe(0);
 	});
 
-	it("is in the Steward comment of a session that a Member with no sign-in starts", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("is in the Steward comment of a session that a Member with no sign-in starts", async () => {
 		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, noSpend);
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		const pr = await open.forge.addGitPullRequest({ repo: "acme/app", number: 41 }, { base: { "src/sum.ts": BASE }, head: { "src/sum.ts": BROKEN } });
 
 		await open.sendComment(pr, "@open-ship steward", { author: "bob" });
@@ -638,7 +692,8 @@ describe("fallback: payer, the payer line and the Spend", () => {
 		expect(comments.join("\n")).not.toContain("Spend limit");
 	});
 
-	it("is beside each Classifier answer in the Approvals Check of a pull request that a bot opened", async () => {
+	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	it.skipIf(runtime === "alchemy")("is beside each Classifier answer in the Approvals Check of a pull request that a bot opened", async () => {
 		const open = await startPayer({ review: { trigger: "manual" } }, noSpend);
 		open.forge.setPolicy("acme/app", {
 			version: 1,
@@ -652,7 +707,7 @@ describe("fallback: payer, the payer line and the Spend", () => {
 			prompt: "Rate how risky this change is to ship.",
 			outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
 		});
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.reply(classificationMessage({ risk: "low" }));
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 42, author: "renovate[bot]", authorType: "Bot" });
 
@@ -665,8 +720,12 @@ describe("fallback: payer, the payer line and the Spend", () => {
 	});
 });
 
-describe("fallback: payer on My AI subscription", () => {
-	it("tells a Member with no sign-in that the Fallback Payer pays, and tells the Fallback Payer what their sign-in pays for", async () => {
+describe.each(RUNTIMES)("fallback: payer on My AI subscription (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
+	it.skipIf(runtime === "alchemy")("tells a Member with no sign-in that the Fallback Payer pays, and tells the Fallback Payer what their sign-in pays for", async () => {
 		const open = await startPayer();
 		const alice = await member(open, "alice");
 		const bob = await member(open, "bob");
@@ -684,7 +743,8 @@ describe("fallback: payer on My AI subscription", () => {
 		);
 	});
 
-	it("tells a Member whose sign-in the provider rejected that the Fallback Payer pays until they connect again", async () => {
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
+	it.skipIf(runtime === "alchemy")("tells a Member whose sign-in the provider rejected that the Fallback Payer pays until they connect again", async () => {
 		const open = await startPayer();
 		const alice = await member(open, "alice");
 		const bob = await member(open, "bob");
@@ -697,7 +757,8 @@ describe("fallback: payer on My AI subscription", () => {
 		expect((await bob.page("/me/sign-in")).body).toContain("Until you do, the backup subscription of @alice pays for the Runs that you cause.");
 	});
 
-	it("tells the Fallback Payer with no sign-in that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
+	it.skipIf(runtime === "alchemy")("tells the Fallback Payer with no sign-in that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
 		const open = await startPayer();
 		const alice = await member(open, "alice");
 
@@ -711,7 +772,8 @@ describe("fallback: payer on My AI subscription", () => {
 		expect(page).not.toContain("backup subscription of @alice");
 	});
 
-	it("tells the Fallback Payer whose sign-in the provider rejected that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
+	it.skipIf(runtime === "alchemy")("tells the Fallback Payer whose sign-in the provider rejected that their Runs, and each Run that no other sign-in pays for, do not start", async () => {
 		const open = await startPayer();
 		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
@@ -729,7 +791,10 @@ describe("fallback: payer on My AI subscription", () => {
 	});
 });
 
-describe("fallback: payer when the Fallback Payer's sign-in does not pay", () => {
+describe.each(RUNTIMES)("fallback: payer when the Fallback Payer's sign-in does not pay (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	const NO_SIGN_IN = `@alice is the Fallback Payer of this Instance and has no working Personal sign-in. @alice, connect your subscription on My AI subscription, then start the Run again: ${MY_SIGN_IN}`;
 
 	it("does not start the Command Review of a Member with no sign-in when the Fallback Payer has none: the comment and the Check name the Fallback Payer", async () => {
@@ -751,13 +816,16 @@ describe("fallback: payer when the Fallback Payer's sign-in does not pay", () =>
 	});
 });
 
-describe("fallback: payer when the Fallback Payer's sign-in has no model for a role", () => {
+describe.each(RUNTIMES)("fallback: payer when the Fallback Payer's sign-in has no model for a role (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("does not start the Run, and the comment and the Check name the Fallback Payer, the provider and the role", async () => {
 		const open = await startPayer({ review: { trigger: "manual" } }, (c) => {
 			fallbackPayer(c);
 			c.model_roles.lens.personal = { "scripted-sub": "scripted-pro", "scripted-sub-b": "scripted" };
 		});
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub-b", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub-b");
 
 		const pr = await commandReview(open, 61, "bob");
 
@@ -775,12 +843,14 @@ describe("fallback: payer when the Fallback Payer's sign-in has no model for a r
 	});
 });
 
-describe("fallback: payer when the provider rejects the Fallback Payer's sign-in", () => {
+describe.each(RUNTIMES)("fallback: payer when the provider rejects the Fallback Payer's sign-in (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("ends the Run with one comment that names the Fallback Payer, and later Runs that need the Fallback Payer do not start until they connect again", async () => {
 		const open = await startPayer();
-		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.refreshError = "invalid_grant: refresh token revoked";
 
 		const rejected = await commandReview(open, 62, "bob");
@@ -791,8 +861,12 @@ describe("fallback: payer when the provider rejects the Fallback Payer's sign-in
 		expect(comments[0]).toContain("scripted-sub rejected the Personal sign-in of @alice, so this Run ended. @alice, connect your subscription again on My AI subscription");
 		expect(comments[0]).not.toContain("@bob");
 		expect(reviewCheck(open, rejected)).toMatchObject({ conclusion: "neutral", output: { title: "Stopped: Personal sign-in rejected" } });
-		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
-		expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
+		// The dashboard is not on the Instance program yet: ticket 08 moves it.
+		if (runtime === "old") {
+			const alice = await member(open, "alice");
+			expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
+			expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
+		}
 		const refreshes = open.subscription.refreshes;
 
 		const next = await commandReview(open, 63, "bob");
@@ -804,7 +878,7 @@ describe("fallback: payer when the provider rejects the Fallback Payer's sign-in
 
 		open.subscription.refreshError = undefined;
 		open.subscription.signInLifetimeMs = 3_600_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice-again");
+		await open.connectPersonalSignIn("alice", "scripted-sub", "alice-again");
 		const paid = await commandReview(open, 64, "bob");
 
 		expect(new Set(open.subscription.accessTokens)).toEqual(new Set(["access-alice-again"]));
@@ -812,7 +886,10 @@ describe("fallback: payer when the provider rejects the Fallback Payer's sign-in
 	});
 });
 
-describe("fallback: payer when the Fallback Payer has no sign-in, for the Steward and the Classifiers", () => {
+describe.each(RUNTIMES)("fallback: payer when the Fallback Payer has no sign-in, for the Steward and the Classifiers (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	const POLICY = {
 		version: 1,
 		mode: "enforce",
@@ -826,7 +903,8 @@ describe("fallback: payer when the Fallback Payer has no sign-in, for the Stewar
 		outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
 	};
 
-	it("does not start a Steward session of a Member with no sign-in: one comment that names the Fallback Payer, and no round", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("does not start a Steward session of a Member with no sign-in: one comment that names the Fallback Payer, and no round", async () => {
 		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, everyRole);
 		const pr = await open.forge.addGitPullRequest(
 			{ repo: "acme/app", number: 65, author: "carol" },
@@ -847,7 +925,8 @@ describe("fallback: payer when the Fallback Payer has no sign-in, for the Stewar
 		expect(open.forge.pushes).toEqual([]);
 	});
 
-	it("does not start a Classifier run on a pull request that a bot opened: one comment that names the Fallback Payer, and the Classifier shows error", async () => {
+	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	it.skipIf(runtime === "alchemy")("does not start a Classifier run on a pull request that a bot opened: one comment that names the Fallback Payer, and the Classifier shows error", async () => {
 		const open = await startPayer({ review: { trigger: "manual" } }, everyRole);
 		open.forge.setPolicy("acme/app", POLICY);
 		open.forge.setClassifier("acme/app", "change_risk", CLASSIFIER);

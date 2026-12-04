@@ -143,17 +143,27 @@ export interface SpendGuard {
 
 const AGENT_LABELS: Readonly<Record<SpendAgent, string>> = { review: "Review", steward: "Steward", approvals: "Approvals" };
 
-/** A limit is reached when the Spend is at or above it, so a limit of 0 turns the Agent off. */
+/** What the Spend guard reads: the current month, the sums of the Spend, and the expected cost of one Review. */
+export interface SpendReader {
+	month(): string;
+	total(filter?: SpendFilter): SpendTotal;
+	expectedReviewCost(repo: string, level: ReviewLevel): ExpectedReviewCost | undefined;
+}
+
+/**
+ * A limit is reached when the Spend is at or above it, so a limit of 0 turns the Agent off. `ledger` is the Spend, or a
+ * function that reads it again for each check, as the Instance program does: another node can record Spend at any time.
+ */
 export function createSpendGuard(options: {
-	readonly ledger: SpendLedger;
+	readonly ledger: SpendReader | (() => Promise<SpendReader>);
 	/** The Instance Spend limit in US dollars per calendar month (UTC); `undefined` for no limit. */
 	readonly instanceLimit: number | undefined;
 	/** The Spend limits of the Repo config on a branch; `undefined` when the Repo has no valid Repo config. */
 	readonly repoLimits: (repo: string, ref: string) => Promise<RepoSpendLimits | undefined>;
 }): SpendGuard {
-	const { ledger } = options;
 	return {
 		async check(account, limits, checkOptions) {
+			const ledger = typeof options.ledger === "function" ? await options.ledger() : options.ledger;
 			const month = ledger.month();
 			const when = `for ${monthName(month)}`;
 			const resets = `Spend starts again on ${nextMonthName(month)} (UTC).`;
@@ -230,7 +240,7 @@ export function monthOf(time: Date): string {
 	return time.toISOString().slice(0, 7);
 }
 
-export class SpendLedger {
+export class SpendLedger implements SpendReader {
 	readonly #db: DatabaseSync;
 	readonly #now: () => Date;
 

@@ -42,7 +42,7 @@ import {
 	type ProviderApi,
 	type ThinkingLevel,
 } from "../instance-config/instance-config.ts";
-import { PersonalSignInFiles, type PersonalSignInInfo } from "./personal-sign-ins.ts";
+import { PersonalSignInFiles, type PersonalSignInInfo, type PersonalSignInStore } from "./personal-sign-ins.ts";
 import { SignInStore, SignInStoreError } from "./sign-in-store.ts";
 import { withoutSecrets } from "../shared/errors.ts";
 
@@ -203,6 +203,11 @@ export interface CreateModelsOptions {
 	readonly extraProviders?: readonly Provider[];
 	/** Where a validation error says the config came from. */
 	readonly source?: string;
+	/**
+	 * Where the Personal sign-ins are kept, given the sign-in key. Default: the files in the folder of the Instance
+	 * config. The Instance program keeps them in the Instance aggregate.
+	 */
+	readonly personalSignIns?: (secret: string) => PersonalSignInStore;
 }
 
 /**
@@ -236,7 +241,7 @@ export async function createInstanceModels(
 	const signIns = config.signIns.key === undefined ? undefined : await openSignIns(config, source);
 	const personalFiles =
 		config.personalSignIns && config.signIns.key !== undefined
-			? new PersonalSignInFiles(config.personalSignIns.folder, config.signIns.key)
+			? (options.personalSignIns?.(config.signIns.key) ?? new PersonalSignInFiles(config.personalSignIns.folder, config.signIns.key))
 			: undefined;
 	const apiKeys = new InMemoryCredentialStore();
 	const apiKeyProviders = new Set<string>();
@@ -404,7 +409,7 @@ export async function createInstanceModels(
 }
 
 /** The provider of the Personal sign-in of `login` when it works; `undefined` when it is missing or needs a reconnect. */
-async function workingProvider(files: PersonalSignInFiles, login: string): Promise<string | undefined> {
+async function workingProvider(files: PersonalSignInStore, login: string): Promise<string | undefined> {
 	// A file that the key cannot read is no working sign-in.
 	const signIn = await files.read(login).catch(() => undefined);
 	return signIn?.state === "working" ? signIn.provider : undefined;
@@ -444,13 +449,13 @@ class InstanceCredentialStore implements CredentialStore {
 	readonly #apiKeys: CredentialStore;
 	readonly #apiKeyProviders: ReadonlySet<string>;
 	readonly #signIns: CredentialStore;
-	readonly #personal: PersonalSignInFiles | undefined;
+	readonly #personal: PersonalSignInStore | undefined;
 
 	constructor(
 		apiKeys: CredentialStore,
 		apiKeyProviders: ReadonlySet<string>,
 		signIns: CredentialStore | undefined,
-		personal: PersonalSignInFiles | undefined,
+		personal: PersonalSignInStore | undefined,
 	) {
 		this.#apiKeys = apiKeys;
 		this.#apiKeyProviders = apiKeyProviders;

@@ -126,8 +126,8 @@ describe.each(RUNTIMES)("Instance config at boot (%s runtime)", (runtime) => {
 	});
 });
 
-// The Model roles are checked against the pi-ai providers as the old runtime starts its models.
-describe("Instance config at boot: Model roles and check-config", () => {
+// The Model roles are checked against the pi-ai providers as each runtime starts its models.
+describe.each(RUNTIMES)("Instance config at boot: Model roles and check-config (%s runtime)", (runtime) => {
 	let instance: TestInstance | undefined;
 	let modelServer: OpenAICompatibleServer | undefined;
 	afterEach(async () => {
@@ -138,20 +138,21 @@ describe("Instance config at boot: Model roles and check-config", () => {
 	});
 
 	it("check-config refuses the local Sandbox backend without the opt-in", async () => {
-		instance = await TestInstance.start({ boot: false, config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: false }) });
+		instance = await TestInstance.start({ runtime, boot: false, config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: false }) });
 
 		await expect(instance.checkConfig()).rejects.toThrow("set sandbox.allow_unsafe_local: true to use it");
 	});
 
 	it("stops boot when a Model role names a provider that pi-ai does not know", async () => {
 		await expect(
-			TestInstance.start({ config: (c) => (c.model_roles.lens.provider = "no-such-provider") }),
+			TestInstance.start({ runtime, config: (c) => (c.model_roles.lens.provider = "no-such-provider") }),
 		).rejects.toThrow("model_roles.lens.provider: unknown provider no-such-provider");
 	});
 
 	it("stops boot when a Model role names a model that its provider does not have", async () => {
 		await expect(
 			TestInstance.start({
+				runtime,
 				config: (c) => (c.model_roles.lens = { provider: "anthropic", model: "no-such-model", credential: "scripted" }),
 			}),
 		).rejects.toThrow("model_roles.lens.model: provider anthropic has no model no-such-model");
@@ -161,6 +162,7 @@ describe("Instance config at boot: Model roles and check-config", () => {
 		modelServer = new OpenAICompatibleServer();
 		const baseUrl = await modelServer.start();
 		instance = await TestInstance.start({
+			runtime,
 			config: (c) => {
 				c.credentials.local = { type: "api_key", env: "LOCAL_MODEL_KEY" };
 				c.providers = { local: { base_url: baseUrl, api: "openai-completions" } };

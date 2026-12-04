@@ -1,11 +1,13 @@
 // The Review on the Instance program. A pull request event or a Command reaches the Dispatcher, which starts a Review
-// Run on the pull request aggregate, and the RunSteps policy carries the Run out with the Review agents. Approvals, the
-// Steward and the Spend ledger are not on the Instance program yet: their Dispatcher targets start nothing here.
+// Run on the pull request aggregate, and the RunSteps policy carries the Run out with the Review agents. The Instance
+// aggregate keeps the Spend and the Personal sign-ins, and the Spend limits apply as in the old runtime. Approvals and
+// the Steward are not on the Instance program yet: their Dispatcher targets start nothing here.
 import { join } from "node:path";
 import * as AI from "@alchemy.run/ai";
 import * as Domain from "@alchemy.run/domain";
 import type * as Pi from "@alchemy.run/pi";
 import type { Provider } from "@earendil-works/pi-ai";
+import type { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -14,16 +16,19 @@ import type { Json, Workflow } from "../durable/durable.ts";
 import { type Forge, type PullRequestRef, repoFullName } from "../forge/forge.ts";
 import { createGitHubForge } from "../forge/github.ts";
 import { type InstanceConfig, repoConfigOptions } from "../instance-config/instance-config.ts";
-import { createInstanceModels, type InstanceModels } from "../models/models.ts";
+import { createInstanceModels, INSTANCE_PAYS, type InstanceModels, type PaidBy } from "../models/models.ts";
+import { PersonalSignInRecords } from "../models/personal-sign-ins.ts";
 import { repoConfigLoader } from "../repo-config/repo-config.ts";
 import { createReviewEngine, type ReviewEngine } from "../review/review.ts";
 import { createReviewStart } from "../review/start.ts";
 import { errorText, ForgeAccessError } from "../shared/errors.ts";
 import { InstanceConfigSource } from "./config-source.ts";
 import { Deliveries } from "./deliveries.ts";
-import type { InstanceId } from "./instance-id.ts";
-import { PullRequest } from "./pull-request.ts";
-import { ModelsOf, ReviewAgentsLive, reviewProcesses } from "./review-agents.ts";
+import { InstanceAggregate } from "./instance-aggregate.ts";
+import { type InstanceId, instanceOfKey } from "./instance-id.ts";
+import { type InstanceSpend, instanceSpend, signInRecords } from "./instance-store.ts";
+import { PullRequest, pullRequestOf } from "./pull-request.ts";
+import { ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
 import { RunInstances, runHost, RunSteps, RunStepsLive } from "./runs.ts";
 
 /** What the Instance program takes from where it runs: the Forge of an Instance, extra model providers, and its log. */
@@ -35,6 +40,8 @@ export class ProgramOptions extends Context.Service<
 		readonly extraProviders?: readonly Provider[];
 		/** The time that Runs record, such as when a Review answered. Default: the system clock. Tests give their clock. */
 		readonly now?: () => number;
+		/** The time that sets the month of each Spend entry. Default: the system clock. */
+		readonly spendNow?: () => Date;
 		readonly log: (message: string, error?: unknown) => void;
 	}
 >()("open-ship/ProgramOptions") {}
@@ -47,11 +54,13 @@ export const githubProgramOptions = (log: (message: string, error?: unknown) => 
 		log,
 	});
 
-/** One Instance as the program runs it: its config, Forge, models and Review engine. */
+/** One Instance as the program runs it: its config, Forge, models, Spend and Review engine. */
 interface InstanceRuntime {
 	readonly config: InstanceConfig;
 	readonly forge: Forge;
 	readonly models: InstanceModels;
+	readonly spend: InstanceSpend;
+	readonly mySignInUrl: string;
 	readonly review: ReviewEngine;
 	readonly workflows: ReadonlyMap<string, Workflow<any, any>>;
 	readonly now: () => number;
@@ -64,22 +73,90 @@ export class InstanceRuntimes extends Context.Service<
 	{ readonly of: (instance: InstanceId) => Effect.Effect<InstanceRuntime, unknown> }
 >()("open-ship/InstanceRuntimes") {}
 
+type PullRequests = Context.Service.Shape<typeof PullRequest>;
+type Instances = Context.Service.Shape<typeof InstanceAggregate>;
+
+/** The aggregates of the Domain model, and a way to run their commands. */
+interface DomainClients {
+	readonly prs: PullRequests;
+	readonly instances: Instances;
+	readonly run: <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
+}
+
+/**
+ * The aggregates of the Domain model, for the services that the Domain model needs itself: the Run steps need the
+ * Instance runtimes, and an Instance runtime keeps its Spend and Personal sign-ins in the Instance aggregate. These
+ * services are built before the Domain model and call it only later, so they wait here until it is built.
+ */
+export class LateDomain extends Context.Service<
+	LateDomain,
+	{ readonly clients: Promise<DomainClients>; readonly bind: (clients: DomainClients) => void }
+>()("open-ship/LateDomain") {}
+
+const lateDomainLive = Layer.sync(LateDomain, () => {
+	let bind!: (clients: DomainClients) => void;
+	const clients = new Promise<DomainClients>((resolve) => {
+		bind = resolve;
+	});
+	return { clients, bind };
+});
+
+/** Gives the late services the aggregates, once the Domain model is built. */
+const bindDomain = Layer.effectDiscard(
+	Effect.gen(function* () {
+		const late = yield* LateDomain;
+		const prs = yield* PullRequest;
+		const instances = yield* InstanceAggregate;
+		const context = yield* Effect.context<never>();
+		late.bind({ prs, instances, run: (effect) => Effect.runPromiseWith(context)(effect as Effect.Effect<never, unknown>) });
+	}),
+);
+
 const instanceRuntimesLive = Layer.effect(
 	InstanceRuntimes,
 	Effect.gen(function* () {
 		const source = yield* InstanceConfigSource;
 		const options = yield* ProgramOptions;
+		const late = yield* LateDomain;
 		const built = new Map<InstanceId, Promise<InstanceRuntime>>();
 		const build = async (instance: InstanceId, config: InstanceConfig): Promise<InstanceRuntime> => {
-			const models = await createInstanceModels(config, { ...(options.extraProviders && { extraProviders: options.extraProviders }) });
+			const { instances, run } = await late.clients;
+			const models = await createInstanceModels(config, {
+				...(options.extraProviders && { extraProviders: options.extraProviders }),
+				personalSignIns: (secret) => new PersonalSignInRecords(signInRecords({ instance, instances, run }), secret),
+			});
 			const forge = options.forge(instance, config);
+			const repoConfigOf = repoConfigLoader(forge, config.repoDefaults, repoConfigOptions(config.sandbox));
+			const spend = instanceSpend({
+				instance,
+				instances,
+				run,
+				now: options.spendNow ?? (() => new Date()),
+				instanceLimit: config.spendLimit,
+				async repoLimits(repo, ref) {
+					const [owner = "", name = ""] = repo.split("/");
+					const loaded = await repoConfigOf({ owner, name }, ref);
+					return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
+				},
+			});
 			const review = createReviewEngine(forge, {
 				checkoutDir: join(config.dataDir, "checkouts"),
 				level: config.review.level,
 				roles: new Set(config.modelRoles.keys()),
+				onReviewed: (runName, repo, level) => spend.recordReview(runName, repo, level),
 			});
 			const workflows = new Map(review.workflows.map((w) => [w.name, w]));
-			return { config, forge, models, review, workflows, now: options.now ?? Date.now, log: options.log };
+			return {
+				config,
+				forge,
+				models,
+				spend,
+				mySignInUrl: `${config.dashboard?.publicUrl ?? ""}/me/sign-in`,
+				review,
+				workflows,
+				now: options.now ?? Date.now,
+				log: options.log,
+			};
 		};
 		return {
 			of: (instance) =>
@@ -90,18 +167,77 @@ const instanceRuntimesLive = Layer.effect(
 					if (runtime === undefined) {
 						runtime = build(instance, loaded.config);
 						built.set(instance, runtime);
+						// A runtime that did not build is built again at the next call.
+						runtime.catch(() => built.delete(instance));
 					}
-					return yield* Effect.tryPromise(() => runtime);
+					const ready = runtime;
+					return yield* Effect.tryPromise({ try: () => ready, catch: (error) => error });
 				}),
 		};
 	}),
 );
 
-const modelsOfLive = Layer.effect(
-	ModelsOf,
+/** The Run of a session key `<Instance id>/<Run name>/<agent key>`: the Run whose name is the longest start of it. */
+function runOfSession(runs: Readonly<Record<string, { readonly workflow: string; readonly input: unknown; readonly paidBy: unknown }>>, rest: string) {
+	let found: string | undefined;
+	for (const name of Object.keys(runs)) {
+		if (rest.startsWith(`${name}/`) && (found === undefined || name.length > found.length)) found = name;
+	}
+	return found === undefined ? undefined : { name: found, ...runs[found]! };
+}
+
+const runModelsLive = Layer.effect(
+	RunModels,
 	Effect.gen(function* () {
 		const runtimes = yield* InstanceRuntimes;
-		return { of: (instance: InstanceId) => Effect.map(runtimes.of(instance), (runtime) => runtime.models) };
+		const late = yield* LateDomain;
+		return {
+			of: (key: string) =>
+				Effect.gen(function* () {
+					const instance = instanceOfKey(key);
+					if (instance === undefined) return yield* Effect.fail(new Error(`The session ${key} belongs to no Instance`));
+					const runtime = yield* runtimes.of(instance);
+					const rest = key.slice(instance.length + 1);
+					const pullRequest = pullRequestOf(instance, rest);
+					const { prs, run } = yield* Effect.promise(() => late.clients);
+					const state = pullRequest === undefined ? undefined : yield* Effect.tryPromise(() => run(prs.get(pullRequest)));
+					const found = state === undefined ? undefined : runOfSession(state.runs, rest);
+					const paidBy = (found?.paidBy as PaidBy | null | undefined) ?? INSTANCE_PAYS;
+					const workflow = found === undefined ? undefined : runtime.workflows.get(found.workflow);
+					const account = workflow?.spend?.account(found!.input as never);
+					const limited = Boolean(workflow?.spend && runtime.models.instanceMayPay(paidBy, workflow.spend.roles(found!.input as never)));
+					return {
+						model: (role) => runtime.models.role(role, paidBy),
+						complete: (model, context) => {
+							const found = runtime.models.collection.getModel(model.provider, model.modelId);
+							if (!found) return Promise.reject(new Error(`provider ${model.provider} has no model ${model.modelId}`));
+							return runtime.models.collection.complete(found, context as never);
+						},
+						async recorded() {
+							const usage = new Map<string, { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: number }>();
+							for (const row of (await runtime.spend.read()).rows(rest)) {
+								usage.set(`${row.provider}/${row.model}`, { ...row, cost: row.cost ?? 0 });
+							}
+							return usage;
+						},
+						async record(role, provider, modelId, usage) {
+							if (found === undefined || account === undefined) return;
+							const model = runtime.models.role(role, paidBy);
+							await runtime.spend.record({
+								key: rest,
+								runName: found.name,
+								account,
+								provider,
+								model: modelId,
+								tokens: usage,
+								cost: model.subscription ? null : usage.cost,
+								payer: model.paidBy.type === "personal" ? model.paidBy.login : null,
+							});
+						},
+						reached: async () => (limited && account ? runtime.spend.guard.check(account) : undefined),
+					};
+				}),
+		};
 	}),
 );
 
@@ -109,12 +245,12 @@ const runInstancesLive = Layer.effect(
 	RunInstances,
 	Effect.gen(function* () {
 		const runtimes = yield* InstanceRuntimes;
-		return { of: runtimes.of };
+		return { of: (instance) => Effect.map(runtimes.of(instance), (runtime) => ({ ...runtime, spend: runtime.spend.guard })) };
 	}),
 );
 
 /** The Domain model of the Instance program: the pull request aggregate, and the policy that carries out its Runs. */
-export class OpenShip extends Domain.Model("OpenShip", { aggregates: [PullRequest], policies: [RunSteps] }) {}
+export class OpenShip extends Domain.Model("OpenShip", { aggregates: [PullRequest, InstanceAggregate], policies: [RunSteps] }) {}
 
 /** The record that holds the `@open-ship review always` subscription of a pull request: the login of the commenter. */
 function subscriptionKey(pr: PullRequestRef): string {
@@ -147,6 +283,7 @@ const reviewDeliveries = Layer.effect(
 				repoConfigOf,
 				review,
 				runtime: async () => host,
+				spend: runtime.spend.guard,
 				reviewOn: config.agents.review,
 				tips: config.tips,
 				triggerPhrase: config.triggerPhrase,
@@ -214,16 +351,30 @@ const runRecordsLive = Layer.effect(
 );
 
 /**
+ * Builds the runtime of each Instance that the config source names for the start, so that a Model role with an unknown
+ * provider or model stops the start with the `InstanceConfigError` of the old runtime.
+ */
+const startInstances = Layer.effectDiscard(
+	Effect.gen(function* () {
+		const source = yield* InstanceConfigSource;
+		const runtimes = yield* InstanceRuntimes;
+		for (const instance of source.startup ?? []) yield* runtimes.of(instance);
+	}),
+);
+
+/**
  * The Review on the Instance program, with Pi storage from `storage`. It needs the hosts: a Domain platform, an object
  * host for the agent sessions, and the runtime context, as the in-memory hosts of the tests or Rivet give them.
  */
 export function reviewProgram(storage: Layer.Layer<Pi.Storage>) {
 	const agents = ReviewAgentsLive.pipe(Layer.provide(AI.layerObjects(reviewProcesses(storage))));
 	const domain = OpenShip.layer(RunStepsLive);
-	return Layer.mergeAll(reviewDeliveries, runRecordsLive).pipe(
+	const program = Layer.mergeAll(reviewDeliveries, runRecordsLive, bindDomain).pipe(
 		Layer.provideMerge(domain),
 		Layer.provide(Layer.mergeAll(agents, runInstancesLive)),
-		Layer.provide(modelsOfLive),
+		Layer.provide(runModelsLive),
 		Layer.provideMerge(instanceRuntimesLive),
+		Layer.provideMerge(lateDomainLive),
 	);
+	return startInstances.pipe(Layer.provideMerge(program));
 }

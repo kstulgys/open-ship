@@ -833,7 +833,7 @@ const PAYMENT_STOP: RunStop = {
 };
 
 /** The stop of a Spend limit. A monthly limit lifts in the next calendar month, so a Run can pause at it. */
-function spendStop(limit: SpendStop): RunStop {
+export function spendStop(limit: SpendStop): RunStop {
 	return { reason: "spend", title: "Stopped: Spend limit reached", message: limit.message, ...(limit.monthly && { pausable: true }) };
 }
 
@@ -914,7 +914,7 @@ export function stopVerb(stop: RunStop): string {
 	return stop.reason === "not-paid" ? "did not start" : "stopped";
 }
 
-function notPaidStop(paidBy: Extract<PaidBy, { type: "none" }>, mySignInUrl: string): RunStop {
+export function notPaidStop(paidBy: Extract<PaidBy, { type: "none" }>, mySignInUrl: string): RunStop {
 	const { payer, role, provider } = paidBy;
 	let message: string;
 	if (paidBy.fallbackPayer && role !== undefined) {

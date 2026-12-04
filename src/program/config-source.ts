@@ -29,6 +29,11 @@ export class InstanceConfigSource extends Context.Service<
 		readonly load: (instance: InstanceId) => Effect.Effect<LoadedInstance, UnknownInstance>;
 		/** Runs once the program serves at `url`. The self-host source then logs the setup URL. */
 		readonly started: (url: string) => Effect.Effect<void>;
+		/**
+		 * The Instances that the program builds as it starts, so that an Instance config with a broken Model role stops
+		 * the start, as it stops the old runtime. Default: none.
+		 */
+		readonly startup?: ReadonlyArray<InstanceId>;
 	}
 >()("open-ship/InstanceConfigSource") {}
 
@@ -58,6 +63,7 @@ export const selfHostConfigSource = (options: SelfHostOptions): Layer.Layer<Inst
 				byHost: () => only,
 				load: (instance) => (instance === SELF_HOSTED ? Effect.succeed(loaded) : Effect.fail(new UnknownInstance({ instance }))),
 				started: (url) => Effect.sync(() => (loaded.kind === "setup" ? options.log(loaded.setup.notice(url)) : undefined)),
+				startup: loaded.kind === "ready" ? [SELF_HOSTED] : [],
 			};
 		}),
 	);

@@ -1,12 +1,19 @@
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Browser, connectPersonalSignIn, DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { classificationMessage, findingsMessage, type ScriptedRole } from "./harness/scripted-models.ts";
-import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, RUNTIMES, type Runtime, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
 // Each Run gets a Payer when it starts: the opener of the pull request for automatic Runs, and the person who started
 // a Steward session for every round of it. A pull request that a bot opened has no Payer.
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 const ENV = { ...DASHBOARD_ENV, ...SIGN_IN_KEY };
@@ -61,16 +68,13 @@ afterEach(async () => {
 });
 
 async function start(): Promise<TestInstance> {
-	instance = await TestInstance.start({ config: personalSignIns, env: ENV });
+	instance = await startOn({ config: personalSignIns, env: ENV });
 	return instance;
 }
 
-/** Sign \`login\` in to the dashboard and connect a "scripted-sub" sign-in with the code \`login\`. */
+/** Connect a "scripted-sub" sign-in of `login` with the code `login`. */
 async function connect(open: TestInstance, login: string): Promise<void> {
-	open.forge.addOrgMember("acme", login);
-	const { status, browser } = await signIn(open, login);
-	expect(status).toBe(302);
-	await connectPersonalSignIn(browser as Browser, "scripted-sub", login);
+	await open.connectPersonalSignIn(login, "scripted-sub");
 }
 
 /** A pull request on a real git repository, for the Steward. */
@@ -108,7 +112,10 @@ function pause(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-describe("The Payer of an automatic Run is the opener of the pull request", () => {
+describe.each(RUNTIMES)("The Payer of an automatic Run is the opener of the pull request (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("an automatic Review on a pull request that a connected Member opened uses that Member's sign-in", async () => {
 		const open = await start();
 		await connect(open, "alice");
@@ -123,7 +130,8 @@ describe("The Payer of an automatic Run is the opener of the pull request", () =
 		expect(open.lens.calls).toBe(0);
 	});
 
-	it("an open-ship/code_review Review that a Policy starts uses the opener's sign-in", async () => {
+	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	it.skipIf(runtime === "alchemy")("an open-ship/code_review Review that a Policy starts uses the opener's sign-in", async () => {
 		const open = await start();
 		await connect(open, "alice");
 		await connect(open, "bob");
@@ -145,7 +153,8 @@ describe("The Payer of an automatic Run is the opener of the pull request", () =
 		expect(open.lens.calls).toBe(0);
 	});
 
-	it("a custom Classifier run uses the opener's sign-in", async () => {
+	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	it.skipIf(runtime === "alchemy")("a custom Classifier run uses the opener's sign-in", async () => {
 		const open = await start();
 		await connect(open, "alice");
 		open.forge.setPolicy(REPO, relaxOn("repo/change_risk <= medium"));
@@ -161,7 +170,8 @@ describe("The Payer of an automatic Run is the opener of the pull request", () =
 		expect(open.classifier.calls).toBe(0);
 	});
 
-	it("a pull request that a bot opened uses the Instance Credential for every Run", async () => {
+	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	it.skipIf(runtime === "alchemy")("a pull request that a bot opened uses the Instance Credential for every Run", async () => {
 		const open = await start();
 		// The rule goes by the type of the GitHub account: a bot account with a sign-in still does not pay.
 		await connect(open, "deploy-bot");
@@ -185,7 +195,10 @@ describe("The Payer of an automatic Run is the opener of the pull request", () =
 	});
 });
 
-describe("The Payer of a review always subscription is the person who commented it", () => {
+describe.each(RUNTIMES)("The Payer of a review always subscription is the person who commented it (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("the Reviews on later pushes use the commenter's sign-in, not the opener's", async () => {
 		const open = await start();
 		await connect(open, "alice");
@@ -205,7 +218,10 @@ describe("The Payer of a review always subscription is the person who commented 
 	});
 });
 
-describe("The Payer of a Review from the re-run button is the person who clicked it", () => {
+describe.each(RUNTIMES)("The Payer of a Review from the re-run button is the person who clicked it (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("the re-run uses the clicker's sign-in, and the Check names the clicker as Payer", async () => {
 		const open = await start();
 		await connect(open, "alice");
@@ -227,8 +243,12 @@ describe("The Payer of a Review from the re-run button is the person who clicked
 	});
 });
 
-describe("The Payer of a Steward session is the person who started it", () => {
-	it("a session started with the label uses that Member's sign-in in every round, after another Member's instruction and after a restart", async () => {
+describe.each(RUNTIMES)("The Payer of a Steward session is the person who started it (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("a session started with the label uses that Member's sign-in in every round, after another Member's instruction and after a restart", async () => {
 		const open = await start();
 		await connect(open, "alice");
 		await connect(open, "bob");
@@ -256,7 +276,8 @@ describe("The Payer of a Steward session is the person who started it", () => {
 		expect(open.steward.calls).toBe(0);
 	});
 
-	it("a session started with @open-ship steward has the commenter as Payer", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("a session started with @open-ship steward has the commenter as Payer", async () => {
 		const open = await start();
 		await connect(open, "alice");
 		await connect(open, "bob");

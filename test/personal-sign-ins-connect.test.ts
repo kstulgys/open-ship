@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Browser, DASHBOARD_ENV, type MySignIn, mySignInWrite, signIn, startConnect, waitForMySignIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, RUNTIMES, TestInstance } from "./harness/test-instance.ts";
 
 const ENV = { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 
@@ -156,6 +156,8 @@ describe("My AI subscription with a device code", () => {
 	});
 });
 
+// The dashboard is not on the Instance program yet (ticket 08), so these cases run on the old runtime only. The
+// describe "A Personal sign-in that the Member replaces or disconnects" below runs the same Review side on both runtimes.
 describe("Replace and disconnect a Personal sign-in", () => {
 	it("replaces the earlier sign-in with a new provider: the next Command Review uses the new sign-in", async () => {
 		const open = await start();
@@ -211,5 +213,36 @@ describe("Replace and disconnect a Personal sign-in", () => {
 		await commandReview(open, 3, "alice");
 		expect(open.lens.calls).toBe(1);
 		expect(open.subscription.accessTokens).toEqual([]);
+	});
+});
+
+describe.each(RUNTIMES)("A Personal sign-in that the Member replaces or disconnects (%s runtime)", (runtime) => {
+	let open: TestInstance;
+	beforeEach(async () => {
+		open = instance = await TestInstance.start({ config: personalSignIns, env: ENV, runtime });
+		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
+	});
+
+	it("pays the next Command Review with the new sign-in after the Member connects another provider", async () => {
+		await open.connectPersonalSignIn("alice", "scripted-sub", "alice-a");
+		await open.connectPersonalSignIn("alice", "scripted-sub-b", "alice-b");
+
+		await commandReview(open, 4, "alice");
+
+		expect(open.subscriptionB.accessTokens).toEqual(["access-alice-b"]);
+		expect(open.subscriptionB.modelIds).toEqual(["scripted"]);
+		expect(open.subscription.accessTokens).toEqual([]);
+		expect(open.lens.calls).toBe(0);
+	});
+
+	it("pays the next Command Review with the Instance Credential after the Member disconnects", async () => {
+		await open.connectPersonalSignIn("alice", "scripted-sub");
+
+		expect(await open.disconnectPersonalSignIn("alice")).toBe(true);
+		await commandReview(open, 5, "alice");
+
+		expect(open.lens.calls).toBe(1);
+		expect(open.subscription.accessTokens).toEqual([]);
+		expect(await open.disconnectPersonalSignIn("alice")).toBe(false);
 	});
 });

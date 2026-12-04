@@ -154,7 +154,10 @@ describe.each(RUNTIMES)("The draft and fork tips (%s)", (runtime) => {
 	});
 });
 
-describe("A Spend limit", () => {
+describe.each(RUNTIMES)("A Spend limit (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	/** The Spend notices on a pull request, without the marker, which names the head commit. */
 	function spendNotices(t: TestInstance, pr: FakePullRequest): string[] {
 		return t.forge
@@ -164,7 +167,8 @@ describe("A Spend limit", () => {
 			.map((body) => body.split("\n\n<!--")[0]!);
 	}
 
-	it("stops a Policy-started Review with the same Spend notice as a push-started Review, once per head commit", async () => {
+	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	it.skipIf(runtime === "alchemy")("stops a Policy-started Review with the same Spend notice as a push-started Review, once per head commit", async () => {
 		const t = await start({ review: { trigger: "once" }, spend_limits: { review: 0 } });
 		t.now = new Date("2026-11-20T10:00:00Z");
 		const plain = t.forge.addPullRequest({ repo: PLAIN, number: 1 });
@@ -191,7 +195,8 @@ describe("A Spend limit", () => {
 		expect(reviewChecks(t, pushed)).toEqual([]);
 	});
 
-	it("skips a Review that the Spend left cannot pay for with the same Skipped Check on both paths", async () => {
+	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	it.skipIf(runtime === "alchemy")("skips a Review that the Spend left cannot pay for with the same Skipped Check on both paths", async () => {
 		const t = await start({ review: { trigger: "once" } });
 		t.now = new Date("2026-11-20T10:00:00Z");
 		t.lens.prices = { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000 };

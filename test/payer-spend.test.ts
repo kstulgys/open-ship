@@ -1,9 +1,16 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Usage } from "@earendil-works/pi-ai";
 import { type Browser, connectPersonalSignIn, DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { candidateOf, classificationMessage, verdictMessage } from "./harness/scripted-models.ts";
-import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, RUNTIMES, type Runtime, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const ENV = { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 const PRICES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
@@ -25,7 +32,7 @@ afterEach(async () => {
 });
 
 async function start(config: (c: ConfigObject) => void = personalSignIns): Promise<TestInstance> {
-	instance = await TestInstance.start({ config, env: ENV });
+	instance = await startOn({ config, env: ENV });
 	instance.now = new Date("2026-11-20T10:00:00Z");
 	for (const login of ["alice", "bob"]) instance.forge.addOrgMember("acme", login);
 	instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
@@ -50,10 +57,13 @@ function tokensOf(usages: readonly Usage[]): number {
 	return usages.reduce((total, u) => total + u.totalTokens, 0);
 }
 
-describe("Spend of a Run on a Personal sign-in", () => {
+describe.each(RUNTIMES)("Spend of a Run on a Personal sign-in (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("records the tokens with the Payer and no cost; the Instance Credential's calls keep their cost and no Payer", async () => {
 		const open = await start();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.prices = PRICES;
 		open.verifier.prices = PRICES;
 		open.subscription.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
@@ -80,7 +90,7 @@ describe("Spend of a Run on a Personal sign-in", () => {
 		open.lens.prices = HIGH_PRICES;
 		await commandReview(open, 2, "bob");
 		expect(open.spend.total({ month: "2026-11", repo: "acme/app", agent: "review" }).cost).toBeGreaterThan(0.1);
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
 		open.subscription.fallback((context) => verdictMessage(candidateOf(context), "confirmed"));
 
@@ -98,7 +108,10 @@ describe("Spend of a Run on a Personal sign-in", () => {
 	});
 });
 
-describe("A Review when the Spend left is below the expected cost of one Review", () => {
+describe.each(RUNTIMES)("A Review when the Spend left is below the expected cost of one Review (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("is not skipped when a Personal sign-in pays for all of it", async () => {
 		const open = await start((c) => {
 			personalSignIns(c);
@@ -114,7 +127,7 @@ describe("A Review when the Spend left is below the expected cost of one Review"
 		expect(open.forge.checks("acme/app").find((c) => c.headSha === skipped.headSha)?.output?.title).toBe(
 			"Skipped: Spend left is below the cost of one Review",
 		);
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.replyWithFindings([]);
 
 		const pr = await commandReview(open, 5, "alice");
@@ -125,13 +138,16 @@ describe("A Review when the Spend left is below the expected cost of one Review"
 	});
 });
 
-describe("Spend of a Run on a Personal sign-in with a role that the Instance Credential pays for", () => {
+describe.each(RUNTIMES)("Spend of a Run on a Personal sign-in with a role that the Instance Credential pays for (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("stops at a Repo Spend limit: the verifier role has no model for the Payer's provider", async () => {
 		const open = await start();
 		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, spend_limits: { review: 0.1 } });
 		open.lens.prices = HIGH_PRICES;
 		await commandReview(open, 5, "bob");
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 6 });
 		await open.sendComment(pr, "@open-ship review", { author: "alice" });
@@ -141,11 +157,15 @@ describe("Spend of a Run on a Personal sign-in with a role that the Instance Cre
 	});
 });
 
-describe("My Spend", () => {
+describe.each(RUNTIMES)("My Spend (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	type SpendTotal = { totalTokens: number; cost: number | null };
 	type MySpend = { total: SpendTotal; agents: Record<string, SpendTotal>; repos: { repo: string; total: SpendTotal; agents: Record<string, SpendTotal> }[] };
 
-	it("shows the signed-in Member's own tokens by Agent and Repo, and not other Members' tokens", async () => {
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
+	it.skipIf(runtime === "alchemy")("shows the signed-in Member's own tokens by Agent and Repo, and not other Members' tokens", async () => {
 		const open = await start();
 		const alice = await member(open, "alice");
 		const bob = await member(open, "bob");
@@ -176,8 +196,12 @@ describe("My Spend", () => {
 	});
 });
 
-describe("The payer line", () => {
-	it("names the Member and the provider in the Review Check details and on the Run page for a Personal sign-in", async () => {
+describe.each(RUNTIMES)("The payer line (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
+	it.skipIf(runtime === "alchemy")("names the Member and the provider in the Review Check details and on the Run page for a Personal sign-in", async () => {
 		const open = await start();
 		const alice = await member(open, "alice");
 		await connectPersonalSignIn(alice, "scripted-sub", "alice");
@@ -197,7 +221,8 @@ describe("The payer line", () => {
 		expect(page).toContain("Paid by the scripted-sub (subscription) subscription of @alice.");
 	});
 
-	it("says Instance Credential in the Review Check details and on the Run page when the Instance pays", async () => {
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
+	it.skipIf(runtime === "alchemy")("says Instance Credential in the Review Check details and on the Run page when the Instance pays", async () => {
 		const open = await start();
 		const bob = await member(open, "bob");
 
@@ -215,12 +240,16 @@ describe("The payer line", () => {
 	});
 });
 
-describe("The payer line of the Steward and the Classifiers", () => {
+describe.each(RUNTIMES)("The payer line of the Steward and the Classifiers (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 	const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 
-	it("is in the Steward comments that say the session waits and what it pushed", async () => {
-		const open = (instance = await TestInstance.start());
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("is in the Steward comments that say the session waits and what it pushed", async () => {
+		const open = (instance = await startOn());
 		const pr = await open.forge.addGitPullRequest(
 			{ repo: "acme/app", number: 10 },
 			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
@@ -239,8 +268,9 @@ describe("The payer line of the Steward and the Classifiers", () => {
 		expect(comments.find((c) => c.includes("pushed 1 commit"))).toContain("Instance Credential");
 	});
 
-	it("is beside each Classifier answer in the Approvals Check details", async () => {
-		const open = (instance = await TestInstance.start());
+	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	it.skipIf(runtime === "alchemy")("is beside each Classifier answer in the Approvals Check details", async () => {
+		const open = (instance = await startOn());
 		open.forge.setPolicy("acme/app", {
 			version: 1,
 			mode: "enforce",
@@ -263,11 +293,15 @@ describe("The payer line of the Steward and the Classifiers", () => {
 	});
 });
 
-describe("Spend limits and the payer line of other Runs on a Personal sign-in", () => {
+describe.each(RUNTIMES)("Spend limits and the payer line of other Runs on a Personal sign-in (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 	const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 
-	it("starts the Steward session of a Member at a Steward Spend limit and names the Member in its comment", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("starts the Steward session of a Member at a Steward Spend limit and names the Member in its comment", async () => {
 		const open = await start((c) => {
 			withDashboard(c);
 			c.personal_sign_ins = {};
@@ -288,7 +322,8 @@ describe("Spend limits and the payer line of other Runs on a Personal sign-in", 
 		expect(comments.join("\n")).not.toContain("Spend limit");
 	});
 
-	it("runs the Classifier of an opener with a Personal sign-in at an Approvals Spend limit and names the opener beside the answer", async () => {
+	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	it.skipIf(runtime === "alchemy")("runs the Classifier of an opener with a Personal sign-in at an Approvals Spend limit and names the opener beside the answer", async () => {
 		const open = await start((c) => {
 			withDashboard(c);
 			c.personal_sign_ins = {};
@@ -319,8 +354,12 @@ describe("Spend limits and the payer line of other Runs on a Personal sign-in", 
 	});
 });
 
-describe("AI spend of a pull request on a Personal sign-in", () => {
-	it("shows Paid by subscription on the pull request page when the calls have tokens and no cost", async () => {
+describe.each(RUNTIMES)("AI spend of a pull request on a Personal sign-in (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
+	it.skipIf(runtime === "alchemy")("shows Paid by subscription on the pull request page when the calls have tokens and no cost", async () => {
 		const open = await start((c) => {
 			personalSignIns(c);
 			c.model_roles.verifier.personal = { "scripted-sub": "scripted" };
