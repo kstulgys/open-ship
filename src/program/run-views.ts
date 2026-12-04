@@ -1,5 +1,6 @@
 // The Runs of an Instance as the dashboard reads them on the Instance program: the list of Runs, the records, and the
-// live view of one Run. The list comes from the `RunList` view of the Instance. The live view reads the history and the
+// live view of one Run. The list comes from the `RunList` view of the Instance, and so does the live view of a saga Run
+// with no agent. The live view reads the history and the
 // status of each agent session of the Run again and again, because the live events of a session stay in the object
 // that hosts it: a reader outside it sees only `status` and `history`.
 import type { RuntimeContext } from "alchemy/RuntimeContext";
@@ -118,7 +119,7 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		readRecord: (key) => records.read(key),
 		async watchRun(name, listener): Promise<RunWatch | undefined> {
 			const aggregate = await aggregateOf(name);
-			if (aggregate === undefined) return undefined;
+			if (aggregate === undefined) return watchRow(name, listener);
 			let stopped = false;
 			let stop!: () => void;
 			const closed = new Promise<void>((resolve) => {
@@ -188,6 +189,47 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 			};
 		},
 	};
+
+	/**
+	 * The live view of a saga Run with no agent, such as a Merge queue stamp: its row of the `RunList` view, read again
+	 * until the Run ends. `undefined` when the view has no Run of that name.
+	 */
+	async function watchRow(name: string, listener: (view: RunView) => void): Promise<RunWatch | undefined> {
+		const rowOf = async () => (await run(Effect.map(options.runList.get(instance), Option.getOrUndefined)))?.runs[name];
+		const first = await rowOf();
+		if (first === undefined) return undefined;
+		let stopped = false;
+		let stop!: () => void;
+		const closed = new Promise<void>((resolve) => {
+			stop = resolve;
+		});
+		let last = "";
+		const send = (row: RunRow): boolean => {
+			const view: RunView = { run: summarize(name, row), agents: [] };
+			const text = JSON.stringify(view);
+			if (text !== last && !stopped) {
+				last = text;
+				listener(view);
+			}
+			return row.status === "running" || row.status === "waiting";
+		};
+		let active = send(first);
+		(async () => {
+			while (!stopped) {
+				await new Promise((resolve) => setTimeout(resolve, active ? POLL_MS : IDLE_POLL_MS));
+				if (stopped) break;
+				const row = await rowOf().catch(() => undefined);
+				if (row !== undefined) active = send(row);
+			}
+		})();
+		return {
+			closed,
+			async stop() {
+				stopped = true;
+				stop();
+			},
+		};
+	}
 
 	/** The aggregate that holds the Run `name`: its pull request, or its Repo; `undefined` for no Run of that name. */
 	async function aggregateOf(name: string): Promise<string | undefined> {

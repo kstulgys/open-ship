@@ -1,11 +1,13 @@
 // The Run list: one row for each Run of an Instance, for the dashboard. It folds the events of the aggregates that hold
 // Runs into one view per Instance, so the dashboard reads one key and not every aggregate. The Runs of the step engine
 // feed it from the pull request aggregate. A Run kind that moves to a saga feeds it from the events of its own aggregate:
-// add that aggregate to `from`, add its events to `keyOf` and `evolve`, and bump `version`.
+// add that aggregate to `from`, add its events to `keyOf` and `evolve`, and bump `version`. The Repo aggregate feeds the
+// Repo config checks and the Merge queue stamps.
 import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
 import { instanceOfKey } from "./instance-id.ts";
 import { PullRequest } from "./pull-request.ts";
+import { Repo, type RepoRunOutcome } from "./repo.ts";
 
 /** The status of a Run as the dashboard shows it (`RunStatus` of `src/runs/views.ts`). */
 const RunListStatus = Schema.Literals(["running", "waiting", "completed", "stopped", "failed"]);
@@ -42,9 +44,29 @@ function changed(state: RunListState, run: string, change: Partial<RunRow>): Run
 	return row === undefined ? state : { runs: { ...state.runs, [run]: { ...row, ...change } } };
 }
 
+/** The `owner/repo` of a Repo aggregate id. */
+const repoOf = (id: string) => id.slice((instanceOfKey(id)?.length ?? -1) + 1);
+
+/** The status of a Run of the Repo that ended. */
+const endedStatus = (outcome: RepoRunOutcome) => (outcome === "done" ? ("completed" as const) : ("failed" as const));
+
+/** A row of a Run of the Repo that starts. */
+function repoRunRow(kind: string, source: { readonly id: string }, event: { readonly headSha: string; readonly at: number }, pullRequest?: number): RunRow {
+	return {
+		kind,
+		owner: source.id,
+		status: "running",
+		repo: repoOf(source.id),
+		...(pullRequest !== undefined && { pullRequest }),
+		headSha: event.headSha,
+		startedAt: event.at,
+	};
+}
+
 /** The Runs of each Instance, keyed by the Instance id. */
 export class RunList extends Domain.View("RunList", {
-	from: [PullRequest],
+	version: 1,
+	from: [PullRequest, Repo],
 	key: Schema.String,
 	keyOf: {
 		RunStarted: instanceOf,
@@ -52,6 +74,10 @@ export class RunList extends Domain.View("RunList", {
 		RunWoke: instanceOf,
 		RunSignalled: instanceOf,
 		RunEnded: instanceOf,
+		ConfigCheckRequested: instanceOf,
+		ConfigCheckEnded: instanceOf,
+		StampRequested: instanceOf,
+		StampEnded: instanceOf,
 	},
 	state: RunListState,
 	initial: { runs: {} },
@@ -74,5 +100,11 @@ export class RunList extends Domain.View("RunList", {
 		RunSignalled: (state, event) => (event.woke ? changed(state, event.run, { status: "running" }) : state),
 		RunEnded: (state, event) =>
 			changed(state, event.run, { status: event.outcome === "done" ? "completed" : event.outcome, ...(event.at !== undefined && { endedAt: event.at }) }),
+		ConfigCheckRequested: (state, event, { source }) => ({
+			runs: { ...state.runs, [event.run]: repoRunRow("openship.repo-config-check", source, event, event.pullRequest) },
+		}),
+		ConfigCheckEnded: (state, event) => changed(state, event.run, { status: endedStatus(event.outcome), endedAt: event.at }),
+		StampRequested: (state, event, { source }) => ({ runs: { ...state.runs, [event.run]: repoRunRow("openship.merge-queue-stamp", source, event) } }),
+		StampEnded: (state, event) => changed(state, event.run, { status: endedStatus(event.outcome), endedAt: event.at }),
 	},
 }) {}
