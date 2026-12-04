@@ -19,6 +19,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as TestClock from "effect/testing/TestClock";
 import { ControlPlane } from "../../src/program/control-plane.ts";
 import { instanceOfKey } from "../../src/program/instance-id.ts";
+import { ObjectName } from "../../src/program/review-agents.ts";
 
 /** The hosts of the Instances in `instances`, all in this process. */
 export function inMemoryHosts(options: { readonly instances: ReadonlySet<string> }) {
@@ -37,10 +38,10 @@ export class InMemoryControlPlane {
 
 /**
  * An object host in memory, as `AI.layerObjects` needs it: each session in an object of its own, so a harness that is
- * built per object (a model that reads the session key) gets one per session. An object is built on its first call and
- * keeps its storage in a Map. Arguments and results are copied, as a call over the wire copies them. An object whose
- * name does not start with the id of one of `instances` and a slash is refused, so that no test passes with a key that
- * two Instances could share.
+ * built per object (a model that reads the session key) gets one per session. An object is built on its first call,
+ * keeps its storage in a Map, and gets its name as `ObjectName`. Arguments and results are copied, as a call over the
+ * wire copies them. An object whose name does not start with the id of one of `instances` and a slash is refused, so
+ * that no test passes with a key that two Instances could share.
  */
 export function inMemoryObjectHost(instances: ReadonlySet<string>): Layer.Layer<ObjectHost> {
 	return Layer.effect(
@@ -65,6 +66,7 @@ export function inMemoryObjectHost(instances: ReadonlySet<string>): Layer.Layer<
 										const state = yield* objectState(scope);
 										const built = yield* (bindState(impl) as Effect.Effect<Record<string, unknown>, never, ObjectState | Scope.Scope>).pipe(
 											Effect.provideService(ObjectState, state),
+											Effect.provideService(ObjectName, { name }),
 											Effect.provideService(Scope.Scope, scope),
 										);
 										objects.set(name, built);

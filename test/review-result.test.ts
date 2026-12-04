@@ -1,7 +1,14 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type FakePullRequest, OPEN_SHIP_LOGIN } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 // The readers of the Review result module, after real Reviews with scripted Lenses. Each test asserts what a reader
 // gives, not the Check text or a record.
@@ -28,7 +35,10 @@ index 1111111..5555555 100644
 /** No line of the diff can carry it, so the Review body lists it and no thread does. */
 const OUTSIDE = { path: "src/sum.ts", line: 40, body: "The file has no test.", severity: "nit" as const };
 
-describe("The Review of a head commit", () => {
+describe.each(RUNTIMES)("The Review of a head commit (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -36,7 +46,7 @@ describe("The Review of a head commit", () => {
 	});
 
 	async function start(repoConfig: Record<string, unknown> = AUTOMATIC_REVIEW): Promise<TestInstance> {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, repoConfig);
 		return t;
 	}
@@ -113,7 +123,10 @@ describe("The Review of a head commit", () => {
 	});
 });
 
-describe("The Findings of a pull request", () => {
+describe.each(RUNTIMES)("The Findings of a pull request (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -121,7 +134,7 @@ describe("The Findings of a pull request", () => {
 	});
 
 	async function reviewed(number: number, findings: readonly (typeof IMPORTANT | typeof OUTSIDE)[]): Promise<{ t: TestInstance; pr: FakePullRequest }> {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
 		t.lens.replyWithFindings(findings);
 		const pr = t.forge.addPullRequest({ repo: REPO, number });
@@ -157,8 +170,9 @@ describe("The Findings of a pull request", () => {
 		expect((await t.findingsOf(pr)).map((f) => f.id).sort()).toEqual(review.findings.map((f) => f.id).sort());
 	});
 
-	it("gives a Finding of a custom Classifier with the Classifier as its source", async () => {
-		const t = (instance = await TestInstance.start());
+	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	it.skipIf(runtime === "alchemy")("gives a Finding of a custom Classifier with the Classifier as its source", async () => {
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, {
 			version: 1,
 			mode: "enforce",
@@ -220,7 +234,10 @@ describe("The Findings of a pull request", () => {
 	});
 });
 
-describe("The recorded Findings of a head commit", () => {
+describe.each(RUNTIMES)("The recorded Findings of a head commit (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -228,7 +245,7 @@ describe("The recorded Findings of a head commit", () => {
 	});
 
 	it("gives the Findings of the newest Review of the head commit, each with whether a thread carries it", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
 		t.lens.replyWithFindings([IMPORTANT]);
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 20 });
@@ -251,7 +268,10 @@ describe("The recorded Findings of a head commit", () => {
 	});
 });
 
-describe("The recorded result of a Review Run", () => {
+describe.each(RUNTIMES)("The recorded result of a Review Run (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -259,7 +279,7 @@ describe("The recorded result of a Review Run", () => {
 	});
 
 	it("gives the Findings that a Review Run recorded and the number of threads that it resolved", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, { review: { trigger: "every-push" } });
 		t.lens.replyWithFindings([IMPORTANT, NIT]);
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 30 });
@@ -284,7 +304,7 @@ describe("The recorded result of a Review Run", () => {
 	});
 
 	it("gives no Findings for a Review Run where no Lens gave a result", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
 		t.lens.reply(fauxAssistantMessage("", { stopReason: "error", errorMessage: '401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}' }));
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 31 });
@@ -294,3 +314,4 @@ describe("The recorded result of a Review Run", () => {
 		expect(await t.reviewRunResult(t.reviewRunName(pr))).toEqual({ findings: null, resolvedThreads: 0 });
 	});
 });
+

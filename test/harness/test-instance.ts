@@ -1,6 +1,8 @@
 import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import * as Pi from "@alchemy.run/pi";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as EffectTestClock from "effect/testing/TestClock";
 import { stringify } from "yaml";
@@ -23,8 +25,8 @@ import {
 } from "../../src/review/result.ts";
 import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakePush, type FakeReviewComment } from "./fake-forge.ts";
 import { selfHostConfigSource } from "../../src/program/config-source.ts";
-import { ignoreDeliveries } from "../../src/program/deliveries.ts";
 import { SELF_HOSTED } from "../../src/program/instance-id.ts";
+import { ProgramOptions, RunRecords, reviewProgram } from "../../src/program/review-program.ts";
 import { serveProgram } from "../../src/program/serve.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
 import { InMemoryControlPlane, inMemoryHosts } from "./program-hosts.ts";
@@ -237,21 +239,10 @@ export class TestInstance {
 		this.#instance = await bootInstance({
 			configPath: this.configPath,
 			env: this.env,
-			forge: this.githubApi
-				? (config) =>
-						createGitHubForge(config.github, {
-							gitDir: join(config.dataDir, "forge-git"),
-							tempDir: join(config.dataDir, "tmp"),
-							log: (message) => this.logs.push(message),
-							now: () => this.clock.now(),
-						})
-				: this.forge,
+			forge: this.githubApi ? (config) => this.#forgeFor(config) : this.forge,
 			extraProviders: this.#extraProviders(),
 			now: () => this.now ?? new Date(),
-			log: (message, error) => {
-				this.logs.push(message);
-				if (error !== undefined) console.error(message, error);
-			},
+			log: (message, error) => this.#log(message, error),
 			signIn: this.forge,
 			clock: this.clock,
 			defaultServer: { host: "127.0.0.1", port: 0 },
@@ -261,18 +252,52 @@ export class TestInstance {
 		});
 	}
 
-	/** Boot the Instance program on the in-memory hosts. Its Effect test clock starts at the Instance clock and follows it. */
+	#forgeFor(config: { readonly github: Parameters<typeof createGitHubForge>[0]; readonly dataDir: string }) {
+		if (!this.githubApi) return this.forge;
+		return createGitHubForge(config.github, {
+			gitDir: join(config.dataDir, "forge-git"),
+			tempDir: join(config.dataDir, "tmp"),
+			log: (message) => this.logs.push(message),
+			now: () => this.clock.now(),
+		});
+	}
+
+	#log(message: string, error?: unknown): void {
+		this.logs.push(message);
+		if (error !== undefined) console.error(message, error);
+	}
+
+	/**
+	 * Boot the Instance program on the in-memory hosts, with the Review on it, the fake Forge and the scripted models. Its
+	 * Effect test clock starts at the Instance clock and follows it.
+	 */
 	async #bootProgram(): Promise<Instance> {
+		const options = Layer.succeed(ProgramOptions, {
+			forge: (_instance, config) => this.#forgeFor(config),
+			extraProviders: this.#extraProviders(),
+			now: () => this.clock.now(),
+			log: (message, error) => this.#log(message, error),
+		});
 		const server = await serveProgram({
-			program: Layer.mergeAll(
-				selfHostConfigSource({ configPath: this.configPath, env: this.env, log: (message) => this.logs.push(message) }),
-				this.#controlPlane.layer,
-				ignoreDeliveries,
-				inMemoryHosts({ instances: new Set([SELF_HOSTED]) }),
+			program: reviewProgram(Pi.MemoryStorage).pipe(
+				Layer.provideMerge(
+					Layer.mergeAll(
+						selfHostConfigSource({ configPath: this.configPath, env: this.env, log: (message) => this.logs.push(message) }),
+						this.#controlPlane.layer,
+						options,
+						inMemoryHosts({ instances: new Set([SELF_HOSTED]) }),
+					),
+				),
 			),
 			host: "127.0.0.1",
 			port: 0,
 		});
+		this.#readRecord = (key) =>
+			server.run(
+				Effect.gen(function* () {
+					return yield* (yield* RunRecords).read(SELF_HOSTED, key);
+				}).pipe(Effect.orDie),
+			) as never;
 		await server.run(EffectTestClock.setTime(this.clock.now()));
 		const unfollow = this.clock.follow((ms) => void server.run(EffectTestClock.adjust(ms)));
 		return {
@@ -600,3 +625,5 @@ function refOf(pr: FakePullRequest): { repo: { owner: string; name: string }; nu
 	const [owner, name] = pr.repo.split("/") as [string, string];
 	return { repo: { owner, name }, number: pr.number };
 }
+
+

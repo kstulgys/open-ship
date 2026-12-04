@@ -1,0 +1,9 @@
+// A node of the local Rivet pool that hosts the Review on the Instance program: what the node image of a pool runs.
+import "./rivet-runtime.ts";
+import program from "./rivet-program.ts";
+
+// The bootstrap that the node image of a pool runs. Its package does not export it, so the test imports the file, by a
+// path that the type check does not follow into the sources of the package.
+const BOOTSTRAP: string = "../../node_modules/@alchemy.run/rivet/src/internal/Bootstrap.ts";
+const { bootstrap } = (await import(BOOTSTRAP)) as { bootstrap: (entrypoints: ReadonlyArray<unknown>) => Promise<void> };
+await bootstrap([program]);

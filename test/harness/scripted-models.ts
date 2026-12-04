@@ -209,7 +209,9 @@ export class ScriptedRole {
 		const ids = ["scripted", ...(options.models ?? [])];
 		this.faux = fauxProvider({ provider, models: ids.map((id) => ({ id, ...(options.cost && { cost: options.cost }) })) });
 		this.piProvider = this.faux.provider;
-		// One step always stays queued on the faux provider and hands each request to this role's own queue.
+		// Steps stay queued on the faux provider and hand each request to this role's own queue. The faux provider takes a
+		// step when a request starts and runs it later, so requests that start at once (the Lenses of one Review) each need
+		// a step of their own.
 		const dispatch: FauxResponseFactory = (context, options, state, model) => {
 			this.faux.appendResponses([dispatch]);
 			this.#calls++;
@@ -221,7 +223,7 @@ export class ScriptedRole {
 			}
 			return typeof step === "function" ? step(context, options, state, model) : step;
 		};
-		this.faux.appendResponses([dispatch]);
+		this.faux.appendResponses(Array.from({ length: 32 }, () => dispatch));
 		const base = this.faux.provider;
 		this.piProvider = {
 			...base,
