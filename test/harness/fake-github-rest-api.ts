@@ -250,7 +250,8 @@ export class FakeGitHubRestApi {
 		const branch = /^\/branches\/(.+)$/.exec(rest);
 		if (branch && method === "GET") return { status: 200, json: { commit: { sha: await forge.getBranchSha(repo, decodeURIComponent(branch[1]!)) } } };
 		if (rest === "" && method === "GET") {
-			const clone = `${this.url}/git/${repo.owner}/${repo.name}.git`;
+			// On the address that the client used: a container reaches this server on another address than 127.0.0.1.
+			const clone = `http://${req.headers.host ?? new URL(this.url).host}/git/${repo.owner}/${repo.name}.git`;
 			return { status: 200, json: { default_branch: await forge.getDefaultBranch(repo), clone_url: clone } };
 		}
 		return this.#unknown(route);

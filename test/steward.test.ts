@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InMemorySandboxes } from "./harness/in-memory-sandboxes.ts";
+import { SandboxContainers } from "./harness/sandbox-containers.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { connectPersonalSignIn, DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
@@ -302,11 +303,17 @@ const DOCKER_IMAGE = process.env.OPEN_SHIP_TEST_DOCKER_IMAGE ?? "node:22-bookwor
 describe("Steward in the Docker Sandbox", () => {
 	let instance: TestInstance | undefined;
 	const savedTmpdir = process.env.TMPDIR;
+	let containers: SandboxContainers | undefined;
+	beforeEach(() => {
+		if (dockerAvailable) containers = SandboxContainers.watch();
+	});
 	afterEach(async () => {
 		await instance?.close();
 		instance = undefined;
 		if (savedTmpdir === undefined) delete process.env.TMPDIR;
 		else process.env.TMPDIR = savedTmpdir;
+		// A failed test can leave its container: remove it, so it does not run on.
+		containers?.removeLeft();
 	});
 
 	if (!dockerAvailable) console.warn("Docker is not available, so the Docker Sandbox test is skipped.");
@@ -340,6 +347,9 @@ describe("Steward in the Docker Sandbox", () => {
 			expect(await instance.forge.fileAt("acme/app", commits[0]!.sha, "where.txt")).toBe("/workspace");
 			expect(await instance.forge.fileAt("acme/app", commits[0]!.sha, "src/sum.ts")).toContain("let total = 0;");
 			expect(instance.forge.comments("acme/app", 61)[0]!.body).toContain(`git revert ${commits[0]!.sha}`);
+
+			// The round removes its Sandbox after the push comment: the Instance stops only after that.
+			expect(await containers!.gone()).toEqual([]);
 		},
 		180_000,
 	);

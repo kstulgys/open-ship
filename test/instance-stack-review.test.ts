@@ -3,8 +3,10 @@
 // and the model server run in the test process.
 //
 // With no Docker daemon, docker is the fake CLI of test/stack/fake-docker.ts, which runs the engine, the nodes and the
-// server as processes on this machine. Where a Docker daemon runs, the test deploys to it: the containers reach the test
-// process at OPEN_SHIP_TEST_HOST_ADDRESS, or else at the gateway of the docker_gwbridge network.
+// server as processes on this machine. Where a Docker daemon runs, the test deploys to it, and StackCli puts the engine in
+// swarm mode for the time of the test. The containers then reach the servers of the test process through the relay of
+// test/stack/host-relay.ts, at the gateway of the docker_gwbridge network: a host firewall can drop every connection from
+// a container to the host. With OPEN_SHIP_TEST_HOST_ADDRESS set, they reach the servers at that address directly.
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,6 +18,7 @@ import { FakeForge } from "./harness/fake-forge.ts";
 import { FakeGitHubRestApi } from "./harness/fake-github-rest-api.ts";
 import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
 import { pullRequestPayload, signPayload } from "./harness/webhooks.ts";
+import { HostRelay } from "./stack/host-relay.ts";
 import { StackCli } from "./stack/stack-cli.ts";
 
 const DOCKER = spawnSync("docker", ["info"]).status === 0 ? "real" : "fake";
@@ -27,12 +30,11 @@ const BASE_SUM = "export function sum(values: number[]): number {\n\tlet total =
 const BROKEN_SUM = BASE_SUM.replace("let total = 0;", "let total = 1;");
 const DEPLOY_MS = 240_000;
 
-/** The address on which a container of the stack reaches this process. */
-function hostAddress(): string {
-	if (DOCKER === "fake") return "127.0.0.1";
-	if (process.env.OPEN_SHIP_TEST_HOST_ADDRESS) return process.env.OPEN_SHIP_TEST_HOST_ADDRESS;
+/** The gateway of the docker_gwbridge network, which `docker swarm init` makes: an address of this machine for the containers. */
+function gatewayAddress(): string {
 	const gateway = spawnSync("docker", ["network", "inspect", "docker_gwbridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"], { encoding: "utf8" });
-	return gateway.stdout.trim() || "172.18.0.1";
+	if (gateway.status !== 0 || gateway.stdout.trim() === "") throw new Error(`No docker_gwbridge network: ${gateway.stderr}`);
+	return gateway.stdout.trim();
 }
 
 describe(`The Instance stack on Docker (${DOCKER}), with a pool of 2 nodes`, () => {
@@ -44,11 +46,12 @@ describe(`The Instance stack on Docker (${DOCKER}), with a pool of 2 nodes`, () 
 	let plane: FakeControlPlane;
 	let api: FakeGitHubRestApi;
 	let models: OpenAICompatibleServer;
+	let relay: HostRelay | undefined;
 
 	beforeAll(async () => {
 		folder = await mkdtemp(join(tmpdir(), "open-ship-stack-review-"));
-		const listen = DOCKER === "real" ? "0.0.0.0" : "127.0.0.1";
-		const reach = (url: string) => url.replace("127.0.0.1", hostAddress());
+		const direct = DOCKER === "real" ? process.env.OPEN_SHIP_TEST_HOST_ADDRESS : undefined;
+		const listen = direct ? "0.0.0.0" : "127.0.0.1";
 		forge = new FakeForge();
 		plane = await FakeControlPlane.start(listen);
 		api = new FakeGitHubRestApi(forge, (authorization) => plane.accepts(authorization));
@@ -56,6 +59,19 @@ describe(`The Instance stack on Docker (${DOCKER}), with a pool of 2 nodes`, () 
 		models = new OpenAICompatibleServer();
 		const modelUrl = await models.start(listen);
 		configPath = join(folder, "open-ship.yml");
+		stack = await StackCli.docker({
+			stage: "review",
+			docker: DOCKER,
+			env: {
+				OPEN_SHIP_CONFIG: configPath,
+				OPEN_SHIP_NODES: "2",
+				OPEN_SHIP_BROKER_TOKEN: plane.instanceToken,
+				GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+				LOCAL_MODEL_KEY: "stack-review-model-key",
+			},
+		});
+		if (DOCKER === "real" && !direct) relay = await HostRelay.start([api.url, plane.url, modelUrl], gatewayAddress());
+		const reach = (url: string) => (relay ? relay.url(url) : direct ? url.replace("127.0.0.1", direct) : url);
 		config = {
 			data_dir: DOCKER === "real" ? "/data/instance" : join(folder, "data"),
 			github: { base_url: reach(api.url), token_broker: { url: reach(plane.url), token_env: "OPEN_SHIP_BROKER_TOKEN" }, webhook_secret_env: "GITHUB_WEBHOOK_SECRET" },
@@ -70,17 +86,6 @@ describe(`The Instance stack on Docker (${DOCKER}), with a pool of 2 nodes`, () 
 			review: { level: "quick" },
 		};
 		await writeFile(configPath, stringify(config));
-		stack = await StackCli.docker({
-			stage: "review",
-			docker: DOCKER,
-			env: {
-				OPEN_SHIP_CONFIG: configPath,
-				OPEN_SHIP_NODES: "2",
-				OPEN_SHIP_BROKER_TOKEN: plane.instanceToken,
-				GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
-				LOCAL_MODEL_KEY: "stack-review-model-key",
-			},
-		});
 		const deployed = await stack.deploy();
 		if (deployed.code !== 0) throw new Error(`The deploy failed:\n${deployed.output.slice(-6000)}`);
 		await until(async () => (await fetch(new URL("/healthz", stack.url), { signal: AbortSignal.timeout(10_000) })).ok, 90_000, "the health check");
@@ -88,6 +93,7 @@ describe(`The Instance stack on Docker (${DOCKER}), with a pool of 2 nodes`, () 
 
 	afterAll(async () => {
 		await stack?.dispose();
+		await relay?.stop();
 		await models?.close();
 		await api?.stop();
 		await plane?.stop();
