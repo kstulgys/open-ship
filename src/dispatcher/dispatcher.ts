@@ -117,6 +117,17 @@ const SHA = /^[0-9a-f]{7,40}$/i;
 /** Check conclusions that the Steward tries to fix. */
 const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "startup_failure"]);
 
+/**
+ * Whether the Dispatcher acts on nothing in `event`, whatever the Instance config and the Repo config say: a check run
+ * that did not fail or belongs to no pull request, or a comment on an issue.
+ */
+export function surelyIgnored(event: ForgeEvent): boolean {
+	if (event.kind === "unhandled") return true;
+	if (event.kind === "check_run.completed") return !FAILED_CONCLUSIONS.has(event.conclusion) || event.pullRequests.length === 0;
+	if ("isPullRequest" in event) return !event.isPullRequest;
+	return false;
+}
+
 /** The mode of `@open-ship review [once|always|stop|off|pause]`, or `undefined` for other arguments. */
 export function reviewCommandMode(args: string): ReviewCommandMode | undefined {
 	return REVIEW_MODES[args.trim().toLowerCase()];
