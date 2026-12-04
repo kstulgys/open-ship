@@ -601,7 +601,7 @@ export function reviewProgram(storage: Layer.Layer<Pi.Storage>, options: { reado
 		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive)),
 		Layer.provideMerge(instanceRuntimesLive),
 		Layer.provideMerge(lateDomainLive),
-		Layer.provide(options.sandboxes ?? configuredSandboxBackends),
+		Layer.provide(options.sandboxes ?? configuredSandboxBackends()),
 	);
 	return startInstances.pipe(Layer.provideMerge(program));
 }

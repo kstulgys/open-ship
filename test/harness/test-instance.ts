@@ -36,8 +36,8 @@ import { personalSignInsCommand, type SignInCommand } from "../../src/program/si
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
 import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeRuns } from "./program-hosts.ts";
 import { TestClock } from "./test-clock.ts";
-import type { InMemorySandboxes } from "./in-memory-sandboxes.ts";
-import { driverSandboxBackends } from "../../src/program/sandboxes.ts";
+import type { SandboxDriver } from "../../src/sandbox/sandbox-parts.ts";
+import { configuredSandboxBackends, driverSandboxBackends } from "../../src/program/sandboxes.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
 import { checkRunPayload, checkRunRerequestedPayload, checkSuiteRerequestedPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
 
@@ -82,11 +82,16 @@ export interface TestInstanceOptions {
 	 */
 	readonly githubApi?: { accepts(authorization: string | undefined): boolean };
 	/**
-	* The in-memory Sandbox platform that the Sandbox Layer of the Instance program uses, whatever backend the Instance
-	* config names. Each boot gets a new driver on it, as an Instance after a restart does. Only on the `alchemy` runtime.
+	* The Sandbox platform (in-memory, or the fake E2B) that the Sandbox Layer of the Instance program uses, whatever
+	* backend the Instance config names. Each boot gets a new driver on it, as an Instance after a restart does. Only on the `alchemy` runtime.
 	*/
-	readonly sandboxes?: InMemorySandboxes;
+	readonly sandboxes?: SandboxPlatform;
 	}
+
+/** A Sandbox platform of the tests, such as the in-memory platform or the fake E2B: a new driver on it for each boot. */
+export interface SandboxPlatform {
+	driver(): SandboxDriver;
+}
 
 export interface SendOptions {
 	readonly deliveryId?: string;
@@ -136,7 +141,7 @@ export class TestInstance {
 	/** Messages the Instance logged, oldest first. A message with an error is also printed. */
 	readonly logs: string[] = [];
 	readonly runtime: Runtime;
-	#sandboxes: InMemorySandboxes | undefined;
+	#sandboxes: SandboxPlatform | undefined;
 	/** The state of the Instance program that outlives a stop, as a data volume does. */
 	readonly #kept = new KeptState(() => this.clock.now());
 	/** The control plane of the Instance program. */
@@ -289,10 +294,13 @@ export class TestInstance {
 		if (error !== undefined) console.error(message, error);
 	}
 
-	/** The Sandbox Layer options of the Instance program: the in-memory Sandbox platform, when the test gives one. */
+	/**
+	 * The Sandbox Layer options of the Instance program: the Sandbox platform, when the test gives one. Otherwise the
+	 * backend of the Instance config, with the Instance clock for the waits after a 429.
+	 */
 	#sandboxProgramOptions() {
 		const platform = this.#sandboxes;
-		return platform ? { sandboxes: driverSandboxBackends(() => platform.driver()) } : {};
+		return { sandboxes: platform ? driverSandboxBackends(() => platform.driver()) : configuredSandboxBackends(this.clock) };
 	}
 
 	/**
