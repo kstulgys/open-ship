@@ -8,8 +8,22 @@ import type { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { DurableRuntime, Json, RunContext, StartRunResult, Workflow } from "../durable/durable.ts";
-import { type InstanceModels, INSTANCE_PAYS, type PaidBy } from "../models/models.ts";
+import {
+	type DurableRuntime,
+	type Json,
+	ModelPaymentRefused,
+	notPaidStop,
+	PersonalSignInRejected,
+	type RunContext,
+	RunStopError,
+	type RunStop,
+	type StartRunResult,
+	SpendLimitReached,
+	spendStop,
+	type Workflow,
+} from "../durable/durable.ts";
+import { type InstanceModels, INSTANCE_PAYS, isPaymentRequired, type PaidBy } from "../models/models.ts";
+import type { SpendGuard, SpendStop } from "../spend/spend.ts";
 import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
 import { type InstanceId, instanceOfKey } from "./instance-id.ts";
 import { EndRun, PullRequest, pullRequestOf, RecordStep, RunStarted, StartRun, startBlocked, StepRecorded, WriteRecord } from "./pull-request.ts";
@@ -19,10 +33,13 @@ import { ReviewAgents } from "./review-agents.ts";
 const STEP_ATTEMPTS = 3;
 const STEP_RETRY_DELAYS_MS = [1_000, 5_000];
 
-/** What the Run host needs of one Instance: its workflows by name, its models, its clock, and where it logs. */
+/** What the Run host needs of one Instance: its workflows by name, its models, its Spend limits, its clock, and where it logs. */
 export interface RunInstance {
 	readonly workflows: ReadonlyMap<string, Workflow<any, any>>;
 	readonly models: InstanceModels;
+	readonly spend: SpendGuard;
+	/** The "My AI subscription" page of the dashboard, which the comment of a Run that nothing pays for links to. */
+	readonly mySignInUrl: string;
 	readonly now: () => number;
 	readonly log: (message: string, error?: unknown) => void;
 }
@@ -113,6 +130,7 @@ function runContext(options: {
 	readonly instance: InstanceId;
 	readonly runName: string;
 	readonly paidBy: PaidBy;
+	readonly models: InstanceModels;
 	readonly prs: PullRequests;
 	readonly agents: Context.Service.Shape<typeof ReviewAgents>;
 	readonly run: RunPromise;
@@ -133,6 +151,7 @@ function runContext(options: {
 				}),
 			);
 			errors.set(key, answer.error);
+			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer);
 			return answer.value as never;
 		},
 		releaseWorkspace() {},
@@ -150,25 +169,68 @@ function runContext(options: {
 	};
 }
 
-/** What a step gave: the next step and its state, or the end of the Run. */
-type StepOutcome = { readonly next: string; readonly state: Json } | { readonly end: "done" | "failed" };
+/**
+ * Stop the Run when an agent ended with no output for a reason that a Run of the old runtime stopped at: a response
+ * reached a Spend limit, the provider rejected the Personal sign-in that pays, or the provider refused a call with 402.
+ */
+async function stopOnAnswer(paidBy: PaidBy, models: InstanceModels, answer: { readonly error: string | undefined; readonly stopped?: SpendStop }): Promise<void> {
+	if (answer.stopped) throw new SpendLimitReached(answer.stopped);
+	// A model call that a rejected refresh failed sets the Member's state to needs-reconnect: the Run ends.
+	if (paidBy.type === "personal") {
+		const signIn = await models.personalSignIns?.read(paidBy.login).catch(() => undefined);
+		if (signIn?.state === "needs-reconnect") throw new PersonalSignInRejected(paidBy);
+	}
+	if (answer.error !== undefined && isPaymentRequired(answer.error)) throw new ModelPaymentRefused();
+}
+
+/** What a step gave: the next step and its state, or the end of the Run. `stopped`: a Spend limit or a refused payment ended it. */
+type StepOutcome = { readonly next: string; readonly state: Json } | { readonly end: "done" | "failed" | "stopped" };
 
 /**
  * Run one step, as the old runtime does: a transient error runs it again, up to `STEP_ATTEMPTS` times in all. When it
  * still fails, `fail` completes what the Run owns on the Forge, and the Run ends as failed. Without access to the
  * Forge, the Run ends and the next event starts it again.
  */
-async function runStep(workflow: Workflow<Json, Json>, input: Json, state: Json, phase: string, run: RunContext, log: RunInstance["log"]): Promise<StepOutcome> {
+async function runStep(
+	workflow: Workflow<Json, Json>,
+	input: Json,
+	state: Json,
+	phase: string,
+	run: RunContext,
+	host: Pick<RunInstance, "log" | "models" | "spend" | "mySignInUrl">,
+): Promise<StepOutcome> {
+	const { log } = host;
 	const step = workflow.steps[phase];
 	if (!step) {
 		log(`Run ${run.runName}: the workflow ${workflow.name} has no step ${phase}`);
 		return { end: "failed" };
 	}
+	const spend = workflow.spend;
+	const stopRun = async (stop: RunStop): Promise<StepOutcome> => {
+		// `stop` writes to the Forge: an error there fails the Run, as a failed step does.
+		try {
+			await spend?.stop(input, state, run, stop);
+		} catch (error) {
+			log("Durable runtime report", error);
+			return { end: "failed" };
+		}
+		return { end: "stopped" };
+	};
+	// A Run that nothing pays for does only its first step (the Review creates its Check there), then ends.
+	if (spend && phase !== workflow.start && run.paidBy.type === "none") return stopRun(notPaidStop(run.paidBy, host.mySignInUrl));
+	// The Spend limits count only what the Instance pays: they apply when a model call can go to the Instance Credential.
+	const limited = Boolean(spend && !spend.free?.includes(phase) && host.models.instanceMayPay(run.paidBy, spend.roles(input)));
 	for (let attempt = 1; ; attempt++) {
 		try {
+			// The Spend check can read the Repo config. When the Forge fails, the check fails as the step does.
+			const limit = limited ? await host.spend.check(spend!.account(input)) : undefined;
+			// A Steward session pauses at a monthly limit; the Review and the Classifiers stop. Ticket 06 adds the pause.
+			if (limit) return stopRun(spendStop(limit));
 			const result = await step(input, state, run);
 			return "done" in result ? { end: "done" } : { next: result.next, state: result.state };
 		} catch (error) {
+			// A Spend limit, a 402 or a rejected Personal sign-in stops the Run: the step does not run again.
+			if (error instanceof RunStopError && spend) return stopRun(error.runStop(host.mySignInUrl));
 			if (error instanceof ForgeAccessError) {
 				log(`${error.message}. The Run stopped; the next event starts it again.`);
 				return { end: "failed" };
@@ -228,12 +290,13 @@ export const RunStepsLive = RunSteps.toLayer(
 					instance,
 					runName,
 					paidBy: (found.paidBy as PaidBy | null) ?? INSTANCE_PAYS,
+					models: host.models,
 					prs,
 					agents,
 					run: (effect) => Effect.runPromiseWith(context)(effect),
 					now: host.now,
 				});
-				const outcome = yield* Effect.promise(() => runStep(workflow, input, state, found.phase, run, host.log));
+				const outcome = yield* Effect.promise(() => runStep(workflow, input, state, found.phase, run, host));
 				const pullRequest = source.id;
 				const command =
 					"end" in outcome

@@ -8,6 +8,7 @@ import * as Pi from "@alchemy.run/pi";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
 import { LanguageModel, Tool as AiTool, type Prompt } from "effect/ai";
 import * as Context from "effect/Context";
@@ -18,7 +19,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { CHECKOUT_TOOLS, checkoutEnv } from "../durable/checkout-tools.ts";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
-import { type InstanceModels, modelErrorText } from "../models/models.ts";
+import { isPaymentRefusal, modelErrorText, paymentRefusalText } from "../models/models.ts";
+import type { SpendStop } from "../spend/spend.ts";
 import { SEVERITIES } from "../review/findings.ts";
 import { FOLLOW_UP_INSTRUCTIONS, type LensName, lensInstructions, VERIFIER_INSTRUCTIONS } from "../review/lenses.ts";
 import { type InstanceId, instanceOfKey, objectKey } from "./instance-id.ts";
@@ -39,11 +41,38 @@ const sessionKey = Effect.gen(function* () {
 	return Option.isSome(rivet) ? rivet.value.id.name.slice(rivet.value.id.name.indexOf("/") + 1) : undefined;
 });
 
-/** The model collection and the Model roles of each Instance, from its Instance config. */
-export class ModelsOf extends Context.Service<
-	ModelsOf,
-	{ readonly of: (instance: InstanceId) => Effect.Effect<InstanceModels, unknown> }
->()("open-ship/ModelsOf") {}
+/** The usage of one conversation on one model, summed over its calls. */
+export interface ConversationUsage {
+	readonly input: number;
+	readonly output: number;
+	readonly cacheRead: number;
+	readonly cacheWrite: number;
+	readonly totalTokens: number;
+	readonly cost: number;
+}
+
+/**
+ * What the model calls of one session use. The Run of the session decided its Payer when it started: each call picks
+ * the Credential from it, so a Run that a Member's Personal sign-in pays for calls on that sign-in.
+ */
+export interface SessionModels {
+	/** The model of a Model role for this Run, as `InstanceModels.role` gives it for the Run's Payer. Throws as it does. */
+	model(role: ModelRoleName): { readonly provider: string; readonly modelId: string };
+	/** Call the model with a pi-ai context. */
+	complete(model: { readonly provider: string; readonly modelId: string }, context: unknown): Promise<AssistantMessage>;
+	/** The usage that the conversation recorded before, by `provider/model`: a session that resumes adds to it. */
+	recorded(): Promise<ReadonlyMap<string, ConversationUsage>>;
+	/** Record the Spend of the conversation on one model of the role: its whole usage so far. */
+	record(role: ModelRoleName, provider: string, modelId: string, usage: ConversationUsage): Promise<void>;
+	/** The Spend limit that the Run reached, when its calls can go to the Instance Credential; `undefined` otherwise. */
+	reached(): Promise<SpendStop | undefined>;
+}
+
+/** The models of the session `<Instance id>/<Run name>/<agent key>`, for its Run. */
+export class RunModels extends Context.Service<
+	RunModels,
+	{ readonly of: (sessionKey: string) => Effect.Effect<SessionModels, unknown> }
+>()("open-ship/RunModels") {}
 
 /** The output tools: a session that calls one has done its work. */
 const OUTPUT_TOOLS = new Set(["submit_findings", "submit_verdict", "submit_follow_up"]);
@@ -53,6 +82,16 @@ const OUTPUT_TOOLS = new Set(["submit_findings", "submit_verdict", "submit_follo
  * error from it, as the old runtime read the failure of a subagent. Pi does not try the call again.
  */
 export const MODEL_ERROR = "Open Ship model error: ";
+
+/**
+ * The start of the answer that a session gets in place of its next model call when a response before reached a Spend
+ * limit of its Run. The Spend stop follows as JSON. The session ends there, and the Run stops.
+ */
+export const SPEND_STOP = "Open Ship Spend limit reached: ";
+
+/** How many times a model call with a passing error (a 5xx, a rate limit) is made in all, and the waits between. */
+const MODEL_ATTEMPTS = 4;
+const MODEL_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
 
 /** A finished answer with only `text`, as Effect stream parts. */
 function textParts(text: string): Record<string, unknown>[] {
@@ -125,36 +164,83 @@ function endsWithOutput(prompt: Prompt.Prompt): boolean {
 	return last?.role === "tool" && last.content.some((part) => part.type === "tool-result" && OUTPUT_TOOLS.has(part.name));
 }
 
+/** The usage of one pi-ai answer. */
+function usageOf(answer: AssistantMessage): ConversationUsage {
+	const { input, output, cacheRead, cacheWrite, totalTokens, cost } = answer.usage;
+	return { input, output, cacheRead, cacheWrite, totalTokens, cost: cost.total };
+}
+
+function addUsage(a: ConversationUsage | undefined, b: ConversationUsage): ConversationUsage {
+	if (!a) return b;
+	return {
+		input: a.input + b.input,
+		output: a.output + b.output,
+		cacheRead: a.cacheRead + b.cacheRead,
+		cacheWrite: a.cacheWrite + b.cacheWrite,
+		totalTokens: a.totalTokens + b.totalTokens,
+		cost: a.cost + b.cost,
+	};
+}
+
 /**
  * The LanguageModel of a Model role: each call goes through the pi-ai model collection of the session's Instance, to the
- * model that the Instance config maps to the role. A call after the output tool answers without a model call, so a
- * session ends where a subagent of the old runtime ended.
+ * model that the Instance config maps to the role for the Payer of the session's Run. A call after the output tool
+ * answers without a model call, so a session ends where a subagent of the old runtime ended.
+ *
+ * After each response, it records the Spend of the conversation and asks whether the Run reached a Spend limit. When it
+ * did, the next call answers `SPEND_STOP` without a model call, so the session ends before its next model call, as a
+ * subagent of the old runtime did. A call that fails with a passing error is made again, and a 402 is never made again.
  */
-export const roleLanguageModel = (role: ModelRoleName): Layer.Layer<LanguageModel.LanguageModel, never, ModelsOf> =>
+export const roleLanguageModel = (role: ModelRoleName): Layer.Layer<LanguageModel.LanguageModel, never, RunModels> =>
 	Layer.effect(
 		LanguageModel.LanguageModel,
 		Effect.gen(function* () {
-			const modelsOf = yield* ModelsOf;
+			const runModels = yield* RunModels;
 			const key = yield* sessionKey;
+			// One Layer for each session object: what it knows of its session stays here between calls.
+			let session: SessionModels | undefined;
+			let usage: Map<string, ConversationUsage> | undefined;
+			let reached: SpendStop | undefined;
 			const call = (options: LanguageModel.ProviderOptions) =>
 				Effect.gen(function* () {
 					if (endsWithOutput(options.prompt)) return textParts("Done.");
-					const instance = key === undefined ? undefined : instanceOfKey(key);
-					if (instance === undefined) return textParts(`${MODEL_ERROR}No model: the session belongs to no Instance`);
-					const models = yield* modelsOf.of(instance).pipe(Effect.orDie);
+					if (key === undefined || instanceOfKey(key) === undefined) return textParts(`${MODEL_ERROR}No model: the session belongs to no Instance`);
+					session ??= yield* runModels.of(key).pipe(Effect.orDie);
+					const models = session;
+					if (reached !== undefined) return textParts(`${SPEND_STOP}${JSON.stringify(reached)}`);
 					const answer = yield* Effect.promise(async () => {
+						let mapped: { readonly provider: string; readonly modelId: string };
 						try {
-							const mapped = models.role(role);
-							const model = models.collection.getModel(mapped.provider, mapped.modelId);
-							if (!model) return { error: `No model: provider ${mapped.provider} has no model ${mapped.modelId}` };
-							return { answer: await models.collection.complete(model, piContext(options.prompt, options.tools) as never) };
+							mapped = models.model(role);
 						} catch (error) {
 							return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
 						}
+						usage ??= new Map(await models.recorded());
+						const name = `${mapped.provider}/${mapped.modelId}`;
+						for (let attempt = 1; ; attempt++) {
+							let answer: AssistantMessage;
+							try {
+								answer = await models.complete(mapped, piContext(options.prompt, options.tools));
+							} catch (error) {
+								return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
+							}
+							const sum = addUsage(usage.get(name), usageOf(answer));
+							usage.set(name, sum);
+							await models.record(role, mapped.provider, mapped.modelId, sum);
+							if (answer.stopReason !== "error" && answer.stopReason !== "aborted") {
+								reached = await models.reached();
+								return { answer };
+							}
+							const errorMessage = answer.errorMessage ?? "no message";
+							// The account that pays has reached its payment limit: another call would be refused too.
+							if (isPaymentRefusal(answer)) return { error: modelErrorText(paymentRefusalText(answer.errorMessage)) };
+							if (attempt >= MODEL_ATTEMPTS || answer.stopReason === "aborted" || !isRetryableAssistantError(answer)) {
+								return { error: modelErrorText(errorMessage) };
+							}
+							await new Promise((resolve) => setTimeout(resolve, MODEL_RETRY_DELAYS_MS[attempt - 1]));
+						}
 					});
 					if (answer.error !== undefined) return textParts(`${MODEL_ERROR}${answer.error}`);
-					const { stopReason, errorMessage } = answer.answer!;
-					if (stopReason === "error" || stopReason === "aborted") return textParts(`${MODEL_ERROR}${modelErrorText(errorMessage ?? "no message")}`);
 					return answerParts(answer.answer!);
 				});
 			return yield* LanguageModel.make({
@@ -342,7 +428,7 @@ export function reviewProcesses(storage: Layer.Layer<Pi.Storage>) {
 		deep(verifierLayer(DeepVerifier)),
 		deep(followUpLayer(DeepFollowUp)),
 	);
-	return processes as unknown as Layer.Layer<ReviewProcess, never, ModelsOf>;
+	return processes as unknown as Layer.Layer<ReviewProcess, never, RunModels>;
 }
 
 /** The agent processes of a Review. */
@@ -371,6 +457,8 @@ export interface AgentAnswer {
 	readonly value: unknown;
 	/** The model error, when the agent ended with no output because a model call failed. */
 	readonly error: string | undefined;
+	/** The Spend limit that ended the agent before its next model call, when it ended with no output. */
+	readonly stopped?: SpendStop;
 }
 
 /** Runs the agents of Review Runs: one session for each agent key of a Run. */
@@ -411,6 +499,7 @@ export const ReviewAgentsLive = Layer.effect(
 					yield* session.prompt(ask.prompt, { requestId: "start" });
 					let value: unknown;
 					let error: string | undefined;
+					let stopped: SpendStop | undefined;
 					let after: number | undefined;
 					do {
 						const page = yield* session.history({ take: 100, ...(after !== undefined && { after }) });
@@ -419,10 +508,12 @@ export const ReviewAgentsLive = Layer.effect(
 							const output = item.toolCalls.find((call) => call.name === ask.output.name);
 							if (output) value = output.input;
 							if (item.text.startsWith(MODEL_ERROR)) error = item.text.slice(MODEL_ERROR.length);
+							if (item.text.startsWith(SPEND_STOP)) stopped = JSON.parse(item.text.slice(SPEND_STOP.length)) as SpendStop;
 						}
 						after = page.next;
 					} while (after !== undefined);
-					return { value, error: value === undefined ? error : undefined };
+					if (value !== undefined) return { value, error: undefined };
+					return { value, error, ...(stopped !== undefined && { stopped }) };
 				}),
 		};
 	}),

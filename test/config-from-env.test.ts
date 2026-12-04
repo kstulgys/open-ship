@@ -17,7 +17,7 @@ async function bootIssues(configIn: "file" | "env", config: (c: ConfigObject) =>
 	}
 }
 
-describe("Instance config from OPEN_SHIP_CONFIG_YAML", () => {
+describe.each(RUNTIMES)("Instance config from OPEN_SHIP_CONFIG_YAML (%s runtime)", (runtime) => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -25,7 +25,7 @@ describe("Instance config from OPEN_SHIP_CONFIG_YAML", () => {
 	});
 
 	it("boots with no config file and handles a webhook", async () => {
-		instance = await TestInstance.start({ configIn: "env" });
+		instance = await TestInstance.start({ configIn: "env", runtime });
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 7 });
 
@@ -37,7 +37,7 @@ describe("Instance config from OPEN_SHIP_CONFIG_YAML", () => {
 	});
 
 	it("wins over a config file, and check-config says that it read the variable", async () => {
-		instance = await TestInstance.start({ configIn: "env", boot: false });
+		instance = await TestInstance.start({ configIn: "env", boot: false, runtime });
 		await writeFile(instance.configPath, "data_dir: 5\nnot_a_key: true\n");
 		instance.lens.reply(fauxAssistantMessage("OK"));
 
@@ -50,7 +50,7 @@ describe("Instance config from OPEN_SHIP_CONFIG_YAML", () => {
 		expect(output.code).toBe(0);
 	});
 
-	it.each(RUNTIMES)("stops boot with the same errors as a config file with the same text (%s runtime)", async (runtime) => {
+	it("stops boot with the same errors as a config file with the same text", async () => {
 		const invalid = (c: ConfigObject) => {
 			c.model_roles.lens.thinking = "very";
 			c.unknown_key = true;

@@ -18,7 +18,8 @@ export class SignInStoreError extends Error {
 	}
 }
 
-interface Sealed {
+/** A JSON value encrypted with AES-256-GCM, with a key that scrypt derives from the secret and the salt. */
+export interface Sealed {
 	readonly version: 1;
 	readonly salt: string;
 	readonly iv: string;
@@ -31,16 +32,55 @@ type Contents = Record<string, Credential>;
 const LOCK_STALE_MS = 60_000;
 const LOCK_WAIT_MS = 120_000;
 
+/** Seals and opens JSON values with one secret. It derives the key of each salt once. */
+export class Sealer {
+	readonly #secret: string;
+	readonly #keys = new Map<string, Promise<Buffer>>();
+
+	constructor(secret: string) {
+		this.#secret = secret;
+	}
+
+	/** Encrypt `value`. A caller that writes the same value again can pass the salt of the earlier seal. */
+	async seal(value: unknown, salt = randomBytes(16).toString("base64")): Promise<Sealed> {
+		const key = await this.#key(salt);
+		const iv = randomBytes(12);
+		const cipher = createCipheriv("aes-256-gcm", key, iv);
+		const data = Buffer.concat([cipher.update(JSON.stringify(value), "utf8"), cipher.final()]);
+		return { version: 1, salt, iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: data.toString("base64") };
+	}
+
+	/** Decrypt a sealed value. Throws when the secret is wrong or the value is damaged. */
+	async open<T>(sealed: Sealed): Promise<T> {
+		const key = await this.#key(sealed.salt);
+		const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(sealed.iv, "base64"));
+		decipher.setAuthTag(Buffer.from(sealed.tag, "base64"));
+		const plain = Buffer.concat([decipher.update(Buffer.from(sealed.data, "base64")), decipher.final()]);
+		return JSON.parse(plain.toString("utf8")) as T;
+	}
+
+	/** The AES key for a salt, derived once with scrypt. */
+	#key(salt: string): Promise<Buffer> {
+		let key = this.#keys.get(salt);
+		if (!key) {
+			key = new Promise<Buffer>((resolve, reject) =>
+				scrypt(this.#secret, Buffer.from(salt, "base64"), 32, (error, derived) => (error ? reject(error) : resolve(derived))),
+			);
+			this.#keys.set(salt, key);
+		}
+		return key;
+	}
+}
+
 /** One JSON value in one encrypted file, read and written under the lock. */
 export class SealedFile<T> {
 	readonly file: string;
-	readonly #secret: string;
-	readonly #keys = new Map<string, Promise<Buffer>>();
+	readonly #sealer: Sealer;
 	#chain: Promise<unknown> = Promise.resolve();
 
 	private constructor(file: string, secret: string) {
 		this.file = file;
-		this.#secret = secret;
+		this.#sealer = new Sealer(secret);
 	}
 
 	/** Open the file. Throws `SignInStoreError` when the file exists and the key cannot decrypt it. */
@@ -120,44 +160,18 @@ export class SealedFile<T> {
 		}
 		try {
 			const sealed = JSON.parse(text) as Sealed;
-			const key = await this.#key(sealed.salt);
-			const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(sealed.iv, "base64"));
-			decipher.setAuthTag(Buffer.from(sealed.tag, "base64"));
-			const plain = Buffer.concat([decipher.update(Buffer.from(sealed.data, "base64")), decipher.final()]);
-			return { value: JSON.parse(plain.toString("utf8")) as T, salt: sealed.salt };
+			return { value: await this.#sealer.open<T>(sealed), salt: sealed.salt };
 		} catch (error) {
 			throw new SignInStoreError(`cannot decrypt ${this.file}: the key is wrong or the file is damaged`, { cause: error });
 		}
 	}
 
-	async #save(value: T, salt = randomBytes(16).toString("base64")): Promise<void> {
-		const key = await this.#key(salt);
-		const iv = randomBytes(12);
-		const cipher = createCipheriv("aes-256-gcm", key, iv);
-		const data = Buffer.concat([cipher.update(JSON.stringify(value), "utf8"), cipher.final()]);
-		const sealed: Sealed = {
-			version: 1,
-			salt,
-			iv: iv.toString("base64"),
-			tag: cipher.getAuthTag().toString("base64"),
-			data: data.toString("base64"),
-		};
+	async #save(value: T, salt?: string): Promise<void> {
+		const sealed = await this.#sealer.seal(value, salt);
 		await mkdir(dirname(this.file), { recursive: true });
 		const temporary = `${this.file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
 		await writeFile(temporary, JSON.stringify(sealed), { mode: 0o600 });
 		await rename(temporary, this.file);
-	}
-
-	/** The AES key for a salt, derived once with scrypt. */
-	#key(salt: string): Promise<Buffer> {
-		let key = this.#keys.get(salt);
-		if (!key) {
-			key = new Promise<Buffer>((resolve, reject) =>
-				scrypt(this.#secret, Buffer.from(salt, "base64"), 32, (error, derived) => (error ? reject(error) : resolve(derived))),
-			);
-			this.#keys.set(salt, key);
-		}
-		return key;
 	}
 }
 

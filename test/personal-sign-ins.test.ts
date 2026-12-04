@@ -1,10 +1,18 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Browser, connectPersonalSignIn, DASHBOARD_ENV, type MySignIn, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { candidateOf, verdictMessage } from "./harness/scripted-models.ts";
-import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, RUNTIMES, type Runtime, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
+
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 const ENV = { ...DASHBOARD_ENV, ...SIGN_IN_KEY };
@@ -28,7 +36,7 @@ afterEach(async () => {
 });
 
 async function start(config: (c: ConfigObject) => void = personalSignIns): Promise<TestInstance> {
-	instance = await TestInstance.start({ config, env: ENV });
+	instance = await startOn({ config, env: ENV });
 	for (const login of ["alice", "bob"]) instance.forge.addOrgMember("acme", login);
 	instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
 	return instance;
@@ -126,10 +134,13 @@ describe("My AI subscription", () => {
 	});
 });
 
-describe("Command Review on a Personal sign-in", () => {
+describe.each(RUNTIMES)("Command Review on a Personal sign-in (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("calls the model of the personal map on the commenter's sign-in", async () => {
 		const open = await start();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		await commandReview(open, 1, "alice");
 
@@ -141,7 +152,7 @@ describe("Command Review on a Personal sign-in", () => {
 
 	it("uses the Instance Credential for a Member with no Personal sign-in", async () => {
 		const open = await start();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		await commandReview(open, 2, "bob");
 
@@ -151,7 +162,7 @@ describe("Command Review on a Personal sign-in", () => {
 
 	it("uses the Instance Credential for a role with no model for the provider of the sign-in", async () => {
 		const open = await start();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub-b", "alice-b");
+		await open.connectPersonalSignIn("alice", "scripted-sub-b", "alice-b");
 		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
 		open.subscriptionB.fallback((context) => verdictMessage(candidateOf(context), "confirmed"));
 
@@ -166,13 +177,15 @@ describe("Command Review on a Personal sign-in", () => {
 
 	it("keeps each Member's sign-in in a separate file, with no token or pasted code in plain text", async () => {
 		const open = await start();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice-pasted");
-		await connectPersonalSignIn(await member(open, "bob"), "scripted-sub", "bob-pasted");
+		await open.connectPersonalSignIn("alice", "scripted-sub", "alice-pasted");
+		await open.connectPersonalSignIn("bob", "scripted-sub", "bob-pasted");
 
 		await commandReview(open, 4, "alice");
 		await commandReview(open, 5, "bob");
 
 		expect(open.subscription.accessTokens).toEqual(["access-alice-pasted", "access-bob-pasted"]);
+		// The Instance program seals each sign-in into the Instance aggregate, not into a file of the data folder.
+		if (runtime === "alchemy") return;
 		const files = (await readdir(open.dataDir, { recursive: true })).map(String);
 		expect(files.filter((f) => f.startsWith("personal-sign-ins/")).sort()).toEqual([
 			"personal-sign-ins/alice.enc",
@@ -184,12 +197,13 @@ describe("Command Review on a Personal sign-in", () => {
 		}
 	});
 
-	it("keeps the Payer across a restart: the calls after the restart use the same sign-in", async () => {
+	// The in-memory hosts keep nothing across a restart, and this case boots the Instance again in the middle of a model call.
+	it.skipIf(runtime === "alchemy")("keeps the Payer across a restart: the calls after the restart use the same sign-in", async () => {
 		const open = await start((c) => {
 			personalSignIns(c);
 			c.model_roles.verifier.personal = { "scripted-sub": "scripted" };
 		});
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 6 });
 		const held = open.subscription.hold();
 		await open.sendComment(pr, "@open-ship review", { author: "alice" });
@@ -209,8 +223,12 @@ describe("Command Review on a Personal sign-in", () => {
 	});
 });
 
-describe("Personal sign-ins in the Instance config", () => {
-	it("are off without personal_sign_ins: the dashboard has no My AI subscription page", async () => {
+describe.each(RUNTIMES)("Personal sign-ins in the Instance config (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
+	it.skipIf(runtime === "alchemy")("are off without personal_sign_ins: the dashboard has no My AI subscription page", async () => {
 		const open = await start(withDashboard);
 		const browser = await member(open, "alice");
 
@@ -221,7 +239,7 @@ describe("Personal sign-ins in the Instance config", () => {
 
 	it("refuse to boot without the dashboard", async () => {
 		await expect(
-			TestInstance.start({
+			startOn({
 				config: (c) => {
 					c.personal_sign_ins = {};
 				},
@@ -231,13 +249,13 @@ describe("Personal sign-ins in the Instance config", () => {
 	});
 
 	it("refuse to boot without the sign-in key and name the missing variable", async () => {
-		await expect(TestInstance.start({ config: personalSignIns, env: DASHBOARD_ENV })).rejects.toThrow(
+		await expect(startOn({ config: personalSignIns, env: DASHBOARD_ENV })).rejects.toThrow(
 			"sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set",
 		);
 	});
 
 	it("refuse to boot with an unknown provider or model in a personal map, or a provider with no server sign-in", async () => {
-		const boot = TestInstance.start({
+		const boot = startOn({
 			config: (c) => {
 				personalSignIns(c);
 				c.model_roles.lens.personal = { nowhere: "x", "scripted-sub": "no-such-model", "scripted-lens": "scripted", openai: "gpt-4" };

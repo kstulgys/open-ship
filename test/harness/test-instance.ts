@@ -26,7 +26,10 @@ import {
 import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakePush, type FakeReviewComment } from "./fake-forge.ts";
 import { selfHostConfigSource } from "../../src/program/config-source.ts";
 import { SELF_HOSTED } from "../../src/program/instance-id.ts";
-import { ProgramOptions, RunRecords, reviewProgram } from "../../src/program/review-program.ts";
+import { InstanceRuntimes, ProgramOptions, RunRecords, reviewProgram } from "../../src/program/review-program.ts";
+import type { InstanceSpend } from "../../src/program/instance-store.ts";
+import type { PersonalSignIns } from "../../src/models/models.ts";
+import { type Browser, connectPersonalSignIn, signIn as dashboardSignIn } from "./dashboard.ts";
 import { serveProgram } from "../../src/program/serve.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
 import { InMemoryControlPlane, inMemoryHosts } from "./program-hosts.ts";
@@ -129,6 +132,8 @@ export class TestInstance {
 	#instance: Instance | undefined;
 	/** Reads the Durable records of the running Instance. */
 	#readRecord: ReadRecord | undefined;
+	/** The Personal sign-ins of the running Instance program; `undefined` on the old runtime. */
+	#programSignIns: PersonalSignIns | undefined;
 
 	private constructor(
 		folder: string,
@@ -276,6 +281,7 @@ export class TestInstance {
 			forge: (_instance, config) => this.#forgeFor(config),
 			extraProviders: this.#extraProviders(),
 			now: () => this.clock.now(),
+			spendNow: () => this.now ?? new Date(),
 			log: (message, error) => this.#log(message, error),
 		});
 		const server = await serveProgram({
@@ -300,6 +306,16 @@ export class TestInstance {
 			) as never;
 		await server.run(EffectTestClock.setTime(this.clock.now()));
 		const unfollow = this.clock.follow((ms) => void server.run(EffectTestClock.adjust(ms)));
+		// An Instance in setup has no runtime, and no Spend.
+		const runtime = await server
+			.run(
+				Effect.gen(function* () {
+					return yield* (yield* InstanceRuntimes).of(SELF_HOSTED);
+				}).pipe(Effect.orDie),
+			)
+			.catch(() => undefined);
+		this.#programSignIns = runtime?.models.personalSignIns;
+		const spend: InstanceSpend | undefined = runtime?.spend;
 		return {
 			url: server.url,
 			async close() {
@@ -307,7 +323,9 @@ export class TestInstance {
 				await server.close();
 			},
 			get spend(): Instance["spend"] {
-				throw new Error("The Instance program has no Spend ledger yet");
+				if (!spend) throw new Error("The Instance waits for setup and has no Spend");
+				// The Instance aggregate as this process last read or wrote it: in a test, every write goes through it.
+				return { run: (name) => spend.latest().run(name), total: (filter) => spend.latest().total(filter), month: () => spend.latest().month() };
 			},
 		};
 	}
@@ -334,6 +352,32 @@ export class TestInstance {
 		return [this.lens, this.verifier, this.steward, this.classifier, this.deepVerifier, this.subscription, this.subscriptionB].map(
 			(r) => r.piProvider,
 		);
+	}
+
+	/**
+	 * `login` connects a Personal sign-in of `provider` on "My AI subscription", pasting `code` (default: the login). On
+	 * the old runtime the Member signs in to the dashboard and runs the flow there. The Instance program has no dashboard
+	 * yet (ticket 08), so the harness runs the same connect flow of the Models module directly.
+	 */
+	async connectPersonalSignIn(login: string, provider: string, code = login): Promise<void> {
+		if (this.runtime === "alchemy") {
+			if (!this.#programSignIns) throw new Error("The Instance config turns Personal sign-ins off");
+			await this.#programSignIns.connect(login, provider, scriptedInteraction(code), () => this.clock.now());
+			return;
+		}
+		this.forge.addOrgMember("acme", login);
+		const { status, browser } = await dashboardSignIn(this, login);
+		if (status !== 302) throw new Error(`The dashboard sign-in of ${login} answered ${status}`);
+		await connectPersonalSignIn(browser as Browser, provider, code);
+	}
+
+	/** Disconnect the Personal sign-in of `login`, as "My AI subscription" or `personal-sign-ins remove` does. */
+	async disconnectPersonalSignIn(login: string): Promise<boolean> {
+		if (this.runtime === "alchemy") {
+			if (!this.#programSignIns) throw new Error("The Instance config turns Personal sign-ins off");
+			return this.#programSignIns.disconnect(login);
+		}
+		return (await this.removePersonalSignIn(login)).code === 0;
 	}
 
 	/** Run `login <provider>` against this Instance's config and data folder, pasting `code` at the prompt. */
@@ -403,6 +447,7 @@ export class TestInstance {
 		const instance = this.#instance;
 		this.#instance = undefined;
 		this.#readRecord = undefined;
+		this.#programSignIns = undefined;
 		await instance?.close();
 	}
 

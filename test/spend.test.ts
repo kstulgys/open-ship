@@ -1,8 +1,15 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fauxAssistantMessage, fauxToolCall, type Usage } from "@earendil-works/pi-ai";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
-import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, RUNTIMES, type Runtime, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 
@@ -37,7 +44,10 @@ function reported(usages: readonly Usage[]) {
 	};
 }
 
-describe("Spend ledger", () => {
+describe.each(RUNTIMES)("Spend ledger (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -45,7 +55,7 @@ describe("Spend ledger", () => {
 	});
 
 	it("records the tokens and the cost that the model reports against the Run, Agent, Repo and month", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.now = new Date("2026-11-20T10:00:00Z");
 		instance.lens.prices = PRICES;
 		instance.verifier.prices = PRICES;
@@ -70,7 +80,7 @@ describe("Spend ledger", () => {
 	});
 
 	it("records tokens and no cost estimate for a Run on a Subscription sign-in", async () => {
-		instance = await TestInstance.start({ boot: false, config: lensOnSubscription, env: SIGN_IN_KEY });
+		instance = await startOn({ boot: false, config: lensOnSubscription, env: SIGN_IN_KEY });
 		await instance.login("scripted-sub");
 		await instance.boot();
 		// The model catalog has a price, but a subscription does not bill per token.
@@ -91,7 +101,10 @@ describe("Spend ledger", () => {
 /** Prices high enough that one Review costs more than a few cents. */
 const HIGH_PRICES = { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000 };
 
-describe("Spend limits", () => {
+describe.each(RUNTIMES)("Spend limits (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -99,7 +112,7 @@ describe("Spend limits", () => {
 	});
 
 	it("starts no Review when the Repo Review Spend limit for the month is reached, and says why on the pull request", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.now = new Date("2026-11-20T10:00:00Z");
 		instance.lens.prices = HIGH_PRICES;
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" }, spend_limits: { review: 0.1 } });
@@ -122,7 +135,7 @@ describe("Spend limits", () => {
 	});
 
 	it("stops every Agent when the Instance Spend limit is reached", async () => {
-		instance = await TestInstance.start({ config: (c) => (c.spend_limit = 0.1) });
+		instance = await startOn({ config: (c) => (c.spend_limit = 0.1) });
 		instance.now = new Date("2026-11-20T10:00:00Z");
 		instance.lens.prices = HIGH_PRICES;
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" }, steward: { mode: "manual" } });
@@ -143,23 +156,24 @@ describe("Spend limits", () => {
 		expect(stopped!.body).toContain("Instance Spend limit for November 2026 is reached");
 		expect(stopped!.body).toContain("`spend_limit`");
 
-		// No other Agent starts on any pull request.
+		// No other Agent starts on any pull request. The Steward is not on the Instance program yet: ticket 06 moves it.
+		const steward = runtime === "old";
 		const second = instance.forge.addPullRequest({ repo: "acme/app", number: 6 });
 		await instance.sendPullRequest("opened", second);
-		await instance.sendComment(second, "@open-ship steward");
-		await instance.forge.waitFor((f) => f.comments("acme/app", 6).length >= 2);
+		if (steward) await instance.sendComment(second, "@open-ship steward");
+		await instance.forge.waitFor((f) => f.comments("acme/app", 6).length >= (steward ? 2 : 1));
 
 		expect(instance.steward.calls).toBe(0);
 		expect(instance.forge.checks("acme/app").filter((c) => c.headSha === second.headSha)).toEqual([]);
 		const bodies = instance.forge.comments("acme/app", 6).map((c) => c.body);
 		expect(bodies).toEqual([
 			expect.stringContaining("did not start a Review: the Instance Spend limit"),
-			expect.stringContaining("did not start the Steward: the Instance Spend limit"),
+			...(steward ? [expect.stringContaining("did not start the Steward: the Instance Spend limit")] : []),
 		]);
 	});
 
 	it("starts each calendar month (UTC) with no Spend", async () => {
-		instance = await TestInstance.start({ config: (c) => (c.spend_limit = 0.1) });
+		instance = await startOn({ config: (c) => (c.spend_limit = 0.1) });
 		instance.now = new Date("2026-11-30T23:59:00Z");
 		instance.lens.prices = HIGH_PRICES;
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" }, spend_limits: { review: 0.1 } });
@@ -181,8 +195,9 @@ describe("Spend limits", () => {
 		expect(instance.spend.total({ month: "2026-12" })).toEqual(instance.spend.run(instance.reviewRunName(december)));
 	});
 
-	it("stops a Steward round before its next model call when its model calls pass the limit of the pull request", async () => {
-		instance = await TestInstance.start();
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("stops a Steward round before its next model call when its model calls pass the limit of the pull request", async () => {
+		instance = await startOn();
 		// Less than one model call costs: the session starts, and its first model call passes the limit.
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0.000001 } });
 		instance.steward.prices = PRICES;
@@ -199,8 +214,9 @@ describe("Spend limits", () => {
 		expect(instance.spend.total({ agent: "steward" })).toMatchObject({ totalTokens: reported(instance.steward.usages).totalTokens });
 	});
 
-	it("shows the Spend of a running Steward round in the ledger before the round ends", async () => {
-		instance = await TestInstance.start();
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("shows the Spend of a running Steward round in the ledger before the round ends", async () => {
+		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
 		instance.steward.prices = PRICES;
 		const pr = await stewardPullRequest(instance, 11);
@@ -221,8 +237,9 @@ describe("Spend limits", () => {
 		expect(during!.cost).toBeCloseTo(first.cost, 10);
 	});
 
-	it("starts no Steward session when the Steward Spend limit of the pull request is reached", async () => {
-		instance = await TestInstance.start();
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("starts no Steward session when the Steward Spend limit of the pull request is reached", async () => {
+		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0 } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 9 });
 
@@ -236,7 +253,10 @@ describe("Spend limits", () => {
 	});
 });
 
-describe("Spend of a Run on a custom provider", () => {
+describe.each(RUNTIMES)("Spend of a Run on a custom provider (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	let modelServer: OpenAICompatibleServer | undefined;
 	afterEach(async () => {
@@ -249,7 +269,7 @@ describe("Spend of a Run on a custom provider", () => {
 	it("takes the prices of the built-in provider that prices_from names when the response has no cost", async () => {
 		modelServer = new OpenAICompatibleServer();
 		const baseUrl = await modelServer.start();
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => {
 				c.credentials.router = { type: "api_key", env: "ROUTER_KEY" };
 				// An OpenAI-compatible router that passes OpenRouter's models through and reports no cost.
