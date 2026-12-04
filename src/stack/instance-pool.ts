@@ -45,7 +45,7 @@ export const stageIsProtected: Effect.Effect<boolean> = Effect.gen(function* () 
  * The control plane of the stack. On a protected stage, a plan that would replace or delete one of its resources (the
  * engines, their storage, the admin token, the namespace) fails before it changes anything.
  */
-export const Cluster: Layer.Layer<Rivet.Cluster, never, any> = Layer.unwrap(
+export const InstanceControlPlane: Layer.Layer<Rivet.Cluster, never, any> = Layer.unwrap(
 	Effect.gen(function* () {
 		const controlPlane: Layer.Layer<Rivet.Cluster, any, any> = yield* controlPlanes[yield* hostName];
 		if (!(yield* stageIsProtected)) return controlPlane;
@@ -64,6 +64,6 @@ const pools = {
 export const InstancePool: Layer.Layer<PoolHost, never, any> = Layer.unwrap(
 	Effect.gen(function* () {
 		const pool: Layer.Layer<PoolHost, never, any> = pools[yield* hostName](yield* nodeCount);
-		return pool.pipe(Layer.provide(Cluster));
+		return pool.pipe(Layer.provide(InstanceControlPlane));
 	}),
 ).pipe(Layer.orDie);

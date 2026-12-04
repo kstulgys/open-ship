@@ -2,13 +2,13 @@
 // has one sealed sign-in, encrypted with the sign-in key, with its provider, the time of connection and its state. A
 // refresh for one Member therefore never waits for, or damages, the sign-in of another.
 //
-// The old runtime keeps each sign-in in one file under `<data_dir>/personal-sign-ins/`, named by the lower-case GitHub
+// Open Ship 0.3 keeps each sign-in in one file under `<data_dir>/personal-sign-ins/`, named by the lower-case GitHub
 // login, in the format and with the lock of the sign-in store. The Instance program keeps it in the Instance aggregate,
 // where each write names the revision that it read, so two nodes that refresh at the same time do not lose a write.
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
-import { type Sealed, SealedFile, Sealer } from "./sign-in-store.ts";
+import { type Sealed, SealedFile, SealedRecord } from "./sign-in-store.ts";
 
 export type PersonalSignInState = "working" | "needs-reconnect";
 
@@ -140,7 +140,7 @@ export class PersonalSignInStore {
 	}
 }
 
-/** The Personal sign-ins in files of the data folder, as the old runtime keeps them. */
+/** The Personal sign-ins in files of a 0.3 data folder, which `import-0.3` reads. */
 export class PersonalSignInFiles extends PersonalSignInStore {
 	readonly folder: string;
 
@@ -188,44 +188,25 @@ export interface SignInRecords {
 	write(login: string, revision: number, sealed: Sealed | undefined): Promise<boolean>;
 }
 
-/** How many times a write that another write came before is tried again. */
-const RECORD_WRITE_ATTEMPTS = 10;
-
 /**
- * The Personal sign-ins in records, sealed with the sign-in key. A write that another node wrote before reads the record
- * again and runs its change again, so a refresh sees the token of the refresh before it.
+ * The Personal sign-ins in records, sealed with the sign-in key: one `SealedRecord` for each Member. A write that another
+ * node wrote before reads the record again and runs its change again, so a refresh sees the token of the refresh before it.
  */
 export class PersonalSignInRecords extends PersonalSignInStore {
 	constructor(records: SignInRecords, secret: string) {
-		const sealer = new Sealer(secret);
-		const open = async (record: SignInRecord) => (record.sealed === undefined ? undefined : sealer.open<Contents>(record.sealed));
-		const chains = new Map<string, Promise<unknown>>();
-		/** Run `work` after the earlier work on the same Member in this process. */
-		const exclusive = <R>(name: string, work: () => Promise<R>): Promise<R> => {
-			const run = (chains.get(name) ?? Promise.resolve()).then(work);
-			chains.set(name, run.catch(() => undefined));
-			return run;
-		};
-		/** Write what `change` gives for the record as it is now, until no other write comes first. */
-		const write = (name: string, change: (current: Contents | undefined) => Promise<Contents | null | undefined>) =>
-			exclusive(name, async () => {
-				for (let attempt = 1; ; attempt++) {
-					const record = await records.read(name);
-					const current = await open(record);
-					const next = await change(current);
-					// `undefined`: keep the record as it is; `null`: delete the sign-in.
-					if (next === undefined || (next === null && record.sealed === undefined)) return current;
-					if (await records.write(name, record.revision, next === null ? undefined : await sealer.seal(next))) return next ?? undefined;
-					if (attempt >= RECORD_WRITE_ATTEMPTS) throw new Error(`The Personal sign-in of ${name} changed ${attempt} times during one write`);
-				}
-			});
+		/** One record for each Member, so the writes on one sign-in in this process go one at a time. */
+		const cells = new Map<string, SealedRecord<Contents>>();
 		super({
 			logins: () => records.logins(),
-			cell: async (name) => ({
-				read: async () => open(await records.read(name)),
-				update: (change) => write(name, change),
-				remove: async () => void (await write(name, async () => null)),
-			}),
+			async cell(name) {
+				let cell = cells.get(name);
+				if (!cell) {
+					const record = { read: () => records.read(name), write: (revision: number, sealed: Sealed | undefined) => records.write(name, revision, sealed) };
+					cell = new SealedRecord<Contents>(record, secret, `the Personal sign-in of ${name}`);
+					cells.set(name, cell);
+				}
+				return cell;
+			},
 		});
 	}
 }

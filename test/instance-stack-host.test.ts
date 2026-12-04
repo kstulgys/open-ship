@@ -2,7 +2,7 @@
 // Instance config hold secrets that the stack copies to the server and the nodes.
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { ENGINE_IMAGE } from "../src/stack/cluster.ts";
+import { ENGINE_IMAGE } from "../src/stack/instance-pool.ts";
 import { isProtectedStage, secretNames } from "../src/stack/host.ts";
 
 describe("Protected stages", () => {

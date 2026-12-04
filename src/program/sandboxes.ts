@@ -1,7 +1,7 @@
 // The Sandboxes of the Instance program. A Steward round works in a Sandbox of the backend that the Instance config
 // names. The round's coding tools reach that Sandbox through an `AI.Sandboxes` Layer: the Layer finds the round's spec
 // (the backend and the Sandbox environment with its values) by the Sandbox key, and opens the Sandbox with the Sandbox
-// lifecycle (create, open, destroy and the retry of a create at the Sandbox limit), as the old runtime did.
+// lifecycle (create, open, destroy and the retry of a create at the Sandbox limit).
 //
 // The Sandbox never gets the Forge token, an Instance secret or a model Credential (ADR 0003, ADR 0005): each command
 // gets the fixed variables of its backend and the variables of its Sandbox environment, and nothing else.

@@ -1,7 +1,7 @@
 // The agents of a Review on the Pi harness. Each Lens, the verifier and the follow-up of an earlier Finding is an
 // AI.Process, and the verifier and the follow-up each have a Deep form that runs on the deep_verifier role. A session
 // reads the read-only checkout of the head commit with read, grep, find and ls, and ends by calling its output tool,
-// as a subagent of the old runtime does.
+// and the session ends there.
 import * as AI from "@alchemy.run/ai";
 import { MentionTypeId } from "@alchemy.run/ai/Process";
 import * as Pi from "@alchemy.run/pi";
@@ -101,14 +101,13 @@ const OUTPUT_TOOLS = new Set(["submit_findings", "submit_verdict", "submit_follo
 
 /**
  * The start of the answer that a session gets in place of a model answer when the conversation passed the cost budget
- * of its agent. The cost of the conversation follows as JSON. The session ends there, as a subagent of the old runtime
- * that `agentWithin` aborted at its budget.
+ * of its agent. The cost of the conversation follows as JSON. The session ends there.
  */
 export const BUDGET_STOP = "Open Ship agent budget reached: ";
 
 /**
  * The start of the answer that a session gets in place of a model answer when the model call fails. The Run reads the
- * error from it, as the old runtime read the failure of a subagent. Pi does not try the call again.
+ * error from it. Pi does not try the call again.
  */
 export const MODEL_ERROR = "Open Ship model error: ";
 
@@ -120,7 +119,7 @@ export const SPEND_STOP = "Open Ship Spend limit reached: ";
 
 /**
  * The answer of a session whose Spend check could not read the Forge, such as a Repo config through a token broker
- * that fails: the Run stops as a Run of the old runtime stopped at a `ForgeAccessError`, and the next event starts it
+ * that fails: the Run stops at a `ForgeAccessError`, and the next event starts it
  * again. JSON of `ForgeFailure` follows it.
  */
 export const FORGE_ERROR = "Open Ship Forge error: ";
@@ -243,11 +242,10 @@ function addUsage(a: ConversationUsage | undefined, b: ConversationUsage): Conve
 /**
  * The LanguageModel of a Model role: each call goes through the pi-ai model collection of the session's Instance, to the
  * model that the Instance config maps to the role for the Payer of the session's Run. A call after the output tool
- * answers without a model call, so a session ends where a subagent of the old runtime ended.
+ * answers without a model call, so the session ends after its output tool.
  *
  * After each response, it records the Spend of the conversation and asks whether the Run reached a Spend limit. When it
- * did, the next call answers `SPEND_STOP` without a model call, so the session ends before its next model call, as a
- * subagent of the old runtime did. A call that fails with a passing error is made again, and a 402 is never made again.
+ * did, the next call answers `SPEND_STOP` without a model call, so the session ends before its next model call. A call that fails with a passing error is made again, and a 402 is never made again.
  */
 export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<LanguageModel.LanguageModel, never, RunModels> =>
 	Layer.effect(
@@ -295,7 +293,7 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 							usage.set(name, sum);
 							await models.record(named, mapped.provider, mapped.modelId, sum);
 							if (answer.stopReason !== "error" && answer.stopReason !== "aborted") {
-								// An answer past the cost budget is dropped, as the old runtime aborted the subagent at its budget.
+								// An answer past the cost budget is dropped: the agent stops at its budget.
 								const budget = models.asked.costUsd;
 								const cost = [...usage.values()].reduce((total, used) => total + used.cost, 0);
 								if (budget !== undefined && cost >= budget) return { spent: cost };
@@ -410,7 +408,7 @@ const CHECKOUT_PARAMETERS: Readonly<Record<string, Schema.Top>> = {
 	}),
 };
 
-/** One checkout tool of the old runtime, run in the checkout that the session keeps. A refused path is an error result. */
+/** One checkout tool (see `CHECKOUT_TOOLS`), run in the checkout that the session keeps. A refused path is an error result. */
 function checkoutTool(registration: ToolRegistration) {
 	return AI.Tool(
 		registration.name,

@@ -94,7 +94,7 @@ async function login(args: string[]): Promise<number> {
 			return 1;
 		}
 		// The Subscription sign-ins and the device ID of the Instance are in its Instance aggregate, the same on each node.
-		const { file } = await onInstanceStack(configPath, async () => {
+		const { where } = await onInstanceStack(configPath, async () => {
 			const { instanceDeviceId, subscriptionSignInsOf } = await import("./program/sign-in-commands.ts");
 			return Effect.gen(function* () {
 				const config = yield* stackConfig(configPath);
@@ -107,7 +107,7 @@ async function login(args: string[]): Promise<number> {
 				});
 			});
 		});
-		console.log(`Stored the Subscription sign-in for ${provider} in ${file}.`);
+		console.log(`Stored the Subscription sign-in for ${provider} in ${where}.`);
 		console.log(`Name it in the Instance config:\n\ncredentials:\n  ${provider}:\n    type: subscription\n    provider: ${provider}`);
 		return 0;
 	} catch (error) {

@@ -3,7 +3,7 @@
 // Repo config check or a Steward session. A Policy change Run and a Merge queue stamp start on the aggregate of their
 // Repo. The RunSteps policy carries each Run out, with the agent sessions for the Review, the Classifiers and the
 // Steward. A Steward round reaches its Sandbox through the `AI.Sandboxes` Layer of the Sandbox backend of its Instance.
-// The Instance aggregate keeps the Spend and the Personal sign-ins, and the Spend limits apply as in the old runtime.
+// The Instance aggregate keeps the Spend and the Personal sign-ins, and the Spend limits of the Instance config apply.
 import { join } from "node:path";
 import * as AI from "@alchemy.run/ai";
 import * as Domain from "@alchemy.run/domain";
@@ -45,7 +45,7 @@ import { type InstanceId, instanceOfKey } from "./instance-id.ts";
 import { deviceIdOf, githubAppStore, type InstanceSpend, instanceSpend, signInRecords, subscriptionSignInStore } from "./instance-store.ts";
 import { dashboardsLive } from "./dashboards.ts";
 import { PullRequest, runOwnerOf } from "./pull-request.ts";
-import { type AgentAsked, agentAskedKey, HostToolRunner, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
+import { type AgentAsked, agentAskedKey, type ConversationUsage, HostToolRunner, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
 import { RequestClaims } from "./request-claims.ts";
 import { RunInstances, runHost, runRecords, RunSteps, RunStepsLive } from "./runs.ts";
 import { configuredSandboxBackends, EXEC_TARGET, type OpenShipSandboxHandle, RoundSpecs, roundSandboxesLive, roundSpecsLive, SandboxBackends } from "./sandboxes.ts";
@@ -288,7 +288,7 @@ const instanceRuntimesLive = Layer.effect(
 					tracked.add(owner);
 				},
 			});
-			// The engines call each other through these callbacks, as in `startInstance` of the old runtime.
+			// The engines call each other through these callbacks.
 			const review = createReviewEngine(forge, {
 				checkoutDir: join(config.dataDir, "checkouts"),
 				level: config.review.level,
@@ -447,7 +447,7 @@ const runModelsLive = Layer.effect(
 							return runtime.models.collection.complete(found, context as never);
 						},
 						async recorded() {
-							const usage = new Map<string, { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: number }>();
+							const usage = new Map<string, ConversationUsage>();
 							for (const row of (await runtime.spend.read()).rows(rest)) {
 								usage.set(`${row.provider}/${row.model}`, { ...row, cost: row.cost ?? 0 });
 							}
@@ -666,7 +666,7 @@ const runRecordsLive = Layer.effect(
 
 /**
  * Builds the runtime of each Instance that the config source names for the start, so that a Model role with an unknown
- * provider or model stops the start with the `InstanceConfigError` of the old runtime.
+ * provider or model stops the start with an `InstanceConfigError`.
  */
 const startInstances = Layer.effectDiscard(
 	Effect.gen(function* () {

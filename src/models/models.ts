@@ -593,13 +593,13 @@ export async function signIn(
 	providerId: string,
 	interaction: AuthInteraction,
 	options: CreateModelsOptions = {},
-): Promise<{ readonly file: string }> {
+): Promise<{ readonly where: string }> {
 	checkLogin(config, providerId, options);
 	const signIns = await openSignIns(config, options.source ?? "(config)", options);
 	const collection = buildCollection(config, signIns, options);
 	const deviceId = await (options.deviceId ?? (() => instanceDeviceId(config.dataDir)))();
 	await collection.login(providerId, "oauth", interaction, { getDeviceId: () => deviceId, agentName: "open-ship" });
-	return { file: signIns.file };
+	return { where: signIns.where };
 }
 
 /**

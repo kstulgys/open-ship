@@ -175,7 +175,7 @@ function codingTool(registration: ToolRegistration, tools: StewardToolsShape, ke
 		{ description: registration.description, parameters: CODING_PARAMETERS[registration.name]!, success: Schema.String },
 		((args: unknown) =>
 			Effect.gen(function* () {
-				// The model reads why the Sandbox did not open, as it did on the old runtime.
+				// The model reads why the Sandbox did not open.
 				const env = yield* tools.env(yield* roundOf(tools, key)).pipe(
 					Effect.mapError((error) => new Error(errorText(error))),
 					Effect.orDie,

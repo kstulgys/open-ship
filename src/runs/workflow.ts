@@ -6,7 +6,6 @@ import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import type { PaidBy } from "../models/models.ts";
 import type { SpendAccount, SpendEntry, SpendStop } from "../spend/spend.ts";
 import type { RunStop } from "./stops.ts";
-import type { RunSummary, RunView, RunWatch } from "./views.ts";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -284,9 +283,5 @@ export interface DurableRuntime {
 	/** The value of a record, or `null` when it was never written. */
 	readRecord(key: string): Promise<Json>;
 	writeRecord(key: string, value: Json): Promise<void>;
-	/** Every Run, newest first. Reads only. */
-	listRuns(): Promise<RunSummary[]>;
-	/** Watch a Run: `listener` gets the current view at once, then each change. `undefined` for an unknown Run. */
-	watchRun(name: string, listener: (view: RunView) => void): Promise<RunWatch | undefined>;
 	close(): Promise<void>;
 }

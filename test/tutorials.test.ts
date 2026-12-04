@@ -431,7 +431,7 @@ describe("The hosting pages", () => {
 		expect(overview).toContain(RIVET_ENV_COMMAND);
 		// The command names the stack and the pool of the code: the stack OpenShip and its pool Nodes.
 		expect(readFileSync(join(ROOT, "alchemy.run.ts"), "utf8")).toMatch(/Stack\(\s*"OpenShip"/);
-		expect(readFileSync(join(ROOT, "src", "stack", "cluster.ts"), "utf8")).toMatch(/Pool\("Nodes"/);
+		expect(readFileSync(join(ROOT, "src", "stack", "instance-pool.ts"), "utf8")).toMatch(/Pool\("Nodes"/);
 	});
 
 	it("give an upgrade page from 0.3 that imports the data folder on the Instance stack", () => {

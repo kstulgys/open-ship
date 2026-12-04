@@ -162,7 +162,7 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 				}
 				return summary.status === "running" || agents.some((a) => a.busy);
 			};
-			// The first view goes out before `watchRun` answers, as the old runtime sends the current view at once.
+			// The first view goes out before `watchRun` answers: a watcher gets the current view at once.
 			let active = await read();
 			(async () => {
 				while (!stopped) {

@@ -42,7 +42,7 @@ export class InstanceConfigSource extends Context.Service<
 		readonly started: (url: string) => Effect.Effect<void>;
 		/**
 		 * The Instances that the program builds as it starts, so that an Instance config with a broken Model role stops
-		 * the start, as it stops the old runtime. Default: none.
+		 * the start. Default: none.
 		 */
 		readonly startup?: ReadonlyArray<InstanceId>;
 	}
@@ -58,7 +58,7 @@ export interface SelfHostOptions {
 /**
  * The source of a self-hosted Instance stack: one Instance, `SELF_HOSTED`, which serves every installation and every
  * host name. It reads the Instance config once, as the Instance starts, and fails with the `InstanceConfigError` that a
- * start of the old runtime gives for the same config. With no GitHub App and no token broker, the Instance is in setup
+ * check of the config gives. With no GitHub App and no token broker, the Instance is in setup
  * state, and the source keeps the Setup token in the data folder. The Instance program then ends setup state when the
  * Instance aggregate has a GitHub App.
  */
