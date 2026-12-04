@@ -70,6 +70,8 @@ export class FakeSprites {
 	 * Sprite that did not apply its policy would.
 	 */
 	reportedPolicy: unknown;
+	/** When set, the API holds at most this many Sprites, and answers 429 to the create of another one. */
+	spriteLimit: number | undefined;
 
 	private constructor(root: string, token: string) {
 		this.#root = root;
@@ -162,6 +164,9 @@ export class FakeSprites {
 			// A name longer than 63 characters or with other characters than a-z, 0-9 and - is refused here, as by a DNS label.
 			if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return send(response, 400, { error: "invalid sprite name" });
 			if (this.#sprites.has(name)) return send(response, 409, { error: "sprite already exists" });
+			if (this.spriteLimit !== undefined && this.#sprites.size >= this.spriteLimit) {
+				return send(response, 429, { error: `sprite limit reached: the organization holds ${this.spriteLimit} Sprites` });
+			}
 			await this.#create(name);
 			return send(response, 201, spriteJson(name));
 		}

@@ -5,10 +5,16 @@
 //
 // The Sandbox never gets the Forge token, an Instance secret or a model Credential (ADR 0003, ADR 0005): each command
 // gets the fixed variables of its backend and the variables of its Sandbox environment, and nothing else.
+//
+// Every backend here is an Open Ship driver, e2b too. Alchemy's E2B Layer (`@alchemy.run/ai/E2B`) fails the Sandbox
+// Layer contract suite (test/sandbox-layer.test.ts): its `open` creates a Sandbox for a key that no round created, it
+// cannot turn the network off, its handle gives the coding tools no pi-env daemon, and it takes its template from a
+// deploy, while the Instance config names an E2B template for each Sandbox environment.
 import { type SandboxHandle, Sandboxes } from "@alchemy.run/ai/Sandbox";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import type { Clock } from "../durable/durable.ts";
 import type { InstanceConfig, SandboxEnvironment } from "../instance-config/instance-config.ts";
 import { sandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { createSandboxBackend, type ExecTarget, type Sandbox, type SandboxBackend } from "../sandbox/sandbox.ts";
@@ -21,20 +27,25 @@ export class SandboxBackends extends Context.Service<
 	{ readonly of: (instance: InstanceId, config: InstanceConfig) => SandboxBackend }
 >()("open-ship/SandboxBackends") {}
 
-/** The backend that the Instance config of each Instance names: docker, local, e2b, sprites or remote. */
-export const configuredSandboxBackends: Layer.Layer<SandboxBackends> = Layer.sync(SandboxBackends, () => {
-	const built = new Map<InstanceId, SandboxBackend>();
-	return {
-		of(instance, config) {
-			let backend = built.get(instance);
-			if (backend === undefined) {
-				backend = createSandboxBackend(config.sandbox, config.dataDir);
-				built.set(instance, backend);
-			}
-			return backend;
-		},
-	};
-});
+/**
+ * The backend that the Instance config of each Instance names: docker, local, e2b, sprites or remote. `clock` times the
+ * waits of a create that the Sandbox service refuses with 429; the default is the system clock. Tests give the Instance
+ * clock, which they move forward.
+ */
+export const configuredSandboxBackends = (clock?: Clock): Layer.Layer<SandboxBackends> =>
+	Layer.sync(SandboxBackends, () => {
+		const built = new Map<InstanceId, SandboxBackend>();
+		return {
+			of(instance, config) {
+				let backend = built.get(instance);
+				if (backend === undefined) {
+					backend = createSandboxBackend(config.sandbox, config.dataDir, clock);
+					built.set(instance, backend);
+				}
+				return backend;
+			},
+		};
+	});
 
 /**
  * Every Instance gets the backend of one Sandbox driver, whatever its Instance config names. Tests give the in-memory

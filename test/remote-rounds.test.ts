@@ -8,7 +8,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakeForge, FakePullRequest } from "./harness/fake-forge.ts";
 import { FakeRemoteSandboxes } from "./harness/fake-remote-sandboxes.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
-import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const TOKEN = "remote-sandbox-token-for-round-tests";
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
@@ -24,7 +31,10 @@ async function failingPullRequest(forge: FakeForge, number: number, base: Record
 	return pr;
 }
 
-describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
+describe.each(RUNTIMES)("Steward rounds on the remote backend (fake Sandbox service) (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	let service: FakeRemoteSandboxes;
 	beforeEach(async () => {
@@ -49,7 +59,7 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 		"creates the Sandbox with the setup script, network and variables, runs the round, pushes the fix and destroys the Sandbox",
 		async () => {
 			const setup = 'printf "setup saw %s" "$CI_CANARY" > "$HOME/setup.txt"\n';
-			instance = await TestInstance.start(
+			instance = await startOn(
 				onRemote({ environments: { ci: { env: ["CI_CANARY"], setup } }, default_environment: "ci" }, { CI_CANARY: "canary-remote-variable-1" }),
 			);
 			// Random text does not compress, so the code bundle is larger than 16 MiB.
@@ -96,7 +106,7 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 	it(
 		"sends size large in the create request when the Repo config on the base branch sets steward.sandbox_size: large",
 		async () => {
-			instance = await TestInstance.start(onRemote());
+			instance = await startOn(onRemote());
 			const pr = await failingPullRequest(instance.forge, 88);
 			instance.forge.setFile("acme/app", pr.baseRef, ".open-ship/config.yml", "steward:\n  mode: manual\n  sandbox_size: large\n");
 			instance.steward.replyWithToolCall("finish_steward", { summary: "Looked in a large Sandbox." });
@@ -112,7 +122,7 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 	it(
 		"sends no size in the create request when the Repo config has no steward.sandbox_size",
 		async () => {
-			instance = await TestInstance.start(onRemote());
+			instance = await startOn(onRemote());
 			const pr = await failingPullRequest(instance.forge, 89);
 			instance.forge.setFile("acme/app", pr.baseRef, ".open-ship/config.yml", "steward:\n  mode: manual\n");
 			instance.steward.replyWithToolCall("finish_steward", { summary: "Looked in a standard Sandbox." });
@@ -131,7 +141,7 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 	it(
 		"sends size small for the merge of update_branch: behind, which runs only git, also when the Repo config asks for large",
 		async () => {
-			instance = await TestInstance.start(onRemote());
+			instance = await startOn(onRemote());
 			instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", update_branch: "behind", sandbox_size: "large" } });
 			const pr = await instance.forge.addGitPullRequest(
 				{ repo: "acme/app", number: 90 },
@@ -153,7 +163,7 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 	it(
 		"retries a create that gets 429 after its Retry-After time, makes the Sandbox and runs the round",
 		async () => {
-			instance = await TestInstance.start(onRemote());
+			instance = await startOn(onRemote());
 			service.now = () => instance!.clock.now();
 			service.refuseCreates = 1;
 			service.retryAfter = "120";
@@ -185,7 +195,7 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 	it(
 		"reads a Retry-After date against the Instance clock",
 		async () => {
-			instance = await TestInstance.start(onRemote());
+			instance = await startOn(onRemote());
 			// The Instance clock is one hour ahead of the system clock, so a wait read against the system clock is past 30 minutes.
 			instance.clock.advance(60 * 60_000);
 			service.now = () => instance!.clock.now();
@@ -212,7 +222,7 @@ describe("Steward rounds on the remote backend (fake Sandbox service)", () => {
 	it(
 		"fails the round with the 429 when the service refuses the create for 30 minutes",
 		async () => {
-			instance = await TestInstance.start(onRemote());
+			instance = await startOn(onRemote());
 			service.now = () => instance!.clock.now();
 			service.refuseCreates = Number.POSITIVE_INFINITY;
 			service.retryAfter = "600";
