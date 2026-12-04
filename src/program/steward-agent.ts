@@ -16,9 +16,10 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import type { Json } from "../durable/durable.ts";
 import { CODING_TOOLS } from "../durable/workspace.ts";
+import { errorText } from "../shared/errors.ts";
 import type { SpendStop } from "../spend/spend.ts";
 import { type InstanceId, objectKey } from "./instance-id.ts";
-import { type AgentAnswer, harness, MODEL_ERROR, RunModels, SPEND_STOP } from "./review-agents.ts";
+import { type AgentAnswer, harness, MODEL_ERROR, RunModels, SPEND_STOP, sessionKey } from "./review-agents.ts";
 
 /** What a Steward session acts as: its round. Stored with the session, so a session that resumes finds its Sandbox. */
 export interface RoundAs {
@@ -34,8 +35,15 @@ export interface RoundAs {
 
 export class Round extends Context.Service<Round, RoundAs>()("open-ship/StewardRound") {}
 
+/** The record in which a Run keeps the round of its Steward agent `<Run name>/<agent key>`. */
+export function roundKey(agent: string): string {
+	return `${agent}/round`;
+}
+
 /** What the Steward tools need from the Instance program. */
 export interface StewardToolsShape {
+	/** The round of the session with this key, from the record of its Run; `undefined` when the Run kept none. */
+	readonly round: (sessionKey: string) => Effect.Effect<RoundAs | undefined, unknown, RuntimeContext>;
 	/** The ExecutionEnv of the coding tools in the round's Sandbox. */
 	readonly env: (round: RoundAs) => Effect.Effect<ExecutionEnv, unknown, RuntimeContext>;
 	/** Call a host tool of the Steward of the round's Instance. A refusal fails with the text that the model reads. */
@@ -108,11 +116,18 @@ const HOST_TOOLS: Readonly<Record<string, { readonly description: string; readon
 	},
 };
 
-/** The round that a tool call belongs to, as its session was started. */
-const roundOf = Effect.gen(function* () {
-	const { as } = yield* AI.Acting;
-	return as as unknown as RoundAs;
-});
+/**
+ * The round that a tool call belongs to: from the record of the Run of its session, or else as its session was started.
+ * The record also holds after a restart of the Instance.
+ */
+function roundOf(tools: StewardToolsShape, key: string | undefined) {
+	return Effect.gen(function* () {
+		const kept = key === undefined ? undefined : yield* tools.round(key).pipe(Effect.orElseSucceed(() => undefined));
+		if (kept !== undefined) return kept;
+		const { as } = yield* AI.Acting;
+		return as as unknown as RoundAs;
+	});
+}
 
 /**
  * The part of pi's tool API that the coding tools use: the environment, and the output and remarks of one call. The
@@ -143,13 +158,17 @@ function toolCall(env: ExecutionEnv) {
 }
 
 /** A pi coding tool, run in the round's Sandbox. An error result of the tool is an error for the model. */
-function codingTool(registration: ToolRegistration, tools: StewardToolsShape) {
+function codingTool(registration: ToolRegistration, tools: StewardToolsShape, key: string | undefined) {
 	return AI.Tool(
 		registration.name,
 		{ description: registration.description, parameters: CODING_PARAMETERS[registration.name]!, success: Schema.String },
 		((args: unknown) =>
 			Effect.gen(function* () {
-				const env = yield* tools.env(yield* roundOf).pipe(Effect.orDie);
+				// The model reads why the Sandbox did not open, as it did on the old runtime.
+				const env = yield* tools.env(yield* roundOf(tools, key)).pipe(
+					Effect.mapError((error) => new Error(errorText(error))),
+					Effect.orDie,
+				);
 				const prepared = registration.prepareArguments ? registration.prepareArguments(args) : args;
 				const call = toolCall(env);
 				const result = yield* Effect.tryPromise({
@@ -164,12 +183,12 @@ function codingTool(registration: ToolRegistration, tools: StewardToolsShape) {
 }
 
 /** A host tool of the Steward engine, run on the Instance. A thrown error is an error for the model. */
-function hostTool(name: string, tools: StewardToolsShape) {
+function hostTool(name: string, tools: StewardToolsShape, key: string | undefined) {
 	const { description, parameters } = HOST_TOOLS[name]!;
 	return AI.Tool(
 		name,
 		{ description, parameters, success: Schema.String },
-		((args: unknown) => Effect.flatMap(roundOf, (round) => tools.host(round, name, args).pipe(Effect.orDie))) as never,
+		((args: unknown) => Effect.flatMap(roundOf(tools, key), (round) => tools.host(round, name, args).pipe(Effect.orDie))) as never,
 	);
 }
 
@@ -179,7 +198,12 @@ export const Workspace: AI.Mentionable<StewardTools, Round> = {
 		name: "the working folder",
 		tools: Effect.gen(function* () {
 			const tools = yield* StewardTools;
-			return [...CODING_TOOLS.map((registration) => codingTool(registration, tools)), ...Object.keys(HOST_TOOLS).map((name) => hostTool(name, tools))];
+			// The tools are built in the object of their session, so they know its key.
+			const key = yield* sessionKey;
+			return [
+				...CODING_TOOLS.map((registration) => codingTool(registration, tools, key)),
+				...Object.keys(HOST_TOOLS).map((name) => hostTool(name, tools, key)),
+			];
 		}),
 		as: (context) => Effect.succeed({ ...Context.get(context as Context.Context<Round>, Round) } as unknown as AI.Stored),
 	},
@@ -202,8 +226,8 @@ export class StewardModel extends AI.Model<StewardModel>()("steward") {}
 export class Steward extends AI.Process<Steward>()("Steward", {}) {}
 
 /**
- * The Steward process with Pi storage from `storage`. The instructions of a round come with the round (the Steward
- * instructions and the project instructions of the base branch), so the prose only names the tools.
+ * The Steward process with Pi storage from `storage`. The Model role and the instructions of a round come with the
+ * round (the Steward instructions and the project instructions of the base branch), so the prose only names the tools.
  */
 export function stewardProcess(storage: Layer.Layer<Pi.Storage>) {
 	const strings = ["Keep one pull request green.\n\nTools: ", " and ", "."];
@@ -211,7 +235,7 @@ export function stewardProcess(storage: Layer.Layer<Pi.Storage>) {
 	const process = Steward.toLayer({ description: "Fix one pull request in one Steward round." })(prose, Workspace, FinishSteward);
 	// A harness of its own: the Review processes build the same Pi harness Layer, and a shared one would give the Lens
 	// sessions the coding tools of the Steward in place of the tools of their read-only checkout.
-	return Layer.provide(process as unknown as Layer.Layer<Steward, never, AI.DefaultModel | AI.Harness>, Layer.fresh(harness(StewardModel, "steward", storage))) as unknown as Layer.Layer<
+	return Layer.provide(process as unknown as Layer.Layer<Steward, never, AI.DefaultModel | AI.Harness>, Layer.fresh(harness(StewardModel, "asked", storage))) as unknown as Layer.Layer<
 		Steward,
 		never,
 		RunModels | StewardTools

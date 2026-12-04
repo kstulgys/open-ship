@@ -4,13 +4,15 @@
 // as a step of the old runtime does. Each step stays idempotent, and an agent session answers a repeated request from
 // what it stored.
 //
-// A step can sleep, as a Steward session does between its events. The aggregate keeps the sleep. A signal puts an event
-// in the inbox of the Run and wakes it, and a WakeRun command that the policy schedules wakes it at its time.
+// A step can sleep, as a Steward session does between its events. A signal puts an event in the inbox of the Run and
+// wakes it; a WakeRun command that the policy schedules wakes it at its time.
 import * as Domain from "@alchemy.run/domain";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import {
 	type DurableRuntime,
@@ -18,6 +20,7 @@ import {
 	ModelPaymentRefused,
 	notPaidStop,
 	PersonalSignInRejected,
+	type AgentRequest,
 	type RunContext,
 	RunStopError,
 	type RunStop,
@@ -31,16 +34,16 @@ import {
 import { type InstanceModels, INSTANCE_PAYS, isPaymentRequired, type PaidBy } from "../models/models.ts";
 import type { SpendGuard, SpendStop } from "../spend/spend.ts";
 import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
-import { type InstanceId, instanceOfKey, objectKey } from "./instance-id.ts";
+import { type InstanceId, instanceOfKey } from "./instance-id.ts";
 import {
 	EndRun,
 	latestRun,
 	PullRequest,
-	pullRequestOf,
 	RecordStep,
 	RunSignalled,
 	RunStarted,
-	RunWoken,
+	RunWoke,
+	runOwnerOf,
 	SignalRun,
 	StartRun,
 	startBlocked,
@@ -49,8 +52,8 @@ import {
 	WriteRecord,
 } from "./pull-request.ts";
 import { ClaimRequest, RequestClaims, requestClaimsId } from "./request-claims.ts";
-import { ReviewAgents } from "./review-agents.ts";
-import { StewardAgents } from "./steward-agent.ts";
+import { type AgentAsk, agentAskedKey, ReviewAgents } from "./review-agents.ts";
+import { roundKey, StewardAgents } from "./steward-agent.ts";
 
 /** How many times a step runs before its transient error fails the Run, and the wait before each retry: as the old runtime. */
 const STEP_ATTEMPTS = 3;
@@ -76,35 +79,23 @@ type PullRequests = Context.Service.Shape<typeof PullRequest>;
 type Claims = Context.Service.Shape<typeof RequestClaims>;
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
 
-/** The pull request aggregate of a record key or a Run name. */
+/** The aggregate of a record key or a Run name: its pull request, or its Repo for a Run of a whole Repo. */
 function pullRequestIdOf(instance: InstanceId, key: string): string {
-	const id = pullRequestOf(instance, key);
-	if (id === undefined) throw new Error(`The key ${JSON.stringify(key)} names no pull request`);
+	const id = runOwnerOf(instance, key);
+	if (id === undefined) throw new Error(`The key ${JSON.stringify(key)} names no pull request and no Repo`);
 	return id;
 }
 
-/**
- * The aggregate that holds a record: the pull request that the key starts with, or, for a key of a whole Repo (such as
- * `owner/repo/steward-sessions`), an aggregate of the Repo with the id `<Instance id>/owner/repo`.
- */
-function recordHolderOf(instance: InstanceId, key: string): string {
-	const pullRequest = pullRequestOf(instance, key);
-	if (pullRequest !== undefined) return pullRequest;
-	const repo = /^([^/#@\s]+\/[^/#@\s]+)(?:[/@]|$)/.exec(key);
-	if (repo === null) throw new Error(`The key ${JSON.stringify(key)} names no pull request and no Repo`);
-	return objectKey(instance, repo[1]!);
-}
-
 async function readRecord(prs: PullRequests, run: RunPromise, instance: InstanceId, key: string): Promise<Json> {
-	const state = await run(prs.get(recordHolderOf(instance, key)));
+	const state = await run(prs.get(pullRequestIdOf(instance, key)));
 	return (structuredClone(state.records[key]) as Json | undefined) ?? null;
 }
 
 async function writeRecord(prs: PullRequests, run: RunPromise, instance: InstanceId, key: string, value: Json): Promise<void> {
-	await run(prs.send(new WriteRecord({ pullRequest: recordHolderOf(instance, key), key, value })));
+	await run(prs.send(new WriteRecord({ pullRequest: pullRequestIdOf(instance, key), key, value })));
 }
 
-/** The records of the Runs of an Instance: each key starts with the pull request it belongs to. */
+/** The records of the Runs of an Instance, on the aggregate that each key belongs to. */
 export function runRecords(prs: PullRequests, run: RunPromise, instance: InstanceId) {
 	return {
 		read: (key: string) => readRecord(prs, run, instance, key),
@@ -118,9 +109,9 @@ export function runRecords(prs: PullRequests, run: RunPromise, instance: Instanc
 }
 
 /**
- * The part of the Durable runtime that starts Runs, signals them and reads and writes records, for the modules that
- * start a Review or a Steward session. Listing and watching Runs belong to the dashboard, which is not on the Instance
- * program yet, and throw.
+ * The part of the Durable runtime that starts and signals Runs and reads and writes records, for the modules that start
+ * a Review or a Steward session. Listing and watching Runs belong to the dashboard, which is not on the Instance program
+ * yet, and throw.
  */
 export function runHost(options: {
 	readonly instance: InstanceId;
@@ -167,6 +158,8 @@ export function runHost(options: {
 				),
 			);
 		},
+		readRecord: (key) => readRecord(prs, run, instance, key),
+		writeRecord: (key, value) => writeRecord(prs, run, instance, key, value),
 		async signalRun(name, requestId, event) {
 			const pullRequest = pullRequestIdOf(instance, name);
 			const state = await run(prs.get(pullRequest));
@@ -179,8 +172,6 @@ export function runHost(options: {
 			const receipt = await run(claims.send(new ClaimRequest({ claims: requestClaimsId(instance), requestId })));
 			return receipt.reply.claimed;
 		},
-		readRecord: (key) => readRecord(prs, run, instance, key),
-		writeRecord: (key, value) => writeRecord(prs, run, instance, key, value),
 		listRuns: missing("listRuns"),
 		watchRun: missing("watchRun"),
 		close: async () => {},
@@ -188,8 +179,8 @@ export function runHost(options: {
 }
 
 /**
- * The Run context that a step gets: its agents run as sessions of the Review agents or of the Steward, its records are
- * on the aggregate, and its events come from the inbox of the Run.
+ * The Run context that a step gets: its agents run as sessions of the Review agents, or of the Steward for an agent
+ * with a workspace. Its records are on the aggregate, and its events come from the inbox of the Run.
  */
 function runContext(options: {
 	readonly instance: InstanceId;
@@ -207,47 +198,69 @@ function runContext(options: {
 	readonly taken: { count: number };
 }): RunContext {
 	const { instance, runName, prs, agents, steward, run } = options;
-	const records = runRecords(prs, run, instance);
 	const errors = new Map<string, string | undefined>();
+	/** What the agent of `key` is asked, as `AgentRequest` gives it. */
+	const ask = (request: AgentRequest<unknown>): AgentAsk => ({
+		role: request.role,
+		prompt: request.prompt,
+		output: request.output,
+		...(request.checkout !== undefined && { checkout: request.checkout }),
+		...(request.tools !== undefined && { tools: request.tools.map((tool) => tool.name) }),
+		...(request.scope !== undefined && { scope: request.scope }),
+	});
 	return {
 		runName,
 		paidBy: options.paidBy,
 		async agent(key, request) {
 			let answer;
 			if (request.workspace) {
-				// The round's own Model role and instructions reach the model of its session through this record.
-				await records.write(`${runName}/${key}/agent`, { role: request.role, instructions: request.instructions });
+				// A Steward round: its Model role and instructions reach the model of its session through this record.
+				await writeRecord(prs, run, instance, agentAskedKey(`${runName}/${key}`), { role: request.role, instructions: request.instructions });
 				const { sandboxId, environment, scope } = request.workspace;
-				answer = await run(
-					steward.run(instance, runName, key, {
-						prompt: request.prompt,
-						round: { instance, sandboxId, environment, scope, scopeKey: `${runName}/${key}/scope` },
-					}),
-				);
+				const round = { instance, sandboxId, environment, scope, scopeKey: `${runName}/${key}/scope` };
+				// The tools of the session find their round here, also after a restart.
+				await writeRecord(prs, run, instance, roundKey(`${runName}/${key}`), round as unknown as Json);
+				answer = await run(steward.run(instance, runName, key, { prompt: request.prompt, round }));
 			} else {
-				answer = await run(
-					agents.run(instance, runName, key, {
-						role: request.role,
-						prompt: request.prompt,
-						output: request.output,
-						...(request.checkout !== undefined && { checkout: request.checkout }),
-					}),
-				);
+				answer = await run(agents.run(instance, runName, key, ask(request)));
 			}
 			errors.set(key, answer.error);
 			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer);
 			return answer.value as never;
 		},
+		async agentWithin(key, request, budget) {
+			// The Model role and the cost budget reach the model of the agent through this record. The time budget runs
+			// from the first call, so the start stays the same after a restart.
+			const asked = `${runName}/${key}`;
+			const kept = (await readRecord(prs, run, instance, agentAskedKey(asked))) as { startedAt?: number } | null;
+			const startedAt = kept?.startedAt ?? options.now();
+			if (kept?.startedAt === undefined) {
+				await writeRecord(prs, run, instance, agentAskedKey(asked), { role: request.role, costUsd: budget.costUsd, instructions: request.instructions, startedAt });
+			}
+			const answer = await run(
+				agents.run(instance, runName, key, {
+					...ask(request),
+					deadline: { at: startedAt + budget.timeMs, now: options.now },
+				}),
+			);
+			errors.set(key, answer.error);
+			if (answer.over !== undefined) return { value: undefined, stopped: answer.over, costUsd: answer.costUsd ?? 0 };
+			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer);
+			return { value: answer.value as never, costUsd: 0 };
+		},
 		releaseWorkspace: (sandboxId) => steward.release(sandboxId),
-		readRecord: records.read,
-		writeRecord: records.write,
-		updateRecord: records.update,
+		readRecord: (key) => readRecord(prs, run, instance, key),
+		writeRecord: (key, value) => writeRecord(prs, run, instance, key, value),
+		async updateRecord(key, change) {
+			const value = change(await readRecord(prs, run, instance, key));
+			await writeRecord(prs, run, instance, key, value);
+			return value;
+		},
 		now: options.now,
 		async events() {
 			options.taken.count = options.inbox.length;
 			return structuredClone([...options.inbox]) as Json[];
 		},
-		agentWithin: () => Promise.reject(new Error("A budgeted agent is not on the Instance program yet")),
 		agentError: async (key) => errors.get(key),
 	};
 }
@@ -266,17 +279,14 @@ async function stopOnAnswer(paidBy: PaidBy, models: InstanceModels, answer: { re
 	if (answer.error !== undefined && isPaymentRequired(answer.error)) throw new ModelPaymentRefused();
 }
 
-/**
- * What a step gave: the next step, its state and the sleep before it, or the end of the Run. `stopped`: a Spend limit
- * or a refused payment ended it.
- */
+/** What a step gave: the next step and its state, or the end of the Run. `stopped`: a Spend limit or a refused payment ended it. */
 type StepOutcome =
-	| { readonly next: string; readonly state: Json; readonly sleep?: { readonly until: number | null } }
+	| { readonly next: string; readonly state: Json; readonly sleep?: { readonly until?: number } }
 	| { readonly end: "done" | "failed" | "stopped" };
 
 function outcomeOf(result: StepResult<Json>): StepOutcome {
 	if ("done" in result) return { end: "done" };
-	return { next: result.next, state: result.state, ...(result.sleep && { sleep: { until: result.sleep.until ?? null } }) };
+	return { next: result.next, state: result.state, ...(result.sleep && { sleep: result.sleep.until === undefined ? {} : { until: result.sleep.until } }) };
 }
 
 /**
@@ -319,6 +329,7 @@ async function runStep(
 		try {
 			// The Spend check can read the Repo config. When the Forge fails, the check fails as the step does.
 			const limit = limited ? await host.spend.check(spend!.account(input)) : undefined;
+			// A Steward session pauses at a monthly limit; the Review and the Classifiers stop.
 			if (limit) return stopRun(spendStop(limit));
 			return outcomeOf(await step(input, state, run));
 		} catch (error) {
@@ -344,21 +355,31 @@ async function runStep(
 	}
 }
 
-/** Carries out the steps of each Run: one step for each event that records the step before it, signals or wakes the Run. */
+/**
+ * Carries out the steps of each Run: one step for each event that records the step before it. A step that sleeps
+ * schedules the command that wakes its Run at the end of the sleep, and the next step runs when the Run woke. The
+ * scheduled command is durable, so a Run that sleeps across a restart wakes at its time. A signal that wakes a sleeping
+ * Run runs its next step at once.
+ */
 export class RunSteps extends Domain.Policy("RunSteps", {
 	from: PullRequest,
-	on: [RunStarted, StepRecorded, RunSignalled, RunWoken],
+	on: [RunStarted, StepRecorded, RunWoke, RunSignalled],
 	// The steps of one Run run in order, one at a time. Runs of one pull request run side by side, as they did before.
 	key: Schema.String,
 	keyOf: {
 		RunStarted: ({ source, event }) => `${source.id}:${event.run}`,
 		StepRecorded: ({ source, event }) => `${source.id}:${event.run}`,
+		RunWoke: ({ source, event }) => `${source.id}:${event.run}`,
 		RunSignalled: ({ source, event }) => `${source.id}:${event.run}`,
-		RunWoken: ({ source, event }) => `${source.id}:${event.run}`,
 	},
 }) {}
 
-export const RunStepsLive = RunSteps.toLayer(
+export const RunStepsLive = Layer.unwrap(
+	Effect.gen(function* () {
+		// A step stops when the program stops, as it does when its process ends: the trigger comes again on the next boot.
+		const stopped = yield* Deferred.make<void>();
+		yield* Effect.addFinalizer(() => Deferred.succeed(stopped, undefined));
+		return RunSteps.toLayer(
 	Effect.gen(function* () {
 		const prs = yield* PullRequest;
 		const instances = yield* RunInstances;
@@ -370,27 +391,30 @@ export const RunStepsLive = RunSteps.toLayer(
 				if (instance === undefined) return;
 				const host = yield* instances.of(instance);
 				const runName = event.run;
-				const found = (yield* prs.get(source.id)).runs[runName];
-				if (found === undefined || found.status !== "running") return;
-				const steps = found.steps;
-				// A trigger that comes again, for a step that was recorded or a Run that ended, does nothing.
-				if ((event._tag === "RunStarted" && steps !== 0) || (event._tag === "StepRecorded" && event.steps !== steps)) return;
-				if (event._tag === "RunWoken" && event.steps !== steps) return;
-				const inbox = (found.inbox ?? []) as readonly Json[];
-				const sleep = found.sleep ?? null;
-				if (sleep === null) {
-					// An event for a Run that does not sleep waits in the inbox: the next step takes it.
-					if (event._tag === "RunSignalled" || event._tag === "RunWoken") return;
-				} else if (inbox.length === 0 && !(sleep.until !== null && host.now() >= sleep.until)) {
-					// The Run sleeps, and nothing wakes it yet: at its time, WakeRun does.
-					if (event._tag === "StepRecorded" && sleep.until !== null) {
+				const steps = event._tag === "RunStarted" ? 0 : event.steps;
+				// A signal to a Run that is awake waits in the inbox: the next step takes it.
+				if (event._tag === "RunSignalled" && !event.woke) return;
+				if (event._tag === "StepRecorded" && event.sleep !== undefined) {
+					// An event that came while the step ran wakes the Run at once.
+					const pending = (yield* prs.get(source.id)).runs[runName]?.inbox ?? [];
+					if (pending.length > 0) {
+						yield* prs.send(new WakeRun({ pullRequest: source.id, run: runName, steps }));
+						return;
+					}
+					// The Run sleeps: a sleep with an end wakes at that time. The command id names the sleep, so a trigger
+					// that comes again schedules nothing new.
+					const until = event.sleep.until;
+					if (until !== undefined) {
 						yield* prs.schedule(new WakeRun({ pullRequest: source.id, run: runName, steps }), {
-							after: Duration.millis(Math.max(0, sleep.until - host.now())),
-							commandId: `wake:${runName}:${steps}`,
+							at: DateTime.makeUnsafe(until),
+							commandId: `wake/${runName}/${steps}`,
 						});
 					}
 					return;
 				}
+				const found = (yield* prs.get(source.id)).runs[runName];
+				// A trigger that comes again, for a step that was recorded or a Run that ended, does nothing.
+				if (found === undefined || found.status !== "running" || found.steps !== steps || found.sleep !== undefined) return;
 				const workflow = host.workflows.get(found.workflow) as Workflow<Json, Json> | undefined;
 				if (workflow === undefined) {
 					host.log(`Run ${runName}: no workflow ${found.workflow} on this Instance`);
@@ -410,7 +434,7 @@ export const RunStepsLive = RunSteps.toLayer(
 					steward,
 					run: (effect) => Effect.runPromiseWith(context)(effect),
 					now: host.now,
-					inbox,
+					inbox: (found.inbox ?? []) as readonly Json[],
 					taken,
 				});
 				const outcome = yield* Effect.promise(() => runStep(workflow, input, state, found.phase, run, host));
@@ -425,11 +449,14 @@ export const RunStepsLive = RunSteps.toLayer(
 								phase: outcome.next,
 								state: outcome.state,
 								taken: taken.count,
-								...(outcome.sleep && { sleep: outcome.sleep }),
+								...(outcome.sleep !== undefined && { sleep: outcome.sleep }),
 							});
 				yield* prs.send(command).pipe(Effect.catchTag("StaleStep", () => Effect.void));
 			}).pipe(
 				Effect.catchCause((cause) => Effect.sync(() => console.error(`Run ${event.run} of ${source.id}: a step failed`, cause))),
+				Effect.raceFirst(Deferred.await(stopped)),
 			);
+	}),
+		);
 	}),
 );

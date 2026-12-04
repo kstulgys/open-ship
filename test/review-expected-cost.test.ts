@@ -121,8 +121,7 @@ describe.each(RUNTIMES)("A Review that the Spend left cannot pay for (%s)", (run
 		expect(t.forge.comments(REPO, 1)).toEqual([]);
 	});
 
-	// The in-memory hosts keep nothing across a restart, and this case boots the Instance again with a new Spend limit.
-	it.skipIf(runtime === "alchemy")("does not start when the Spend left under the Instance Spend limit is below the expected cost of one Review", async () => {
+	it("does not start when the Spend left under the Instance Spend limit is below the expected cost of one Review", async () => {
 		const t = await start({ config: (c) => (c.spend_limit = 1000) });
 		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
 		const mean = await earlierReviews(t, 10);

@@ -1,6 +1,11 @@
 // The in-memory hosts that the Instance test harness boots the Instance program on: the Domain model in memory, the
 // AI sessions on an object host in memory, a control plane that a test can take down, and the Effect test clock.
-import * as InMemory from "@alchemy.run/domain/InMemory";
+import * as Domain from "@alchemy.run/domain";
+import * as DomainInMemory from "@alchemy.run/domain/InMemory";
+import * as Pi from "@alchemy.run/pi";
+import * as Option from "effect/Option";
+// The Pi harness stores its sessions with the pi-durable version that @alchemy.run/pi pins, not the one of the Instance.
+import { MemoryStorage } from "../../node_modules/@alchemy.run/pi/node_modules/@earendil-works/pi-durable/dist/storage/memory.js";
 import {
 	bindState,
 	type ListOptions,
@@ -19,16 +24,87 @@ import * as Semaphore from "effect/Semaphore";
 import * as TestClock from "effect/testing/TestClock";
 import { ControlPlane } from "../../src/program/control-plane.ts";
 import { instanceOfKey } from "../../src/program/instance-id.ts";
+import { PullRequest, WakeRun } from "../../src/program/pull-request.ts";
 import { ObjectName } from "../../src/program/review-agents.ts";
 
 /**
- * The hosts of the Instances in `instances`, all in this process. `now`: the clock of the Domain model, which a
- * scheduled command, such as the wake of a sleeping Steward session, is due by. The default is `Date.now`.
+ * The hosts of the Instances in `instances`, all in this process. `kept`: the state that outlives a stop of the
+ * Instance, as a data volume does (see `KeptState`); default none, so each boot starts empty.
  */
-export function inMemoryHosts(options: { readonly instances: ReadonlySet<string>; readonly now?: () => number }) {
-	const domain = Layer.suspend(() => InMemory.make(options.now ? { now: options.now } : {}).layer);
-	return Layer.mergeAll(domain, inMemoryObjectHost(options.instances), TestClock.layer());
+export function inMemoryHosts(options: { readonly instances: ReadonlySet<string>; readonly kept?: KeptState }) {
+	const { kept } = options;
+	return Layer.mergeAll(kept?.domain.layer ?? Domain.InMemory, inMemoryObjectHost(options.instances, kept?.objects), TestClock.layer());
 }
+
+/**
+ * The state of the in-memory hosts that a test Instance keeps across a stop and a boot, as a data volume keeps it on a
+ * real host: the Domain platform with its aggregates, scheduled commands and deliveries, the storage of each object,
+ * and the Pi storage of each agent session. The Domain platform runs its scheduled commands on `now`, the Instance
+ * clock, so a Run that sleeps wakes when a test moves the clock.
+ */
+export class KeptState {
+	readonly domain: InMemoryDomain;
+	/** The Instance booted on this state before. */
+	booted = false;
+	readonly objects = new Map<string, Map<string, unknown>>();
+	readonly #pi = new Map<string, object>();
+
+	constructor(now: () => number) {
+		this.domain = DomainInMemory.make({ now });
+	}
+
+	/** Pi storage for the agent sessions: one memory store for each session object, kept across boots. */
+	get piStorage(): Layer.Layer<Pi.Storage> {
+		const kept = this.#pi;
+		return Layer.succeed(Pi.Storage, {
+			instance: Effect.gen(function* () {
+				const own = yield* Effect.serviceOption(ObjectName);
+				const name = Option.isSome(own) ? own.value.name : undefined;
+				return {
+					id: `kept:${name ?? "none"}`,
+					evictable: false,
+					open: (prefix: string) =>
+						Effect.sync(() => {
+							if (name === undefined) return new MemoryStorage();
+							const key = `${name}|${prefix}`;
+							let storage = kept.get(key);
+							if (storage === undefined) kept.set(key, (storage = new MemoryStorage()));
+							// A harness closes its storage when its Instance stops; the store stays open for the next boot.
+							return new Proxy(storage, {
+								get: (target, property) => {
+									if (property === "close") return async () => {};
+									const value = Reflect.get(target, property, target);
+									return typeof value === "function" ? value.bind(target) : value;
+								},
+							});
+						}),
+				} as never;
+			}),
+		});
+	}
+}
+
+/**
+ * Wake each Run that was carrying out a step when the Instance stopped. A durable host delivers again the event whose
+ * policy run a stop cut off; the in-memory platform does not, so the harness sends the command that the Run would
+ * have got. A Run that sleeps keeps its scheduled wake.
+ */
+export function resumeRuns(domain: InMemoryDomain) {
+	return Effect.gen(function* () {
+		const prs = yield* PullRequest;
+		const ids = new Set(domain.control.commits.filter((c) => c.aggregate === "PullRequest").map((c) => c.id));
+		for (const id of ids) {
+			const { runs } = yield* prs.get(id);
+			for (const [run, found] of Object.entries(runs)) {
+				if (found.status !== "running" || found.sleep !== undefined) continue;
+				yield* prs.send(new WakeRun({ pullRequest: id, run, steps: found.steps }));
+			}
+		}
+	}).pipe(Effect.orDie);
+}
+
+/** An in-memory Domain platform, and its control: `drain` sends the scheduled commands that are due. */
+export type InMemoryDomain = ReturnType<typeof DomainInMemory.make>;
 
 /** A control plane in memory. It answers until `down` is called. */
 export class InMemoryControlPlane {
@@ -47,7 +123,7 @@ export class InMemoryControlPlane {
  * wire copies them. An object whose name does not start with the id of one of `instances` and a slash is refused, so
  * that no test passes with a key that two Instances could share.
  */
-export function inMemoryObjectHost(instances: ReadonlySet<string>): Layer.Layer<ObjectHost> {
+export function inMemoryObjectHost(instances: ReadonlySet<string>, kept?: Map<string, Map<string, unknown>>): Layer.Layer<ObjectHost> {
 	return Layer.effect(
 		ObjectHost,
 		Effect.gen(function* () {
@@ -67,7 +143,14 @@ export function inMemoryObjectHost(instances: ReadonlySet<string>): Layer.Layer<
 										return Effect.die(new Error(`${className} object ${JSON.stringify(name)}: the name does not start with the id of an Instance and a slash`));
 									}
 									return Effect.gen(function* () {
-										const state = yield* objectState(scope);
+										// The storage of an object outlives the boot when `kept` holds it.
+										const key = `${className}/${name}`;
+										let data = kept?.get(key);
+										if (data === undefined) {
+											data = new Map<string, unknown>();
+											kept?.set(key, data);
+										}
+										const state = yield* objectState(scope, data, (next) => kept?.set(key, next));
 										const built = yield* (bindState(impl) as Effect.Effect<Record<string, unknown>, never, ObjectState | Scope.Scope>).pipe(
 											Effect.provideService(ObjectState, state),
 											Effect.provideService(ObjectName, { name }),
@@ -98,10 +181,10 @@ export function inMemoryObjectHost(instances: ReadonlySet<string>): Layer.Layer<
 }
 
 /** The state of one object: storage in a Map, a lock for `exclusive`, and background work in the host's scope. */
-function objectState(scope: Scope.Scope): Effect.Effect<ObjectStateShape> {
+function objectState(scope: Scope.Scope, initial: Map<string, unknown>, keep: (data: Map<string, unknown>) => void): Effect.Effect<ObjectStateShape> {
 	return Effect.gen(function* () {
 		const lock = yield* Semaphore.make(1);
-		let data = new Map<string, unknown>();
+		let data = initial;
 		const storage = {
 			get: (key: string) => Effect.sync(() => structuredClone(data.get(key))),
 			put: (key: string | Record<string, unknown>, value?: unknown) =>
@@ -128,7 +211,12 @@ function objectState(scope: Scope.Scope): Effect.Effect<ObjectStateShape> {
 			transaction: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 				Effect.suspend(() => {
 					const before = new Map(data);
-					return Effect.onError(effect, () => Effect.sync(() => void (data = before)));
+					return Effect.onError(effect, () =>
+						Effect.sync(() => {
+							data = before;
+							keep(data);
+						}),
+					);
 				}),
 		} as ObjectStorage;
 		return {

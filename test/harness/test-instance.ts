@@ -31,8 +31,9 @@ import type { InstanceSpend } from "../../src/program/instance-store.ts";
 import type { PersonalSignIns } from "../../src/models/models.ts";
 import { type Browser, connectPersonalSignIn, signIn as dashboardSignIn } from "./dashboard.ts";
 import { serveProgram } from "../../src/program/serve.ts";
+import { importDataFolder } from "../../src/program/import-0-3.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
-import { InMemoryControlPlane, inMemoryHosts } from "./program-hosts.ts";
+import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeRuns } from "./program-hosts.ts";
 import { TestClock } from "./test-clock.ts";
 import type { InMemorySandboxes } from "./in-memory-sandboxes.ts";
 import { driverSandboxBackends } from "../../src/program/sandboxes.ts";
@@ -135,6 +136,8 @@ export class TestInstance {
 	readonly logs: string[] = [];
 	readonly runtime: Runtime;
 	#sandboxes: InMemorySandboxes | undefined;
+	/** The state of the Instance program that outlives a stop, as a data volume does. */
+	readonly #kept = new KeptState(() => this.clock.now());
 	/** The control plane of the Instance program. */
 	readonly #controlPlane = new InMemoryControlPlane();
 	#instance: Instance | undefined;
@@ -142,6 +145,8 @@ export class TestInstance {
 	#readRecord: ReadRecord | undefined;
 	/** The Personal sign-ins of the running Instance program; `undefined` on the old runtime. */
 	#programSignIns: PersonalSignIns | undefined;
+	/** Runs `import-0.3` against the running Instance program; `undefined` on the old runtime. */
+	#importData: ((folder: string) => Promise<CommandOutput>) | undefined;
 
 	private constructor(
 		folder: string,
@@ -299,14 +304,15 @@ export class TestInstance {
 			spendNow: () => this.now ?? new Date(),
 			log: (message, error) => this.#log(message, error),
 		});
+		const kept = this.#kept;
 		const server = await serveProgram({
-			program: reviewProgram(Pi.MemoryStorage, this.#sandboxProgramOptions()).pipe(
+			program: reviewProgram(kept.piStorage, this.#sandboxProgramOptions()).pipe(
 				Layer.provideMerge(
 					Layer.mergeAll(
 						selfHostConfigSource({ configPath: this.configPath, env: this.env, log: (message) => this.logs.push(message) }),
 						this.#controlPlane.layer,
 						options,
-						inMemoryHosts({ instances: new Set([SELF_HOSTED]), now: () => this.clock.now() }),
+						inMemoryHosts({ instances: new Set([SELF_HOSTED]), kept }),
 					),
 				),
 			),
@@ -320,7 +326,9 @@ export class TestInstance {
 				}).pipe(Effect.orDie),
 			) as never;
 		await server.run(EffectTestClock.setTime(this.clock.now()));
-		const unfollow = this.clock.follow((ms) => void server.run(EffectTestClock.adjust(ms)));
+		if (kept.booted) await server.run(resumeRuns(kept.domain));
+		kept.booted = true;
+		const unfollow = this.clock.follow((ms) => void server.run(EffectTestClock.adjust(ms)).then(() => server.run(kept.domain.control.drain)));
 		// An Instance in setup has no runtime, and no Spend.
 		const runtime = await server
 			.run(
@@ -331,6 +339,12 @@ export class TestInstance {
 			.catch(() => undefined);
 		this.#programSignIns = runtime?.models.personalSignIns;
 		const spend: InstanceSpend | undefined = runtime?.spend;
+		this.#importData = async (folder) => {
+			const config = await loadInstanceConfig(this.configPath, this.env);
+			const output = await server.run(importDataFolder({ folder, instance: SELF_HOSTED, config, now: () => this.now ?? new Date() }));
+			await spend?.read();
+			return output;
+		};
 		return {
 			url: server.url,
 			async close() {
@@ -447,6 +461,12 @@ export class TestInstance {
 		return checkConfigCommand(config, instanceConfigSource(this.configPath, this.env), { extraProviders: this.#extraProviders(), ...options });
 	}
 
+	/** Run `import-0.3 <folder>` against the running Instance program, and return what it prints. */
+	async importData(folder: string): Promise<CommandOutput> {
+		if (!this.#importData) throw new Error("import-0.3 imports into a running Instance program");
+		return this.#importData(folder);
+	}
+
 	/** Run `personal-sign-ins list` against this Instance's config and data folder, and return what it prints. */
 	async personalSignIns(): Promise<CommandOutput> {
 		return listPersonalSignInsCommand(await loadInstanceConfig(this.configPath, this.env));
@@ -463,6 +483,7 @@ export class TestInstance {
 		this.#instance = undefined;
 		this.#readRecord = undefined;
 		this.#programSignIns = undefined;
+		this.#importData = undefined;
 		await instance?.close();
 	}
 

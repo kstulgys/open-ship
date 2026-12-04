@@ -130,8 +130,7 @@ describe.each(RUNTIMES)("The Payer of an automatic Run is the opener of the pull
 		expect(open.lens.calls).toBe(0);
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("an open-ship/code_review Review that a Policy starts uses the opener's sign-in", async () => {
+	it("an open-ship/code_review Review that a Policy starts uses the opener's sign-in", async () => {
 		const open = await start();
 		await connect(open, "alice");
 		await connect(open, "bob");
@@ -153,8 +152,7 @@ describe.each(RUNTIMES)("The Payer of an automatic Run is the opener of the pull
 		expect(open.lens.calls).toBe(0);
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("a custom Classifier run uses the opener's sign-in", async () => {
+	it("a custom Classifier run uses the opener's sign-in", async () => {
 		const open = await start();
 		await connect(open, "alice");
 		open.forge.setPolicy(REPO, relaxOn("repo/change_risk <= medium"));
@@ -170,8 +168,7 @@ describe.each(RUNTIMES)("The Payer of an automatic Run is the opener of the pull
 		expect(open.classifier.calls).toBe(0);
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("a pull request that a bot opened uses the Instance Credential for every Run", async () => {
+	it("a pull request that a bot opened uses the Instance Credential for every Run", async () => {
 		const open = await start();
 		// The rule goes by the type of the GitHub account: a bot account with a sign-in still does not pay.
 		await connect(open, "deploy-bot");
@@ -247,8 +244,7 @@ describe.each(RUNTIMES)("The Payer of a Steward session is the person who starte
 	beforeEach(() => {
 		currentRuntime = runtime;
 	});
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("a session started with the label uses that Member's sign-in in every round, after another Member's instruction and after a restart", async () => {
+	it("a session started with the label uses that Member's sign-in in every round, after another Member's instruction and after a restart", async () => {
 		const open = await start();
 		await connect(open, "alice");
 		await connect(open, "bob");

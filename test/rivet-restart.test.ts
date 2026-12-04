@@ -1,4 +1,5 @@
-// A Review Run that a restart cuts off continues on the local Rivet host. The test starts the Rivet engine (the
+// A Review Run that a restart cuts off continues on the local Rivet host, and an Approvals evaluation that sleeps
+// across a restart wakes at its time. The test starts the Rivet engine (the
 // rivet-engine binary of @rivetkit/engine-cli, with its data in a temporary folder), a node of its pool and the HTTP
 // server of the Instance program, each in a process of its own. The fake Forge, its GitHub API and the model server run
 // in the test process. The node is killed while the verifier waits for its model, and a new node takes over.
@@ -13,7 +14,7 @@ import { FakeControlPlane } from "./harness/fake-control-plane.ts";
 import { FakeForge } from "./harness/fake-forge.ts";
 import { FakeGitHubRestApi } from "./harness/fake-github-rest-api.ts";
 import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
-import { pullRequestPayload, signPayload } from "./harness/webhooks.ts";
+import { pullRequestPayload, pullRequestReviewPayload, signPayload } from "./harness/webhooks.ts";
 
 const ENDPOINT = "http://127.0.0.1:6420";
 const TOKEN = "rivet-test-token";
@@ -62,6 +63,22 @@ function child(script: string, line: RegExp): Promise<{ process: ChildProcess; m
 		started.stderr!.on("data", read);
 		started.on("exit", (code) => reject(new Error(`${script} ended with ${code}:\n${output.slice(-4000)}`)));
 	});
+}
+
+/** Send a signed webhook to the HTTP server of the Instance program; resolve its HTTP status. */
+async function sendWebhook(event: string, payload: Record<string, unknown>, delivery: string): Promise<number> {
+	const body = JSON.stringify(payload);
+	const response = await fetch(new URL("/webhooks/github", serverUrl), {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			"x-github-event": event,
+			"x-github-delivery": delivery,
+			"x-hub-signature-256": await signPayload(SECRET, body),
+		},
+		body,
+	});
+	return response.status;
 }
 
 const startNode = async () => (await child("test/harness/rivet-node.ts", /connected|runner.*started|Rivet node/i)).process;
@@ -175,4 +192,29 @@ it("continues a Review Run that a restart cuts off during verification, and post
 	expect(forge.checks(REPO).filter((c) => c.name === "Open Ship Review")).toHaveLength(1);
 	const lensCalls = models.requests.filter((r) => JSON.stringify(r.body.messages).includes("Lens: general"));
 	expect(lensCalls).toHaveLength(1);
+}, 300_000);
+
+it("wakes an Approvals evaluation that sleeps across a restart at the end of its max_age", async () => {
+	forge.setRepoConfig(REPO, { review: { trigger: "manual" } });
+	forge.setPolicy(REPO, {
+		version: 1,
+		mode: "enforce",
+		rules: [{ purpose: "Code", paths: ["**"], verdict: { open_ship: "approves", seats: [{ count: 1, from: ["humans", "!pr/authors"] }], max_age: "1m" } }],
+	});
+	const pr = forge.addPullRequest({ repo: REPO, number: 2 });
+	const approvalsCheck = () => forge.checks(REPO).find((c) => c.headSha === pr.headSha && c.name === "Open Ship Approvals");
+	expect(await sendWebhook("pull_request", pullRequestPayload("opened", pr), "delivery-2")).toBe(202);
+	const review = forge.addSubmittedReview(pr, { author: "maintainer", state: "approved" });
+	const payload = pullRequestReviewPayload("submitted", pr, { id: review.id, author: "maintainer", authorType: "User", state: "APPROVED", commitId: review.commitId });
+	expect(await sendWebhook("pull_request_review", payload, "delivery-3")).toBe(202);
+	await until(() => approvalsCheck()?.output?.title === "Passed and approved by Open Ship", 60_000, "the passed Approvals Check");
+	const approved = Date.now();
+
+	// The evaluation of the approval sleeps until its max_age runs out. The node that hosts it ends, and a new one takes over.
+	node!.kill("SIGKILL");
+	node = await startNode();
+
+	await until(() => approvalsCheck()?.output?.title === "Results are older than the policy allows", 150_000, "the Approvals Check after max_age");
+	expect(Date.now() - approved).toBeGreaterThanOrEqual(55_000);
+	expect(approvalsCheck()?.conclusion).toBe("failure");
 }, 300_000);

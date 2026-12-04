@@ -218,8 +218,7 @@ describe.each(RUNTIMES)("A Classifier run whose model provider answers 402 (%s)"
 		instance = undefined;
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("ends with the model payment limit message and makes no retry", async () => {
+	it("ends with the model payment limit message and makes no retry", async () => {
 		const t = (instance = await startOn());
 		t.forge.setPolicy("acme/app", {
 			version: 1,

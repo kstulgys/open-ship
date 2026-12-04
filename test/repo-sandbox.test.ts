@@ -373,8 +373,7 @@ describe.each(RUNTIMES)("steward.sandbox on the remote backend (fake Sandbox ser
 		expect(created[0]!.size).toBe("large");
 	});
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("after an Instance restart, opens the Sandbox only with the network off of the Repo config, and destroys it when the service reports the network on", async () => {
+	it("after an Instance restart, opens the Sandbox only with the network off of the Repo config, and destroys it when the service reports the network on", async () => {
 		service = await FakeRemoteSandboxes.start(TOKEN);
 		const url = service.url;
 		instance = await startOn({
@@ -400,8 +399,7 @@ describe.each(RUNTIMES)("steward.sandbox on the remote backend (fake Sandbox ser
 		expect(service.execs.slice(execsBefore).some((e) => e.argv.join(" ").includes("network-on"))).toBe(false);
 	}, 120_000);
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("after an Instance restart, keeps the network off of the round when the base branch turns the network on, and destroys the Sandbox when the service reports the network on", async () => {
+	it("after an Instance restart, keeps the network off of the round when the base branch turns the network on, and destroys the Sandbox when the service reports the network on", async () => {
 		service = await FakeRemoteSandboxes.start(TOKEN);
 		const url = service.url;
 		instance = await startOn({
@@ -428,8 +426,7 @@ describe.each(RUNTIMES)("steward.sandbox on the remote backend (fake Sandbox ser
 		expect(service.execs.slice(execsBefore).some((e) => e.argv.join(" ").includes("network-on"))).toBe(false);
 	}, 120_000);
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("after an Instance restart, destroys the Sandbox of a Repo environment when a Spend limit stops the round", async () => {
+	it("after an Instance restart, destroys the Sandbox of a Repo environment when a Spend limit stops the round", async () => {
 		service = await FakeRemoteSandboxes.start(TOKEN);
 		const url = service.url;
 		instance = await startOn({
@@ -451,8 +448,7 @@ describe.each(RUNTIMES)("steward.sandbox on the remote backend (fake Sandbox ser
 
 		expect(service.destroyed).toContain(sandboxId);
 	}, 120_000);
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("after an Instance restart, destroys the Sandbox of a Repo environment when a Spend limit stops the round and the Repo config on the base branch is no longer valid", async () => {
+	it("after an Instance restart, destroys the Sandbox of a Repo environment when a Spend limit stops the round and the Repo config on the base branch is no longer valid", async () => {
 		service = await FakeRemoteSandboxes.start(TOKEN);
 		const url = service.url;
 		instance = await startOn({
@@ -478,8 +474,7 @@ describe.each(RUNTIMES)("steward.sandbox on the remote backend (fake Sandbox ser
 		expect(service.destroyed).toContain(sandboxId);
 	}, 120_000);
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("after an Instance restart, ends a failed round with the error of the round, removes the host mirror and releases the head branch, when the Sandbox service cannot destroy the Sandbox", async () => {
+	it("after an Instance restart, ends a failed round with the error of the round, removes the host mirror and releases the head branch, when the Sandbox service cannot destroy the Sandbox", async () => {
 		service = await FakeRemoteSandboxes.start(TOKEN);
 		const url = service.url;
 		instance = await startOn({
@@ -528,8 +523,7 @@ describe.each(RUNTIMES)("The Sandbox environment of a round, across an Instance 
 	/** The comments of the pull request that say that a round pushed no change. */
 	const doneComments = (pr: FakePullRequest) => instance!.forge.comments(pr.repo, pr.number).filter((c) => c.body.includes("pushed no change"));
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("keeps the Sandbox secrets of the round when steward.sandbox on the base branch changes mid-round, and the next round uses the new ones", async () => {
+	it("keeps the Sandbox secrets of the round when steward.sandbox on the base branch changes mid-round, and the next round uses the new ones", async () => {
 		instance = await startOn({
 			config: withSandbox({ repo_environments: true, repo_secrets: ["NPM_TOKEN", "PYPI_TOKEN"] }),
 			env: { NPM_TOKEN: "canary-npm-token-61", PYPI_TOKEN: "canary-pypi-token-62" },
@@ -576,8 +570,7 @@ describe.each(RUNTIMES)("The Sandbox environment of a round, across an Instance 
 		await writeFile(instance!.configPath, stringify(config));
 	}
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("gives the commands and the push of a resumed subagent the variables of the round's environment", async () => {
+	it("gives the commands and the push of a resumed subagent the variables of the round's environment", async () => {
 		instance = await startOn({ config: withSandbox({ environments: { ci: { env: ["CI_TOKEN"] } } }), env: { CI_TOKEN: "canary-ci-token-65" } });
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", environment: "ci" } });
 		const pr = await failingPullRequest(instance, 65);
@@ -600,8 +593,7 @@ describe.each(RUNTIMES)("The Sandbox environment of a round, across an Instance 
 		expect(seen[1]).toMatchObject({ toolName: "push", isError: false });
 	}, 120_000);
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("ends the round with an error comment, and removes its Sandbox, when the Operator removed its environment during a restart", async () => {
+	it("ends the round with an error comment, and removes its Sandbox, when the Operator removed its environment during a restart", async () => {
 		instance = await startOn({ config: withSandbox({ environments: { ci: { env: ["CI_TOKEN"] } } }), env: { CI_TOKEN: "canary-ci-token-63" } });
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", environment: "ci" } });
 		const pr = await failingPullRequest(instance, 63);
@@ -620,8 +612,7 @@ describe.each(RUNTIMES)("The Sandbox environment of a round, across an Instance 
 		expect(await noStewardSandboxes()).toEqual([]);
 	}, 120_000);
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("ends the round with an error comment, and removes its Sandbox, when the Operator took back its Sandbox secret during a restart", async () => {
+	it("ends the round with an error comment, and removes its Sandbox, when the Operator took back its Sandbox secret during a restart", async () => {
 		instance = await startOn({
 			config: withSandbox({ repo_environments: true, repo_secrets: ["NPM_TOKEN"] }),
 			env: { NPM_TOKEN: "canary-npm-token-64" },
@@ -644,8 +635,7 @@ describe.each(RUNTIMES)("The Sandbox environment of a round, across an Instance 
 		expect(await noStewardSandboxes()).toEqual([]);
 	}, 120_000);
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("removes the Sandbox of the round at a stop after a restart, also when the Forge cannot read the Repo config on the base branch", async () => {
+	it("removes the Sandbox of the round at a stop after a restart, also when the Forge cannot read the Repo config on the base branch", async () => {
 		instance = await startOn({ config: withSandbox({}) });
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
 		const pr = await failingPullRequest(instance, 68);
@@ -678,7 +668,7 @@ describe.each(RUNTIMES)("The Sandbox environment of a round, across an Instance 
 		}
 	}
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
+	// The case removes the Sandbox environment from the durable state of the old runtime, which the new runtime does not have.
 	it.skipIf(runtime === "alchemy")("ends a round whose durable state has no Sandbox environment with an error comment, removes its Sandbox, and the next event starts a new round", async () => {
 		instance = await startOn({ config: withSandbox({}) });
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
@@ -702,7 +692,7 @@ describe.each(RUNTIMES)("The Sandbox environment of a round, across an Instance 
 		await instance.forge.waitFor(() => doneComments(pr).length === 1, 60_000);
 	}, 120_000);
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
+	// The case removes the Sandbox environment from the durable state of the old runtime, which the new runtime does not have.
 	it.skipIf(runtime === "alchemy")("gives the coding tools and the push of a resumed subagent no Sandbox when its workspace has no Sandbox environment", async () => {
 		instance = await startOn({ config: withSandbox({ environments: { ci: { env: ["CI_TOKEN"] } } }), env: { CI_TOKEN: "canary-ci-token-67" } });
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", environment: "ci" } });

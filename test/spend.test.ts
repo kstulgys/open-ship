@@ -156,19 +156,18 @@ describe.each(RUNTIMES)("Spend limits (%s)", (runtime) => {
 		expect(stopped!.body).toContain("Instance Spend limit for November 2026 is reached");
 		expect(stopped!.body).toContain("`spend_limit`");
 
-		// No other Agent starts on any pull request. The Steward is not on the Instance program yet: ticket 06 moves it.
-		const steward = runtime === "old";
+		// No other Agent starts on any pull request.
 		const second = instance.forge.addPullRequest({ repo: "acme/app", number: 6 });
 		await instance.sendPullRequest("opened", second);
-		if (steward) await instance.sendComment(second, "@open-ship steward");
-		await instance.forge.waitFor((f) => f.comments("acme/app", 6).length >= (steward ? 2 : 1));
+		await instance.sendComment(second, "@open-ship steward");
+		await instance.forge.waitFor((f) => f.comments("acme/app", 6).length >= 2);
 
 		expect(instance.steward.calls).toBe(0);
 		expect(instance.forge.checks("acme/app").filter((c) => c.headSha === second.headSha)).toEqual([]);
 		const bodies = instance.forge.comments("acme/app", 6).map((c) => c.body);
 		expect(bodies).toEqual([
 			expect.stringContaining("did not start a Review: the Instance Spend limit"),
-			...(steward ? [expect.stringContaining("did not start the Steward: the Instance Spend limit")] : []),
+			expect.stringContaining("did not start the Steward: the Instance Spend limit"),
 		]);
 	});
 

@@ -1,8 +1,12 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { userText } from "./harness/scripted-models.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
@@ -24,7 +28,10 @@ function pause(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-describe("The Steward and the Approvals Check", () => {
+describe.each(RUNTIMES)("The Steward and the Approvals Check (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -33,7 +40,7 @@ describe("The Steward and the Approvals Check", () => {
 
 	/** A running Steward session that waits, on a pull request with no failing check. */
 	async function waitingSession(number: number): Promise<{ t: TestInstance; pr: FakePullRequest }> {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		// Automatic Reviews are on, so a Policy that reads `open-ship/code_review` can start the Review it needs.
 		t.forge.setRepoConfig(REPO, { review: { trigger: "once" }, steward: { mode: "manual" } });
 		const pr = await gitPullRequest(t, number);

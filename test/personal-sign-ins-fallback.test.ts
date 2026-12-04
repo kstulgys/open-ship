@@ -428,8 +428,7 @@ describe.each(RUNTIMES)("fallback: none for the Runs that the opener pays for, a
 		expect(signInComments(open, 14)).toEqual([]);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("does not start a Steward session of a Member with no sign-in: one comment with the link, and no round", async () => {
+	it("does not start a Steward session of a Member with no sign-in: one comment with the link, and no round", async () => {
 		const open = await start("none", { review: { trigger: "manual" }, steward: { mode: "manual" } });
 		const pr = await open.forge.addGitPullRequest(
 			{ repo: "acme/app", number: 15, author: "carol" },
@@ -449,8 +448,7 @@ describe.each(RUNTIMES)("fallback: none for the Runs that the opener pays for, a
 		expect(open.forge.pushes).toEqual([]);
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("does not start a Classifier run on a pull request that a bot opened, and says that no Member pays", async () => {
+	it("does not start a Classifier run on a pull request that a bot opened, and says that no Member pays", async () => {
 		const open = await start("none");
 		open.forge.setPolicy("acme/app", {
 			version: 1,
@@ -556,8 +554,7 @@ describe.each(RUNTIMES)("fallback: payer (%s)", (runtime) => {
 		expect(summary).not.toContain("Fallback Payer");
 	});
 
-	// The in-memory hosts keep nothing across a restart, and this case boots the Instance again in the middle of a model call.
-	it.skipIf(runtime === "alchemy")("keeps the Fallback Payer across a restart: the calls after the restart use the same sign-in", async () => {
+	it("keeps the Fallback Payer across a restart: the calls after the restart use the same sign-in", async () => {
 		const open = await startPayer();
 		await open.connectPersonalSignIn("alice", "scripted-sub");
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 34 });
@@ -679,8 +676,7 @@ describe.each(RUNTIMES)("fallback: payer, the payer line and the Spend (%s)", (r
 		expect((await bob.json<MySpend>("/spend?month=2026-11")).mine.total.totalTokens).toBe(0);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("is in the Steward comment of a session that a Member with no sign-in starts", async () => {
+	it("is in the Steward comment of a session that a Member with no sign-in starts", async () => {
 		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, noSpend);
 		await open.connectPersonalSignIn("alice", "scripted-sub");
 		const pr = await open.forge.addGitPullRequest({ repo: "acme/app", number: 41 }, { base: { "src/sum.ts": BASE }, head: { "src/sum.ts": BROKEN } });
@@ -692,8 +688,7 @@ describe.each(RUNTIMES)("fallback: payer, the payer line and the Spend (%s)", (r
 		expect(comments.join("\n")).not.toContain("Spend limit");
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("is beside each Classifier answer in the Approvals Check of a pull request that a bot opened", async () => {
+	it("is beside each Classifier answer in the Approvals Check of a pull request that a bot opened", async () => {
 		const open = await startPayer({ review: { trigger: "manual" } }, noSpend);
 		open.forge.setPolicy("acme/app", {
 			version: 1,
@@ -903,8 +898,7 @@ describe.each(RUNTIMES)("fallback: payer when the Fallback Payer has no sign-in,
 		outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
 	};
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("does not start a Steward session of a Member with no sign-in: one comment that names the Fallback Payer, and no round", async () => {
+	it("does not start a Steward session of a Member with no sign-in: one comment that names the Fallback Payer, and no round", async () => {
 		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, everyRole);
 		const pr = await open.forge.addGitPullRequest(
 			{ repo: "acme/app", number: 65, author: "carol" },
@@ -925,8 +919,7 @@ describe.each(RUNTIMES)("fallback: payer when the Fallback Payer has no sign-in,
 		expect(open.forge.pushes).toEqual([]);
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("does not start a Classifier run on a pull request that a bot opened: one comment that names the Fallback Payer, and the Classifier shows error", async () => {
+	it("does not start a Classifier run on a pull request that a bot opened: one comment that names the Fallback Payer, and the Classifier shows error", async () => {
 		const open = await startPayer({ review: { trigger: "manual" } }, everyRole);
 		open.forge.setPolicy("acme/app", POLICY);
 		open.forge.setClassifier("acme/app", "change_risk", CLASSIFIER);

@@ -1,13 +1,20 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { forgeHttpError } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
 import { issueCommentPayload } from "./harness/webhooks.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const MAINTAINER = "maintainer";
 const MANUAL_REVIEW_AND_STEWARD = { review: { trigger: "manual" }, steward: { mode: "manual" } };
 
-describe("Reactions on Commands", () => {
+describe.each(RUNTIMES)("Reactions on Commands (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -15,7 +22,7 @@ describe("Reactions on Commands", () => {
 	});
 
 	async function start(config: Record<string, unknown> = { review: { trigger: "manual" } }): Promise<TestInstance> {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, config);
 		t.forge.setPermission(REPO, MAINTAINER, "write");
 		return t;

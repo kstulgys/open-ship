@@ -323,8 +323,7 @@ describe.each(RUNTIMES)("A Steward session follows events (%s)", (runtime) => {
 		expect(instance.steward.calls).toBe(0);
 	});
 
-	// The test harness keeps no host state across a restart of the new runtime yet: ticket 05 adds it.
-	it.skipIf(runtime === "alchemy")("survives an Instance restart while it waits, and the next failing check still wakes it", async () => {
+	it("survives an Instance restart while it waits, and the next failing check still wakes it", async () => {
 		instance = await startOn();
 		const pr = await gitPullRequest(instance, 123);
 		await instance.sendComment(pr, "@open-ship steward");

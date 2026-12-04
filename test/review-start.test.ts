@@ -89,8 +89,7 @@ describe.each(RUNTIMES)("The draft and fork tips (%s)", (runtime) => {
 	beforeEach(() => {
 		currentRuntime = runtime;
 	});
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("a Policy-started Review refuses a draft with the same tip as a push-started Review, once per pull request", async () => {
+	it("a Policy-started Review refuses a draft with the same tip as a push-started Review, once per pull request", async () => {
 		const t = await start({ review: { trigger: "once" } });
 		const plain = t.forge.addPullRequest({ repo: PLAIN, number: 1, draft: true });
 		await t.sendPullRequest("opened", plain);
@@ -110,8 +109,7 @@ describe.each(RUNTIMES)("The draft and fork tips (%s)", (runtime) => {
 		expect(tips(t, draft)).toEqual(tips(t, plain));
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("a Policy-started Review refuses a fork with the same tip as a push-started Review, once per pull request", async () => {
+	it("a Policy-started Review refuses a fork with the same tip as a push-started Review, once per pull request", async () => {
 		const t = await start({ review: { trigger: "once" } });
 		const plain = t.forge.addPullRequest({ repo: PLAIN, number: 3, fork: true, author: "contributor" });
 		await t.sendPullRequest("opened", plain);
@@ -138,8 +136,7 @@ describe.each(RUNTIMES)("The draft and fork tips (%s)", (runtime) => {
 		expect(tips(t, fork)).toEqual(tips(t, plain));
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("posts no tip on either path when the Instance config turns tips off", async () => {
+	it("posts no tip on either path when the Instance config turns tips off", async () => {
 		const t = await start({ review: { trigger: "once" } }, { config: (c) => (c.tips = "off") });
 		const plain = t.forge.addPullRequest({ repo: PLAIN, number: 5, draft: true });
 		await t.sendPullRequest("opened", plain);
@@ -167,8 +164,7 @@ describe.each(RUNTIMES)("A Spend limit (%s)", (runtime) => {
 			.map((body) => body.split("\n\n<!--")[0]!);
 	}
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("stops a Policy-started Review with the same Spend notice as a push-started Review, once per head commit", async () => {
+	it("stops a Policy-started Review with the same Spend notice as a push-started Review, once per head commit", async () => {
 		const t = await start({ review: { trigger: "once" }, spend_limits: { review: 0 } });
 		t.now = new Date("2026-11-20T10:00:00Z");
 		const plain = t.forge.addPullRequest({ repo: PLAIN, number: 1 });
@@ -195,8 +191,7 @@ describe.each(RUNTIMES)("A Spend limit (%s)", (runtime) => {
 		expect(reviewChecks(t, pushed)).toEqual([]);
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("skips a Review that the Spend left cannot pay for with the same Skipped Check on both paths", async () => {
+	it("skips a Review that the Spend left cannot pay for with the same Skipped Check on both paths", async () => {
 		const t = await start({ review: { trigger: "once" } });
 		t.now = new Date("2026-11-20T10:00:00Z");
 		t.lens.prices = { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000 };
@@ -245,7 +240,7 @@ describe.each(RUNTIMES)("A Review subscription (%s)", (runtime) => {
 		await connectPersonalSignIn(browser as Browser, "scripted-sub", login);
 	}
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
 	it.skipIf(runtime === "alchemy")("makes the subscriber the Payer of the Review of a new head commit, also when the Policy starts it first", async () => {
 		const t = await start({ review: { trigger: "once" } }, { config: personalSignIns, env: { ...DASHBOARD_ENV, ...SIGN_IN_KEY } });
 		await connect(t, "alice");
@@ -268,8 +263,7 @@ describe.each(RUNTIMES)("A Review subscription (%s)", (runtime) => {
 		expect(t.subscription.accessTokens).toEqual(["access-alice", "access-alice"]);
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("starts a Policy-started Review for a subscribed draft", async () => {
+	it("starts a Policy-started Review for a subscribed draft", async () => {
 		const t = await start({ review: { trigger: "once" } });
 		const draft = t.forge.addPullRequest({ repo: REPO, number: 1, draft: true });
 		await t.sendComment(draft, "@open-ship review always");
@@ -303,8 +297,7 @@ describe.each(RUNTIMES)("The Review trigger once (%s)", (runtime) => {
 		expect(reviewChecks(t, pushed)).toEqual([]);
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("starts the Review of the new head commit on a push in a Repo whose Policy reads the Review", async () => {
+	it("starts the Review of the new head commit on a push in a Repo whose Policy reads the Review", async () => {
 		const t = await start({ review: { trigger: "once" } });
 		const opened = t.forge.addPullRequest({ repo: REPO, number: 2 });
 		await t.sendPullRequest("opened", opened);
