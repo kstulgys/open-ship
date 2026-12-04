@@ -1,8 +1,12 @@
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { type ToolResultSeen, toolResults, userText } from "./harness/scripted-models.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const FILE = "src/big.ts";
@@ -61,7 +65,10 @@ function idOf(body: string | undefined): string {
 	return id;
 }
 
-describe("Classifier tools findings and comment", () => {
+describe.each(RUNTIMES)("Classifier tools findings and comment (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -69,7 +76,7 @@ describe("Classifier tools findings and comment", () => {
 	});
 
 	async function start(policy: Record<string, unknown>, definition: Record<string, unknown> = REVIEW_BOT) {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, policy);
 		t.forge.setClassifier(REPO, "review_bot", definition);
 		return t;

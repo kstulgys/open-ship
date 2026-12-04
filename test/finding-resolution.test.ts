@@ -112,8 +112,7 @@ describe.each(RUNTIMES)("Finding IDs and Finding resolution (%s)", (runtime) => 
 		return t.forge.comments(REPO, pr.number).filter((c) => c.body.includes("did not resolve"));
 	}
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("lets a person in findings.resolution resolve Important Findings until code_review passes", async () => {
+	it("lets a person in findings.resolution resolve Important Findings until code_review passes", async () => {
 		const t = await start(relaxOnCleanReview({ resolution: ["lead"] }));
 		t.lens.replyWithFindings([IMPORTANT, SECOND_IMPORTANT]);
 		const pr = await open(t, 2);
@@ -135,8 +134,7 @@ describe.each(RUNTIMES)("Finding IDs and Finding resolution (%s)", (runtime) => 
 		expect(replies(t, pr)).toEqual([]);
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("takes up to eight IDs in one Command", async () => {
+	it("takes up to eight IDs in one Command", async () => {
 		const t = await start(relaxOnCleanReview({ resolution: { "open-ship/code_review": ["lead"] } }));
 		t.lens.replyWithFindings([IMPORTANT, SECOND_IMPORTANT]);
 		const pr = await open(t, 3);
@@ -154,8 +152,7 @@ describe.each(RUNTIMES)("Finding IDs and Finding resolution (%s)", (runtime) => 
 		{ name: "anyone when findings.resolution is nobody", findings: { resolution: "nobody" }, author: "lead" },
 	];
 	for (const [index, row] of unlisted.entries()) {
-		// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-		it.skipIf(runtime === "alchemy")(`resolves the thread but changes no answer for ${row.name}`, async () => {
+		it(`resolves the thread but changes no answer for ${row.name}`, async () => {
 			const t = await start(relaxOnCleanReview(row.findings));
 			t.lens.replyWithFindings([IMPORTANT]);
 			const pr = await open(t, 10 + index);
@@ -170,8 +167,7 @@ describe.each(RUNTIMES)("Finding IDs and Finding resolution (%s)", (runtime) => 
 		});
 	}
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("in a Repo with no Policy, resolves the thread and replies that no Approvals result changes", async () => {
+	it("in a Repo with no Policy, resolves the thread and replies that no Approvals result changes", async () => {
 		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
 		t.lens.replyWithFindings([IMPORTANT]);
@@ -190,8 +186,7 @@ describe.each(RUNTIMES)("Finding IDs and Finding resolution (%s)", (runtime) => 
 		expect(approvalsCheck(t, pr)).toBeUndefined();
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("replies with the reason to a Command with more than eight IDs or with an unknown ID, and resolves nothing", async () => {
+	it("replies with the reason to a Command with more than eight IDs or with an unknown ID, and resolves nothing", async () => {
 		const t = await start(relaxOnCleanReview({ resolution: ["lead"] }));
 		t.lens.replyWithFindings([IMPORTANT]);
 		const pr = await open(t, 4);
@@ -221,8 +216,7 @@ describe.each(RUNTIMES)("Finding IDs and Finding resolution (%s)", (runtime) => 
 		{ findings: [NIT], condition: "open-ship/code_review.severity <= nit", title: ONE_SEAT },
 	];
 	for (const [index, row] of severities.entries()) {
-		// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-		it.skipIf(runtime === "alchemy")(`reads "${row.condition}" as ${row.title === ONE_SEAT ? "true" : "false"} after ${row.findings.length} Findings`, async () => {
+		it(`reads "${row.condition}" as ${row.title === ONE_SEAT ? "true" : "false"} after ${row.findings.length} Findings`, async () => {
 			const t = await start(relaxOnCleanReview(undefined, row.condition));
 			t.lens.replyWithFindings(row.findings);
 			const pr = await open(t, 20 + index);
@@ -231,8 +225,7 @@ describe.each(RUNTIMES)("Finding IDs and Finding resolution (%s)", (runtime) => 
 		});
 	}
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("gives each Finding the People list of the first resolution set whose finding/severity matches", async () => {
+	it("gives each Finding the People list of the first resolution set whose finding/severity matches", async () => {
 		const t = await start(
 			relaxOnCleanReview(
 				{ resolution: [{ if: "finding/severity = nit", from: ["humans"] }, { from: ["lead"] }] },
@@ -255,8 +248,7 @@ describe.each(RUNTIMES)("Finding IDs and Finding resolution (%s)", (runtime) => 
 		await t.approvalsCheck(pr, ONE_SEAT);
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("refuses a Policy whose findings.resolution or finding/severity is not valid", async () => {
+	it("refuses a Policy whose findings.resolution or finding/severity is not valid", async () => {
 		const ruleWith = (extra: Record<string, unknown>) => ({ purpose: "Code", paths: ["**"], verdict: { open_ship: "comments", seats: 1 }, ...extra });
 		const t = await start({
 			version: 1,

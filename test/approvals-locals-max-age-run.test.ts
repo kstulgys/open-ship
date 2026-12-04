@@ -1,9 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { diffOf, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { classificationMessage, userText } from "./harness/scripted-models.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const POLICY = ".open-ship/approvals.yml";
@@ -33,7 +37,10 @@ const CHANGE_RISK = {
 	outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
 };
 
-describe("Policy locals and use", () => {
+describe.each(RUNTIMES)("Policy locals and use (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -58,7 +65,7 @@ describe("Policy locals and use", () => {
 	const strict = { verdict: { open_ship: "comments", seats: [{ count: 1, from: ["@owner"] }] } };
 
 	it("gives a Rule with use the Verdict of the local", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, {
 			version: 1,
 			mode: "enforce",
@@ -74,7 +81,7 @@ describe("Policy locals and use", () => {
 	});
 
 	it("keeps what the Rule writes itself over what the local holds", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, {
 			version: 1,
 			mode: "enforce",
@@ -87,7 +94,7 @@ describe("Policy locals and use", () => {
 	});
 
 	it("refuses a Rule that uses an unknown local", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		const body = await policyErrors(t, 1, {
 			version: 1,
 			mode: "enforce",
@@ -99,7 +106,7 @@ describe("Policy locals and use", () => {
 	});
 
 	it("refuses an unknown local on the default branch, and the Check says so", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [{ purpose: "Code", paths: ["**"], use: ["@strict"] }] });
 		const check = await t.approvalsCheck(await open(t, 1), "The policy file on the default branch cannot be used");
 
@@ -150,13 +157,13 @@ describe("Policy locals and use", () => {
 
 	for (const [index, row] of rows.entries()) {
 		it(`refuses a Policy with ${row.name}`, async () => {
-			const t = (instance = await TestInstance.start());
+			const t = (instance = await startOn());
 			expect(await policyErrors(t, index + 1, row.policy)).toMatch(row.error);
 		});
 	}
 
 	it("accepts a Policy with 512 locals and 8 names under one use", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, {
 			version: 1,
 			mode: "enforce",
@@ -168,7 +175,10 @@ describe("Policy locals and use", () => {
 	});
 });
 
-describe("max_age", () => {
+describe.each(RUNTIMES)("max_age (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -179,7 +189,7 @@ describe("max_age", () => {
 	const notAuthor = [{ count: 1, from: ["humans", "!pr/authors"] }];
 
 	async function start(rules: Record<string, unknown>[]): Promise<TestInstance> {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules });
 		return t;
 	}
@@ -308,7 +318,7 @@ describe("max_age", () => {
 
 	for (const [index, value] of ["30s", "84d", "1h30m", "2w", "60"].entries()) {
 		it(`refuses max_age: ${value}`, async () => {
-			const t = (instance = await TestInstance.start());
+			const t = (instance = await startOn());
 			const pr = t.forge.addPullRequest({ repo: REPO, number: index + 1, diff: diffOf(POLICY) });
 			t.forge.setFile(REPO, pr.headSha, POLICY, stringify({ version: 1, rules: [rule("All", ["**"], "approves")].map((r) => ({ ...r, verdict: { open_ship: "approves", max_age: value } })) }));
 			await t.sendPullRequest("opened", pr);
@@ -319,7 +329,10 @@ describe("max_age", () => {
 	}
 });
 
-describe("run: sequential or parallel", () => {
+describe.each(RUNTIMES)("run: sequential or parallel (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -334,7 +347,7 @@ describe("run: sequential or parallel", () => {
 	 * 500 ms. Returns the most runs that were in progress at one time, and which Classifiers ran, in order.
 	 */
 	async function start(policy: Record<string, unknown>) {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, policy);
 		t.forge.setClassifier(REPO, "risk_a", classifier("Rate the risk (question A)."));
 		t.forge.setClassifier(REPO, "risk_b", classifier("Rate the risk (question B)."));
@@ -391,7 +404,7 @@ describe("run: sequential or parallel", () => {
 	});
 
 	it("runs open-ship/diff at once with run: sequential, while a custom Classifier still runs", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, {
 			version: 1,
 			mode: "enforce",
@@ -436,7 +449,7 @@ describe("run: sequential or parallel", () => {
 	});
 
 	it("refuses another run value", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf(POLICY) });
 		t.forge.setFile(REPO, pr.headSha, POLICY, stringify({ version: 1, run: "fast", rules: [rule("All", ["**"], "approves")] }));
 		await t.sendPullRequest("opened", pr);

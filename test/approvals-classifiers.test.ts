@@ -1,10 +1,14 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { diffOf } from "./harness/approvals.ts";
 import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { classificationMessage, userText } from "./harness/scripted-models.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const DEF = ".open-ship/classifiers/change_risk/def.yml";
@@ -34,7 +38,10 @@ function relaxOn(condition: string): Record<string, unknown> {
 	};
 }
 
-describe("Custom Classifiers", () => {
+describe.each(RUNTIMES)("Custom Classifiers (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -42,7 +49,7 @@ describe("Custom Classifiers", () => {
 	});
 
 	async function start(policy: Record<string, unknown>, classifiers: Record<string, Record<string, unknown>> = { change_risk: CHANGE_RISK }) {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, policy);
 		for (const [name, definition] of Object.entries(classifiers)) t.forge.setClassifier(REPO, name, definition);
 		return t;
@@ -227,7 +234,8 @@ describe("Custom Classifiers", () => {
 		t.classifier.replyWithClassification({ risk: "high" });
 		const pr = await open(t, 8);
 
-		await t.forge.waitFor((f) => f.comments(REPO, 8).some((c) => c.body.includes("`repo/change_risk`: risk = high")));
+		// An evaluation writes the results comment before the Check: wait for the Check that shows the answer.
+		await t.forge.waitFor((f) => f.checks(REPO).some((c) => c.headSha === pr.headSha && c.name === "Open Ship Approvals" && c.output?.summary?.includes("`repo/change_risk`: risk = high") === true));
 		const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
 		expect(check.output?.summary).toContain("Advisory Classifiers");
 		expect(check.output?.summary).toContain("`repo/change_risk`: risk = high");

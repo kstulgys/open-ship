@@ -1,7 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { diffOf, type DiffEntry, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const HELD = "Held by a policy rule";
@@ -61,11 +65,14 @@ const cases: Case[] = [
 	{ name: "the constant false", if: false, expected: false },
 ];
 
-describe("Rule conditions", () => {
+describe.each(RUNTIMES)("Rule conditions (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let t: TestInstance;
 	let number = 100;
 	beforeAll(async () => {
-		t = await TestInstance.start();
+		t = await startOn();
 		t.forge.setTeam("acme/payments", ["payer"]);
 	});
 	afterAll(async () => {
@@ -154,11 +161,14 @@ describe("Rule conditions", () => {
 	});
 });
 
-describe("Rule overrides", () => {
+describe.each(RUNTIMES)("Rule overrides (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let t: TestInstance;
 	let number = 300;
 	beforeAll(async () => {
-		t = await TestInstance.start();
+		t = await startOn();
 	});
 	afterAll(async () => {
 		await t.close();

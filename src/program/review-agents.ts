@@ -22,6 +22,7 @@ import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import { isPaymentRefusal, modelErrorText, paymentRefusalText } from "../models/models.ts";
 import type { SpendStop } from "../spend/spend.ts";
 import { SEVERITIES } from "../review/findings.ts";
+import { CLASSIFICATION_DESCRIPTION, POSTING_TOOL_DESCRIPTIONS } from "../approvals/classifiers.ts";
 import { FOLLOW_UP_INSTRUCTIONS, type LensName, lensInstructions, VERIFIER_INSTRUCTIONS } from "../review/lenses.ts";
 import { type InstanceId, instanceOfKey, objectKey } from "./instance-id.ts";
 
@@ -66,6 +67,24 @@ export interface SessionModels {
 	record(role: ModelRoleName, provider: string, modelId: string, usage: ConversationUsage): Promise<void>;
 	/** The Spend limit that the Run reached, when its calls can go to the Instance Credential; `undefined` otherwise. */
 	reached(): Promise<SpendStop | undefined>;
+	/**
+	 * What the Run asked of this agent, for a process that runs on the Model role that the Run names (a Classifier): the
+	 * Model role, and the cost budget of the conversation in US dollars.
+	 */
+	readonly asked: AgentAsked;
+}
+
+/** What a Run asks of an agent whose process does not fix it: the Model role, and the cost budget. */
+export interface AgentAsked {
+	readonly role?: ModelRoleName;
+	readonly costUsd?: number;
+	/** The instructions of the Run for this agent: they come first in the system prompt, as in the old runtime. */
+	readonly instructions?: string;
+}
+
+/** The record in which a Run keeps what it asked of the agent `<Run name>/<agent key>`. */
+export function agentAskedKey(agent: string): string {
+	return `${agent}/agent`;
 }
 
 /** The models of the session `<Instance id>/<Run name>/<agent key>`, for its Run. */
@@ -75,7 +94,14 @@ export class RunModels extends Context.Service<
 >()("open-ship/RunModels") {}
 
 /** The output tools: a session that calls one has done its work. */
-const OUTPUT_TOOLS = new Set(["submit_findings", "submit_verdict", "submit_follow_up"]);
+const OUTPUT_TOOLS = new Set(["submit_findings", "submit_verdict", "submit_follow_up", "submit_classification"]);
+
+/**
+ * The start of the answer that a session gets in place of a model answer when the conversation passed the cost budget
+ * of its agent. The cost of the conversation follows as JSON. The session ends there, as a subagent of the old runtime
+ * that `agentWithin` aborted at its budget.
+ */
+export const BUDGET_STOP = "Open Ship agent budget reached: ";
 
 /**
  * The start of the answer that a session gets in place of a model answer when the model call fails. The Run reads the
@@ -128,9 +154,9 @@ function answerParts(answer: AssistantMessage): Record<string, unknown>[] {
 const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
 /** The pi-ai context of an Effect prompt: the system text, the messages and the tools. */
-function piContext(prompt: Prompt.Prompt, tools: ReadonlyArray<AiTool.Any>) {
+function piContext(prompt: Prompt.Prompt, tools: ReadonlyArray<AiTool.Any>, instructions?: string) {
 	const messages: Message[] = [];
-	let systemPrompt = "";
+	let systemPrompt = instructions ?? "";
 	for (const message of prompt.content) {
 		if (message.role === "system") {
 			systemPrompt += (systemPrompt ? "\n\n" : "") + message.content;
@@ -191,7 +217,7 @@ function addUsage(a: ConversationUsage | undefined, b: ConversationUsage): Conve
  * did, the next call answers `SPEND_STOP` without a model call, so the session ends before its next model call, as a
  * subagent of the old runtime did. A call that fails with a passing error is made again, and a 402 is never made again.
  */
-export const roleLanguageModel = (role: ModelRoleName): Layer.Layer<LanguageModel.LanguageModel, never, RunModels> =>
+export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<LanguageModel.LanguageModel, never, RunModels> =>
 	Layer.effect(
 		LanguageModel.LanguageModel,
 		Effect.gen(function* () {
@@ -201,6 +227,7 @@ export const roleLanguageModel = (role: ModelRoleName): Layer.Layer<LanguageMode
 			let session: SessionModels | undefined;
 			let usage: Map<string, ConversationUsage> | undefined;
 			let reached: SpendStop | undefined;
+			let spent: number | undefined;
 			const call = (options: LanguageModel.ProviderOptions) =>
 				Effect.gen(function* () {
 					if (endsWithOutput(options.prompt)) return textParts("Done.");
@@ -208,10 +235,15 @@ export const roleLanguageModel = (role: ModelRoleName): Layer.Layer<LanguageMode
 					session ??= yield* runModels.of(key).pipe(Effect.orDie);
 					const models = session;
 					if (reached !== undefined) return textParts(`${SPEND_STOP}${JSON.stringify(reached)}`);
+					if (spent !== undefined) return textParts(`${BUDGET_STOP}${JSON.stringify({ cost: spent })}`);
+					const role = fixed === "asked" ? models.asked.role : fixed;
 					const answer = yield* Effect.promise(async () => {
 						let mapped: { readonly provider: string; readonly modelId: string };
+						let named: ModelRoleName;
 						try {
-							mapped = models.model(role);
+							if (role === undefined) throw new Error("the Run named no Model role for this agent");
+							named = role;
+							mapped = models.model(named);
 						} catch (error) {
 							return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
 						}
@@ -220,14 +252,18 @@ export const roleLanguageModel = (role: ModelRoleName): Layer.Layer<LanguageMode
 						for (let attempt = 1; ; attempt++) {
 							let answer: AssistantMessage;
 							try {
-								answer = await models.complete(mapped, piContext(options.prompt, options.tools));
+								answer = await models.complete(mapped, piContext(options.prompt, options.tools, models.asked.instructions));
 							} catch (error) {
 								return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
 							}
 							const sum = addUsage(usage.get(name), usageOf(answer));
 							usage.set(name, sum);
-							await models.record(role, mapped.provider, mapped.modelId, sum);
+							await models.record(named, mapped.provider, mapped.modelId, sum);
 							if (answer.stopReason !== "error" && answer.stopReason !== "aborted") {
+								// An answer past the cost budget is dropped, as the old runtime aborted the subagent at its budget.
+								const budget = models.asked.costUsd;
+								const cost = [...usage.values()].reduce((total, used) => total + used.cost, 0);
+								if (budget !== undefined && cost >= budget) return { spent: cost };
 								reached = await models.reached();
 								return { answer };
 							}
@@ -240,6 +276,10 @@ export const roleLanguageModel = (role: ModelRoleName): Layer.Layer<LanguageMode
 							await new Promise((resolve) => setTimeout(resolve, MODEL_RETRY_DELAYS_MS[attempt - 1]));
 						}
 					});
+					if ("spent" in answer) {
+						spent = answer.spent;
+						return textParts(`${BUDGET_STOP}${JSON.stringify({ cost: spent })}`);
+					}
 					if (answer.error !== undefined) return textParts(`${MODEL_ERROR}${answer.error}`);
 					return answerParts(answer.answer!);
 				});
@@ -362,6 +402,80 @@ export const Checkout: AI.Mentionable<never, CheckoutFolder> = {
 	},
 };
 
+/** What a session that calls host tools acts for: its Instance, and the scope that its Run gave it. */
+export class AgentScope extends Context.Service<AgentScope, { readonly instance: string; readonly scope: unknown }>()("open-ship/AgentScope") {}
+
+/**
+ * Runs a host tool of an Instance (see `defineHostTool`) for a session: the Instance program gives it. A refusal of the
+ * tool fails with its message, which the model reads as an error result.
+ */
+export class HostToolRunner extends Context.Service<
+	HostToolRunner,
+	{ readonly run: (instance: string, name: string, args: unknown, scope: unknown) => Effect.Effect<string, Error> }
+>()("open-ship/HostToolRunner") {}
+
+/** The parameters of the host tools with which a Classifier run posts on the pull request, by tool name. */
+const POSTING_TOOL_PARAMETERS: Readonly<Record<keyof typeof POSTING_TOOL_DESCRIPTIONS, Schema.Top>> = {
+	post_finding: Schema.Struct({
+		path: Schema.String.annotate({ description: "File path relative to the repository root" }),
+		line: Schema.Int.annotate({ description: "A line of the new version of the file that the diff adds or shows" }),
+		severity: Severity,
+		body: Schema.String.annotate({ description: "What the problem is and why it matters, in a few sentences" }),
+	}),
+	resolve_finding: Schema.Struct({ id: Schema.String.annotate({ description: "The Finding ID, such as f-1a2b3c4d" }) }),
+	reopen_finding: Schema.Struct({ id: Schema.String.annotate({ description: "The Finding ID, such as f-1a2b3c4d" }) }),
+	post_comment: Schema.Struct({ text: Schema.String.annotate({ description: "The comment, in Markdown" }) }),
+};
+
+/** One host tool, run on the Instance of the session with the scope that its Run gave it. */
+function hostTool(name: keyof typeof POSTING_TOOL_DESCRIPTIONS) {
+	return AI.Tool(
+		name,
+		{ description: POSTING_TOOL_DESCRIPTIONS[name], parameters: POSTING_TOOL_PARAMETERS[name], success: Schema.String },
+		((args: unknown) =>
+			Effect.gen(function* () {
+				const { as } = yield* AI.Acting;
+				const runner = yield* HostToolRunner;
+				if (typeof as.instance !== "string") return yield* Effect.die(new Error("This session acts for no Instance"));
+				return yield* runner.run(as.instance, name, args, as.scope).pipe(Effect.orDie);
+			})) as never,
+	);
+}
+
+/** Host tools that a session may call, which act with the scope that the session was started with (`AgentScope`). */
+function hostTools(names: readonly (keyof typeof POSTING_TOOL_DESCRIPTIONS)[], label: string): AI.Mentionable<HostToolRunner, AgentScope> {
+	return {
+		[MentionTypeId]: {
+			name: label,
+			tools: Effect.succeed(names.map(hostTool)),
+			as: (context: Context.Context<never>) => {
+				const found = Context.getOrElse(context as Context.Context<AgentScope>, AgentScope, () => ({ instance: "", scope: null }));
+				return Effect.succeed({ instance: found.instance, scope: found.scope });
+			},
+		},
+	} as never;
+}
+
+const FindingTools = hostTools(["post_finding", "resolve_finding", "reopen_finding"], "the Finding tools");
+const CommentTool = hostTools(["post_comment"], "the comment tool");
+
+export const SubmitClassification = AI.Tool(
+	"submit_classification",
+	{
+		description: CLASSIFICATION_DESCRIPTION,
+		parameters: Schema.Struct({
+			answers: Schema.Array(
+				Schema.Struct({
+					output: Schema.String.annotate({ description: "The output name" }),
+					value: Schema.String.annotate({ description: "One of the output's words, or a whole number for a numeric output" }),
+				}),
+			),
+		}),
+		success: Schema.String,
+	},
+	() => Effect.succeed("Recorded."),
+);
+
 /** The prose of a process: its instructions, then the tools it may call. */
 function prose(instructions: string, output: unknown): [TemplateStringsArray, unknown, unknown] {
 	const strings = [`${instructions}\n\nTools: `, " and ", "."];
@@ -398,7 +512,7 @@ const followUpLayer = (tag: typeof FollowUp | typeof DeepFollowUp): ProcessLayer
 	tag.toLayer({ description: "Decide what happened to one Finding of an earlier Review." })(...prose(FOLLOW_UP_INSTRUCTIONS, SubmitFollowUp));
 
 /** The Pi harness of one Model role: its sessions run on the model of the role, and keep their state in `storage`. */
-function harness<Self>(model: AI.ModelClass<Self, string>, role: ModelRoleName, storage: Layer.Layer<Pi.Storage>) {
+function harness<Self>(model: AI.ModelClass<Self, string>, role: ModelRoleName | "asked", storage: Layer.Layer<Pi.Storage>) {
 	return Layer.mergeAll(Pi.HarnessLive, AI.DefaultModel(model)).pipe(
 		Layer.provideMerge(Layer.mergeAll(storage, model.layer(roleLanguageModel(role)))),
 	);
@@ -410,7 +524,7 @@ function harness<Self>(model: AI.ModelClass<Self, string>, role: ModelRoleName, 
  */
 export function reviewProcesses(storage: Layer.Layer<Pi.Storage>) {
 	const on =
-		<Self>(model: AI.ModelClass<Self, string>, role: ModelRoleName) =>
+		<Self>(model: AI.ModelClass<Self, string>, role: ModelRoleName | "asked") =>
 				(process: ProcessLayer) =>
 			Layer.provide(process, harness(model, role, storage));
 	const lens = on(LensModel, "lens");
@@ -427,8 +541,9 @@ export function reviewProcesses(storage: Layer.Layer<Pi.Storage>) {
 		verifier(followUpLayer(FollowUp)),
 		deep(verifierLayer(DeepVerifier)),
 		deep(followUpLayer(DeepFollowUp)),
+		...[...CLASSIFIERS.values()].map(({ tag, form }) => on(AskedModel, "asked")(classifierLayer(tag, form))),
 	);
-	return processes as unknown as Layer.Layer<ReviewProcess, never, RunModels>;
+	return processes as unknown as Layer.Layer<ReviewProcess, never, RunModels | HostToolRunner>;
 }
 
 /** The agent processes of a Review. */
@@ -442,7 +557,50 @@ export type ReviewProcess =
 	| Verifier
 	| DeepVerifier
 	| FollowUp
-	| DeepFollowUp;
+	| DeepFollowUp
+	| ClassifierProcess;
+
+/** A Classifier process: the model of the Model role that the Run names (see `AgentAsked`). */
+export class AskedModel extends AI.Model<AskedModel>()("asked") {}
+
+/** The tools of a Classifier run besides its output: the checkout (`code`), the Finding tools and the comment tool. */
+interface ClassifierForm {
+	readonly code: boolean;
+	readonly findings: boolean;
+	readonly comment: boolean;
+}
+
+/** The process of a Classifier run, one for each set of tools, so that the model gets only the tools of its definition. */
+type ClassifierProcess = { readonly "~open-ship/ClassifierProcess": true };
+
+function classifierName(form: ClassifierForm): string {
+	return `Classifier${form.code ? "Code" : ""}${form.findings ? "Findings" : ""}${form.comment ? "Comment" : ""}`;
+}
+
+const CLASSIFIERS = new Map(
+	[false, true].flatMap((code) =>
+		[false, true].flatMap((findings) =>
+			[false, true].map((comment) => {
+				const form = { code, findings, comment };
+				// biome-ignore lint: the class of each set of tools is made here, by name.
+				const tag: any = class extends AI.Process<any>()(classifierName(form), {}) {};
+				return [classifierName(form), { tag, form }] as const;
+			}),
+		),
+	),
+);
+
+/**
+ * The prose of a Classifier process. The instructions of a Classifier depend on its definition: the model of the
+ * session puts the instructions that the Run gave (`AgentAsked`) before this prose in the system prompt.
+ */
+function classifierLayer(tag: any, form: ClassifierForm): ProcessLayer {
+	const mentions: unknown[] = [...(form.code ? [Checkout] : []), ...(form.findings ? [FindingTools] : []), ...(form.comment ? [CommentTool] : []), SubmitClassification];
+	const head = "Answer the question of the Classifier that the instructions above name.\n\nTools: ";
+	const strings = [head, ...mentions.slice(1).map((_, i) => (i === mentions.length - 2 ? " and " : ", ")), "."];
+	const template = Object.assign([...strings], { raw: [...strings] }) as unknown as TemplateStringsArray;
+	return tag.toLayer({ description: "Answer the question of one custom Classifier about one pull request." })(template, ...mentions);
+}
 
 /** What one agent of a Run is asked: as `AgentRequest` of the Durable runtime gives it. */
 export interface AgentAsk {
@@ -450,6 +608,11 @@ export interface AgentAsk {
 	readonly prompt: string;
 	readonly output: { readonly name: string };
 	readonly checkout?: string;
+	/** The names of the host tools that the agent may call, and the scope that they act with. */
+	readonly tools?: readonly string[];
+	readonly scope?: unknown;
+	/** The time budget: the agent stops at `at` on the Instance clock, which `now` reads. */
+	readonly deadline?: { readonly at: number; readonly now: () => number };
 }
 
 /** The output of an agent, or why it has none. */
@@ -459,6 +622,10 @@ export interface AgentAnswer {
 	readonly error: string | undefined;
 	/** The Spend limit that ended the agent before its next model call, when it ended with no output. */
 	readonly stopped?: SpendStop;
+	/** The budget of the agent that stopped it: its time or its cost. */
+	readonly over?: "time" | "cost";
+	/** The cost of the conversation when its cost budget stopped it, in US dollars. */
+	readonly costUsd?: number;
 }
 
 /** Runs the agents of Review Runs: one session for each agent key of a Run. */
@@ -471,6 +638,12 @@ export class ReviewAgents extends Context.Service<
 
 type AnyClient = AI.ProcessClient<CheckoutFolder>;
 
+/** Waits until the Instance clock reaches the deadline. It looks every 100 ms of real time, so a test clock moves it. */
+const passed = (deadline: { readonly at: number; readonly now: () => number }) =>
+	Effect.gen(function* () {
+		while (deadline.now() < deadline.at) yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 100)));
+	});
+
 export const ReviewAgentsLive = Layer.effect(
 	ReviewAgents,
 	Effect.gen(function* () {
@@ -480,11 +653,17 @@ export const ReviewAgentsLive = Layer.effect(
 		const deepVerifier = (yield* DeepVerifier) as unknown as AnyClient;
 		const followUp = (yield* FollowUp) as unknown as AnyClient;
 		const deepFollowUp = (yield* DeepFollowUp) as unknown as AnyClient;
+		const classifiers = new Map<string, AnyClient>();
+		for (const [name, { tag }] of CLASSIFIERS) classifiers.set(name, (yield* (tag as typeof Verifier)) as unknown as AnyClient);
 		const clientOf = (key: string, ask: AgentAsk): AnyClient | undefined => {
 			const deep = ask.role === "deep_verifier";
 			if (ask.output.name === "submit_findings") return lenses[key.slice(key.indexOf("/") + 1)];
 			if (ask.output.name === "submit_verdict") return deep ? deepVerifier : verifier;
 			if (ask.output.name === "submit_follow_up") return deep ? deepFollowUp : followUp;
+			if (ask.output.name === "submit_classification") {
+				const tools = new Set(ask.tools ?? []);
+				return classifiers.get(classifierName({ code: ask.checkout !== undefined, findings: tools.has("post_finding"), comment: tools.has("post_comment") }));
+			}
 			return undefined;
 		};
 		return {
@@ -493,13 +672,24 @@ export const ReviewAgentsLive = Layer.effect(
 					const client = clientOf(key, ask);
 					if (client === undefined) return yield* Effect.die(new Error(`No Review agent for ${key} with ${ask.output.name}`));
 					const name = objectKey(instance, `${runName}/${key}`);
-					yield* client.start(name, { as: Context.make(CheckoutFolder, { folder: ask.checkout ?? null }) });
+					const as = Context.add(Context.make(CheckoutFolder, { folder: ask.checkout ?? null }), AgentScope, { instance, scope: ask.scope ?? null });
+					yield* client.start(name, { as: as as never });
 					const session = client.get(name);
 					// The same request ID after a restart: a session that answered gives the answer it stored.
-					yield* session.prompt(ask.prompt, { requestId: "start" });
+					const answered = session.prompt(ask.prompt, { requestId: "start" });
+					if (ask.deadline === undefined) yield* answered;
+					else {
+						const late = yield* Effect.raceFirst(Effect.as(answered, false), Effect.as(passed(ask.deadline), true));
+						if (late) {
+							// The model may never answer: the interrupt does not wait for it.
+							yield* Effect.forkDetach(Effect.ignore(session.interrupt));
+							return { value: undefined, error: undefined, over: "time" as const };
+						}
+					}
 					let value: unknown;
 					let error: string | undefined;
 					let stopped: SpendStop | undefined;
+					let spent: number | undefined;
 					let after: number | undefined;
 					do {
 						const page = yield* session.history({ take: 100, ...(after !== undefined && { after }) });
@@ -509,9 +699,11 @@ export const ReviewAgentsLive = Layer.effect(
 							if (output) value = output.input;
 							if (item.text.startsWith(MODEL_ERROR)) error = item.text.slice(MODEL_ERROR.length);
 							if (item.text.startsWith(SPEND_STOP)) stopped = JSON.parse(item.text.slice(SPEND_STOP.length)) as SpendStop;
+							if (item.text.startsWith(BUDGET_STOP)) spent = (JSON.parse(item.text.slice(BUDGET_STOP.length)) as { cost: number }).cost;
 						}
 						after = page.next;
 					} while (after !== undefined);
+					if (spent !== undefined) return { value: undefined, error: undefined, over: "cost" as const, costUsd: spent };
 					if (value !== undefined) return { value, error: undefined };
 					return { value, error, ...(stopped !== undefined && { stopped }) };
 				}),

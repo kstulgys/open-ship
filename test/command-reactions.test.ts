@@ -1,13 +1,20 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { forgeHttpError } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
 import { issueCommentPayload } from "./harness/webhooks.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const MAINTAINER = "maintainer";
 const MANUAL_REVIEW_AND_STEWARD = { review: { trigger: "manual" }, steward: { mode: "manual" } };
 
-describe("Reactions on Commands", () => {
+describe.each(RUNTIMES)("Reactions on Commands (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -15,7 +22,7 @@ describe("Reactions on Commands", () => {
 	});
 
 	async function start(config: Record<string, unknown> = { review: { trigger: "manual" } }): Promise<TestInstance> {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, config);
 		t.forge.setPermission(REPO, MAINTAINER, "write");
 		return t;
@@ -70,7 +77,8 @@ describe("Reactions on Commands", () => {
 		});
 	}
 
-	it("puts confused on `@open-ship steward` that a Steward Spend limit stops", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("puts confused on `@open-ship steward` that a Steward Spend limit stops", async () => {
 		const t = await start({ ...MANUAL_REVIEW_AND_STEWARD, spend_limits: { steward_per_pull_request: 0 } });
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 20 });
 
@@ -81,7 +89,8 @@ describe("Reactions on Commands", () => {
 		expect(t.forge.comments(REPO, 20).map((c) => c.body)).toEqual([expect.stringContaining("did not start the Steward")]);
 	});
 
-	it("puts eyes on `@open-ship steward` when a Steward session runs already", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("puts eyes on `@open-ship steward` when a Steward session runs already", async () => {
 		const t = await start(MANUAL_REVIEW_AND_STEWARD);
 		const pr = await t.forge.addGitPullRequest(
 			{ repo: REPO, number: 21 },
@@ -97,7 +106,8 @@ describe("Reactions on Commands", () => {
 		expect(t.forge.reactions(REPO, second.commentId)).toEqual(["eyes"]);
 	});
 
-	it("keeps eyes on `@open-ship steward` when GitHub redelivers its webhook, and starts no second session", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("keeps eyes on `@open-ship steward` when GitHub redelivers its webhook, and starts no second session", async () => {
 		const t = await start(MANUAL_REVIEW_AND_STEWARD);
 		const pr = await t.forge.addGitPullRequest(
 			{ repo: REPO, number: 22 },

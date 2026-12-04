@@ -1,9 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { DEFAULT_POLICY_NOTE } from "../src/approvals/evaluate.ts";
 import { diffOf, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 
@@ -23,7 +27,10 @@ function controlPlanePolicy(mode: "enforce" | "observe"): ConfigObject {
 	};
 }
 
-describe("Default Policy", () => {
+describe.each(RUNTIMES)("Default Policy (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -32,7 +39,7 @@ describe("Default Policy", () => {
 
 	/** An Instance with a Default Policy and a Default Repo config that reviews each new pull request. */
 	async function start(policy: ConfigObject = controlPlanePolicy("enforce"), edit?: (c: ConfigObject) => void): Promise<TestInstance> {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => {
 				c.repo_defaults = { review: { trigger: "once" } };
 				c.default_policy = policy;
@@ -196,18 +203,18 @@ describe("Default Policy", () => {
 		expect((error as Error).message).toContain("default_policy: `mode`");
 		expect((error as Error).message).toContain("default_policy: `rules[0].verdict.open_ship`");
 
-		instance = await TestInstance.start({ boot: false, config: (c) => (c.default_policy = broken) });
+		instance = await startOn({ boot: false, config: (c) => (c.default_policy = broken) });
 		await expect(instance.checkConfig()).rejects.toThrow("default_policy: `version`: must be 1");
-		await expect(TestInstance.start({ config: (c) => (c.default_policy = ["approves"]) })).rejects.toThrow("default_policy: must be a mapping");
+		await expect(startOn({ config: (c) => (c.default_policy = ["approves"]) })).rejects.toThrow("default_policy: must be a mapping");
 	});
 
 	it("check-config says whether a Default Policy is set, and its mode", async () => {
-		instance = await TestInstance.start({ boot: false, config: (c) => (c.default_policy = controlPlanePolicy("observe")) });
+		instance = await startOn({ boot: false, config: (c) => (c.default_policy = controlPlanePolicy("observe")) });
 		const set = await instance.checkConfigOutput({ skipSandbox: true });
 		expect(set.stdout).toContain("Default Policy (default_policy): set, mode observe. Each Repo with no .open-ship/approvals.yml and no .open-ship/approvals.yaml gets it.");
 		await instance.close();
 
-		instance = await TestInstance.start({ boot: false });
+		instance = await startOn({ boot: false });
 		const unset = await instance.checkConfigOutput({ skipSandbox: true });
 		expect(unset.stdout).toContain("Default Policy (default_policy): not set. A Repo with no .open-ship/approvals.yml and no .open-ship/approvals.yaml gets no Approvals Check.");
 	});

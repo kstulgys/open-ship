@@ -198,8 +198,7 @@ describe.each(RUNTIMES)("A later automatic Review (%s)", (runtime) => {
 		expect(newestReview(t, 5).comments.map((c) => `${c.path}:${c.line}`).sort()).toEqual(["src/avg.ts:2", "src/sum.ts:2"]);
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("still counts an open Important Finding of the first Review, so open-ship/code_review fails", async () => {
+	it("still counts an open Important Finding of the first Review, so open-ship/code_review fails", async () => {
 		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, { review: { trigger: "every-push" } });
 		t.forge.setPolicy(REPO, RELAX_ON_CLEAN_REVIEW);

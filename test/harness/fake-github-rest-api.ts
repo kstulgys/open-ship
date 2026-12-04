@@ -127,6 +127,15 @@ export class FakeGitHubRestApi {
 					})),
 				};
 			}
+			if (method === "GET" && tail === "/commits") {
+				const authors = await forge.listCommitAuthors(pr);
+				return { status: 200, json: authors.map((login) => ({ author: { login }, committer: { login: "web-flow" } })) };
+			}
+			const dismissal = /^\/reviews\/(\d+)\/dismissals$/.exec(tail);
+			if (method === "PUT" && dismissal) {
+				await forge.dismissReview(pr, Number(dismissal[1]), body.message);
+				return { status: 200, json: { id: Number(dismissal[1]), state: "DISMISSED" } };
+			}
 			if (method === "POST" && tail === "/reviews") {
 				if (body.event === "APPROVE") {
 					const r = await forge.postApproval(pr, { commitId: body.commit_id, body: body.body });

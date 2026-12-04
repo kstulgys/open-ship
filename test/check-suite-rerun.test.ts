@@ -1,6 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakeCheck, FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 // The "Re-run all checks" button on the page of an Open Ship Check sends `check_suite.rerequested` for the check suite
 // of the GitHub App. Each Open Ship Check in the suite works as its own re-run button: the Review Check as
@@ -42,7 +46,10 @@ function reviewChecks(t: TestInstance, pr: FakePullRequest): readonly FakeCheck[
 	return t.forge.checks(REPO).filter((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
 }
 
-describe("Re-run all checks", () => {
+describe.each(RUNTIMES)("Re-run all checks (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -51,7 +58,7 @@ describe("Re-run all checks", () => {
 
 	/** An Instance where each pull request gets an automatic Review and an Approvals Check that reads `repo/change_risk`. */
 	async function start(): Promise<TestInstance> {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
 		t.forge.setPolicy(REPO, RELAX_ON_LOW_RISK);
 		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
@@ -133,7 +140,7 @@ describe("Re-run all checks", () => {
 	});
 
 	it("re-runs the Checks of each pull request whose head commit is the suite's commit", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
 		const headSha = "shared1".padEnd(40, "0");
 		const prs = [t.forge.addPullRequest({ repo: REPO, number: 4, headSha }), t.forge.addPullRequest({ repo: REPO, number: 5, headSha })];
@@ -155,7 +162,7 @@ describe("Re-run all checks", () => {
 	});
 
 	it("waits in the harness for the Review of the pull request itself, not of another pull request on the same commit", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
 		const headSha = "shared2".padEnd(40, "0");
 		const first = t.forge.addPullRequest({ repo: REPO, number: 6, headSha });

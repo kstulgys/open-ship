@@ -72,6 +72,17 @@ export const MAX_OPEN_FINDINGS = 16;
 /** The longest text that the `comment` tool posts. */
 export const MAX_COMMENT_CHARS = 5000;
 
+/** What the model reads about each tool with which a Classifier run posts on the pull request, by tool name. */
+export const POSTING_TOOL_DESCRIPTIONS = {
+	post_finding: `Post a Finding on a line of the diff, as a review thread. Each Finding names one problem. The Classifier may have at most ${MAX_OPEN_FINDINGS} open Findings on the pull request; resolve one of yours to post another.`,
+	resolve_finding: "Resolve one of your own open Findings on this pull request, by its ID, when it no longer applies.",
+	reopen_finding: "Open one of your own resolved Findings on this pull request again, by its ID, when it applies again.",
+	post_comment: `Post one comment on the pull request that explains your answer, in Markdown, at most ${MAX_COMMENT_CHARS.toLocaleString("en-US")} characters. A later call replaces the text, and a later run edits the same comment.`,
+} as const;
+
+/** What the model reads about the output tool of a Classifier run. */
+export const CLASSIFICATION_DESCRIPTION = "Submit your answer: one value for each output of the Classifier, then stop. Call it exactly once, at the end.";
+
 export type OutputDefinition =
 	| { readonly type: "criteria" | "ordinal"; readonly values: readonly string[]; readonly description?: string }
 	| { readonly type: "numeric"; readonly min: number; readonly max: number; readonly description?: string };
@@ -575,7 +586,7 @@ type Classification = { answers: { output: string; value: string }[] };
 
 const ClassificationOutput = defineAgentOutput<Classification>({
 	name: "submit_classification",
-	description: "Submit your answer: one value for each output of the Classifier, then stop. Call it exactly once, at the end.",
+	description: CLASSIFICATION_DESCRIPTION,
 	parameters: obj({
 		answers: arr(
 			obj({
@@ -739,7 +750,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 
 	const postFinding = defineHostTool<{ path: string; line: number; severity: Severity; body: string }>({
 		name: "post_finding",
-		description: `Post a Finding on a line of the diff, as a review thread. Each Finding names one problem. The Classifier may have at most ${MAX_OPEN_FINDINGS} open Findings on the pull request; resolve one of yours to post another.`,
+		description: POSTING_TOOL_DESCRIPTIONS.post_finding,
 		parameters: obj({
 			path: str({ description: "File path relative to the repository root" }),
 			line: int({ description: "A line of the new version of the file that the diff adds or shows" }),
@@ -772,7 +783,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 
 	const resolveFinding = defineHostTool<{ id: string }>({
 		name: "resolve_finding",
-		description: "Resolve one of your own open Findings on this pull request, by its ID, when it no longer applies.",
+		description: POSTING_TOOL_DESCRIPTIONS.resolve_finding,
 		parameters: obj({ id: str({ description: "The Finding ID, such as f-1a2b3c4d" }) }),
 		async execute(args, call) {
 			const scope = call.scope as unknown as ToolScope;
@@ -793,7 +804,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 
 	const reopenFinding = defineHostTool<{ id: string }>({
 		name: "reopen_finding",
-		description: "Open one of your own resolved Findings on this pull request again, by its ID, when it applies again.",
+		description: POSTING_TOOL_DESCRIPTIONS.reopen_finding,
 		parameters: obj({ id: str({ description: "The Finding ID, such as f-1a2b3c4d" }) }),
 		async execute(args, call) {
 			const scope = call.scope as unknown as ToolScope;
@@ -816,7 +827,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 
 	const commentTool = defineHostTool<{ text: string }>({
 		name: "post_comment",
-		description: `Post one comment on the pull request that explains your answer, in Markdown, at most ${MAX_COMMENT_CHARS.toLocaleString("en-US")} characters. A later call replaces the text, and a later run edits the same comment.`,
+		description: POSTING_TOOL_DESCRIPTIONS.post_comment,
 		parameters: obj({ text: str({ description: "The comment, in Markdown" }) }),
 		async execute(args, call) {
 			const scope = call.scope as unknown as ToolScope;
