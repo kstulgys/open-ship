@@ -328,6 +328,7 @@ export class TestInstance {
 				}).pipe(Effect.orDie),
 			) as never;
 		await server.run(EffectTestClock.setTime(this.clock.now()));
+		kept.sagas.resumeLate(() => void server.run(resumeSagas(kept)));
 		if (kept.booted) {
 			await server.run(resumeRuns(kept.domain));
 			await server.run(resumeSagas(kept));

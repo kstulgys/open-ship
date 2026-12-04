@@ -1,7 +1,8 @@
 // The Repo aggregate: the Runs that belong to a Repo, not to one pull request run. It holds the Repo config check of each
-// head commit that changes the Repo config, and the Merge queue stamp of each merge group delivery. Its id is the
+// head commit that changes the Repo config, the Merge queue stamp of each merge group delivery, and the Policy change Run
+// of each push that changes the Policy. Its id is the
 // Instance id, a slash and `owner/repo`, so two Instances on one Instance stack never share one. The policies and the
-// saga that carry out these Runs are in `repo-runs.ts`.
+// saga that carry out these Runs are in `repo-runs.ts`; the Policy change Run is in `src/approvals/approvals-sagas.ts`.
 import * as Domain from "@alchemy.run/domain";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -34,6 +35,11 @@ export const RepoState = Schema.Struct({
 	configChecks: Schema.Record(Schema.String, RepoRun),
 	/** The Merge queue stamps, by Run name (`owner/repo/merge-queue/<sha>/<delivery>`). */
 	stamps: Schema.Record(Schema.String, RepoRun),
+	/** The Policy change Runs, by Run name (`owner/repo/policy-change/<delivery>`). */
+	policyChanges: Schema.Record(
+		Schema.String,
+		Schema.Struct({ status: Schema.Literals(["running", "done"]), startedAt: Schema.Number, endedAt: Schema.optional(Schema.Number) }),
+	),
 });
 export type RepoState = typeof RepoState.Type;
 
@@ -83,13 +89,32 @@ export class EndStamp extends Domain.Command("EndStamp", {
 	events: [StampEnded],
 }) {}
 
+export class PolicyChangeStarted extends Domain.Event("PolicyChangeStarted", { run: Schema.String, at: Schema.Number }) {}
+
+export class PolicyChangeEnded extends Domain.Event("PolicyChangeEnded", { run: Schema.String, at: Schema.Number }) {}
+
+/**
+ * Start a Policy change Run: a push to the default branch changed the Policy. A Run of this name that exists (a
+ * redelivered push) records nothing.
+ */
+export class StartPolicyChange extends Domain.Command("StartPolicyChange", {
+	input: { repo: RepoId, run: Schema.String },
+	events: [PolicyChangeStarted],
+}) {}
+
+/** The Policy change Run ended. For a Run that does not run, it records nothing. */
+export class EndPolicyChange extends Domain.Command("EndPolicyChange", {
+	input: { repo: RepoId, run: Schema.String },
+	events: [PolicyChangeEnded],
+}) {}
+
 const millis = (now: DateTime.Utc) => DateTime.toEpochMillis(now);
 
 export class Repo extends Domain.Aggregate("Repo", {
 	id: RepoId,
 	state: RepoState,
-	initial: { configChecks: {}, stamps: {} },
-	commands: [RequestConfigCheck, EndConfigCheck, RequestStamp, EndStamp],
+	initial: { configChecks: {}, stamps: {}, policyChanges: {} },
+	commands: [RequestConfigCheck, EndConfigCheck, RequestStamp, EndStamp, StartPolicyChange, EndPolicyChange],
 	keyOf: (command) => command.repo,
 	decide: {
 		RequestConfigCheck: (state, { run, pullRequest, headSha }, { now }) =>
@@ -99,6 +124,10 @@ export class Repo extends Domain.Aggregate("Repo", {
 		RequestStamp: (state, { run, headSha, headRef, baseRef }, { now }) =>
 			state.stamps[run] === undefined ? [new StampRequested({ run, headSha, headRef, baseRef, at: millis(now) })] : [],
 		EndStamp: (state, { run, outcome }, { now }) => (state.stamps[run]?.status === "running" ? [new StampEnded({ run, outcome, at: millis(now) })] : []),
+		StartPolicyChange: (state, { run }, { now }) =>
+			state.policyChanges[run] === undefined ? [new PolicyChangeStarted({ run, at: millis(now) })] : [],
+		EndPolicyChange: (state, { run }, { now }) =>
+			state.policyChanges[run]?.status === "running" ? [new PolicyChangeEnded({ run, at: millis(now) })] : [],
 	},
 	evolve: {
 		ConfigCheckRequested: (state, { run, pullRequest, headSha, at }) => ({
@@ -116,6 +145,14 @@ export class Repo extends Domain.Aggregate("Repo", {
 		StampEnded: (state, { run, outcome, at }) => {
 			const found = state.stamps[run];
 			return found === undefined ? state : { ...state, stamps: { ...state.stamps, [run]: { ...found, status: outcome, endedAt: at } } };
+		},
+		PolicyChangeStarted: (state, { run, at }) => ({
+			...state,
+			policyChanges: { ...state.policyChanges, [run]: { status: "running" as const, startedAt: at } },
+		}),
+		PolicyChangeEnded: (state, { run, at }) => {
+			const found = state.policyChanges[run];
+			return found === undefined ? state : { ...state, policyChanges: { ...state.policyChanges, [run]: { ...found, status: "done" as const, endedAt: at } } };
 		},
 	},
 }) {}
