@@ -12,6 +12,7 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { DockerPool } from "./docker-pool.ts";
 import { type HostName, hostName, isProtectedStage, nodeCount, protectedStages } from "./host.ts";
 
 /**
@@ -53,7 +54,7 @@ export const Cluster: Layer.Layer<Rivet.Cluster, never, any> = Layer.unwrap(
 ).pipe(Layer.orDie);
 
 const pools = {
-	docker: (replicas: number) => RivetDocker.SwarmPool("Nodes", { replicas }),
+	docker: (replicas: number) => DockerPool("Nodes", { replicas }),
 	fly: (replicas: number) => RivetFly.MachinePool("Nodes", { replicas }),
 	hetzner: (replicas: number) => RivetHetzner.ServerPool("Nodes", { replicas }),
 	"rivet-cloud": (nodeCount: number) => RivetCloud.Pool("Nodes", { nodeCount }),

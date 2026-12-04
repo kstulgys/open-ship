@@ -153,7 +153,7 @@ An Instance stack runs on your computer, with the server at `https://<machine>.<
 
 ## Tutorials 02 to 07 on a home server
 
-Tutorials 02 to 07 continue on the Fly Instance of tutorial 01. Their steps work the same on a home server: a change of the Instance config is an edit of `open-ship.yml` or `.env`, a `check-config`, and `bun alchemy deploy --stage prod` in the clone (see [Change the Instance config](../hosting.md#change-the-instance-config)). Use the Funnel URL in place of `https://<app>.fly.dev`. In tutorial 03, the Steward runs its Sandboxes on Fly Sprites: a Sprites token works from any host. The `docker` Sandbox backend does not run on an Instance stack in 0.4.0 (see [The Steward on Docker](../hosting/docker.md#the-steward-on-docker)).
+Tutorials 02 to 07 continue on the Fly Instance of tutorial 01. Their steps work the same on a home server: a change of the Instance config is an edit of `open-ship.yml` or `.env`, a `check-config`, and `bun alchemy deploy --stage prod` in the clone (see [Change the Instance config](../hosting.md#change-the-instance-config)). Use the Funnel URL in place of `https://<app>.fly.dev`. In tutorial 03, the Steward runs its Sandboxes on Fly Sprites: a Sprites token works from any host. On a home server, the `docker` Sandbox backend also works: the node starts the Sandbox containers on the Docker of the computer (see [The Steward on Docker](../hosting/docker.md#the-steward-on-docker)).
 
 ## Next
 

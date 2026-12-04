@@ -1,6 +1,7 @@
 // A fake of the part of the GitHub REST and GraphQL API that a Review calls, over the fake Forge. The GitHub Forge
 // module talks to it over HTTP, so a test runs the real GitHub client: its authentication, its routes and its paging.
 import { execFile } from "node:child_process";
+import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -20,6 +21,20 @@ const STATES: Readonly<Record<SubmittedReview["state"], string>> = {
 /** What a route answers: JSON, or raw bytes with a content type. */
 type Answer = { status: number; json?: unknown; bytes?: Buffer; type?: string };
 
+/** The GitHub App that `serveApp` creates: what the manifest conversion gives, with a private key that signs. */
+export interface FakeApp {
+	readonly id: number;
+	readonly slug: string;
+	readonly pem: string;
+	readonly webhook_secret: string;
+	readonly client_id: string;
+	readonly client_secret: string;
+	readonly html_url: string;
+}
+
+/** The installation of the app of `serveApp` on each Repo, and the token that it gives. */
+const INSTALLATION_ID = 9001;
+
 export class FakeGitHubRestApi {
 	readonly #forge: FakeForge;
 	readonly #accepts: (authorization: string | undefined) => boolean;
@@ -35,6 +50,23 @@ export class FakeGitHubRestApi {
 	readonly gitCalls: string[] = [];
 	/** Git calls that `holdGit` holds: each one goes on when its function is called. */
 	#held: (() => void)[] | undefined;
+	/** The app of `serveApp` and its installation token, when the test serves one. */
+	#app: { readonly app: FakeApp; readonly token: string } | undefined;
+	/** Each code that the manifest flow exchanged for the app. */
+	readonly conversions: string[] = [];
+
+	/**
+	 * Serve a GitHub App, as GitHub does after the setup page creates it: the manifest conversion gives the app, and a JWT
+	 * signed with its private key gives the installation of each Repo and an installation token. A call with that token
+	 * passes; the other calls still go through `accepts`.
+	 */
+	serveApp(app: Omit<FakeApp, "pem"> = { id: 4242, slug: "open-ship-acme", webhook_secret: "whsec-from-github", client_id: "Iv1.abc123", client_secret: "client-secret-from-github", html_url: "https://github.com/apps/open-ship-acme" }): FakeApp {
+		const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+		const pem = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+		const served = { ...app, pem };
+		this.#app = { app: served, token: `ghs_fake_installation_${app.id}` };
+		return served;
+	}
 
 	/** `accepts`: whether a call with this `Authorization` header may go on; the others get 401. */
 	constructor(forge: FakeForge, accepts: (authorization: string | undefined) => boolean) {
@@ -78,7 +110,10 @@ export class FakeGitHubRestApi {
 		const text = Buffer.concat(chunks).toString("utf8");
 		// biome-ignore lint: request bodies are free-form JSON.
 		const body: any = text === "" ? {} : JSON.parse(text);
-		if (!this.#accepts(req.headers.authorization)) {
+		const app = this.#appRoute(method, url.pathname, req.headers.authorization);
+		if (app !== undefined) return app;
+		const installed = this.#app !== undefined && req.headers.authorization === `token ${this.#app.token}`;
+		if (!installed && !this.#accepts(req.headers.authorization)) {
 			this.refused.push(route);
 			return { status: 401, json: { message: "Bad credentials" } };
 		}
@@ -305,7 +340,7 @@ export class FakeGitHubRestApi {
 		const body = Buffer.concat(chunks);
 		const basic = /^Basic (\S+)$/i.exec(req.headers.authorization ?? "");
 		const [user, token] = basic ? Buffer.from(basic[1]!, "base64").toString("utf8").split(":") : [];
-		if (user !== "x-access-token" || !this.#accepts(`token ${token}`)) {
+		if (user !== "x-access-token" || (token !== this.#app?.token && !this.#accepts(`token ${token}`))) {
 			this.refused.push(route);
 			res.writeHead(401, { "www-authenticate": 'Basic realm="fake GitHub"' }).end();
 			return;
@@ -358,6 +393,38 @@ export class FakeGitHubRestApi {
 			if (this.#held === held) this.#held = undefined;
 			for (const go of held.splice(0)) go();
 		};
+	}
+
+	/** The routes of the app of `serveApp`, or undefined for another route. */
+	#appRoute(method: string, path: string, authorization: string | undefined): Answer | undefined {
+		if (this.#app === undefined) return undefined;
+		const conversion = /^\/app-manifests\/([^/]+)\/conversions$/.exec(path);
+		if (method === "POST" && conversion) {
+			this.conversions.push(conversion[1]!);
+			return { status: 201, json: this.#app.app };
+		}
+		const installation = method === "GET" && /^\/repos\/[^/]+\/[^/]+\/installation$/.test(path);
+		const token = method === "POST" && path === `/app/installations/${INSTALLATION_ID}/access_tokens`;
+		const self = method === "GET" && path === "/app";
+		if (!installation && !token && !self) return undefined;
+		if (!this.#signedByApp(authorization)) {
+			this.refused.push(`${method} ${path}`);
+			return { status: 401, json: { message: "A JSON web token could not be decoded" } };
+		}
+		if (self) return { status: 200, json: { id: this.#app.app.id, slug: this.#app.app.slug, name: this.#app.app.slug, html_url: this.#app.app.html_url } };
+		if (installation) return { status: 200, json: { id: INSTALLATION_ID, app_id: this.#app.app.id } };
+		return { status: 201, json: { token: this.#app.token, expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+	}
+
+	/** Whether `authorization` is `Bearer <JWT>` with an RS256 signature of the app's private key and the app ID as issuer. */
+	#signedByApp(authorization: string | undefined): boolean {
+		const jwt = /^bearer (.+)$/i.exec(authorization ?? "")?.[1];
+		const parts = jwt?.split(".");
+		if (parts?.length !== 3) return false;
+		const [header, payload, signature] = parts as [string, string, string];
+		const key = createPublicKey(this.#app!.app.pem);
+		if (!verify("RSA-SHA256", Buffer.from(`${header}.${payload}`), key, Buffer.from(signature, "base64url"))) return false;
+		return String(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")).iss) === String(this.#app!.app.id);
 	}
 
 	#unknown(route: string): Answer {

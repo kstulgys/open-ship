@@ -10,7 +10,7 @@ Follow the page of your host under [Platforms](../hosting.md#platforms), with th
 
 - Use your 0.3 `open-ship.yml`, changed as the next section tells.
 - Keep the GitHub App of 0.3. Do not run `setup`. Put its keys in `.env` as [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack) tells. When the setup page of 0.3 made the app, the keys are in `github-app/` of the 0.3 data folder, and `github-app/app.json` has the app ID.
-- Keep `OPEN_SHIP_SIGN_IN_KEY` of 0.3. The import opens each Personal sign-in with it.
+- Keep `OPEN_SHIP_SIGN_IN_KEY` of 0.3. The import opens each Personal sign-in and the Subscription sign-ins of `open-ship login` with it.
 
 Do not change the webhook URL of the GitHub App yet. Until step 4, the 0.3 Instance takes the webhooks.
 
@@ -20,8 +20,8 @@ Do not change the webhook URL of the GitHub App yet. Until step 4, the 0.3 Insta
 
 - `github.private_key_file`, `github.webhook_secret_file` and `dashboard.client_secret_file` name files that the nodes do not have. Replace them with `private_key_env`, `webhook_secret_env` and `client_secret_env`, and put the values in `.env`.
 - With no `github.app_id`, the 0.3 Instance read the GitHub App from `github-app/` of its data folder. The nodes cannot read it. Add the `github` block with `app_id` from `github-app/app.json`, and, with the `dashboard` block, `client_id` from the same file.
-- `sandbox.backend`: the `docker` and `local` backends do not run on an Instance stack in 0.4.0 (see [The Steward on Docker](docker.md#the-steward-on-docker)). Use `sprites`, `e2b` or `remote`.
-- A Credential of type `subscription` does not work on an Instance stack in 0.4.0: the nodes cannot read the sign-in that `open-ship login` stored in the data folder. Use an API key, or Personal sign-ins.
+- `sandbox.backend`: the `docker` backend runs only on the Docker host, where each node mounts the socket of the Docker daemon (see [The Steward on Docker](docker.md#the-steward-on-docker)). On Fly, Hetzner and Rivet Cloud, use `sprites`, `e2b` or `remote`. The `local` backend does not run on an Instance stack.
+- A Credential of type `subscription` reads its sign-in from the Instance aggregate. The import in step 3 moves the sign-ins of `sign-ins.enc` there, so you do not sign in again.
 - `data_dir` and `server` have no effect on where the stack keeps its state.
 
 Check the config before the deploy:
@@ -42,18 +42,18 @@ Stop the 0.3 Instance, so that it records no more Spend. Then copy its data fold
   mkdir data-0.3 && tar xzf data-0.3.tgz -C data-0.3
   ```
 
-- Fly: copy the files while the Machine runs, then stop it. `fly ssh sftp get` copies one file at a time, so copy `spend.sqlite`, `state.sqlite` and each file in `personal-sign-ins/`:
+- Fly: copy the files while the Machine runs, then stop it. `fly ssh sftp get` copies one file at a time, so copy `spend.sqlite`, `state.sqlite`, `sign-ins.enc` and each file in `personal-sign-ins/`:
 
   ```sh
   fly ssh sftp shell
-  # in the sftp shell: get /data/spend.sqlite, get /data/state.sqlite, and get each /data/personal-sign-ins/<login>.enc
+  # in the sftp shell: get /data/spend.sqlite, get /data/state.sqlite, get /data/sign-ins.enc, and get each /data/personal-sign-ins/<login>.enc
   fly scale count 0
   ```
 
 - Railway: download the volume from the volume backups of the service, then delete the service. The Railway template is retired (see [Railway](railway.md)).
 - Kubernetes: scale the StatefulSet to 0, then copy the volume.
 
-The import reads `spend.sqlite`, `state.sqlite` and `personal-sign-ins/`.
+The import reads `spend.sqlite`, `state.sqlite`, `sign-ins.enc` and `personal-sign-ins/`.
 
 ## 3. Import
 
@@ -65,7 +65,7 @@ set -a; . ./rivet.env; set +a
 bun src/cli.ts import-0.3 ./data-0.3
 ```
 
-`import-0.3` opens each Personal sign-in with the sign-in key before it writes anything. When one does not open, it exits with code 1 and imports nothing. When the Instance config has no sign-in key, it imports the Spend and says that the sign-ins are not imported. A second run imports nothing again, so a run that stopped part way can run again.
+`import-0.3` opens each Personal sign-in and `sign-ins.enc` with the sign-in key before it writes anything. When one does not open, it exits with code 1 and imports nothing. When the Instance config has no sign-in key, it imports the Spend and says that the Personal sign-ins are not imported. It imports `sign-ins.enc` only when the Instance has no Subscription sign-ins yet, so a sign-in from `login` on the new Instance stays. A second run imports nothing again, so a run that stopped part way can run again.
 
 **Done when:** `import-0.3` prints what it imported, and `bun src/cli.ts personal-sign-ins list` lists the Personal sign-ins of 0.3. Delete `rivet.env`.
 

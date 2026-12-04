@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FakeForge } from "./harness/fake-forge.ts";
 import { pullRequestPayload, signPayload } from "./harness/webhooks.ts";
+import { NODE_IMAGE_CONTEXT } from "../src/stack/docker-pool.ts";
 import { StackCli } from "./stack/stack-cli.ts";
 
 const WEBHOOK_SECRET = "stack-test-webhook-secret";
@@ -40,6 +41,19 @@ describe("The Instance stack on Docker, on the protected stage prod", () => {
 		expect((await post(await signPayload(WEBHOOK_SECRET, body))).status).toBe(202);
 		expect((await post("sha256=00")).status).toBe(401);
 		await forge.dispose();
+	});
+
+	// test/instance-stack-docker-sandbox.test.ts runs a Steward round with the docker Sandbox backend on a real Docker.
+	it("runs the nodes from the node image with git and the docker CLI, with the socket of the Docker daemon mounted", async () => {
+		const docker = JSON.parse(await readFile(join(stack.folder, "docker", "state.json"), "utf8"));
+		const nodes = docker.services.find((s: { Spec: { Name: string } }) => s.Spec.Name.includes("nodesnodes"));
+		expect(nodes.Spec.TaskTemplate.ContainerSpec.Mounts).toContainEqual({ Type: "bind", Source: "/var/run/docker.sock", Target: "/var/run/docker.sock" });
+		const built = docker.images.map((image: { context: string }) => image.context);
+		expect(built).toContain(NODE_IMAGE_CONTEXT);
+		const dockerfile = await readFile(join(NODE_IMAGE_CONTEXT, "Dockerfile"), "utf8");
+		expect(dockerfile).toMatch(/apt-get install .*\bgit\b/);
+		expect(dockerfile).toContain("download.docker.com/linux/static/stable");
+		expect(dockerfile).toContain("bun add rivetkit@${RIVETKIT_VERSION}");
 	});
 
 	it("keeps no secret value in the stack state in plain text", async () => {

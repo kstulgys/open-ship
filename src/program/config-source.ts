@@ -7,13 +7,24 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { openSetupState, readSetupState, type SetupState } from "../forge/setup-page.ts";
-import { type Env, type InstanceConfig, InstanceConfigError, loadInstanceConfig } from "../instance-config/instance-config.ts";
+import { type Env, type InstanceConfig, InstanceConfigError, loadInstanceConfig, type StoredGitHubApp } from "../instance-config/instance-config.ts";
 import { type InstanceId, SELF_HOSTED } from "./instance-id.ts";
 
-/** An Instance as its config source gives it: ready to work, or in setup state because it has no GitHub App yet. */
+/**
+ * An Instance as its config source gives it: ready to work, or in setup state because its Instance config gives no GitHub
+ * App. In setup state, the Instance program looks for the app that the setup page keeps in the Instance aggregate:
+ * `signInKey` opens it, and `withApp` gives the Instance config with it.
+ */
 export type LoadedInstance =
 	| { readonly kind: "ready"; readonly config: InstanceConfig }
-	| { readonly kind: "setup"; readonly setup: SetupState };
+	| {
+			readonly kind: "setup";
+			readonly setup: SetupState;
+			/** The variable that holds the sign-in key, and its value when it is set. */
+			readonly signInKey: { readonly env: string; readonly value: string | undefined };
+			/** The Instance config with `app` as its GitHub App. Rejects with `InstanceConfigError` when the config is not valid. */
+			readonly withApp: (app: StoredGitHubApp) => Promise<InstanceConfig>;
+	  };
 
 /** The Instance stack has no Instance with this id. */
 export class UnknownInstance extends Data.TaggedError("UnknownInstance")<{ readonly instance: string }> {}
@@ -48,7 +59,8 @@ export interface SelfHostOptions {
  * The source of a self-hosted Instance stack: one Instance, `SELF_HOSTED`, which serves every installation and every
  * host name. It reads the Instance config once, as the Instance starts, and fails with the `InstanceConfigError` that a
  * start of the old runtime gives for the same config. With no GitHub App and no token broker, the Instance is in setup
- * state, and the source keeps the Setup token in the data folder.
+ * state, and the source keeps the Setup token in the data folder. The Instance program then ends setup state when the
+ * Instance aggregate has a GitHub App.
  */
 export const selfHostConfigSource = (options: SelfHostOptions): Layer.Layer<InstanceConfigSource, InstanceConfigError> =>
 	Layer.effect(
@@ -70,6 +82,13 @@ export const selfHostConfigSource = (options: SelfHostOptions): Layer.Layer<Inst
 
 async function loadSelfHosted(options: SelfHostOptions): Promise<LoadedInstance> {
 	const settings = await readSetupState(options.configPath, options.env);
-	if (settings) return { kind: "setup", setup: await openSetupState(settings, { log: options.log }) };
+	if (settings) {
+		return {
+			kind: "setup",
+			setup: await openSetupState(settings, { log: options.log }),
+			signInKey: settings.signInKey,
+			withApp: (app) => loadInstanceConfig(options.configPath, options.env, { storedApp: app }),
+		};
+	}
 	return { kind: "ready", config: await loadInstanceConfig(options.configPath, options.env) };
 }

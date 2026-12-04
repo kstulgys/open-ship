@@ -182,12 +182,44 @@ describe("import-0.3", () => {
 		expect(open.spend.total().cost).toBeNull();
 	});
 
+	it("lets a Model role use the Subscription sign-in that login stored on 0.3, with no new login, and imports it once", async () => {
+		const folder = await mkdtemp(join(tmpdir(), "open-ship-0.3-login-"));
+		try {
+			await writeDataFolder03(folder, {
+				subscriptionSignIns: { "scripted-sub": { type: "oauth", access: "access-login-0.3", refresh: "refresh-login-0.3", expires: Date.now() + 3_600_000 } },
+				signInKey: SIGN_IN_KEY.OPEN_SHIP_SIGN_IN_KEY,
+			});
+			const open = await TestInstance.start({
+				config: (c) => {
+					c.credentials.sub = { type: "subscription", provider: "scripted-sub" };
+					c.model_roles.lens = { provider: "scripted-sub", model: "scripted", credential: "sub" };
+				},
+				env: SIGN_IN_KEY,
+			});
+			instance = open;
+			open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
+
+			const output = await open.importData(folder);
+			const again = await open.importData(folder);
+
+			expect(output.code).toBe(0);
+			expect(output.stdout).toContain("Subscription sign-ins: imported (scripted-sub).");
+			expect(again.stdout).toContain("Subscription sign-ins: already on this Instance; the import keeps them.");
+			expect(again.stdout).toContain("Nothing to import");
+			open.subscription.replyWithFindings([]);
+			await commandReview(open, 8, "bob");
+			expect(open.subscription.accessTokens).toEqual(["access-login-0.3"]);
+		} finally {
+			await rm(folder, { recursive: true, force: true });
+		}
+	});
+
 	it("refuses a folder with no 0.3 data", async () => {
 		const open = await start();
 
 		const output = await open.importData(open.folder);
 
 		expect(output.code).toBe(1);
-		expect(output.stderr).toContain("has no spend.sqlite, no personal-sign-ins folder and no state.sqlite");
+		expect(output.stderr).toContain("has no spend.sqlite, no personal-sign-ins folder, no sign-ins.enc and no state.sqlite");
 	});
 });

@@ -1,10 +1,12 @@
-// The sign-in store keeps Subscription sign-ins in one file on the data volume, encrypted with AES-256-GCM. The key
-// comes from an environment variable that the Instance config names. It implements pi-ai's CredentialStore, so pi-ai
-// refreshes an expired token inside `modify`, under the store's lock.
+// The sign-in store keeps the Subscription sign-ins sealed with AES-256-GCM, in one file on the data volume or in one
+// record of the Instance aggregate. The key comes from an environment variable that the Instance config names. It
+// implements pi-ai's CredentialStore, so pi-ai refreshes an expired token inside `modify`, with no other write between.
 //
-// The lock is two layers: a promise chain in this process, and a lock file for other processes (a `login` run next
-// to a serving Instance). Each write goes to a temporary file that then replaces the store, so a crash never leaves a
-// half-written store. `SealedFile` is that file format and lock for any JSON value; Personal sign-ins use it too.
+// In a file, the lock is two layers: a promise chain in this process, and a lock file for other processes (a `login`
+// run next to a serving Instance). Each write goes to a temporary file that then replaces the store, so a crash never
+// leaves a half-written store. `SealedFile` is that file format and lock for any JSON value; Personal sign-ins use it
+// too. In a record (`SealedRecord`), each write names the revision that it read, and a write that another node made
+// first makes the writer read the record and run its change again.
 import { createCipheriv, createDecipheriv, randomBytes, scrypt } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -175,17 +177,79 @@ export class SealedFile<T> {
 	}
 }
 
+/** One sealed JSON value, wherever it is kept: `SealedFile` or `SealedRecord`. */
+export interface SealedValue<T> {
+	/** Where the value is kept, for messages: a file path, or a name such as "the Instance aggregate". */
+	readonly file: string;
+	read(): Promise<T | undefined>;
+	update(change: (current: T | undefined) => Promise<T | undefined>): Promise<T | undefined>;
+}
+
+/** A record that holds one sealed value, with the number of writes that it had. */
+export interface SealedCell {
+	read(): Promise<{ readonly revision: number; readonly sealed?: Sealed }>;
+	/** Write `sealed` (none: delete the value) if no other write came after `revision`. `false`: another write came first. */
+	write(revision: number, sealed: Sealed | undefined): Promise<boolean>;
+}
+
+/** How many times a write that another write came before is tried again. */
+const RECORD_WRITE_ATTEMPTS = 10;
+
+/** One JSON value sealed in a record. A write that another process made first makes `update` read and change it again. */
+export class SealedRecord<T> implements SealedValue<T> {
+	readonly file: string;
+	readonly #cell: SealedCell;
+	readonly #sealer: Sealer;
+	#chain: Promise<unknown> = Promise.resolve();
+
+	/** `where`: the name of the record in messages, such as "the Instance aggregate". */
+	constructor(cell: SealedCell, secret: string, where: string) {
+		this.file = where;
+		this.#cell = cell;
+		this.#sealer = new Sealer(secret);
+	}
+
+	async read(): Promise<T | undefined> {
+		return this.#open(await this.#cell.read());
+	}
+
+	update(change: (current: T | undefined) => Promise<T | undefined>): Promise<T | undefined> {
+		const run = this.#chain.then(async () => {
+			for (let attempt = 1; ; attempt++) {
+				const record = await this.#cell.read();
+				const current = await this.#open(record);
+				const next = await change(current);
+				if (next === undefined) return current;
+				// The salt of the value before keeps the derived key, so a refresh costs no new scrypt run.
+				if (await this.#cell.write(record.revision, await this.#sealer.seal(next, record.sealed?.salt))) return next;
+				if (attempt >= RECORD_WRITE_ATTEMPTS) throw new SignInStoreError(`${this.file} changed ${attempt} times during one write`);
+			}
+		});
+		this.#chain = run.catch(() => undefined);
+		return run;
+	}
+
+	async #open(record: { readonly sealed?: Sealed }): Promise<T | undefined> {
+		if (record.sealed === undefined) return undefined;
+		try {
+			return await this.#sealer.open<T>(record.sealed);
+		} catch (error) {
+			throw new SignInStoreError(`cannot decrypt ${this.file}: the key is wrong or the record is damaged`, { cause: error });
+		}
+	}
+}
+
 /** The Subscription sign-ins of the Instance, by provider ID. */
 export class SignInStore implements CredentialStore {
 	readonly file: string;
-	readonly #sealed: SealedFile<Contents>;
+	readonly #sealed: SealedValue<Contents>;
 
-	private constructor(sealed: SealedFile<Contents>) {
+	constructor(sealed: SealedValue<Contents>) {
 		this.file = sealed.file;
 		this.#sealed = sealed;
 	}
 
-	/** Open the store. Throws `SignInStoreError` when the file exists and the key cannot decrypt it. */
+	/** Open the store in a file. Throws `SignInStoreError` when the file exists and the key cannot decrypt it. */
 	static async open(file: string, secret: string): Promise<SignInStore> {
 		return new SignInStore(await SealedFile.open<Contents>(file, secret));
 	}

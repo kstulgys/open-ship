@@ -1,4 +1,5 @@
-// The Spend and the Personal sign-ins of an Instance, kept in its Instance aggregate. The Spend guard reads the aggregate
+// The Spend, the Personal sign-ins, the Subscription sign-ins and the GitHub App of an Instance, kept in its Instance
+// aggregate. The Spend guard reads the aggregate
 // again for each check, because another node can record Spend at any time. `latest` keeps what this process read or
 // wrote last, for a reader that cannot wait, such as a test.
 import { randomUUID } from "node:crypto";
@@ -8,7 +9,9 @@ import * as Effect from "effect/Effect";
 import { newSessionKey } from "../dashboard/session.ts";
 import type { ReviewLevel } from "../instance-config/instance-config.ts";
 import type { SignInRecords } from "../models/personal-sign-ins.ts";
-import type { Sealed } from "../models/sign-in-store.ts";
+import { type Sealed, type SealedCell, SealedRecord, Sealer, SignInStore, SignInStoreError } from "../models/sign-in-store.ts";
+import type { AppConversion } from "../forge/setup.ts";
+import type { StoredGitHubApp } from "../instance-config/instance-config.ts";
 import { recordedRow, SpendBook } from "../spend/spend-book.ts";
 import { createSpendGuard, type RepoSpendLimits, type SpendEntry, type SpendGuard } from "../spend/spend.ts";
 import {
@@ -20,7 +23,9 @@ import {
 	type InstanceState,
 	RecordReview,
 	RecordSpend,
+	SetGitHubApp,
 	WriteSignIn,
+	WriteSubscriptionSignIns,
 } from "./instance-aggregate.ts";
 import type { InstanceId } from "./instance-id.ts";
 
@@ -138,3 +143,82 @@ export function signInRecords(options: Pick<InstanceStoreOptions, "instance" | "
 	};
 }
 
+
+/** The record of the Subscription sign-ins of an Instance, in its Instance aggregate. */
+export function subscriptionSignInCell(options: Pick<InstanceStoreOptions, "instance" | "instances" | "run">): SealedCell {
+	const id = instanceAggregateId(options.instance);
+	return {
+		async read() {
+			const record = (await readState(options)).subscriptionSignIns;
+			return { revision: record?.revision ?? 0, ...(record?.sealed !== undefined && { sealed: record.sealed as Sealed }) };
+		},
+		write: (revision, sealed) =>
+			options.run(
+				options.instances.send(new WriteSubscriptionSignIns({ instance: id, revision, ...(sealed !== undefined && { sealed }) })).pipe(
+					Effect.as(true),
+					Effect.catchTag("StaleSignIn", () => Effect.succeed(false)),
+				),
+			),
+	};
+}
+
+/** The Subscription sign-ins of an Instance in its Instance aggregate, sealed with `secret`, the sign-in key. */
+export function subscriptionSignInStore(options: Pick<InstanceStoreOptions, "instance" | "instances" | "run">, secret: string): SignInStore {
+	return new SignInStore(new SealedRecord(subscriptionSignInCell(options), secret, "the Subscription sign-ins in the Instance aggregate"));
+}
+
+/** The GitHub App that the setup page keeps in the Instance aggregate of an Instance, with its keys sealed. */
+export interface GitHubAppStore {
+	/** The app with its keys opened; `undefined` when setup has not kept one. Rejects when the key cannot open the keys. */
+	read(): Promise<StoredGitHubApp | undefined>;
+	/** Keep `app` from GitHub, unless the Instance has an app already. `false`: it has one, and `app` is not kept. */
+	save(app: AppConversion): Promise<boolean>;
+}
+
+/** The keys of a GitHub App, as they are sealed together. */
+interface GitHubAppKeys {
+	readonly privateKey: string;
+	readonly webhookSecret: string;
+	readonly clientSecret?: string;
+}
+
+/** The GitHub App of an Instance in its Instance aggregate, with its keys sealed with `secret`, the sign-in key. */
+export function githubAppStore(options: Pick<InstanceStoreOptions, "instance" | "instances" | "run">, secret: string): GitHubAppStore {
+	const id = instanceAggregateId(options.instance);
+	const sealer = new Sealer(secret);
+	return {
+		async read() {
+			const record = (await readState(options)).githubApp;
+			if (record === undefined) return undefined;
+			let keys: GitHubAppKeys;
+			try {
+				keys = await sealer.open<GitHubAppKeys>(record.sealed as Sealed);
+			} catch (error) {
+				throw new SignInStoreError("cannot decrypt the GitHub App in the Instance aggregate: the key is wrong or the record is damaged", { cause: error });
+			}
+			return {
+				appId: record.appId,
+				privateKey: keys.privateKey,
+				webhookSecret: keys.webhookSecret,
+				...(record.clientId !== undefined && { clientId: record.clientId }),
+				...(keys.clientSecret !== undefined && { clientSecret: keys.clientSecret }),
+			};
+		},
+		async save(app) {
+			const keys: GitHubAppKeys = { privateKey: app.pem, webhookSecret: app.webhook_secret, clientSecret: app.client_secret };
+			const record = {
+				appId: app.id,
+				...(app.slug ? { slug: app.slug } : {}),
+				clientId: app.client_id,
+				htmlUrl: app.html_url,
+				sealed: await sealer.seal(keys),
+			};
+			return options.run(
+				options.instances.send(new SetGitHubApp({ instance: id, app: record })).pipe(
+					Effect.as(true),
+					Effect.catchTag("GitHubAppExists", () => Effect.succeed(false)),
+				),
+			);
+		},
+	};
+}

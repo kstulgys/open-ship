@@ -98,12 +98,14 @@ it("serves an Instance with the dashboard and Personal sign-ins on Rivet", async
 	expect(existsSync(join(folder, "data", "dashboard", "session-key"))).toBe(false);
 }, 120_000);
 
-it("gives open-ship login the device ID of the Instance aggregate, and writes no device-id file to the data folder", async () => {
-	// No answer comes on the input, so the sign-in flow stops at its first question, after it has the device ID.
+it("runs open-ship login on the Instance on Rivet, and writes no file to the data folder", async () => {
+	// No answer comes on the input, so the sign-in flow stops at its first question.
 	const run = await openShip("login", "anthropic");
 
+	expect(run.stdout).toMatch(/1\) /);
 	expect(run.stderr, run.stderr).toContain("Login stopped: the input ended before an answer.");
 	expect(existsSync(join(folder, "data", "device-id"))).toBe(false);
+	expect(existsSync(join(folder, "data", "sign-ins.enc"))).toBe(false);
 }, 120_000);
 
 it("imports the Spend of the current month into the Instance on Rivet, and nothing on a second run", async () => {
