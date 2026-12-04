@@ -2,6 +2,7 @@
 // Instance config hold secrets that the stack copies to the server and the nodes.
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { ENGINE_IMAGE } from "../src/stack/cluster.ts";
 import { isProtectedStage, secretNames } from "../src/stack/host.ts";
 
 describe("Protected stages", () => {
@@ -12,6 +13,14 @@ describe("Protected stages", () => {
 	it("protects the stages that OPEN_SHIP_PROTECTED_STAGES lists, and only those", () => {
 		expect(["prod", "live", "acme"].filter((stage) => isProtectedStage(stage, "live, acme"))).toEqual(["live", "acme"]);
 		expect(isProtectedStage("prod", "none")).toBe(false);
+	});
+});
+
+describe("The Rivet engine of the control plane", () => {
+	// An engine of another version than rivetkit answers each node with HTTP 500, so no node connects to it.
+	it("runs the engine image of the rivetkit version that the nodes run", async () => {
+		const rivetkit = JSON.parse(await readFile(new URL("../node_modules/rivetkit/package.json", import.meta.url), "utf8"));
+		expect(ENGINE_IMAGE).toBe(`rivetdev/engine:${rivetkit.version}`);
 	});
 });
 
