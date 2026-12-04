@@ -130,9 +130,12 @@ export class RivetEngine {
 		});
 	}
 
-	/** Start a node of the pool, with the Instance config at OPEN_SHIP_CONFIG of `env`. */
-	async startNode(env: Record<string, string | undefined>): Promise<ChildProcess> {
-		return (await this.spawn(["test/harness/rivet-node.ts"], env, /connected|runner.*started|Rivet node/i)).process;
+	/**
+	 * Start a node of the pool. By default it hosts the Instance program, with the Instance config at OPEN_SHIP_CONFIG of
+	 * `env`; `main` names another module for the node to run.
+	 */
+	async startNode(env: Record<string, string | undefined>, main = "test/harness/rivet-node.ts"): Promise<ChildProcess> {
+		return (await this.spawn([main], env, /connected|runner.*started|Rivet node/i)).process;
 	}
 
 	/** Kill each process that `spawn` started, then the engine, and wait until all have ended. */
