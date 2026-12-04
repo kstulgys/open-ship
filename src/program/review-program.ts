@@ -40,11 +40,15 @@ import { SignInStoreError } from "../models/sign-in-store.ts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { Deliveries } from "./deliveries.ts";
-import { InstanceAggregate, instanceAggregateId, TrackRunOwner } from "./instance-aggregate.ts";
+import { InstanceAggregate } from "./instance-aggregate.ts";
 import { type InstanceId, instanceOfKey } from "./instance-id.ts";
 import { deviceIdOf, githubAppStore, type InstanceSpend, instanceSpend, signInRecords, subscriptionSignInStore } from "./instance-store.ts";
 import { dashboardsLive } from "./dashboards.ts";
-import { PullRequest, RefusePayment, runOwnerOf } from "./pull-request.ts";
+import { AgentStopped, PullRequest, RefusePayment, runOwnerOf } from "./pull-request.ts";
+import { GitHubForgeLive } from "./forge-live.ts";
+import { LegacyRecords, legacyRecordsLive } from "./legacy-records.ts";
+import { RunList } from "./run-list.ts";
+import { HostStops, NeverStops } from "./saga-runs.ts";
 import { type AgentAsked, agentAskedKey, type ConversationUsage, HostToolRunner, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
 import { RequestClaims } from "./request-claims.ts";
 import { RunInstances, runHost, runRecords, RunSteps, RunStepsLive } from "./runs.ts";
@@ -121,6 +125,9 @@ interface DomainClients {
 	readonly instances: Instances;
 	readonly claims: Context.Service.Shape<typeof RequestClaims>;
 	readonly pushes: Context.Service.Shape<typeof StewardPushes>;
+	readonly runList: Context.Service.Shape<typeof RunList>;
+	/** The readers of the old record keys of the Run kinds that moved to new state (`recordOf`). */
+	readonly legacy: Context.Service.Shape<typeof LegacyRecords>;
 	readonly run: <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
 }
 
@@ -150,8 +157,10 @@ const bindDomain = Layer.effectDiscard(
 		const instances = yield* InstanceAggregate;
 		const claims = yield* RequestClaims;
 		const pushes = yield* StewardPushes;
+		const runList = yield* RunList;
+		const legacy = yield* LegacyRecords;
 		const context = yield* Effect.context<never>();
-		late.bind({ prs, instances, claims, pushes, run: (effect) => Effect.runPromiseWith(context)(effect as Effect.Effect<never, unknown>) });
+		late.bind({ prs, instances, claims, pushes, runList, legacy, run: (effect) => Effect.runPromiseWith(context)(effect as Effect.Effect<never, unknown>) });
 	}),
 );
 
@@ -248,7 +257,7 @@ const instanceRuntimesLive = Layer.effect(
 		const sandboxBackends = yield* SandboxBackends;
 		const built = new Map<InstanceId, Promise<InstanceRuntime>>();
 		const build = async (instance: InstanceId, config: InstanceConfig): Promise<InstanceRuntime> => {
-			const { prs, instances, run, claims, pushes } = await late.clients;
+			const { prs, instances, run, claims, pushes, legacy } = await late.clients;
 			const models = await createInstanceModels(config, {
 				...(options.extraProviders && { extraProviders: options.extraProviders }),
 				personalSignIns: (secret) => new PersonalSignInRecords(signInRecords({ instance, instances, run }), secret),
@@ -273,20 +282,14 @@ const instanceRuntimesLive = Layer.effect(
 					return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 				},
 			});
-			// The aggregates that Runs started on, which this process noted before: noting one again changes nothing.
-			const tracked = new Set<string>();
-			const host = runHost({
+const host = runHost({
 				instance,
 				prs,
 				models,
 				run,
 				claims,
+				legacy,
 				now: options.now ?? Date.now,
-				async track(owner) {
-					if (tracked.has(owner)) return;
-					await run(instances.send(new TrackRunOwner({ instance: instanceAggregateId(instance), owner })));
-					tracked.add(owner);
-				},
 			});
 			// The engines call each other through these callbacks.
 			const review = createReviewEngine(forge, {
@@ -472,6 +475,10 @@ const runModelsLive = Layer.effect(
 							if (found === undefined || pullRequest === undefined) return;
 							await run(prs.send(new RefusePayment({ pullRequest, run: found.name, agent: rest.slice(found.name.length + 1) })));
 						},
+						async stop(stop) {
+							if (found === undefined || pullRequest === undefined) return;
+							await run(prs.send(new AgentStopped({ pullRequest, run: found.name, agent: rest.slice(found.name.length + 1), stop })));
+						},
 					};
 				}),
 		};
@@ -496,9 +503,9 @@ const stewardToolsLive = Layer.effect(
 				Effect.promise(async () => {
 					const instance = instanceOfKey(sessionKey);
 					if (instance === undefined) return undefined;
-					const { prs, run } = await late.clients;
+					const { prs, run, legacy } = await late.clients;
 					const agent = sessionKey.slice(instance.length + 1);
-					const kept = await runRecords(prs, run, instance).read(roundKey(agent)).catch(() => null);
+					const kept = await runRecords(prs, run, instance, legacy).read(roundKey(agent)).catch(() => null);
 					return (kept ?? undefined) as RoundAs | undefined;
 				}),
 			env: (round) =>
@@ -521,8 +528,8 @@ const stewardToolsLive = Layer.effect(
 					if (tool === undefined) return yield* Effect.fail(new Error(`No Steward tool ${name}`));
 					return yield* Effect.tryPromise({
 						try: async () => {
-							const { prs, run } = await late.clients;
-							const records = runRecords(prs, run, round.instance);
+							const { prs, run, legacy } = await late.clients;
+							const records = runRecords(prs, run, round.instance, legacy);
 							const scope = (await records.read(round.scopeKey)) ?? round.scope;
 							return tool.execute(args as never, {
 								scope,
@@ -583,9 +590,13 @@ const runInstancesLive = Layer.effect(
 	}),
 );
 
-/** The Domain model of the Instance program: the pull request aggregate, and the policy that carries out its Runs. */
+/**
+ * The Domain model of the Instance program: the pull request aggregate, the policy that carries out its Runs, and the
+ * list of the Runs of each Instance.
+ */
 export class OpenShip extends Domain.Model("OpenShip", {
 	aggregates: [PullRequest, InstanceAggregate, RequestClaims, StewardPushes],
+	views: [RunList],
 	policies: [RunSteps],
 }) {}
 
@@ -656,13 +667,14 @@ const runRecordsLive = Layer.effect(
 	RunRecords,
 	Effect.gen(function* () {
 		const prs = yield* PullRequest;
+		const legacy = yield* LegacyRecords;
 		const context = yield* Effect.context<never>();
 		const run = <A>(effect: Effect.Effect<A, unknown, any>) => Effect.runPromiseWith(context)(effect as Effect.Effect<A, unknown>);
 		return {
 			read: (instance, key) =>
 				Effect.gen(function* () {
 					const runtime = yield* (yield* InstanceRuntimes).of(instance);
-					return yield* Effect.tryPromise(() => runHost({ instance, prs, models: runtime.models, run }).readRecord(key));
+					return yield* Effect.tryPromise(() => runHost({ instance, prs, models: runtime.models, run, legacy }).readRecord(key));
 				}).pipe(Effect.provideContext(context as Context.Context<any>)),
 		};
 	}),
@@ -683,9 +695,14 @@ const startInstances = Layer.effectDiscard(
 /**
  * The Instance program, with Pi storage from `storage`. It needs the hosts: a Domain platform, an object host for the
  * agent sessions, and the runtime context, as the in-memory hosts of the tests or Rivet give them. `sandboxes`: the
- * Sandbox backend of each Instance; the default is the backend that its Instance config names.
+ * Sandbox backend of each Instance; the default is the backend that its Instance config names. `stops`: what a stop of
+ * the host does to a saga activity in flight; the default is nothing, as on a node that a stop kills. The in-memory
+ * test harness gives its own (see `saga-runs.ts`).
  */
-export function reviewProgram(storage: Layer.Layer<Pi.Storage>, options: { readonly sandboxes?: Layer.Layer<SandboxBackends> } = {}) {
+export function reviewProgram(
+	storage: Layer.Layer<Pi.Storage>,
+	options: { readonly sandboxes?: Layer.Layer<SandboxBackends>; readonly stops?: Layer.Layer<HostStops> } = {},
+) {
 	const processes = AI.layerObjects(Layer.mergeAll(reviewProcesses(storage), stewardProcess(storage)));
 	// Only the Steward tools see the `AI.Sandboxes` Layer: a harness that sees one opens a Sandbox of its own for each call.
 	const tools = stewardToolsLive.pipe(Layer.provide(roundSandboxesLive.pipe(Layer.provideMerge(roundSpecsLive))));
@@ -693,12 +710,15 @@ export function reviewProgram(storage: Layer.Layer<Pi.Storage>, options: { reado
 	const domain = OpenShip.layer(RunStepsLive);
 	const program = Layer.mergeAll(reviewDeliveries, runRecordsLive, bindDomain, dashboardsLive).pipe(
 		Layer.provideMerge(domain),
-		Layer.provide(Layer.mergeAll(agents, runInstancesLive)),
+		// The Forge External System and the stops of the host are for the sagas.
+		Layer.provide(Layer.mergeAll(agents, runInstancesLive, GitHubForgeLive, options.stops ?? NeverStops)),
 		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive)),
 		Layer.provideMerge(instanceRuntimesLive),
 		Layer.provideMerge(setupEndsLive),
-		Layer.provideMerge(lateDomainLive),
+		Layer.provideMerge(Layer.mergeAll(lateDomainLive, legacyRecordsLive)),
 		Layer.provide(options.sandboxes ?? configuredSandboxBackends()),
 	);
 	return startInstances.pipe(Layer.provideMerge(program));
 }
+
+

@@ -77,7 +77,7 @@ export const InstanceState = Schema.Struct({
 	reviews: Schema.Array(ReviewRowSchema),
 	/** The Personal sign-ins, by lower-case login. */
 	signIns: Schema.Record(Schema.String, SignInRecordSchema),
-	/** The aggregates that Runs started on (pull requests and Repos), in the order of their first Run. */
+	/** The aggregates that Runs started on (pull requests and Repos), in the order of their first Run. Not read since the `RunList` view. */
 	runOwners: Schema.optional(Schema.Array(Schema.String)),
 	/** The stable ID that some sign-in flows send for the Instance, made at the first sign-in. */
 	deviceId: Schema.optional(Schema.String),
@@ -150,7 +150,10 @@ export class WriteSubscriptionSignIns extends Domain.Command("WriteSubscriptionS
 	rejects: [StaleSignIn],
 }) {}
 
-/** Note an aggregate that a Run starts on, so the dashboard lists its Runs. Noting it again changes nothing. */
+/**
+ * Note an aggregate that a Run starts on. Noting it again changes nothing. No code sends it since the `RunList` view
+ * lists the Runs (ticket 20); it stays so that the events that a stack stored still decode.
+ */
 export class TrackRunOwner extends Domain.Command("TrackRunOwner", {
 	input: { instance: Schema.String, owner: Schema.String },
 	events: [RunOwnerTracked],
@@ -248,4 +251,3 @@ function keepFirst(before: SpendRow, next: SpendRow): SpendRow {
 	const { input, output, cacheRead, cacheWrite, totalTokens, cost, payer } = next;
 	return { ...before, input, output, cacheRead, cacheWrite, totalTokens, cost, payer };
 }
-

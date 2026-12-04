@@ -17,8 +17,10 @@ import {
 	reportDefects,
 	type Stub,
 } from "alchemy/Workers/ObjectHost";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { WorkflowEngine } from "effect/workflow";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as TestClock from "effect/testing/TestClock";
@@ -26,6 +28,7 @@ import { ControlPlane } from "../../src/program/control-plane.ts";
 import { instanceOfKey } from "../../src/program/instance-id.ts";
 import { PullRequest, WakeRun } from "../../src/program/pull-request.ts";
 import { ObjectName } from "../../src/program/review-agents.ts";
+import { type CutRun, HostStops } from "../../src/program/saga-runs.ts";
 
 /**
  * The hosts of the Instances in `instances`, all in this process. `kept`: the state that outlives a stop of the
@@ -47,6 +50,8 @@ export class KeptState {
 	/** The Instance booted on this state before. */
 	booted = false;
 	readonly objects = new Map<string, Map<string, unknown>>();
+	/** The stops of the saga activities, and the saga runs that a stop cut off. */
+	readonly sagas = new SagaStops();
 	readonly #pi = new Map<string, object>();
 
 	constructor(now: () => number) {
@@ -101,6 +106,41 @@ export function resumeRuns(domain: InMemoryDomain) {
 			}
 		}
 	}).pipe(Effect.orDie);
+}
+
+/**
+ * The stops of the saga activities of the in-memory host. The in-memory platform runs a saga run in a fiber that a
+ * stop of the program does not end, so a stop of the harness ends each activity in flight through `HostStops` (see
+ * `untilStopped`): the activity keeps no result, and its run is noted in `cut`. The next boot resumes each cut run
+ * (`resumeSagas`), as a durable host does after a crash.
+ */
+export class SagaStops {
+	#stopped = Deferred.makeUnsafe<void>();
+	/** The saga runs that a stop cut off, and that no boot resumed yet. */
+	readonly cut: CutRun[] = [];
+
+	/** `HostStops` for one boot of the program. */
+	boot(): Layer.Layer<HostStops> {
+		const stopped = Deferred.makeUnsafe<void>();
+		this.#stopped = stopped;
+		return Layer.succeed(HostStops, { stopped: Deferred.await(stopped), cut: (run) => void this.cut.push(run) });
+	}
+
+	/** Stop the activities in flight of the current boot. */
+	stop(): void {
+		Deferred.doneUnsafe(this.#stopped, Effect.void);
+	}
+}
+
+/**
+ * Resume each saga run that a stop cut off, on the workflow engine of this boot. The engine runs the activities that
+ * have no stored result again, with the services of this boot.
+ */
+export function resumeSagas(kept: KeptState) {
+	return Effect.gen(function* () {
+		const engine = yield* WorkflowEngine.WorkflowEngine;
+		for (const run of kept.sagas.cut.splice(0)) yield* engine.resume(run.workflow, run.executionId);
+	});
 }
 
 /** An in-memory Domain platform, and its control: `drain` sends the scheduled commands that are due. */
