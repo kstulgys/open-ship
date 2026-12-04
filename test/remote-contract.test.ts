@@ -3,17 +3,11 @@
 // OPEN_SHIP_REMOTE_CONTRACT=1 OPEN_SHIP_REMOTE_URL=<url> REMOTE_SANDBOX_TOKEN=<token> bun run test test/remote-contract.test.ts
 // Without REMOTE_SANDBOX_TOKEN, only the wrong-token check runs. Each test destroys the Sandboxes that it creates.
 import { randomBytes } from "node:crypto";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
-import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const ENABLED = process.env.OPEN_SHIP_REMOTE_CONTRACT === "1";
 const URL = (process.env.OPEN_SHIP_REMOTE_URL ?? "").replace(/\/+$/, "");
@@ -54,10 +48,7 @@ async function sandboxIds(): Promise<string[]> {
 	return ((await response.json()) as { sandboxes: { id: string }[] }).sandboxes.map((s) => s.id);
 }
 
-describe.skipIf(!ENABLED).each(RUNTIMES)("remote Sandbox backend contract (real Sandbox service) (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe.skipIf(!ENABLED)("remote Sandbox backend contract (real Sandbox service)", () => {
 	let instance: TestInstance | undefined;
 	/** The Sandboxes that were on the service before these tests. The tests leave them alone. */
 	let before: string[] = [];
@@ -83,7 +74,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("remote Sandbox backend contract (real 
 	it(
 		"prints failing with the error of the service and exits 1 when the token is wrong",
 		async () => {
-			instance = await startOn({ ...onRemote({}, { REMOTE_SANDBOX_TOKEN: "open-ship-contract-not-a-real-token" }), boot: false });
+			instance = await TestInstance.start({ ...onRemote({}, { REMOTE_SANDBOX_TOKEN: "open-ship-contract-not-a-real-token" }), boot: false });
 
 			const output = await instance.checkConfigOutput();
 
@@ -96,7 +87,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("remote Sandbox backend contract (real 
 	it.skipIf(!TOKEN)(
 		"creates and destroys one Sandbox in the backend check",
 		async () => {
-			instance = await startOn({ ...onRemote({}, {}), boot: false });
+			instance = await TestInstance.start({ ...onRemote({}, {}), boot: false });
 
 			const output = await instance.checkConfigOutput();
 
@@ -110,7 +101,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("remote Sandbox backend contract (real 
 	it.skipIf(!TOKEN)(
 		"runs a Steward round with a code bundle over 16 MiB that clones, runs a command and commits, and the Instance pushes the commit",
 		async () => {
-			instance = await startOn(onRemote({}, {}));
+			instance = await TestInstance.start(onRemote({}, {}));
 			// Random text does not compress, so the code bundle is larger than 16 MiB.
 			const pr = await failingPullRequest(instance, 91, { "assets/blob.txt": randomBytes(18 * MIB).toString("base64") });
 			const seen: ToolResultSeen[] = [];
@@ -141,7 +132,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("remote Sandbox backend contract (real 
 	it.skipIf(!TOKEN)(
 		"runs the setup script with the variables of the Sandbox environment, stops network calls with network off, and keeps the token out",
 		async () => {
-			instance = await startOn(
+			instance = await TestInstance.start(
 				onRemote(
 					{
 						environments: {

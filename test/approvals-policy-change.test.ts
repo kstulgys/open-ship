@@ -1,15 +1,12 @@
 import { readFile, writeFile } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { rule } from "./harness/approvals.ts";
 import { POLICY_PATH } from "./harness/fake-forge.ts";
 import { classificationMessage, userText } from "./harness/scripted-models.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 import { pushPayload } from "./harness/webhooks.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const PENDING = "Policy changed: not evaluated yet";
@@ -22,10 +19,7 @@ function policy(mode: "observe" | "enforce"): Record<string, unknown> {
 	return { version: 1, mode, rules: [rule("Code changes", ["**"], "comments", 2)] };
 }
 
-describe.each(RUNTIMES)("A Policy change on the default branch (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Policy change on the default branch", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -33,7 +27,7 @@ describe.each(RUNTIMES)("A Policy change on the default branch (%s)", (runtime) 
 	});
 
 	it("moves an open pull request from Observe mode to Enforce mode with no push to the pull request", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, policy("observe"));
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
 		await t.sendPullRequest("opened", pr);
@@ -57,7 +51,7 @@ describe.each(RUNTIMES)("A Policy change on the default branch (%s)", (runtime) 
 
 	/** An Instance with an Observe mode Policy and one open pull request whose Check that Policy wrote. */
 	async function observed() {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, policy("observe"));
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
 		await t.sendPullRequest("opened", pr);
@@ -159,7 +153,7 @@ describe.each(RUNTIMES)("A Policy change on the default branch (%s)", (runtime) 
 	});
 
 	it("runs again only the Classifier whose definition changed", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		const classifier = (prompt: string) => ({
 			version: 1,
 			description: "How risky is this change?",

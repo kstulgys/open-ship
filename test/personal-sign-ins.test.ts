@@ -1,17 +1,11 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { type Browser, connectPersonalSignIn, DASHBOARD_ENV, type MySignIn, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { candidateOf, verdictMessage } from "./harness/scripted-models.ts";
-import { type ConfigObject, RUNTIMES, type Runtime, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
@@ -36,7 +30,7 @@ afterEach(async () => {
 });
 
 async function start(config: (c: ConfigObject) => void = personalSignIns): Promise<TestInstance> {
-	instance = await startOn({ config, env: ENV });
+	instance = await TestInstance.start({ config, env: ENV });
 	for (const login of ["alice", "bob"]) instance.forge.addOrgMember("acme", login);
 	instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
 	return instance;
@@ -134,10 +128,7 @@ describe("My AI subscription", () => {
 	});
 });
 
-describe.each(RUNTIMES)("Command Review on a Personal sign-in (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Command Review on a Personal sign-in", () => {
 	it("calls the model of the personal map on the commenter's sign-in", async () => {
 		const open = await start();
 		await open.connectPersonalSignIn("alice", "scripted-sub");
@@ -175,7 +166,7 @@ describe.each(RUNTIMES)("Command Review on a Personal sign-in (%s)", (runtime) =
 		expect(open.forge.reviews("acme/app", 3)[0]!.comments).toMatchObject([{ path: "src/sum.ts", line: 2 }]);
 	});
 
-	it("keeps each Member's sign-in in a separate file, with no token or pasted code in plain text", async () => {
+	it("keeps no token or pasted code of a Member's sign-in in plain text in the data folder", async () => {
 		const open = await start();
 		await open.connectPersonalSignIn("alice", "scripted-sub", "alice-pasted");
 		await open.connectPersonalSignIn("bob", "scripted-sub", "bob-pasted");
@@ -184,13 +175,9 @@ describe.each(RUNTIMES)("Command Review on a Personal sign-in (%s)", (runtime) =
 		await commandReview(open, 5, "bob");
 
 		expect(open.subscription.accessTokens).toEqual(["access-alice-pasted", "access-bob-pasted"]);
-		// The Instance program seals each sign-in into the Instance aggregate, not into a file of the data folder.
-		if (runtime === "alchemy") return;
-		const files = (await readdir(open.dataDir, { recursive: true })).map(String);
-		expect(files.filter((f) => f.startsWith("personal-sign-ins/")).sort()).toEqual([
-			"personal-sign-ins/alice.enc",
-			"personal-sign-ins/bob.enc",
-		]);
+		// The Instance program seals each sign-in into the Instance aggregate: the data folder holds no sign-in file.
+		const files = (await readdir(open.dataDir, { recursive: true }).catch(() => [])).map(String);
+		expect(files.filter((f) => f.startsWith("personal-sign-ins"))).toEqual([]);
 		for (const name of files) {
 			const bytes = await readFile(join(open.dataDir, name)).catch(() => Buffer.alloc(0));
 			for (const secret of ["alice-pasted", "bob-pasted"]) expect(bytes.includes(secret), `${name} holds ${secret}`).toBe(false);
@@ -222,10 +209,7 @@ describe.each(RUNTIMES)("Command Review on a Personal sign-in (%s)", (runtime) =
 	});
 });
 
-describe.each(RUNTIMES)("Personal sign-ins in the Instance config (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Personal sign-ins in the Instance config", () => {
 	it("are off without personal_sign_ins: the dashboard has no My AI subscription page", async () => {
 		const open = await start(withDashboard);
 		const browser = await member(open, "alice");
@@ -237,7 +221,7 @@ describe.each(RUNTIMES)("Personal sign-ins in the Instance config (%s)", (runtim
 
 	it("refuse to boot without the dashboard", async () => {
 		await expect(
-			startOn({
+			TestInstance.start({
 				config: (c) => {
 					c.personal_sign_ins = {};
 				},
@@ -247,13 +231,13 @@ describe.each(RUNTIMES)("Personal sign-ins in the Instance config (%s)", (runtim
 	});
 
 	it("refuse to boot without the sign-in key and name the missing variable", async () => {
-		await expect(startOn({ config: personalSignIns, env: DASHBOARD_ENV })).rejects.toThrow(
+		await expect(TestInstance.start({ config: personalSignIns, env: DASHBOARD_ENV })).rejects.toThrow(
 			"sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set",
 		);
 	});
 
 	it("refuse to boot with an unknown provider or model in a personal map, or a provider with no server sign-in", async () => {
-		const boot = startOn({
+		const boot = TestInstance.start({
 			config: (c) => {
 				personalSignIns(c);
 				c.model_roles.lens.personal = { nowhere: "x", "scripted-sub": "no-such-model", "scripted-lens": "scripted", openai: "gpt-4" };

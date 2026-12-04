@@ -1,6 +1,6 @@
 // The Merge queue stamp: the Approvals Check that Open Ship posts on a merge queue commit, from the Approvals Checks of
 // the pull requests in that commit. A Repo with no Policy gets no stamp.
-import { defineWorkflow, type DurableRuntime, type StartRunResult } from "../durable/durable.ts";
+import { defineWorkflow, type DurableRuntime, type StartRunResult } from "../runs/workflow.ts";
 import type { Forge, MergeGroupRef, PullRequestRef, RepoRef } from "../forge/forge.ts";
 import { errorText } from "../shared/errors.ts";
 import { mergeQueueStampResult, unfinishedResult } from "./evaluate.ts";

@@ -1,14 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { Browser, DASHBOARD_ENV, frameText, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM =
@@ -40,14 +36,11 @@ function monthStep(body: string, href: string): { name: string; visible: string 
 }
 
 async function startDashboard(): Promise<TestInstance> {
-	instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
+	instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
 	return instance;
 }
 
-describe.each(RUNTIMES)("dashboard sign-in (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("dashboard sign-in", () => {
 	it("signs in a member of the organization and refuses anyone else", async () => {
 		const open = await startDashboard();
 		open.forge.addOrgMember("acme", "alice");
@@ -114,12 +107,9 @@ async function review(open: TestInstance, pr: FakePullRequest): Promise<void> {
 	await open.reviewCompleted(pr);
 }
 
-describe.each(RUNTIMES)("Repos a user cannot read (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Repos a user cannot read", () => {
 	it("hides their Runs from the pages and refuses their live view", async () => {
-		instance = await startOn({
+		instance = await TestInstance.start({
 			config: (c) => {
 				withDashboard(c);
 				c.repos = ["acme/app", "acme/secret"];
@@ -163,10 +153,7 @@ describe.each(RUNTIMES)("Repos a user cannot read (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("Runs list paging (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Runs list paging", () => {
 	it("refuses a page cursor that is not a start time and a Run name", async () => {
 		const open = await startDashboard();
 		open.forge.addOrgMember("acme", "alice");
@@ -181,7 +168,7 @@ describe.each(RUNTIMES)("Runs list paging (%s)", (runtime) => {
 	});
 
 	it("shows the newest 50 readable Runs on each page, with a link to the next page", async () => {
-		instance = await startOn({
+		instance = await TestInstance.start({
 			config: (c) => {
 				withDashboard(c);
 				c.repos = ["acme/app", "acme/secret"];
@@ -221,10 +208,7 @@ const STREAMED =
 	"Reading the diff of src/sum.ts first. The loop now starts the total at 1, so the sum of no values is 1 and not 0. " +
 	"Every caller that sums an empty list gets the wrong answer.";
 
-describe.each(RUNTIMES)("live Run view (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("live Run view", () => {
 	it("sends the current view first, then live updates as the model streams", async () => {
 		const open = await startDashboard();
 		open.forge.addOrgMember("acme", "alice");
@@ -233,22 +217,14 @@ describe.each(RUNTIMES)("live Run view (%s)", (runtime) => {
 		const hold = open.lens.holdStream(STREAMED, [{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
 		await open.sendComment(pr, "@open-ship review");
 		await hold.reached;
-		// pi-durable hands streamed text to watchers every 100 ms.
-		await new Promise((resolve) => setTimeout(resolve, 300));
 
 		const live = await browser.live(runOf(pr));
 		const first = await live.waitFor(() => true);
 		expect(first.type).toBe("view");
 		expect(first.run).toMatchObject({ name: runOf(pr), status: "running", repo: "acme/app", pullRequest: 4 });
-		if (currentRuntime === "old") {
-			const partial = first.agents.map((a: { streaming?: string }) => a.streaming ?? "").find((s: string) => s !== "");
-			expect(partial).toBeTruthy();
-			expect(STREAMED.startsWith(partial)).toBe(true);
-		} else {
-			// The Instance program shows what a session stored, and not the text that the model streams now: the live
-			// events of a session stay in the object that hosts it.
-			expect(first.agents.some((a: { busy: boolean }) => a.busy)).toBe(true);
-		}
+		// The Instance program shows what a session stored, and not the text that the model streams now: the live events
+		// of a session stay in the object that hosts it.
+		expect(first.agents.some((a: { busy: boolean }) => a.busy)).toBe(true);
 		expect(frameText(first)).not.toContain(STREAMED);
 
 		hold.release();
@@ -268,8 +244,8 @@ describe.each(RUNTIMES)("live Run view (%s)", (runtime) => {
 		await hold.reached;
 
 		const before = await browser.live(runOf(pr));
-		// The old runtime shows the streamed text; the Instance program shows that the agent works.
-		await before.waitFor((f) => f.agents.some((a: { streaming?: string; busy: boolean }) => (currentRuntime === "old" ? a.streaming : a.busy)));
+		// The live view shows that the agent works.
+		await before.waitFor((f) => f.agents.some((a: { busy: boolean }) => a.busy));
 		await open.restart();
 		await before.waitClosed();
 
@@ -285,15 +261,14 @@ describe.each(RUNTIMES)("live Run view (%s)", (runtime) => {
 		const reconnected = await browser.live(runOf(pr));
 		expect((await reconnected.waitFor(() => true)).run.status).toBe("completed");
 		reconnected.close();
+		// The key that signs the session cookie lives in the Instance aggregate, which the restart keeps.
+		expect(existsSync(join(open.dataDir, "dashboard", "session-key"))).toBe(false);
 	});
 });
 
 const PRICES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
 
-describe.each(RUNTIMES)("Spend page (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Spend page", () => {
 	it("totals Spend per Agent and Repo for a month as the Spend ledger records it", async () => {
 		const open = await startDashboard();
 		open.forge.addOrgMember("acme", "alice");
@@ -333,12 +308,9 @@ describe.each(RUNTIMES)("Spend page (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("Spend page and Repos a user cannot read (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Spend page and Repos a user cannot read", () => {
 	it("shows and totals only the Repos the signed-in person can read", async () => {
-		instance = await startOn({
+		instance = await TestInstance.start({
 			config: (c) => {
 				withDashboard(c);
 				c.repos = ["acme/app", "acme/secret"];
@@ -381,10 +353,7 @@ describe.each(RUNTIMES)("Spend page and Repos a user cannot read (%s)", (runtime
 	});
 });
 
-describe.each(RUNTIMES)("pull request page (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("pull request page", () => {
 	it("lists the Runs of a pull request with the Findings each Review posted", async () => {
 		const open = await startDashboard();
 		open.forge.addOrgMember("acme", "alice");
@@ -511,10 +480,7 @@ describe.each(RUNTIMES)("pull request page (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("read-only server (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("read-only server", () => {
 	it("has no route that changes Instance state", async () => {
 		const open = await startDashboard();
 		open.forge.addOrgMember("acme", "alice");
@@ -577,10 +543,7 @@ function reviewCost(open: TestInstance): number {
 	return [...open.lens.usages, ...open.verifier.usages].reduce((sum, u) => sum + u.cost.total, 0);
 }
 
-describe.each(RUNTIMES)("Review page (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Review page", () => {
 	it("counts the Reviews, the Findings by Severity and the average cost of one Review of a Repo in a month", async () => {
 		const open = await startDashboard();
 		open.forge.addOrgMember("acme", "alice");
@@ -667,7 +630,7 @@ describe.each(RUNTIMES)("Review page (%s)", (runtime) => {
 	});
 
 	it("shows and counts only the Repos the signed-in person can read", async () => {
-		instance = await startOn({
+		instance = await TestInstance.start({
 			config: (c) => {
 				withDashboard(c);
 				c.repos = ["acme/app", "acme/secret"];

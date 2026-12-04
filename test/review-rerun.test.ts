@@ -1,13 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakeCheck, FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 // The re-run button on an Open Ship Check sends `check_run.rerequested`. On the Review Check it works as
 // `@open-ship review`; on the Approvals Check it works as `@open-ship approvals rerun`.
@@ -19,10 +13,7 @@ function reviewChecks(t: TestInstance, pr: FakePullRequest): readonly FakeCheck[
 	return t.forge.checks(pr.repo).filter((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
 }
 
-describe.each(RUNTIMES)("Re-run from the Review Check (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Re-run from the Review Check", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -30,7 +21,7 @@ describe.each(RUNTIMES)("Re-run from the Review Check (%s)", (runtime) => {
 	});
 
 	async function start(): Promise<TestInstance> {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
 		instance.forge.setPermission(REPO, MAINTAINER, "write");
 		return instance;
@@ -121,10 +112,7 @@ describe.each(RUNTIMES)("Re-run from the Review Check (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("Review Check titles (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Review Check titles", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -132,7 +120,7 @@ describe.each(RUNTIMES)("Review Check titles (%s)", (runtime) => {
 	});
 
 	it("shows \"Review queued\" at creation and \"Review in progress\" once a Lens starts", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setRepoConfig(REPO, { review: { trigger: "manual", level: "deep" } });
 		t.forge.setPermission(REPO, MAINTAINER, "write");
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 4 });

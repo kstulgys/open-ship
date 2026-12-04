@@ -28,6 +28,14 @@ const SERVE_ENV = {
 	ANTHROPIC_API_KEY: "sk-test",
 };
 
+/** An Instance stack that `serve` reaches only for a Run: nothing listens there, and no case starts a Run. */
+const STACK_ENV = {
+	RIVET_ENDPOINT: "http://127.0.0.1:9",
+	RIVET_TOKEN: "rivet-test-token",
+	RIVET_NAMESPACE: "open-ship",
+	RIVET_POOL: "default",
+};
+
 describe("open-ship serve", () => {
 	let folder: string | undefined;
 	let child: ChildProcess | undefined;
@@ -46,8 +54,8 @@ describe("open-ship serve", () => {
 		return path;
 	}
 
-	function serve(configPath: string, env: Record<string, string>) {
-		child = spawn(process.execPath, [CLI, "serve", "--config", configPath], { env, stdio: ["ignore", "pipe", "pipe"] });
+	function serve(configPath: string, env: Record<string, string>, stack: Record<string, string> = STACK_ENV) {
+		child = spawn(process.execPath, [CLI, "serve", "--config", configPath], { env: { ...env, ...stack }, stdio: ["ignore", "pipe", "pipe"] });
 		let stdout = "";
 		let stderr = "";
 		child.stdout!.on("data", (d) => (stdout += d));
@@ -79,6 +87,16 @@ describe("open-ship serve", () => {
 		expect(code).toBe(1);
 		expect(run.output().stderr).toContain(`Invalid Instance config ${configPath}:`);
 		expect(run.output().stderr).toContain("credentials.anthropic.env: the environment variable ANTHROPIC_API_KEY is not set");
+	});
+
+	it("stops with exit code 1 and names the variables of the Instance stack when RIVET_ENDPOINT is not set", async () => {
+		const configPath = await writeConfig();
+
+		const run = serve(configPath, SERVE_ENV, {});
+		const code = await run.exited;
+
+		expect(code).toBe(1);
+		expect(run.output().stderr).toContain("serve needs the Instance stack: set RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL");
 	});
 
 	it("warns at start that the local Sandbox can read the data folder and the GitHub App key", async () => {

@@ -1,14 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { findingsMessage } from "./harness/scripted-models.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 // A later automatic Review covers only the change since the last Review, when the head commit of that Review is an
 // ancestor of the new head commit. Commands, re-runs, a Review level change and a rewritten branch give a full Review.
@@ -71,10 +65,7 @@ function reviewCheck(t: TestInstance, pr: FakePullRequest) {
 	return t.forge.checks(REPO).find((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha)!;
 }
 
-describe.each(RUNTIMES)("A later automatic Review (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A later automatic Review", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -83,7 +74,7 @@ describe.each(RUNTIMES)("A later automatic Review (%s)", (runtime) => {
 
 	/** A pull request in a Repo with trigger every-push whose first Review found nothing. */
 	async function reviewedOnce(number: number, config: Record<string, unknown> = { review: { trigger: "every-push" } }) {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setRepoConfig(REPO, config);
 		t.forge.setPermission(REPO, "maintainer", "write");
 		const pr = t.forge.addPullRequest({ repo: REPO, number });
@@ -199,7 +190,7 @@ describe.each(RUNTIMES)("A later automatic Review (%s)", (runtime) => {
 	});
 
 	it("still counts an open Important Finding of the first Review, so open-ship/code_review fails", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setRepoConfig(REPO, { review: { trigger: "every-push" } });
 		t.forge.setPolicy(REPO, RELAX_ON_CLEAN_REVIEW);
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 6 });

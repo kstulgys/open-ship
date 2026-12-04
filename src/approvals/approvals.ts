@@ -14,7 +14,7 @@
 // records (`commands.ts`), Withheld (`withheld.ts`), Reuse after a push (`reuse.ts`), the Classifier calls
 // (`classifier-calls.ts`), the people facts (`facts.ts`), the writes (`outcome.ts`), the wakes after a result
 // (`wakes.ts`) and the Merge queue stamp (`merge-queue.ts`).
-import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../durable/durable.ts";
+import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../runs/workflow.ts";
 import { diffFiles } from "../forge/diff.ts";
 import type { Forge, PullRequest, PullRequestRef, RepoRef, SubmittedReview } from "../forge/forge.ts";
 import type { ReviewStart } from "../review/start.ts";
@@ -102,7 +102,11 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		return `${ref.repo.owner}/${ref.repo.name}#${ref.number}`;
 	}
 
-	/** Run `work` after every earlier evaluation of the same pull request. */
+	/**
+	 * Run `work` after every earlier evaluation of the same pull request in this process. The Run host runs the Approvals
+	 * Runs of one pull request one at a time on any node (`stepKey` in src/program/runs.ts); this queue also keeps the
+	 * Policy change Run, which runs on the Repo, from writing between an evaluation and its result on this node.
+	 */
 	async function oneAtATime(key: string, work: () => Promise<void>): Promise<void> {
 		const before = queues.get(key) ?? Promise.resolve();
 		const mine = before.catch(() => undefined).then(work);

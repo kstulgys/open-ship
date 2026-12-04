@@ -1,16 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { inlineComment } from "../src/review/findings.ts";
 import { type ToolResultSeen, toolResults, userText } from "./harness/scripted-models.ts";
-import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const HEAD_SUM =
@@ -53,10 +47,7 @@ function mergeable(instance: TestInstance, pr: FakePullRequest): Promise<boolean
 	return instance.forge.getPullRequest({ repo: { owner: "acme", name: "app" }, number: pr.number }).then((p) => p.mergeable);
 }
 
-describe.each(RUNTIMES)("The Steward keeps a pull request mergeable (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Steward keeps a pull request mergeable", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -64,7 +55,7 @@ describe.each(RUNTIMES)("The Steward keeps a pull request mergeable (%s)", (runt
 	});
 
 	it("merges the base branch when a push to the base makes the pull request conflict, and the pull request is mergeable again", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 201);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -86,7 +77,7 @@ describe.each(RUNTIMES)("The Steward keeps a pull request mergeable (%s)", (runt
 	});
 
 	it("asks the Forge again while it computes whether the pull request conflicts", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 202);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -114,7 +105,7 @@ describe.each(RUNTIMES)("The Steward keeps a pull request mergeable (%s)", (runt
 
 	it("ends the round with an error, and pushes nothing, when git cannot start the merge of the base branch", async () => {
 		// The setup script leaves a lock file in the repository, so the merge that the Instance starts after it fails.
-		instance = await startOn({
+		instance = await TestInstance.start({
 			config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: true, environments: { default: { setup: "touch .git/index.lock" } } }),
 		});
 		const pr = await gitPullRequest(instance, 204);
@@ -134,7 +125,7 @@ describe.each(RUNTIMES)("The Steward keeps a pull request mergeable (%s)", (runt
 	});
 
 	it("turns off the background maintenance of git in the Sandbox, so that it cannot repack the objects while a merge writes them", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 205);
 		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
 		const seen: ToolResultSeen[] = [];
@@ -149,7 +140,7 @@ describe.each(RUNTIMES)("The Steward keeps a pull request mergeable (%s)", (runt
 	});
 
 	it("refuses a push that leaves conflict markers", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 203);
 		await instance.forge.commitToBranch("acme/app", "main", { "src/sum.ts": MAIN_SUM }, "Take readonly values");
 		instance.steward.replyWithToolCall("push", { message: "Merge main" });
@@ -166,10 +157,7 @@ describe.each(RUNTIMES)("The Steward keeps a pull request mergeable (%s)", (runt
 	});
 });
 
-describe.each(RUNTIMES)("The Steward answers review comments (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Steward answers review comments", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -177,7 +165,7 @@ describe.each(RUNTIMES)("The Steward answers review comments (%s)", (runtime) =>
 	});
 
 	it("makes a small change that a review comment asks for, pushes it, and replies in the thread", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 301);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -205,7 +193,7 @@ describe.each(RUNTIMES)("The Steward answers review comments (%s)", (runtime) =>
 	});
 
 	it("replies without a push when a review comment asks for a design change", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 302);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -232,7 +220,7 @@ describe.each(RUNTIMES)("The Steward answers review comments (%s)", (runtime) =>
 	});
 
 	it("does not wake for review comments from bots or from users without write access", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setPermission("acme/app", "drive-by", "read");
 		const pr = await gitPullRequest(instance, 303);
 		await instance.sendComment(pr, "@open-ship steward");
@@ -261,10 +249,7 @@ describe.each(RUNTIMES)("The Steward answers review comments (%s)", (runtime) =>
 	});
 });
 
-describe.each(RUNTIMES)("The Steward acts on Important Findings (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Steward acts on Important Findings", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -272,7 +257,7 @@ describe.each(RUNTIMES)("The Steward acts on Important Findings (%s)", (runtime)
 	});
 
 	it("does not wake for Nit and Pre-existing Findings, and an Important Finding wakes it to push a fix", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 401);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -312,7 +297,7 @@ describe.each(RUNTIMES)("The Steward acts on Important Findings (%s)", (runtime)
 	});
 
 	it("does not wake for a thread with the Finding marker that another bot started", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 402);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -332,7 +317,7 @@ describe.each(RUNTIMES)("The Steward acts on Important Findings (%s)", (runtime)
 	});
 
 	it("pushes a fix for an Important Finding that is only in the Review body", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 403);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -363,7 +348,7 @@ describe.each(RUNTIMES)("The Steward acts on Important Findings (%s)", (runtime)
 	});
 
 	it("takes a new Important Finding from a second Review of the same head commit, and not the one it worked on", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 404);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -395,10 +380,7 @@ describe.each(RUNTIMES)("The Steward acts on Important Findings (%s)", (runtime)
 	});
 });
 
-describe.each(RUNTIMES)("`steward.update_branch` sets when the Steward merges the base branch in (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("`steward.update_branch` sets when the Steward merges the base branch in", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -407,7 +389,7 @@ describe.each(RUNTIMES)("`steward.update_branch` sets when the Steward merges th
 
 	/** A session on a pull request in a Repo whose Repo config sets `update_branch`. */
 	async function session(number: number, updateBranch?: string): Promise<{ instance: TestInstance; pr: FakePullRequest }> {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setRepoConfig("acme/app", { steward: { mode: "manual", ...(updateBranch !== undefined && { update_branch: updateBranch }) } });
 		const pr = await gitPullRequest(t, number);
 		await t.sendComment(pr, "@open-ship steward");

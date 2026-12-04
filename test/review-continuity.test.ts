@@ -1,15 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { inlineComment } from "../src/review/findings.ts";
 import { findingsMessage as findingsMessageFor, userText } from "./harness/scripted-models.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const FIXED_DIFF = `diff --git a/src/sum.ts b/src/sum.ts
 index 1111111..5555555 100644
@@ -41,10 +35,7 @@ index 1111111..6666666 100644
 const FINDING = { path: "src/sum.ts", line: 2, body: "The total starts at 1, so sum([]) returns 1." };
 const REPLY = "Starting at 1 is intended: callers add one sentinel value. See docs/sum.md.";
 
-describe.each(RUNTIMES)("Review continuity (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Review continuity", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -53,7 +44,7 @@ describe.each(RUNTIMES)("Review continuity (%s)", (runtime) => {
 
 	/** A pull request whose first Review posted one Finding on src/sum.ts line 2. */
 	async function reviewedOnce(number: number) {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
 		const pr = t.forge.addPullRequest({ repo: "acme/app", number });
 		t.lens.replyWithFindings([FINDING]);
@@ -140,7 +131,7 @@ describe.each(RUNTIMES)("Review continuity (%s)", (runtime) => {
 	});
 
 	it("does not follow up a thread with the Finding marker that another bot or a person started", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
 		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 5 });
 		// Another GitHub App and a person copy the text and the marker of a Finding.

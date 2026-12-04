@@ -1,5 +1,6 @@
 // Read-only checkout tools for Review subagents: read, grep, find and ls over one folder, and no shell.
 // The checkout is untrusted pull request content, so every path must resolve inside the checkout after symlinks.
+// They are pi tools: the Pi harness of each agent session runs them, as @alchemy.run/pi runs its own coding tools.
 import { realpath } from "node:fs/promises";
 import { relative, sep } from "node:path";
 import type { Context } from "@earendil-works/chord/context";

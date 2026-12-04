@@ -1,56 +1,30 @@
-// `open-ship import-0.3` on a local Rivet host: the command reaches the Instance aggregate through the gateway of the
-// engine, and a second run of the command finds what the first one wrote. The test starts the Rivet engine (the
-// rivet-engine binary of @rivetkit/engine-cli, with its data in a temporary folder, on free ports) and a node of its pool,
-// and runs the command as an Operator does.
-import { type ChildProcess, spawn } from "node:child_process";
+// The Operator commands and `open-ship serve` on a local Rivet host: they reach the Instance aggregate through the
+// gateway of the engine, and a second run of `import-0.3` finds what the first one wrote. The test starts the Rivet
+// engine (see harness/rivet-engine.ts) and a node of its pool, and runs each command as an Operator does. The Instance
+// config turns on the dashboard and Personal sign-ins.
+import type { ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getEnginePath } from "@rivetkit/engine-cli";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { PersonalSignInFiles } from "../src/models/personal-sign-ins.ts";
-import { monthOf, SpendLedger } from "../src/spend/spend.ts";
+import { monthOf } from "../src/spend/spend.ts";
+import { writeDataFolder03 } from "./harness/data-0-3.ts";
 import { FakeControlPlane } from "./harness/fake-control-plane.ts";
+import { RivetEngine } from "./harness/rivet-engine.ts";
 
-const TOKEN = "rivet-test-token";
 const SIGN_IN_KEY = "a long random passphrase for tests";
 const ROOT = join(import.meta.dirname, "..");
 
 let folder: string;
-let engine: ChildProcess | undefined;
+let engine: RivetEngine | undefined;
 let node: ChildProcess | undefined;
 let plane: FakeControlPlane;
 let env: Record<string, string | undefined>;
 let configPath: string;
-let endpoint: string;
-let printed = "";
-
-/** A port that nothing listens on now. */
-function freePort(): Promise<number> {
-	return new Promise((resolve, reject) => {
-		const server = createServer();
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const { port } = server.address() as { port: number };
-			server.close(() => resolve(port));
-		});
-	});
-}
-
-async function until(check: () => Promise<boolean> | boolean, ms: number, what: string): Promise<void> {
-	const end = Date.now() + ms;
-	while (Date.now() < end) {
-		if (await Promise.resolve().then(check).catch(() => false)) return;
-		await new Promise((resolve) => setTimeout(resolve, 100));
-	}
-	throw new Error(`Timed out: ${what}. The node printed:\n${printed.slice(-6000)}`);
-}
-
-const rivet = (path: string, init?: RequestInit) =>
-	fetch(endpoint + path, { ...init, headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" } });
 
 /** Run `open-ship import-0.3 <folder>` against the Instance on the engine; resolve with its exit code and output. */
 function importData(from: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
@@ -70,13 +44,12 @@ function openShip(...args: string[]): Promise<{ code: number | null; stdout: str
 beforeAll(async () => {
 	folder = await mkdtemp(join(tmpdir(), "open-ship-rivet-import-"));
 	plane = await FakeControlPlane.start();
-	const [guard, peer, metrics] = [await freePort(), await freePort(), await freePort()];
-	endpoint = `http://127.0.0.1:${guard}`;
 	configPath = join(folder, "open-ship.yml");
 	await writeFile(
 		configPath,
 		stringify({
 			data_dir: join(folder, "data"),
+			server: { host: "127.0.0.1", port: 0 },
 			github: { token_broker: { url: plane.url, token_env: "OPEN_SHIP_BROKER_TOKEN" }, webhook_secret_env: "GITHUB_WEBHOOK_SECRET" },
 			credentials: { local: { type: "api_key", env: "LOCAL_MODEL_KEY" } },
 			providers: { local: { base_url: "http://127.0.0.1:9", api: "openai-completions" } },
@@ -90,58 +63,55 @@ beforeAll(async () => {
 			personal_sign_ins: {},
 		}),
 	);
+	engine = await RivetEngine.start(folder);
 	env = {
 		...process.env,
-		OPEN_SHIP_TEST_CONFIG: configPath,
+		...engine.env,
+		OPEN_SHIP_CONFIG: configPath,
 		OPEN_SHIP_BROKER_TOKEN: plane.instanceToken,
 		GITHUB_WEBHOOK_SECRET: "test-webhook-secret",
 		LOCAL_MODEL_KEY: "local-key",
 		OPEN_SHIP_SIGN_IN_KEY: SIGN_IN_KEY,
 		DASHBOARD_CLIENT_SECRET: "dashboard-test-secret",
-		ALCHEMY_STACK_NAME: "open-ship",
-		ALCHEMY_STAGE: "test",
-		RIVET_ENDPOINT: endpoint,
-		RIVET_TOKEN: TOKEN,
-		RIVET_NAMESPACE: "open-ship",
-		RIVET_POOL: "default",
 	};
-	const data = join(folder, "rivet");
-	engine = spawn(getEnginePath(), [], {
-		env: {
-			...process.env,
-			RIVET__AUTH__ADMIN_TOKEN: TOKEN,
-			RIVET__GUARD__PORT: String(guard),
-			RIVET__API_PEER__PORT: String(peer),
-			RIVET__METRICS__PORT: String(metrics),
-			RIVET__STORAGE__LOG_DIRECTORY: data,
-			RIVET__STORAGE__AUTO_PROVISION_PARTITIONS: "true",
-			RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH: join(data, "objects"),
-			RIVET__TELEMETRY__ENABLED: "false",
-		},
-		stdio: "ignore",
-	});
-	await until(async () => (await fetch(`${endpoint}/health`)).ok, 30_000, "the Rivet engine");
-	await until(async () => (await rivet("/namespaces", { method: "POST", body: JSON.stringify({ name: "open-ship" }) })).ok, 30_000, "the namespace");
-	await rivet("/pools/default?namespace=open-ship", { method: "PUT", body: "{}" });
-	node = spawn("bun", ["test/harness/rivet-node.ts"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
-	node.stdout!.on("data", (data) => (printed += String(data)));
-	node.stderr!.on("data", (data) => (printed += String(data)));
-	await until(() => /connected|runner.*started|Rivet node/i.test(printed), 60_000, "the node");
+	node = await engine.startNode(env);
 }, 120_000);
 
 afterAll(async () => {
-	node?.kill("SIGKILL");
-	engine?.kill("SIGKILL");
+	await engine?.stop();
 	await plane?.stop();
 	if (folder) await rm(folder, { recursive: true, force: true });
 });
 
+it("serves an Instance with the dashboard and Personal sign-ins on Rivet", async () => {
+	const served = await engine!.spawn(["src/cli.ts", "serve"], env, /listening on (\S+)/);
+	const url = served.match[1]!;
+
+	const health = await fetch(new URL("/healthz", url));
+	const page = await fetch(new URL("/me/sign-in", url), { redirect: "manual" });
+	const login = await fetch(new URL("/auth/login", url), { redirect: "manual" });
+
+	expect(health.status).toBe(200);
+	// A person who is not signed in goes to GitHub sign-in.
+	expect(page.headers.get("location")).toContain("/auth/login");
+	expect(login.headers.get("location")).toContain("github.com/login/oauth/authorize");
+	expect(existsSync(join(folder, "data", "dashboard", "session-key"))).toBe(false);
+}, 120_000);
+
+it("gives open-ship login the device ID of the Instance aggregate, and writes no device-id file to the data folder", async () => {
+	// No answer comes on the input, so the sign-in flow stops at its first question, after it has the device ID.
+	const run = await openShip("login", "anthropic");
+
+	expect(run.stderr, run.stderr).toContain("Login stopped: the input ended before an answer.");
+	expect(existsSync(join(folder, "data", "device-id"))).toBe(false);
+}, 120_000);
+
 it("imports the Spend of the current month into the Instance on Rivet, and nothing on a second run", async () => {
 	const old = join(folder, "data-0.3");
-	const ledger = SpendLedger.open(old);
-	const tokens = { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 1200 };
-	ledger.record({ key: "acme/app#1/review/head1/lens/general", runName: "acme/app#1/review/head1", account: { agent: "review", repo: "acme/app", pullRequest: 1 }, provider: "anthropic", model: "claude", tokens, cost: 0.25, payer: null });
-	ledger.close();
+	const run = "acme/app#1/review/head1";
+	await writeDataFolder03(old, {
+		spend: [{ key: `${run}/lens/general`, run, agent: "review", repo: "acme/app", pullRequest: 1, provider: "anthropic", model: "claude", month: monthOf(new Date()), tokens: 1200, cost: 0.25, payer: null }],
+	});
 	const month = new Date(`${monthOf(new Date())}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 
 	const first = await importData(old);

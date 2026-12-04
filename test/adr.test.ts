@@ -1,6 +1,6 @@
 // The ADRs in docs/adr/ record each decision once. A later ADR that changes an earlier one is linked from the earlier
-// one, so a reader of the earlier ADR finds the change. This test checks those links and the glossary terms that ADR
-// 0008 adds. It does not check prose.
+// one, so a reader of the earlier ADR finds the change. This test checks those links and the glossary terms that ADRs
+// 0008 and 0011 add or change. It does not check prose.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -65,8 +65,23 @@ describe("ADR 0010: the Instance runs on Bun", () => {
 	});
 });
 
+describe("ADR 0011: Open Ship is an Alchemy program, and its Runs live on Rivet", () => {
+	it("exists, each relative link in it leads to a file, and ADR 0001, which it replaces, links to it", () => {
+		const target = adrFile("0011");
+		expect(target, "ADR 0011").toBeDefined();
+		const text = adrText("0011");
+		expect(text).toMatch(/^# Open Ship is an Alchemy program, and its Runs live on Rivet\n/);
+		for (const link of relativeLinks(text)) expect(existsSync(resolve(ADR_DIR, link)), link).toBe(true);
+		expect(relativeLinks(adrText("0001"))).toContain(target);
+	});
+
+	it.each(["Q1", "Q2", "Q3", "Q4"])("records the decision %s of the gate", (question) => {
+		expect(adrText("0011")).toContain(`- ${question}: `);
+	});
+});
+
 describe("the glossary", () => {
-	it.each(["Control plane", "Token broker", "Proxy sign-in", "Sandbox service"])("defines %s, with an Avoid line", (term) => {
+	it.each(["Control plane", "Token broker", "Proxy sign-in", "Sandbox service", "Instance stack", "Instance", "Operator"])("defines %s, with an Avoid line", (term) => {
 		const glossary = readFileSync(join(ROOT, "GLOSSARY.md"), "utf8");
 		// A term entry: the bold term, one line of definition, then the Avoid line.
 		const entry = new RegExp(`\\n\\*\\*${term}\\*\\*:\\n[^\\n_][^\\n]*\\n_Avoid_: [^\\n]+\\n`);

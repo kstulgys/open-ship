@@ -1,15 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { type Browser, connectPersonalSignIn, DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { findingsMessage } from "./harness/scripted-models.ts";
-import { type ConfigObject, TestInstance, type TestInstanceOptions, RUNTIMES, type Runtime } from "./harness/test-instance.ts";
+import { type ConfigObject, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 // A Review starts on two paths: a pull request event, through the Dispatcher, and a Policy that reads
 // `open-ship/code_review`, through Approvals. Both paths act the same, and a person sees the same comments and Checks.
@@ -58,7 +52,7 @@ afterEach(async () => {
 
 /** An Instance with the Repos REPO and PLAIN, each with the Repo config `repoConfig`. */
 async function start(repoConfig: Record<string, unknown>, options: TestInstanceOptions = {}): Promise<TestInstance> {
-	const t = (instance = await startOn({
+	const t = (instance = await TestInstance.start({
 		...options,
 		config: (c) => {
 			c.repos.push(PLAIN);
@@ -85,10 +79,7 @@ function sha(name: string): string {
 	return name.padEnd(40, "0");
 }
 
-describe.each(RUNTIMES)("The draft and fork tips (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The draft and fork tips", () => {
 	it("a Policy-started Review refuses a draft with the same tip as a push-started Review, once per pull request", async () => {
 		const t = await start({ review: { trigger: "once" } });
 		const plain = t.forge.addPullRequest({ repo: PLAIN, number: 1, draft: true });
@@ -151,10 +142,7 @@ describe.each(RUNTIMES)("The draft and fork tips (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("A Spend limit (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Spend limit", () => {
 	/** The Spend notices on a pull request, without the marker, which names the head commit. */
 	function spendNotices(t: TestInstance, pr: FakePullRequest): string[] {
 		return t.forge
@@ -221,10 +209,7 @@ describe.each(RUNTIMES)("A Spend limit (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("A Review subscription (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Review subscription", () => {
 	/** Personal sign-ins on, with the fallback to the Instance Credential; every role has a model for "scripted-sub". */
 	function personalSignIns(c: ConfigObject): void {
 		withDashboard(c);
@@ -279,10 +264,7 @@ describe.each(RUNTIMES)("A Review subscription (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("The Review trigger once (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Review trigger once", () => {
 	it("starts no Review on a push in a Repo with no Policy that reads the Review", async () => {
 		const t = await start({ review: { trigger: "once" } });
 		const opened = t.forge.addPullRequest({ repo: PLAIN, number: 1 });

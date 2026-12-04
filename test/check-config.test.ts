@@ -1,18 +1,12 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 
-describe.each(RUNTIMES)("check-config (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("check-config", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -20,7 +14,7 @@ describe.each(RUNTIMES)("check-config (%s)", (runtime) => {
 	});
 
 	it("reports each Credential as working or failing, with the provider error", async () => {
-		instance = await startOn({
+		instance = await TestInstance.start({
 			boot: false,
 			config: (c) => {
 				c.credentials.broken = { type: "api_key", env: "BROKEN_API_KEY" };
@@ -54,7 +48,7 @@ describe.each(RUNTIMES)("check-config (%s)", (runtime) => {
 	});
 
 	it("reports a Subscription sign-in whose refresh fails as failing", async () => {
-		instance = await startOn({
+		instance = await TestInstance.start({
 			boot: false,
 			config: (c) => {
 				c.credentials.sub = { type: "subscription", provider: "scripted-sub" };
@@ -82,7 +76,7 @@ describe.each(RUNTIMES)("check-config (%s)", (runtime) => {
 	});
 
 	it("says which Model role each Agent uses, with the fallback of a role that is not mapped", async () => {
-		instance = await startOn({
+		instance = await TestInstance.start({
 			boot: false,
 			config: (c) => {
 				for (const role of ["verifier", "steward", "classifier"]) delete c.model_roles[role];
@@ -99,7 +93,7 @@ describe.each(RUNTIMES)("check-config (%s)", (runtime) => {
 	});
 
 	it("says that the Steward uses the steward role when the Instance config maps it", async () => {
-		instance = await startOn({ boot: false });
+		instance = await TestInstance.start({ boot: false });
 		instance.lens.reply(fauxAssistantMessage("OK"));
 
 		const output = await instance.checkConfigOutput();
@@ -109,7 +103,7 @@ describe.each(RUNTIMES)("check-config (%s)", (runtime) => {
 	});
 
 	it("makes no test call on a Credential under fallback: none, because it pays for nothing", async () => {
-		instance = await startOn({
+		instance = await TestInstance.start({
 			boot: false,
 			config: (c) => {
 				withDashboard(c);
@@ -130,7 +124,7 @@ describe.each(RUNTIMES)("check-config (%s)", (runtime) => {
 	});
 
 	it("reports a Credential that no Model role names as unused, without a call", async () => {
-		instance = await startOn({
+		instance = await TestInstance.start({
 			boot: false,
 			config: (c) => (c.credentials.spare = { type: "api_key", env: "SPARE_API_KEY" }),
 			env: { SPARE_API_KEY: "spare" },

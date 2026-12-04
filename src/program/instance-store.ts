@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import { newSessionKey } from "../dashboard/session.ts";
 import type { ReviewLevel } from "../instance-config/instance-config.ts";
 import type { SignInRecords } from "../models/personal-sign-ins.ts";
 import type { Sealed } from "../models/sign-in-store.ts";
@@ -13,6 +14,7 @@ import { createSpendGuard, type RepoSpendLimits, type SpendEntry, type SpendGuar
 import {
 	INITIAL_INSTANCE_STATE,
 	ClaimDeviceId,
+	ClaimSessionKey,
 	type InstanceAggregate,
 	instanceAggregateId,
 	type InstanceState,
@@ -73,7 +75,7 @@ export function instanceSpend(options: InstanceStoreOptions): InstanceSpend {
 			await read();
 		},
 		async recordReview(runName, repo, level) {
-			await options.run(options.instances.send(new RecordReview({ instance: id, review: { run: runName, repo: repo.toLowerCase(), level } })));
+			await options.run(options.instances.send(new RecordReview({ instance: id, review: { run: runName, repo: repo.toLowerCase(), level, month: latest.month() } })));
 			await read();
 		},
 		guard: createSpendGuard({ ledger: read, instanceLimit: options.instanceLimit, repoLimits: options.repoLimits }),
@@ -86,10 +88,27 @@ export function instanceSpend(options: InstanceStoreOptions): InstanceSpend {
  */
 export function deviceIdOf(options: Pick<InstanceStoreOptions, "instance" | "instances" | "run">): () => Promise<string> {
 	const id = instanceAggregateId(options.instance);
+	return claimOnce(() =>
+		options.run(options.instances.send(new ClaimDeviceId({ instance: id, candidate: randomUUID() }))).then((receipt) => receipt.reply.deviceId),
+	);
+}
+
+/**
+ * The key that signs the dashboard sessions of an Instance: the first call keeps a new random key in the Instance
+ * aggregate, and every later call, on any node, gets that key.
+ */
+export function sessionKeyOf(options: Pick<InstanceStoreOptions, "instance" | "instances" | "run">): () => Promise<string> {
+	const id = instanceAggregateId(options.instance);
+	return claimOnce(() =>
+		options.run(options.instances.send(new ClaimSessionKey({ instance: id, candidate: newSessionKey() }))).then((receipt) => receipt.reply.sessionKey),
+	);
+}
+
+/** `claim` once: later calls get its value. A failed claim is tried again at the next call. */
+function claimOnce(claim: () => Promise<string>): () => Promise<string> {
 	let kept: Promise<string> | undefined;
 	return () => {
-		kept ??= options.run(options.instances.send(new ClaimDeviceId({ instance: id, candidate: randomUUID() }))).then((receipt) => receipt.reply.deviceId);
-		// A failed claim is tried again at the next sign-in.
+		kept ??= claim();
 		kept.catch(() => {
 			kept = undefined;
 		});

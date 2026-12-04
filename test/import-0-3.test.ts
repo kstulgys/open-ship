@@ -1,9 +1,12 @@
 // Import from 0.3: an Operator who moves an Instance from 0.3 to the Instance program imports the Personal sign-ins and
-// the Spend of the current month from the 0.3 data folder. A 0.3 Instance (the old runtime) writes the data folder; the
-// import goes into an Instance on the Instance program.
-import { rm } from "node:fs/promises";
+// the Spend of the current month from the 0.3 data folder. The test writes the data folder as a 0.3 Instance left it
+// (test/harness/data-0-3.ts); the import goes into an Instance on the Instance program.
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
+import { type SpendRow03, writeDataFolder03 } from "./harness/data-0-3.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
@@ -11,8 +14,6 @@ const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests
 const ENV = { ...DASHBOARD_ENV, ...SIGN_IN_KEY };
 const NOVEMBER = new Date("2026-11-20T10:00:00Z");
 const DECEMBER = new Date("2026-12-10T10:00:00Z");
-/** Prices high enough that one Review costs more than a few cents. */
-const HIGH_PRICES = { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000 };
 
 /** Personal sign-ins on: the lens role takes `scripted-pro` on a `scripted-sub` sign-in. */
 function personalSignIns(c: ConfigObject): void {
@@ -29,40 +30,49 @@ async function commandReview(open: TestInstance, number: number, login: string):
 	return pr;
 }
 
-/** What the 0.3 Instance left: its data folder, the Spend of each month, and its pull requests. */
-interface Old {
-	readonly folder: string;
-	readonly november: number;
-	readonly december: number;
-	readonly prs: FakePullRequest[];
-}
+const SUM_SHA = "a".repeat(40);
+const run = (number: number) => `acme/app#${number}/review/${SUM_SHA}`;
+const row = (number: number, role: string, month: string, cost: number | null, payer: string | null = null): SpendRow03 => ({
+	key: `${run(number)}/${role}`,
+	provider: payer === null ? "scripted-lens" : "scripted-sub",
+	model: "scripted",
+	run: run(number),
+	agent: "review",
+	repo: "acme/app",
+	pullRequest: number,
+	month,
+	tokens: 1200,
+	cost,
+	payer,
+});
 
-let old: Old;
+/** What the 0.3 Instance left in its data folder: three Reviews, one in November and two in December. */
+const NOVEMBER_SPEND = [row(1, "lens/general", "2026-11", 0.5)];
+const DECEMBER_SPEND = [row(2, "lens/general", "2026-12", 0.4), row(2, "verifier/1", "2026-12", 0.3), row(3, "lens/general", "2026-12", null, "alice")];
+const sum = (rows: readonly SpendRow03[]) => rows.reduce((total, r) => total + (r.cost ?? 0), 0);
+
+let oldFolder: string;
 
 beforeAll(async () => {
-	const open = await TestInstance.start({ runtime: "old", config: personalSignIns, env: ENV });
-	try {
-		open.forge.addOrgMember("acme", "alice");
-		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
-		open.lens.prices = HIGH_PRICES;
-		await open.connectPersonalSignIn("alice", "scripted-sub");
-		open.now = NOVEMBER;
-		const first = await commandReview(open, 1, "bob");
-		open.now = DECEMBER;
-		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
-		const second = await commandReview(open, 2, "bob");
-		const third = await commandReview(open, 3, "alice");
-		const november = open.spend.total({ month: "2026-11" }).cost ?? 0;
-		const december = open.spend.total({ month: "2026-12" }).cost ?? 0;
-		await open.stop();
-		old = { folder: await open.backupData(), november, december, prs: [first, second, third] };
-	} finally {
-		await open.close();
-	}
-}, 120_000);
+	oldFolder = await mkdtemp(join(tmpdir(), "open-ship-0.3-"));
+	await writeDataFolder03(oldFolder, {
+		spend: [...NOVEMBER_SPEND, ...DECEMBER_SPEND],
+		reviews: [1, 2, 3].map((number) => ({ run: run(number), repo: "acme/app", level: "quick" })),
+		signIns: [
+			{
+				login: "alice",
+				provider: "scripted-sub",
+				credential: { type: "oauth", access: "access-alice", refresh: "refresh-alice", expires: Date.now() + 365 * 24 * 3_600_000 },
+				connectedAt: NOVEMBER.getTime(),
+			},
+		],
+		signInKey: SIGN_IN_KEY.OPEN_SHIP_SIGN_IN_KEY,
+		runs: { ended: 3, sleeping: 0 },
+	});
+});
 
 afterAll(async () => {
-	if (old) await rm(old.folder, { recursive: true, force: true });
+	if (oldFolder) await rm(oldFolder, { recursive: true, force: true });
 });
 
 let instance: TestInstance | undefined;
@@ -75,7 +85,6 @@ afterEach(async () => {
 /** An Instance on the Instance program, in December 2026, with the Personal sign-ins on. */
 async function start(edit: (c: ConfigObject) => void = () => {}, env: Record<string, string> = ENV): Promise<TestInstance> {
 	instance = await TestInstance.start({
-		runtime: "alchemy",
 		config: (c) => {
 			personalSignIns(c);
 			edit(c);
@@ -91,7 +100,7 @@ describe("import-0.3", () => {
 	it("lets a Member who connected a Personal sign-in on 0.3 pay for a Run with no new connect", async () => {
 		const open = await start();
 
-		const output = await open.importData(old.folder);
+		const output = await open.importData(oldFolder);
 
 		expect(output.code).toBe(0);
 		expect(output.stdout).toContain("Personal sign-ins: 1 imported (alice)");
@@ -102,17 +111,15 @@ describe("import-0.3", () => {
 	});
 
 	it("counts the 0.3 Spend of the current month in the Instance Spend, and nothing of earlier months", async () => {
-		expect(old.november).toBeGreaterThan(0.1);
-		expect(old.december).toBeGreaterThan(0.1);
 		const open = await start();
 
-		const output = await open.importData(old.folder);
+		const output = await open.importData(oldFolder);
 
 		expect(output.code).toBe(0);
-		expect(output.stdout).toContain(`Spend of December 2026 (UTC): 3 entries imported, $${old.december.toFixed(2)}`);
+		expect(output.stdout).toContain(`Spend of December 2026 (UTC): 3 entries imported, $${sum(DECEMBER_SPEND).toFixed(2)}`);
 		expect(output.stdout).toContain("Spend of other months: 1 entry not imported");
-		expect(open.spend.total({ month: "2026-12" }).cost).toBeCloseTo(old.december, 6);
-		expect(open.spend.total().cost).toBeCloseTo(old.december, 6);
+		expect(open.spend.total({ month: "2026-12" }).cost).toBeCloseTo(sum(DECEMBER_SPEND), 6);
+		expect(open.spend.total().cost).toBeCloseTo(sum(DECEMBER_SPEND), 6);
 		expect(open.spend.total({ month: "2026-12", payer: "alice" }).totalTokens).toBeGreaterThan(0);
 	});
 
@@ -123,7 +130,7 @@ describe("import-0.3", () => {
 		const open = await start(config);
 		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, ...repo });
 
-		await open.importData(old.folder);
+		await open.importData(oldFolder);
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 5 });
 		await open.sendComment(pr, "@open-ship review", { author: "bob" });
 		await open.forge.waitFor((f) => f.comments("acme/app", 5).some((c) => c.body.includes("did not start a Review")));
@@ -135,11 +142,11 @@ describe("import-0.3", () => {
 
 	it("imports nothing on a second run, and says so", async () => {
 		const open = await start();
-		await open.importData(old.folder);
+		await open.importData(oldFolder);
 		const spent = open.spend.total();
 		await open.disconnectPersonalSignIn("alice");
 
-		const again = await open.importData(old.folder);
+		const again = await open.importData(oldFolder);
 
 		expect(again.code).toBe(0);
 		expect(again.stdout).toContain("Nothing to import: this Instance has each Personal sign-in and each Spend entry of");
@@ -155,18 +162,19 @@ describe("import-0.3", () => {
 	it("does not import Run history, Findings records or sleeping Runs, and says so", async () => {
 		const open = await start();
 
-		const output = await open.importData(old.folder);
+		const output = await open.importData(oldFolder);
 
 		expect(output.stdout).toContain(
 			"Not imported: the history of 3 Runs (0 of them sleeping or waiting for an event), the Findings records and the other Durable records. Open pull requests get a new Review at their next push or Command.",
 		);
-		expect(await open.recordedFindingsOf(old.prs[1]!)).toEqual([]);
+		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 2 });
+		expect(await open.recordedFindingsOf(pr)).toEqual([]);
 	});
 
 	it("imports nothing when the sign-in key of the Instance cannot open a 0.3 sign-in", async () => {
 		const open = await start(() => {}, { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "another passphrase of this Instance" });
 
-		const output = await open.importData(old.folder);
+		const output = await open.importData(oldFolder);
 
 		expect(output.code).toBe(1);
 		expect(output.stderr).toContain("OPEN_SHIP_SIGN_IN_KEY cannot open the Personal sign-in of alice");

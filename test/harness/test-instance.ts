@@ -8,9 +8,8 @@ import * as EffectTestClock from "effect/testing/TestClock";
 import { stringify } from "yaml";
 import { instanceConfigSource, loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
 import { createGitHubForge } from "../../src/forge/github.ts";
-import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
-import { type CommandOutput, checkConfigCommand, listPersonalSignInsCommand, removePersonalSignInCommand } from "../../src/operator-commands.ts";
+import { type CommandOutput, checkConfigCommand } from "../../src/operator-commands.ts";
 import type { SubmittedReviewState } from "../../src/forge/forge.ts";
 import {
 	type PullRequestFinding,
@@ -29,7 +28,6 @@ import { SELF_HOSTED } from "../../src/program/instance-id.ts";
 import { InstanceRuntimes, ProgramOptions, RunRecords, reviewProgram } from "../../src/program/review-program.ts";
 import type { InstanceSpend } from "../../src/program/instance-store.ts";
 import type { PersonalSignIns } from "../../src/models/models.ts";
-import { type Browser, connectPersonalSignIn, signIn as dashboardSignIn } from "./dashboard.ts";
 import { serveProgram } from "../../src/program/serve.ts";
 import { importDataFolder } from "../../src/program/import-0-3.ts";
 import { personalSignInsCommand, type SignInCommand } from "../../src/program/sign-in-commands.ts";
@@ -45,20 +43,24 @@ export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
 
-/**
- * The two runtimes that the harness boots: `old`, the Instance process with pi-durable on a SQLite file, and `alchemy`,
- * the Instance program on the in-memory Domain and AI hosts. A test that passes on both runs under
- * `describe.each(RUNTIMES)`.
- */
-export const RUNTIMES = ["old", "alchemy"] as const;
-export type Runtime = (typeof RUNTIMES)[number];
+/** A running Instance of the harness: its URL, its Spend, and how to stop it. */
+interface Instance {
+	readonly url: string;
+	readonly spend: InstanceSpendView;
+	close(): Promise<void>;
+}
+
+/** The Spend of the Instance as the Instance aggregate holds it, read in a test without a wait. */
+export interface InstanceSpendView {
+	run(name: string): ReturnType<ReturnType<InstanceSpend["latest"]>["run"]>;
+	total(filter?: Parameters<ReturnType<InstanceSpend["latest"]>["total"]>[0]): ReturnType<ReturnType<InstanceSpend["latest"]>["total"]>;
+	month(): string;
+}
 
 // biome-ignore lint: the config is free-form YAML that tests edit.
 export type ConfigObject = Record<string, any>;
 
 export interface TestInstanceOptions {
-	/** The runtime to boot; default `old`. */
-	readonly runtime?: Runtime;
 	/** Edit the Instance config before boot. The default connects `acme/app` and maps the lens role to a scripted model. */
 	readonly config?: (config: ConfigObject) => void;
 	/** Extra or replaced environment variables for boot. `undefined` removes one. */
@@ -82,11 +84,11 @@ export interface TestInstanceOptions {
 	 */
 	readonly githubApi?: { accepts(authorization: string | undefined): boolean };
 	/**
-	* The Sandbox platform (in-memory, or the fake E2B) that the Sandbox Layer of the Instance program uses, whatever
-	* backend the Instance config names. Each boot gets a new driver on it, as an Instance after a restart does. Only on the `alchemy` runtime.
-	*/
+	 * The Sandbox platform (in-memory, or the fake E2B) that the Sandbox Layer of the Instance program uses, whatever
+	 * backend the Instance config names. Each boot gets a new driver on it, as an Instance after a restart does.
+	 */
 	readonly sandboxes?: SandboxPlatform;
-	}
+}
 
 /** A Sandbox platform of the tests, such as the in-memory platform or the fake E2B: a new driver on it for each boot. */
 export interface SandboxPlatform {
@@ -110,8 +112,9 @@ let commentIds = 9000;
 let sentinels = 0;
 
 /**
- * The Instance test harness: a real Instance, booted in-process with the fake Forge, scripted models on the pi-ai faux
- * provider and SQLite storage in a temporary folder. Tests send webhooks and read the fake Forge.
+ * The Instance test harness: the Instance program, booted in-process on the in-memory Domain and AI hosts, with the fake
+ * Forge and scripted models on the pi-ai faux provider. Its state outlives a stop, as a data volume does. Tests send
+ * webhooks and read the fake Forge.
  */
 export class TestInstance {
 	readonly forge: FakeForge;
@@ -140,7 +143,6 @@ export class TestInstance {
 	now: Date | undefined;
 	/** Messages the Instance logged, oldest first. A message with an error is also printed. */
 	readonly logs: string[] = [];
-	readonly runtime: Runtime;
 	#sandboxes: SandboxPlatform | undefined;
 	/** The state of the Instance program that outlives a stop, as a data volume does. */
 	readonly #kept = new KeptState(() => this.clock.now());
@@ -149,11 +151,11 @@ export class TestInstance {
 	#instance: Instance | undefined;
 	/** Reads the Durable records of the running Instance. */
 	#readRecord: ReadRecord | undefined;
-	/** The Personal sign-ins of the running Instance program; `undefined` on the old runtime. */
+	/** The Personal sign-ins of the running Instance program; `undefined` when the config turns them off. */
 	#programSignIns: PersonalSignIns | undefined;
-	/** Runs `import-0.3` against the running Instance program; `undefined` on the old runtime. */
+	/** Runs `import-0.3` against the running Instance program. */
 	#importData: ((folder: string) => Promise<CommandOutput>) | undefined;
-	/** Runs `personal-sign-ins` against the running Instance program; `undefined` on the old runtime. */
+	/** Runs `personal-sign-ins` against the running Instance program. */
 	#signInCommand: ((command: SignInCommand) => Promise<CommandOutput>) | undefined;
 
 	private constructor(
@@ -163,9 +165,7 @@ export class TestInstance {
 		forge: FakeForge,
 		dataDir: string,
 		githubApi: FakeGitHubRestApi | undefined,
-		runtime: Runtime,
 	) {
-		this.runtime = runtime;
 		this.forge = forge;
 		this.githubApi = githubApi;
 		// Reviews get their time from the Instance clock, so `max_age` follows `clock.advance`.
@@ -230,7 +230,7 @@ export class TestInstance {
 			...options.env,
 		};
 		const dataDir = resolve(folder, String(config.data_dir));
-		const harness = new TestInstance(folder, configPath, env, forge, dataDir, githubApi, options.runtime ?? "old");
+		const harness = new TestInstance(folder, configPath, env, forge, dataDir, githubApi);
 		harness.#sandboxes = options.sandboxes;
 		try {
 			if (options.restoreData) await cp(options.restoreData, harness.dataDir, { recursive: true });
@@ -259,24 +259,7 @@ export class TestInstance {
 
 	async boot(): Promise<void> {
 		if (this.#instance) throw new Error("The Instance is already running");
-		if (this.runtime === "alchemy") {
-			this.#instance = await this.#bootProgram();
-			return;
-		}
-		this.#instance = await bootInstance({
-			configPath: this.configPath,
-			env: this.env,
-			forge: this.githubApi ? (config) => this.#forgeFor(config) : this.forge,
-			extraProviders: this.#extraProviders(),
-			now: () => this.now ?? new Date(),
-			log: (message, error) => this.#log(message, error),
-			signIn: this.forge,
-			clock: this.clock,
-			defaultServer: { host: "127.0.0.1", port: 0 },
-			onRecords: (readRecord) => {
-				this.#readRecord = readRecord;
-			},
-		});
+		this.#instance = await this.#bootProgram();
 	}
 
 	#forgeFor(config: { readonly github: Parameters<typeof createGitHubForge>[0]; readonly dataDir: string }) {
@@ -352,6 +335,8 @@ export class TestInstance {
 			.catch(() => undefined);
 		this.#programSignIns = runtime?.models.personalSignIns;
 		const spend: InstanceSpend | undefined = runtime?.spend;
+		// The Spend as the Instance aggregate holds it now, also after a restart.
+		await spend?.read();
 		this.#signInCommand = async (command) => {
 			const config = await loadInstanceConfig(this.configPath, this.env);
 			return server.run(personalSignInsCommand({ instance: SELF_HOSTED, config, command }));
@@ -368,7 +353,7 @@ export class TestInstance {
 				unfollow();
 				await server.close();
 			},
-			get spend(): Instance["spend"] {
+			get spend(): InstanceSpendView {
 				if (!spend) throw new Error("The Instance waits for setup and has no Spend");
 				// The Instance aggregate as this process last read or wrote it: in a test, every write goes through it.
 				return { run: (name) => spend.latest().run(name), total: (filter) => spend.latest().total(filter), month: () => spend.latest().month() };
@@ -376,20 +361,13 @@ export class TestInstance {
 		};
 	}
 
-	/**
-	 * Take away the state of the running Instance: the SQLite files go, as they do when a volume comes off the host, or
-	 * the control plane of the Instance program stops answering.
-	 */
+	/** Take away the state of the running Instance: the control plane of the Instance program stops answering. */
 	async breakStorage(): Promise<void> {
-		if (this.runtime === "alchemy") {
-			this.#controlPlane.down();
-			return;
-		}
-		for (const suffix of ["", "-wal", "-shm"]) await rm(join(this.dataDir, `state.sqlite${suffix}`), { force: true });
+		this.#controlPlane.down();
 	}
 
-	/** The Spend ledger of the running Instance. */
-	get spend(): Instance["spend"] {
+	/** The Spend of the running Instance. */
+	get spend(): InstanceSpendView {
 		if (!this.#instance) throw new Error("The Instance is stopped");
 		return this.#instance.spend;
 	}
@@ -401,29 +379,18 @@ export class TestInstance {
 	}
 
 	/**
-	 * `login` connects a Personal sign-in of `provider` on "My AI subscription", pasting `code` (default: the login). On
-	 * the old runtime the Member signs in to the dashboard and runs the flow there. On the Instance program the harness
-	 * runs the same connect flow of the Models module directly, so a test needs no dashboard in its Instance config.
+	 * `login` connects a Personal sign-in of `provider`, pasting `code` (default: the login). The harness runs the connect
+	 * flow of "My AI subscription" in the Models module directly, so a test needs no dashboard in its Instance config.
 	 */
 	async connectPersonalSignIn(login: string, provider: string, code = login): Promise<void> {
-		if (this.runtime === "alchemy") {
-			if (!this.#programSignIns) throw new Error("The Instance config turns Personal sign-ins off");
-			await this.#programSignIns.connect(login, provider, scriptedInteraction(code), () => this.clock.now());
-			return;
-		}
-		this.forge.addOrgMember("acme", login);
-		const { status, browser } = await dashboardSignIn(this, login);
-		if (status !== 302) throw new Error(`The dashboard sign-in of ${login} answered ${status}`);
-		await connectPersonalSignIn(browser as Browser, provider, code);
+		if (!this.#programSignIns) throw new Error("The Instance config turns Personal sign-ins off");
+		await this.#programSignIns.connect(login, provider, scriptedInteraction(code), () => this.clock.now());
 	}
 
 	/** Disconnect the Personal sign-in of `login`, as "My AI subscription" or `personal-sign-ins remove` does. */
 	async disconnectPersonalSignIn(login: string): Promise<boolean> {
-		if (this.runtime === "alchemy") {
-			if (!this.#programSignIns) throw new Error("The Instance config turns Personal sign-ins off");
-			return this.#programSignIns.disconnect(login);
-		}
-		return (await this.removePersonalSignIn(login)).code === 0;
+		if (!this.#programSignIns) throw new Error("The Instance config turns Personal sign-ins off");
+		return this.#programSignIns.disconnect(login);
 	}
 
 	/** Run `login <provider>` against this Instance's config and data folder, pasting `code` at the prompt. */
@@ -484,19 +451,14 @@ export class TestInstance {
 		return this.#importData(folder);
 	}
 
-	/**
-	 * Run `personal-sign-ins list` against this Instance, and return what it prints: on the data folder of the old runtime,
-	 * or on the Instance aggregate of the running Instance program.
-	 */
+	/** Run `personal-sign-ins list` against the Instance aggregate of the running Instance, and return what it prints. */
 	async personalSignIns(): Promise<CommandOutput> {
-		if (this.runtime === "alchemy") return this.#programSignInCommand({ action: "list" });
-		return listPersonalSignInsCommand(await loadInstanceConfig(this.configPath, this.env));
+		return this.#programSignInCommand({ action: "list" });
 	}
 
 	/** Run `personal-sign-ins remove <login>` against this Instance, as `personalSignIns` does, and return what it prints. */
 	async removePersonalSignIn(login: string): Promise<CommandOutput> {
-		if (this.runtime === "alchemy") return this.#programSignInCommand({ action: "remove", login });
-		return removePersonalSignInCommand(await loadInstanceConfig(this.configPath, this.env), login);
+		return this.#programSignInCommand({ action: "remove", login });
 	}
 
 	#programSignInCommand(command: SignInCommand): Promise<CommandOutput> {

@@ -1,21 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { diffOf, rule } from "./harness/approvals.ts";
 import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { classificationMessage, userText } from "./harness/scripted-models.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const BILLING_POLICY = "services/billing/.open-ship/approvals.yml";
 
-describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Nested Policies", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -34,7 +28,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 	}
 
 	it("lets the nearest Policy decide for a file in its folder, with paths relative to that folder", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
 		setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [rule("Billing code is routine", ["src/**"], "approves")] });
 
@@ -48,7 +42,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		await t.approvalsCheck(other, "Waiting on human review from any person (1/2)");
 	});
 	it("still applies a root Rule with nested: inherit under a Nested Policy", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, {
 			version: 1,
 			mode: "enforce",
@@ -70,7 +64,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 	});
 
 	it("lets a Rule write nested: overwrite under a Policy whose Rules inherit", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, {
 			version: 1,
 			mode: "enforce",
@@ -86,7 +80,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 	});
 
 	it("does not count a root Policy in Observe mode under a Nested Policy in Enforce mode", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "observe", rules: [{ ...rule("Frozen", ["**"], "blocks"), nested: "inherit" }] });
 		setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [rule("Billing is routine", ["**"], "approves")] });
 
@@ -101,7 +95,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 	});
 
 	it("lets an enforcing root Policy decide under a Nested Policy in Observe mode", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
 		setNestedPolicy(t, "services/billing", { version: 1, mode: "observe", rules: [rule("Billing is routine", ["**"], "approves")] });
 
@@ -111,7 +105,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 	});
 
 	it("lets the root Policy decide a file when the condition of the Nested Rule is false", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
 		setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [{ ...rule("Large billing changes are routine", ["**"], "approves"), if: "pr/files_changed > 5" }] });
 
@@ -122,7 +116,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 	});
 
 	it("does not let an advisory-only Rule of a Nested Policy replace a root Rule", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
 		t.forge.setClassifier(REPO, "change_risk", {
 			version: 1,
@@ -143,7 +137,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 	});
 
 	it("counts each Rule of a Nested Policy that matches a file: the Rules of one Policy do not replace each other", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
 		setNestedPolicy(t, "services/billing", {
 			version: 1,
@@ -159,7 +153,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 	});
 
 	it("reads a renamed file at its old and its new path: each Policy decides the path in its folder", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
 		setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [rule("Billing is routine", ["**"], "approves")] });
 		const diff = [
@@ -184,7 +178,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 	});
 
 	it("gives a Nested Policy the locals of the Policies above it, and its own local of the same name wins", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		const owners = (login: string) => ({ verdict: { open_ship: "comments", seats: [{ count: 1, from: [login] }] } });
 		t.forge.setPolicy(REPO, {
 			version: 1,
@@ -209,7 +203,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 	});
 
 	it("cannot use a Nested Policy with errors on the default branch, and names it", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Two people", ["**"], "approves", 2)] });
 		setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [{ purpose: "Billing", paths: ["**"], use: ["@missing"] }] });
 
@@ -247,7 +241,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		}
 
 		it("does not merge the calls of a root Rule under a Nested Rule that surely applies", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setClassifier(REPO, "change_risk", changeRisk());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [relaxedBy("Code changes", "repo/change_risk(depth=4)")] });
 			setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [relaxedBy("Billing changes", "repo/change_risk(depth=2)")] });
@@ -261,7 +255,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("starts no run: parallel run for a root Rule under a Nested Rule that surely applies", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setClassifier(REPO, "risk_a", changeRisk("Rate the risk (question A)."));
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", run: "parallel", rules: [relaxedBy("Code changes", "repo/risk_a")] });
 			setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [rule("Billing is routine", ["**"], "approves")] });
@@ -274,7 +268,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("still merges the calls of a root Rule, and starts its run: parallel run, under a Nested Rule with an if", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setClassifier(REPO, "change_risk", changeRisk());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", run: "parallel", rules: [relaxedBy("Code changes", "repo/change_risk(depth=4)")] });
 			setNestedPolicy(t, "services/billing", {
@@ -291,7 +285,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("still starts the run: parallel run of a root Rule under a Nested Rule with an if, when the Nested Rule then applies", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setClassifier(REPO, "risk_a", changeRisk("Rate the risk (question A)."));
 			t.forge.setClassifier(REPO, "risk_b", changeRisk("Rate the risk (question B)."));
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", run: "parallel", rules: [relaxedBy("Code changes", "repo/risk_a")] });
@@ -311,7 +305,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("still starts the run: parallel run of a root Rule under a Nested Rule with no Verdict", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setClassifier(REPO, "risk_a", changeRisk("Rate the risk (question A)."));
 			t.forge.setClassifier(REPO, "risk_b", changeRisk("Rate the risk (question B)."));
 			t.forge.setClassifier(REPO, "risk_c", changeRisk("Rate the risk (question C)."));
@@ -333,7 +327,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("does not take the Review level of a root Rule under a Nested Rule that surely applies", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setRepoConfig(REPO, { review: { trigger: "once", level: "standard" } });
 			/** A Rule that needs two people, and one person when the Review of `call` passes. */
 			const relaxedByReview = (purpose: string, call: string) => ({ ...rule(purpose, ["**"], "comments", 2), override: [{ if: `${call} = pass`, verdict: { seats: 1 } }] });
@@ -350,7 +344,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("still starts the run: parallel run of a root Rule with nested: inherit", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setClassifier(REPO, "risk_a", changeRisk("Rate the risk (question A)."));
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", run: "parallel", rules: [{ ...relaxedBy("Code changes", "repo/risk_a"), nested: "inherit" }] });
 			setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [rule("Billing is routine", ["**"], "approves")] });
@@ -373,7 +367,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		}
 
 		it("gets the Policy errors comment when the new file has errors", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict: { verdict: { open_ship: "comments", seats: 1 } } }, rules: [rule("Routine", ["**"], "approves")] });
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict: { verdict: { open_ship: "comments", seats: 1 } } }, rules: [rule("Routine", ["**"], "approves")] }, "head1".padEnd(40, "0"));
 			const pr = await changeBilling(t, 1, stringify({ version: 1, mode: "enforce", rules: [{ purpose: "Billing", paths: ["**"], use: ["@strict"], nested: "sideways" }] }));
@@ -386,7 +380,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("needs a person who is not an author, whatever the Policy says", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
 			const pr = await changeBilling(t, 1, stringify({ version: 1, mode: "enforce", rules: [rule("Billing is routine", ["**"], "approves")] }));
 
@@ -416,7 +410,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		}
 
 		it("fails when the root Policy removes a local that an unchanged Nested Policy uses, and names that Policy", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
 			setUnchanged(t, "services/billing", usesStrict);
 
@@ -430,7 +424,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("gives no Policy errors comment when the root Policy keeps the locals that the Nested Policies use", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
 			setUnchanged(t, "services/billing", usesStrict);
 
@@ -440,7 +434,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("does not report an unchanged Nested Policy that uses no local of a Policy above it", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
 			setUnchanged(t, "services/search", { version: 1, mode: "enforce", rules: [{ ...rule("Search", ["**"], "approves"), nested: "sideways" }] });
 
@@ -450,7 +444,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("re-checks the unchanged Nested Policies below a changed Nested Policy", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] }, HEAD);
 			setNestedPolicy(t, "services", { version: 1, mode: "enforce", locals: { strict }, rules: [] });
@@ -467,7 +461,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("names only the changed Policy when it has errors, not the unchanged Nested Policies that use its locals", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
 			setUnchanged(t, "services/billing", usesStrict);
 
@@ -479,7 +473,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("lists at most 50 errors in the comment, and says how many more there are", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
 			// Each of these Nested Policies has 2 errors without the local.
 			for (let i = 0; i < 30; i++) setUnchanged(t, `teams/t${i}`, usesStrict);
@@ -493,7 +487,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("reads each unchanged Nested Policy once, by the file name in the listing of the head commit", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
 			for (const ref of ["main", HEAD]) t.forge.setFile(REPO, ref, "services/billing/.open-ship/approvals.yaml", stringify(usesStrict));
 
@@ -505,7 +499,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("names the deleted Policy and the unchanged Nested Policy below it that used its local", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			const root = { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] };
 			t.forge.setPolicy(REPO, root);
 			t.forge.setPolicy(REPO, root, HEAD);
@@ -524,7 +518,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("counts the Nested Policies below the changed Policy in the limit of 1,024 Policy files", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
 			for (let i = 0; i < 1024; i++) setUnchanged(t, `teams/t${i}`, { version: 1, mode: "enforce", rules: [] });
 
@@ -535,7 +529,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("counts the Nested Policies below the changed Policy in the limit of 8 MiB", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
 			const big = `# ${"x".repeat(440 * 1024)}\nversion: 1\nmode: enforce\n`;
 			for (let i = 0; i < 19; i++) {
@@ -549,7 +543,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("fails closed when the Forge cannot list every file at the head commit", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", locals: { strict }, rules: [rule("Routine", ["**"], "approves")] });
 			setUnchanged(t, "services/billing", usesStrict);
 			t.forge.refuseListing(REPO, HEAD);
@@ -568,7 +562,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		}
 
 		it("fails a change too large to evaluate when an enforcing Nested Policy holds a changed file", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			observeRootEnforcingBilling(t);
 			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf("services/billing/src/charge.ts"), changedFiles: 2000 });
 			await t.sendPullRequest("opened", pr);
@@ -578,7 +572,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("keeps the root mode for a change too large to evaluate when its diff cannot be read", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			observeRootEnforcingBilling(t);
 			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf("services/billing/src/charge.ts"), changedFiles: 2000 });
 			t.forge.failNext("getPullRequestDiff", forgeHttpError(406, "Not Acceptable"));
@@ -590,7 +584,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("fails when an enforcing Nested Policy that holds a changed file cannot be parsed", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "observe", rules: [rule("Routine", ["**"], "approves")] });
 			setNestedPolicy(t, "services/billing", { version: 1, mode: "enforce", rules: [{ purpose: "Billing", paths: ["**"], use: ["@missing"] }] });
 
@@ -600,7 +594,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("fails when an enforcing Nested Policy that holds a changed file reads a Classifier with no definition", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "observe", rules: [rule("Routine", ["**"], "approves")] });
 			setNestedPolicy(t, "services/billing", {
 				version: 1,
@@ -615,7 +609,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("fails an evaluation that did not finish when an enforcing Nested Policy holds a changed file", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			observeRootEnforcingBilling(t);
 			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf("services/billing/src/charge.ts") });
 			t.forge.failNext("postApproval", forgeHttpError(422, "Unprocessable Entity"));
@@ -626,7 +620,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("fails an evaluation that did not finish in Enforce mode when Open Ship cannot read the Policies", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			observeRootEnforcingBilling(t);
 			// The docs folder has no Nested Policy: only the failed read makes the result enforce.
 			t.forge.failReads("docs/.open-ship/approvals.yml", "GitHub is down");
@@ -638,7 +632,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("gives a Withheld pull request the Withheld result when its diff cannot be read", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			observeRootEnforcingBilling(t);
 			const shared = "shared".padEnd(40, "0");
 			const diff = diffOf("services/billing/src/charge.ts");
@@ -655,7 +649,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("fails the Run of a pull request that is alone when its diff cannot be read", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			observeRootEnforcingBilling(t);
 			const pr = t.forge.addPullRequest({ repo: REPO, number: 1, diff: diffOf("services/billing/src/charge.ts") });
 			t.forge.failNext("getPullRequestDiff", forgeHttpError(406, "Not Acceptable"));
@@ -666,7 +660,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("holds the Withheld Check of a pull request under the enforcing Nested Policy when GitHub refuses to dismiss the approval", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			observeRootEnforcingBilling(t);
 			const shared = "shared".padEnd(40, "0");
 			const diff = diffOf("services/billing/src/charge.ts");
@@ -685,7 +679,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 
 	describe("Policy files per Repo", () => {
 		it("refuses more than 1,024 Policy files", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
 			const folders = Array.from({ length: 1024 }, (_, i) => `teams/t${i}`);
 			for (const folder of folders) setNestedPolicy(t, folder, { version: 1, mode: "enforce", rules: [] });
@@ -696,7 +690,7 @@ describe.each(RUNTIMES)("Nested Policies (%s)", (runtime) => {
 		});
 
 		it("refuses Policy files of more than 8 MiB in all", async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
 			const folders = Array.from({ length: 19 }, (_, i) => `teams/t${i}`);
 			const big = `# ${"x".repeat(440 * 1024)}\nversion: 1\nmode: enforce\n`;

@@ -1,14 +1,16 @@
 // The HTTP server of an Instance stack: the webhook route, the health check, the setup page and the dashboard of the
-// Instance program. Each host runs it in its own server runtime (docker-server.ts, fly-server.ts, hetzner-server.ts).
+// Instance program. The Deliveries and Runs of the program run on the nodes of the pool, as the `OpenShip` objects. Each host runs it in its own server runtime (docker-server.ts, fly-server.ts, hetzner-server.ts).
 import { readFile } from "node:fs/promises";
+import * as Output from "alchemy/Output";
+import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import { selfHostConfigSource } from "../program/config-source.ts";
 import { ControlPlane } from "../program/control-plane.ts";
-import { ignoreDeliveries } from "../program/deliveries.ts";
+import { OpenShipObjects, ProgramPool, rivetProgram } from "../program/rivet-program.ts";
 import { httpApp } from "../program/routes.ts";
+import { InstancePool } from "./cluster.ts";
 import { secretNames } from "./host.ts";
 import PoolHealth from "./pool-health.ts";
 
@@ -41,6 +43,25 @@ export const instanceEnvironment = Effect.gen(function* () {
 	return environment;
 }).pipe(Effect.orDie);
 
+/**
+ * The pool of the `OpenShip` objects: `InstancePool`, and the Instance environment in the environment of its nodes.
+ * The class phase of `OpenShip` builds it, so each value set here goes to the nodes with the class.
+ */
+export const StackProgramPool = Layer.succeed(
+	ProgramPool,
+	Layer.merge(
+		InstancePool,
+		Layer.effectDiscard(
+			Effect.gen(function* () {
+				const context = yield* Effect.serviceOption(RuntimeContext);
+				if (context._tag === "None") return;
+				const environment = yield* instanceEnvironment;
+				for (const [name, value] of Object.entries(environment)) yield* context.value.set(name, Output.literal(value));
+			}),
+		),
+	),
+);
+
 /** Whether the gateway answers and a node of the pool runs PoolHealth, within 5 seconds. */
 const poolControlPlane = (ping: Effect.Effect<unknown, unknown>) =>
 	Layer.succeed(ControlPlane, {
@@ -54,13 +75,18 @@ const poolControlPlane = (ping: Effect.Effect<unknown, unknown>) =>
 /** The server program: what each host's server runtime runs. */
 export const serverProgram = Effect.gen(function* () {
 	const pool = yield* PoolHealth;
-	// A deploy runs this Effect only to bind PoolHealth: the Instance config and secrets are read where the server runs.
-	if (!globalThis.__ALCHEMY_RUNTIME__) return { fetch: Effect.die(new Error("The Instance server serves only where it runs")) };
-	const program = Layer.mergeAll(
-		selfHostConfigSource({ configPath: process.env.OPEN_SHIP_CONFIG ?? `${DATA_DIR}/open-ship.yml`, env: process.env, log: console.log }),
-		poolControlPlane(pool.getByName("health").ping()),
-		ignoreDeliveries,
-	);
+	// A deploy runs this Effect to bind PoolHealth and to deploy the `OpenShip` objects to the pool: the Instance config
+	// and secrets are read where the server runs.
+	if (!globalThis.__ALCHEMY_RUNTIME__) {
+		yield* Layer.build(OpenShipObjects.pipe(Layer.provide(StackProgramPool)));
+		return { fetch: Effect.die(new Error("The Instance server serves only where it runs")) };
+	}
+	const program = rivetProgram({
+		configPath: process.env.OPEN_SHIP_CONFIG ?? `${DATA_DIR}/open-ship.yml`,
+		env: process.env,
+		log: console.log,
+		controlPlane: poolControlPlane(pool.getByName("health").ping()),
+	}).pipe(Layer.provide(StackProgramPool));
 	const context = yield* Layer.build(program).pipe(Effect.orDie);
 	return { fetch: httpApp.pipe(Effect.provideContext(context), Effect.orDie) };
 });

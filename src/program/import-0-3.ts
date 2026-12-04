@@ -13,7 +13,7 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "bun:sqlite";
 import * as Effect from "effect/Effect";
 import type { InstanceConfig } from "../instance-config/instance-config.ts";
 import type { Sealed } from "../models/sign-in-store.ts";
@@ -52,7 +52,7 @@ class ImportError extends Error {}
 function readSpend(folder: string, month: string): Pick<DataFolder, "spend" | "otherMonths" | "reviews"> {
 	const file = join(folder, SPEND_FILE);
 	if (!existsSync(file)) return { spend: [], otherMonths: 0, reviews: [] };
-	const db = new DatabaseSync(file, { readOnly: true });
+	const db = new Database(file, { readonly: true });
 	try {
 		// A ledger from before Personal sign-ins has no payer column: the Instance paid for its entries.
 		const columns = db.prepare("PRAGMA table_info(spend)").all() as { name: string }[];
@@ -99,7 +99,7 @@ async function readSignIns(folder: string): Promise<DataFolder["signIns"]> {
 function readRuns(folder: string): Pick<DataFolder, "runs" | "sleeping"> {
 	const file = join(folder, STATE_FILE);
 	if (!existsSync(file)) return { runs: 0, sleeping: 0 };
-	const db = new DatabaseSync(file, { readOnly: true });
+	const db = new Database(file, { readonly: true });
 	try {
 		// A Run is a task of an Open Ship workflow; pi-durable keeps the kind as a JSON string.
 		const row = db

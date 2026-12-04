@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CONVERSION, FakeGitHubApi, readSetupPage } from "./harness/fake-github-api.ts";
-import { RUNTIMES, type TestInstanceOptions, TestInstance } from "./harness/test-instance.ts";
+import { type TestInstanceOptions, TestInstance } from "./harness/test-instance.ts";
 
 /** The setup URL that the Instance logged, with its Setup token. */
 function setupUrlIn(logs: readonly string[]): URL {
@@ -12,8 +12,8 @@ function setupUrlIn(logs: readonly string[]): URL {
 	return new URL(/(http\S+\/setup\?token=\w+)/.exec(lines[0]!)![1]!);
 }
 
-describe.each(RUNTIMES)("Setup page on an Instance with no GitHub App (%s runtime)", (runtime) => {
-	const start = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime });
+describe("Setup page on an Instance with no GitHub App", () => {
+	const start = (options: TestInstanceOptions = {}) => TestInstance.start(options);
 
 	let instance: TestInstance | undefined;
 	let api: FakeGitHubApi;

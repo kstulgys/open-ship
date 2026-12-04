@@ -1,6 +1,6 @@
 // The Repo config check: a Run that validates the Repo config that a pull request changes and lists the errors in
 // one comment, which later pushes edit in place.
-import { defineWorkflow, type DurableRuntime, type StartRunResult } from "../durable/durable.ts";
+import { defineWorkflow, type DurableRuntime, type StartRunResult } from "../runs/workflow.ts";
 import { type Forge, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import { upsertMarkedComment } from "../forge/marked-comment.ts";
 import { errorText } from "../shared/errors.ts";

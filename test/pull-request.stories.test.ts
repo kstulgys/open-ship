@@ -3,8 +3,9 @@
 import * as Domain from "@alchemy.run/domain";
 import { Story } from "@alchemy.run/domain/Story";
 import * as Effect from "effect/Effect";
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { SELF_HOSTED } from "../src/program/instance-id.ts";
+import { stepKey } from "../src/program/runs.ts";
 import {
 	DuplicateRequest,
 	EndRun,
@@ -95,4 +96,16 @@ describe("The pull request aggregate", () => {
 			Story.when(new WriteRecord({ pullRequest: ID, key: "acme/app#7/last-review", value: { sha: "head1" } })),
 			Story.then(pr, new RecordWritten({ key: "acme/app#7/last-review", value: { sha: "head1" } })),
 		));
+});
+
+describe("Run steps", () => {
+	it("runs the Approvals Runs of one pull request one at a time, and each other Run on its own", () => {
+		const first = stepKey(ID, "acme/app#7/approvals/head1/delivery-1");
+		const second = stepKey(ID, "acme/app#7/approvals/head2/delivery-2");
+		const review = stepKey(ID, "acme/app#7/review/head1");
+		const steward = stepKey(ID, "acme/app#7/steward");
+
+		expect(second).toBe(first);
+		expect(new Set([first, review, steward]).size).toBe(3);
+	});
 });

@@ -4,7 +4,7 @@
 // Review subscription on a push and for a Policy, and applies the Automatic Review rules. It picks the Payer and the
 // Review level, checks the Spend with the expected cost of one Review, skips a Review that the Spend left cannot pay
 // for, posts the Spend notice at a limit and posts the draft and fork tips.
-import type { DurableRuntime, StartRunResult } from "../durable/durable.ts";
+import type { DurableRuntime, StartRunResult } from "../runs/workflow.ts";
 import { type Forge, openerOf, type PullRequestRef, repoFullName } from "../forge/forge.ts";
 import { postCommentOnce } from "../forge/marked-comment.ts";
 import { type PullRequestEvent, type PullRequestInfo, pullRequestInfo } from "../forge/webhooks.ts";

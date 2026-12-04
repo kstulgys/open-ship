@@ -1,18 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { diffOf, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 
-describe.each(RUNTIMES)("Approvals Seats and People lists (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Approvals Seats and People lists", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -20,7 +14,7 @@ describe.each(RUNTIMES)("Approvals Seats and People lists (%s)", (runtime) => {
 	});
 
 	async function start(rules: Record<string, unknown>[]): Promise<TestInstance> {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules });
 		return t;
 	}
@@ -149,10 +143,7 @@ describe.each(RUNTIMES)("Approvals Seats and People lists (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("Protected files (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Protected files", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -173,7 +164,7 @@ describe.each(RUNTIMES)("Protected files (%s)", (runtime) => {
 
 	for (const [index, c] of cases.entries()) {
 		it(`a change to ${c.name} needs a person who is not an author, whatever the Policy says`, async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Everything is routine", ["**"], "approves")] });
 			const pr = t.forge.addPullRequest({ repo: REPO, number: 20 + index, diff: c.diff });
 			for (const [path, text] of Object.entries(c.head ?? {})) t.forge.setFile(REPO, pr.headSha, path, text);

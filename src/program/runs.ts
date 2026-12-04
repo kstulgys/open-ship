@@ -14,23 +14,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import {
-	type DurableRuntime,
-	type Json,
-	ModelPaymentRefused,
-	notPaidStop,
-	PersonalSignInRejected,
-	type AgentRequest,
-	type RunContext,
-	RunStopError,
-	type RunStop,
-	type SignalRunResult,
-	type StartRunResult,
-	SpendLimitReached,
-	spendStop,
-	type StepResult,
-	type Workflow,
-} from "../durable/durable.ts";
+import { type DurableRuntime, type Json, type AgentRequest, type RunContext, type SignalRunResult, type StartRunResult, type StepResult, type Workflow } from "../runs/workflow.ts";
+import { ModelPaymentRefused, notPaidStop, PersonalSignInRejected, RunStopError, type RunStop, SpendLimitReached, spendStop } from "../runs/stops.ts";
 import { type InstanceModels, INSTANCE_PAYS, isPaymentRequired, type PaidBy } from "../models/models.ts";
 import type { SpendGuard, SpendStop } from "../spend/spend.ts";
 import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
@@ -139,7 +124,7 @@ export function runHost(options: {
 			const again = request.again ?? "never";
 			if (request.spendStopped && models.instanceMayPay(paidBy, roles)) {
 				// A request that starts nothing never checks the Spend, so it never says that a Spend limit stopped it.
-				const blocked = startBlocked(await run(prs.get(pullRequest)), { ...request, again });
+				const blocked = startBlocked(await run(prs.get(pullRequest)), { ...request, again, at: options.now?.() });
 				if (blocked !== undefined) return blocked;
 				if (await request.spendStopped()) return "spend-stopped";
 			}
@@ -177,7 +162,8 @@ export function runHost(options: {
 		},
 		async claimRequest(requestId) {
 			if (!claims) throw new Error("claimRequest is not on the Instance program yet");
-			const receipt = await run(claims.send(new ClaimRequest({ claims: requestClaimsId(instance), requestId })));
+			const at = options.now?.();
+			const receipt = await run(claims.send(new ClaimRequest({ claims: requestClaimsId(instance), requestId, ...(at !== undefined && { at }) })));
 			return receipt.reply.claimed;
 		},
 		listRuns: missing("listRuns"),
@@ -240,8 +226,12 @@ function runContext(options: {
 			await announce(key, request);
 			let answer;
 			if (request.workspace) {
-				// A Steward round: its Model role and instructions reach the model of its session through this record.
-				await writeRecord(prs, run, instance, agentAskedKey(`${runName}/${key}`), { role: request.role, instructions: request.instructions });
+				// A Steward round: its Model role, instructions and turn limit reach the model of its session through this record.
+				await writeRecord(prs, run, instance, agentAskedKey(`${runName}/${key}`), {
+					role: request.role,
+					instructions: request.instructions,
+					...(request.maxTurns !== undefined && { maxTurns: request.maxTurns }),
+				});
 				const { sandboxId, environment, scope } = request.workspace;
 				const round = { instance, sandboxId, environment, scope, scopeKey: `${runName}/${key}/scope` };
 				// The tools of the session find their round here, also after a restart.
@@ -262,7 +252,7 @@ function runContext(options: {
 			const kept = (await readRecord(prs, run, instance, agentAskedKey(asked))) as { startedAt?: number } | null;
 			const startedAt = kept?.startedAt ?? options.now();
 			if (kept?.startedAt === undefined) {
-				await writeRecord(prs, run, instance, agentAskedKey(asked), { role: request.role, costUsd: budget.costUsd, instructions: request.instructions, startedAt });
+				await writeRecord(prs, run, instance, agentAskedKey(asked), { role: request.role, costUsd: budget.costUsd, instructions: request.instructions, ...(request.maxTurns !== undefined && { maxTurns: request.maxTurns }), startedAt });
 			}
 			const answer = await run(
 				agents.run(instance, runName, key, {
@@ -397,15 +387,24 @@ async function runStep(
 export class RunSteps extends Domain.Policy("RunSteps", {
 	from: PullRequest,
 	on: [RunStarted, StepRecorded, RunWoke, RunSignalled],
-	// The steps of one Run run in order, one at a time. Runs of one pull request run side by side, as they did before.
+	// The steps of one key run in order, one at a time, in one object on one node (see `stepKey`).
 	key: Schema.String,
 	keyOf: {
-		RunStarted: ({ source, event }) => `${source.id}:${event.run}`,
-		StepRecorded: ({ source, event }) => `${source.id}:${event.run}`,
-		RunWoke: ({ source, event }) => `${source.id}:${event.run}`,
-		RunSignalled: ({ source, event }) => `${source.id}:${event.run}`,
+		RunStarted: ({ source, event }) => stepKey(source.id, event.run),
+		StepRecorded: ({ source, event }) => stepKey(source.id, event.run),
+		RunWoke: ({ source, event }) => stepKey(source.id, event.run),
+		RunSignalled: ({ source, event }) => stepKey(source.id, event.run),
 	},
 }) {}
+
+/**
+ * The key whose steps run one at a time. Each Run has its own key, so the Runs of one pull request run side by side.
+ * The Approvals Runs of one pull request (`owner/repo#n/approvals/...`) share one key: two evaluations of a pull
+ * request never run at the same time, on any node of the pool, so neither writes a Check over the newer result.
+ */
+export function stepKey(aggregate: string, run: string): string {
+	return /#\d+\/approvals\//.test(run) ? `${aggregate}:approvals` : `${aggregate}:${run}`;
+}
 
 export const RunStepsLive = Layer.unwrap(
 	Effect.gen(function* () {

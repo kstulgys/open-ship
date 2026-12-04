@@ -74,8 +74,9 @@ export class OpenAICompatibleServer {
 		this.#toolCalls.push({ name, arguments: args });
 	}
 
-	async start(): Promise<string> {
-		await new Promise<void>((resolve) => this.#server.listen(0, "127.0.0.1", resolve));
+	/** Start the server on `host`; a container on Docker reaches it only on an address other than 127.0.0.1. */
+	async start(host = "127.0.0.1"): Promise<string> {
+		await new Promise<void>((resolve) => this.#server.listen(0, host, resolve));
 		return `http://127.0.0.1:${(this.#server.address() as AddressInfo).port}/v1`;
 	}
 

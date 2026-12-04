@@ -1,20 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { diffOf, rule } from "./harness/approvals.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const BILLING_POLICY = "services/billing/.open-ship/approvals.yml";
 
-describe.each(RUNTIMES)("Merge queue stamp (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Merge queue stamp", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -22,7 +16,7 @@ describe.each(RUNTIMES)("Merge queue stamp (%s)", (runtime) => {
 	});
 
 	async function start(policy: Record<string, unknown>): Promise<TestInstance> {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, policy);
 		return t;
 	}
@@ -146,7 +140,7 @@ describe.each(RUNTIMES)("Merge queue stamp (%s)", (runtime) => {
 	});
 
 	it("posts no stamp in a Repo with no Policy", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
 		const group = t.forge.addMergeGroup([pr]);
 

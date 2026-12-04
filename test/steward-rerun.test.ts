@@ -1,14 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
-import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const FLAKY_LOG = "FAIL test/net.test.ts > fetches the index\nError: connect ETIMEDOUT 140.82.112.3:443";
@@ -29,10 +23,7 @@ async function stewardSettled(instance: TestInstance, pr: FakePullRequest): Prom
 	await new Promise((resolve) => setTimeout(resolve, 300));
 }
 
-describe.each(RUNTIMES)("Steward re-runs a flaky GitHub Actions job (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Steward re-runs a flaky GitHub Actions job", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -40,7 +31,7 @@ describe.each(RUNTIMES)("Steward re-runs a flaky GitHub Actions job (%s)", (runt
 	});
 
 	it("re-runs the failed job of the check that the round names, with the app token", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await failingPullRequest(instance, 61, true);
 		const seen: ToolResultSeen[] = [];
 		instance.steward.replyWithToolCall("rerun_failed_job", { check_name: "test" });
@@ -54,7 +45,7 @@ describe.each(RUNTIMES)("Steward re-runs a flaky GitHub Actions job (%s)", (runt
 		expect(instance.forge.pushes).toEqual([]);
 	});
 	it("refuses a second re-run of the same job on the same head commit, and the round reads why", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await failingPullRequest(instance, 62, true);
 		const seen: ToolResultSeen[] = [];
 		instance.steward.replyWithToolCall("rerun_failed_job", { check_name: "test" });
@@ -71,7 +62,7 @@ describe.each(RUNTIMES)("Steward re-runs a flaky GitHub Actions job (%s)", (runt
 	});
 
 	it("refuses to re-run a check that GitHub Actions did not run", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await failingPullRequest(instance, 63, false);
 		const seen: ToolResultSeen[] = [];
 		instance.steward.replyWithToolCall("rerun_failed_job", { check_name: "test" });
@@ -85,7 +76,7 @@ describe.each(RUNTIMES)("Steward re-runs a flaky GitHub Actions job (%s)", (runt
 	});
 
 	it("refuses a check that does not fail on the head commit", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await failingPullRequest(instance, 64, true);
 		const seen: ToolResultSeen[] = [];
 		instance.steward.replyWithToolCall("rerun_failed_job", { check_name: "lint" });
@@ -99,7 +90,7 @@ describe.each(RUNTIMES)("Steward re-runs a flaky GitHub Actions job (%s)", (runt
 	});
 
 	it("starts a new round when the job fails again after the re-run, and that round cannot re-run it", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await failingPullRequest(instance, 65, true);
 		instance.steward.replyWithToolCall("rerun_failed_job", { check_name: "test" });
 		instance.steward.replyWithToolCall("finish_steward", { summary: "The test timed out on the network. I re-ran it." });

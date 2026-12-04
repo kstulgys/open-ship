@@ -1,10 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 function reviewChecks(t: TestInstance, pr: FakePullRequest) {
 	return t.forge.checks(pr.repo).filter((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
@@ -12,10 +9,7 @@ function reviewChecks(t: TestInstance, pr: FakePullRequest) {
 
 const MAINTAINER = "maintainer";
 
-describe.each(RUNTIMES)("Review Commands (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Review Commands", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -23,7 +17,7 @@ describe.each(RUNTIMES)("Review Commands (%s)", (runtime) => {
 	});
 
 	async function start(config: Record<string, unknown> | undefined = { review: { trigger: "manual" } }) {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		if (config) instance.forge.setRepoConfig("acme/app", config);
 		instance.forge.setPermission("acme/app", MAINTAINER, "write");
 		return instance;

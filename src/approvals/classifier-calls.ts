@@ -3,7 +3,7 @@
 // Policy with `run: parallel`, one at a time otherwise. `open-ship/code_review` reads the Review of the head commit,
 // and `open-ship/diff` compares the diff with the earlier head commit. On a fork pull request, no Classifier answer
 // counts until a maintainer vouches for the head commit.
-import type { RunContext } from "../durable/durable.ts";
+import type { RunContext } from "../runs/workflow.ts";
 import type { DiffFile } from "../forge/diff.ts";
 import { canWrite, type Forge, openerOf, type PullRequest, type PullRequestRef } from "../forge/forge.ts";
 import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";

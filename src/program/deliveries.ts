@@ -1,7 +1,6 @@
 // Where the HTTP API of the Instance program hands each webhook delivery whose signature it checked.
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import type { WebhookResult } from "../forge/webhooks.ts";
 import type { InstanceId } from "./instance-id.ts";
 
@@ -15,6 +14,3 @@ export class Deliveries extends Context.Service<
 		readonly deliver: (instance: InstanceId, delivery: Delivery) => Effect.Effect<void>;
 	}
 >()("open-ship/Deliveries") {}
-
-/** No Agent runs on the Instance program yet, so a checked delivery starts nothing. */
-export const ignoreDeliveries: Layer.Layer<Deliveries> = Layer.succeed(Deliveries, { deliver: () => Effect.void });

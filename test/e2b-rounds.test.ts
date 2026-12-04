@@ -1,8 +1,7 @@
 // The e2b Sandbox backend in Steward rounds on the Instance program, on the fake E2B of test/harness/fake-e2b.ts. The
 // fake runs each command and the pi-env daemon on the test host, so the code bundle, the setup script and the coding
-// tools really run. The old runtime cannot take a fake E2B, so these cases run on the Instance program only. The opt-in
-// test against real E2B is in test/e2b-contract.test.ts, and the Sandbox lifecycle cases are in
-// test/sandbox-lifecycle.test.ts.
+// tools really run. The opt-in test against real E2B is in test/e2b-contract.test.ts, and the Sandbox lifecycle
+// cases are in test/sandbox-lifecycle.test.ts.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeE2b } from "./harness/fake-e2b.ts";
 import type { FakeForge, FakePullRequest } from "./harness/fake-forge.ts";
@@ -33,7 +32,6 @@ describe("Steward rounds on the e2b backend (fake E2B)", () => {
 
 	function onE2b(sandbox: Record<string, unknown> = {}, env: Record<string, string> = {}): TestInstanceOptions {
 		return {
-			runtime: "alchemy",
 			sandboxes: e2b,
 			config: (c) => (c.sandbox = { backend: "e2b", ...sandbox }),
 			env: { E2B_API_KEY: API_KEY, ...env },

@@ -1,4 +1,4 @@
-// The dashboard: an HTTP and WebSocket server in the Instance process. A person signs in with GitHub OAuth through the
+// The dashboard: the HTTP pages and the WebSocket live view of an Instance. A person signs in with GitHub OAuth through the
 // GitHub App, or through a trusted proxy in front of the Instance. The proxy names the person's GitHub login in a
 // signed header. With GitHub sign-in, only members of the organization that the Instance config names can sign in.
 // A Member sees the Runs of the Repos they can read, a live view of each Run, Findings, Steward pushes, Spend and
@@ -8,18 +8,17 @@
 // stops working after one hour.
 //
 // The dashboard answers web requests (`Request` in, `Response` out), so the Instance program serves it from its HTTP
-// API. The old runtime reaches it through `handle` and `upgrade`, which turn its Node.js requests into web requests.
+// API.
 import { randomBytes } from "node:crypto";
-import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Duplex } from "node:stream";
-import { type Clock, type Json, type RunSummary, type RunView, type RunWatch, SYSTEM_CLOCK } from "../durable/durable.ts";
+import { type Clock, type Json, SYSTEM_CLOCK } from "../runs/workflow.ts";
+import { type RunSummary, type RunView, type RunWatch } from "../runs/views.ts";
 import type { Forge, ForgeSignIn } from "../forge/forge.ts";
 import { connectsRepo, type DashboardSettings, type PersonalFallback, personalFallback } from "../instance-config/instance-config.ts";
 import type { PersonalSignIns } from "../models/models.ts";
 import { SEVERITIES, type Severity } from "../review/findings.ts";
 import { readFindingsRecord, readReviewRunResult } from "../review/result.ts";
 import { readSetupScripts } from "../steward/setup-record.ts";
-import { monthOf, SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
+import { monthOf, SPEND_AGENTS, type SpendFilter, type SpendTotal } from "../spend/spend.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { ConnectFlows } from "./connect-flows.ts";
 import { ASSET_PREFIX } from "./assets.ts";
@@ -41,7 +40,6 @@ import {
 } from "./pages/status.ts";
 import { checkProxyCsrf, PROXY_SIGN_IN_HEADER, proxyCsrfToken, readProxySignIn } from "./proxy-sign-in.ts";
 import { cookie, readCookies, SESSION_COOKIE, SESSION_SECONDS, SessionKeys, type SessionUser, STATE_COOKIE } from "./session.ts";
-import { acceptWebSocket, refuseUpgrade, type WebSocketConnection } from "./websocket.ts";
 import { assetResponse } from "./assets.ts";
 
 /** What the dashboard reads from the Durable runtime. */
@@ -51,12 +49,17 @@ export interface DashboardRuns {
 	readRecord(key: string): Promise<Json>;
 }
 
-/** The Spend as the dashboard reads it: the Spend ledger, or the Instance aggregate as it is now. */
-export type DashboardSpend = Pick<SpendLedger, "run" | "total" | "month">;
+/** The Spend as the dashboard reads it: the Instance aggregate as it is now. */
+export interface DashboardSpend {
+	run(runName: string): SpendTotal;
+	total(filter?: SpendFilter): SpendTotal;
+	month(): string;
+}
 
 export interface DashboardOptions {
 	readonly settings: DashboardSettings;
-	readonly dataDir: string;
+	/** The key, in hex, that signs the session cookies: the same on each start and each node of the Instance. */
+	readonly sessionKey: () => Promise<string>;
 	/** Connected Repos, `owner/name` or `owner/*` in lower case. */
 	readonly repos: readonly string[];
 	readonly forge: Pick<Forge, "getPermission" | "listComments">;
@@ -72,7 +75,13 @@ export interface DashboardOptions {
 }
 
 /** A live view connection: a WebSocket that the server only sends text on. */
-export type LiveConnection = WebSocketConnection;
+export interface LiveConnection {
+	send(text: string): void;
+	/** Send a close frame and end the connection. */
+	close(code?: number): void;
+	/** Resolves when the connection is closed, from either side. */
+	readonly closed: Promise<void>;
+}
 
 export interface Dashboard {
 	/** Answer a dashboard request. */
@@ -82,10 +91,6 @@ export interface Dashboard {
 	 * cannot read, or the function that serves the view on the connection after the WebSocket handshake.
 	 */
 	live(request: Request): Promise<Response | ((connection: LiveConnection) => Promise<void>)>;
-	/** Answer a dashboard request of a Node.js server. */
-	handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
-	/** Answer a WebSocket upgrade of a Node.js server for the live Run view. */
-	upgrade(req: IncomingMessage, socket: Duplex): void;
 	/** Close every live view. */
 	close(): Promise<void>;
 }
@@ -107,7 +112,7 @@ const PUSH_MARKER = /<!-- open-ship-steward: (.+?) push ([0-9a-f]{7,64}) -->/;
 
 export async function createDashboard(options: DashboardOptions): Promise<Dashboard> {
 	const { settings, forge, runs } = options;
-	const keys = await SessionKeys.open(options.dataDir);
+	const keys = SessionKeys.fromHex(await options.sessionKey());
 	const secure = settings.publicUrl?.startsWith("https://") ?? false;
 	const permissions = new Map<string, { readable: boolean; at: number }>();
 	const watchers = new Set<{ connection: LiveConnection; watch?: RunWatch }>();
@@ -477,20 +482,6 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	return {
 		fetch: answer,
 		live,
-		async handle(req, res) {
-			await writeResponse(res, await answer(await webRequest(req)));
-		},
-		upgrade(req, socket) {
-			(async () => {
-				const checked = await live(await webRequest(req));
-				if (checked instanceof Response) return refuseUpgrade(socket, checked.status, REASONS[checked.status] ?? "Error");
-				const connection = acceptWebSocket(req, socket);
-				if (connection) await checked(connection);
-			})().catch((error) => {
-				options.log("Live view failed", error);
-				if (socket.writable) refuseUpgrade(socket, 500, "Internal Server Error");
-			});
-		},
 		async close() {
 			closing = true;
 			flows?.close();
@@ -501,9 +492,6 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		},
 	};
 }
-
-/** The reason phrases of the refusals of the live view. */
-const REASONS: Readonly<Record<number, string>> = { 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 503: "Service Unavailable" };
 
 /**
  * Runs, newest first: by start time, then by name, so that a cursor marks one place in the list even when two Runs
@@ -556,40 +544,6 @@ async function readForm(request: Request): Promise<URLSearchParams | undefined> 
 		}
 	}
 	return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
-}
-
-/**
- * A Node.js request as a web request. The body of a write is read up to one byte past `FORM_LIMIT`, so a larger body
- * still gets the answer 413 and is never held whole.
- */
-async function webRequest(req: IncomingMessage): Promise<Request> {
-	const headers = new Headers();
-	for (const [name, value] of Object.entries(req.headers)) {
-		if (Array.isArray(value)) for (const v of value) headers.append(name, v);
-		else if (value !== undefined) headers.set(name, value);
-	}
-	const method = req.method ?? "GET";
-	const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
-	if (method === "GET" || method === "HEAD") return new Request(url.href, { method, headers });
-	const chunks: Buffer[] = [];
-	let size = 0;
-	for await (const chunk of req) {
-		chunks.push(chunk as Buffer);
-		size += (chunk as Buffer).length;
-		if (size > FORM_LIMIT) break;
-	}
-	return new Request(url.href, { method, headers, body: Buffer.concat(chunks) });
-}
-
-/** Write a web response to a Node.js response, with each cookie in its own `set-cookie` header. */
-async function writeResponse(res: ServerResponse, response: Response): Promise<void> {
-	const headers: Record<string, string | string[]> = {};
-	response.headers.forEach((value, name) => {
-		if (name !== "set-cookie") headers[name] = value;
-	});
-	const cookies = response.headers.getSetCookie();
-	if (cookies.length > 0) headers["set-cookie"] = cookies;
-	res.writeHead(response.status, headers).end(Buffer.from(await response.arrayBuffer()));
 }
 
 /**

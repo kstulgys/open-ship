@@ -1,6 +1,6 @@
 // The dashboard of each Instance on the Instance program: the pages, GitHub sign-in or proxy sign-in, "My AI
-// subscription" and the live view of a Run. It is the dashboard of the old runtime, built once for each Instance whose
-// Instance config turns it on, over the Runs, the Spend and the Personal sign-ins of the Domain model.
+// subscription" and the live view of a Run. It is built once for each Instance whose Instance config turns it on, over
+// the Runs, the Spend and the Personal sign-ins of the Domain model.
 import { createGitHubSignIn } from "../forge/github-sign-in.ts";
 import { type Dashboard, createDashboard } from "../dashboard/dashboard.ts";
 import { personalFallback } from "../instance-config/instance-config.ts";
@@ -8,6 +8,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type { InstanceId } from "./instance-id.ts";
+import { sessionKeyOf } from "./instance-store.ts";
 import { InstanceRuntimes, LateDomain, ProgramOptions } from "./review-program.ts";
 import { ReviewAgents } from "./review-agents.ts";
 import { programRuns } from "./run-views.ts";
@@ -32,7 +33,7 @@ export const dashboardsLive = Layer.effect(
 		const agents = yield* ReviewAgents;
 		const steward = yield* StewardAgents;
 		const built = new Map<InstanceId, Promise<Dashboard | undefined>>();
-		// A stop closes every live view, as an Instance stop of the old runtime does.
+		// A stop closes every live view: a client connects again and gets the current view.
 		const close = Effect.promise(async () => {
 			const dashboards = [...built.values()];
 			built.clear();
@@ -45,7 +46,7 @@ export const dashboardsLive = Layer.effect(
 			const { prs, instances, run } = await late.clients;
 			return createDashboard({
 				settings: config.dashboard,
-				dataDir: config.dataDir,
+				sessionKey: sessionKeyOf({ instance, instances, run }),
 				repos: config.repos,
 				forge,
 				signIn: options.signIn?.(instance, config) ?? createGitHubSignIn(config.github),

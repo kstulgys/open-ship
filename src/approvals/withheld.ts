@@ -1,7 +1,7 @@
 // Withheld: when other open pull requests have the same head commit, one approval of that commit would count for each
 // of them. Open Ship then does not evaluate the Policy and does not approve, until only one open pull request has that
 // head commit.
-import type { RunContext } from "../durable/durable.ts";
+import type { RunContext } from "../runs/workflow.ts";
 import type { Forge, PullRequestRef, SubmittedReview } from "../forge/forge.ts";
 import type { ApprovalsRequest } from "./approvals.ts";
 import { TITLES, withheldResult } from "./evaluate.ts";

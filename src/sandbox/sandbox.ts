@@ -5,7 +5,7 @@
 //
 // The factory takes the Sandbox driver from the definition of the backend (backends.ts) and wraps it in the Sandbox
 // lifecycle (lifecycle.ts), so every backend creates, opens, destroys and checks a Sandbox the same way.
-import type { Clock } from "../durable/durable.ts";
+import type { Clock } from "../runs/workflow.ts";
 import type { SandboxSettings } from "../instance-config/instance-config.ts";
 import { backendDefinition } from "./backends.ts";
 import { sandboxLifecycle } from "./lifecycle.ts";

@@ -2,7 +2,7 @@
 // interface, the paths in a Sandbox, the git work on a workspace, and shell quoting. The backends import them from here,
 // so no backend imports the Sandbox module that chooses the backend.
 import { spawn } from "node:child_process";
-import type { Clock } from "../durable/durable.ts";
+import type { Clock } from "../runs/workflow.ts";
 import type {
 	SandboxBackendName,
 	SandboxBackendSettingsByName,

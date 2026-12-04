@@ -1,7 +1,10 @@
 // The Instance aggregate: what one Instance keeps for itself, apart from its pull requests. It holds the Spend entries
 // and the completed Reviews that the Spend limits read, the sealed Personal sign-ins of the Members, the device ID of the
-// Instance, and the list of aggregates that Runs started on, which the dashboard reads. Its id is the
-// Instance id and `/instance`, so two Instances on one Instance stack never share one.
+// Instance, the signing key of the dashboard sessions, and the list of aggregates that Runs started on, which the
+// dashboard reads. Its id is the Instance id and `/instance`, so two Instances on one Instance stack never share one.
+//
+// The Spend and the Reviews of a month stay for `SPEND_MONTHS_KEPT` months after it, and then go: a record of a new
+// month removes the rows of the months before that window.
 import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
 import { type SpendRow, rowKey } from "../spend/spend-book.ts";
@@ -30,7 +33,11 @@ const SpendRowSchema = Schema.Struct({
 	payer: Schema.NullOr(Schema.String),
 });
 
-const ReviewRowSchema = Schema.Struct({ run: Schema.String, repo: Schema.String, level: Schema.String });
+/** `month`: the month (UTC) of the Review. A Review recorded before Open Ship kept its month has none, and stays. */
+const ReviewRowSchema = Schema.Struct({ run: Schema.String, repo: Schema.String, level: Schema.String, month: Schema.optional(Schema.String) });
+
+/** How many months before the current month keep their Spend and Reviews, as the dashboard shows a year back. */
+export const SPEND_MONTHS_KEPT = 12;
 
 /** A sign-in sealed with the sign-in key, as `Sealer` writes it. */
 const SealedSchema = Schema.Struct({
@@ -59,6 +66,8 @@ export const InstanceState = Schema.Struct({
 	runOwners: Schema.optional(Schema.Array(Schema.String)),
 	/** The stable ID that some sign-in flows send for the Instance, made at the first sign-in. */
 	deviceId: Schema.optional(Schema.String),
+	/** The key, as hex, that signs the dashboard session cookies, made at the first start of the dashboard. */
+	sessionKey: Schema.optional(Schema.String),
 });
 export type InstanceState = typeof InstanceState.Type;
 
@@ -68,6 +77,7 @@ export class SpendRecorded extends Domain.Event("SpendRecorded", { row: SpendRow
 export class ReviewRecorded extends Domain.Event("ReviewRecorded", { review: ReviewRowSchema }) {}
 export class RunOwnerTracked extends Domain.Event("RunOwnerTracked", { owner: Schema.String }) {}
 export class DeviceIdSet extends Domain.Event("DeviceIdSet", { deviceId: Schema.String }) {}
+export class SessionKeySet extends Domain.Event("SessionKeySet", { sessionKey: Schema.String }) {}
 export class SignInWritten extends Domain.Event("SignInWritten", {
 	login: Schema.String,
 	revision: Schema.Number,
@@ -112,11 +122,18 @@ export class ClaimDeviceId extends Domain.Command("ClaimDeviceId", {
 	reply: { deviceId: Schema.String },
 }) {}
 
+/** Keep `candidate` as the session key of the dashboard unless it has one; reply with the key that it keeps. */
+export class ClaimSessionKey extends Domain.Command("ClaimSessionKey", {
+	input: { instance: Schema.String, candidate: Schema.String },
+	events: [SessionKeySet],
+	reply: { sessionKey: Schema.String },
+}) {}
+
 export class InstanceAggregate extends Domain.Aggregate("Instance", {
 	id: Schema.String,
 	state: InstanceState,
 	initial: INITIAL_INSTANCE_STATE,
-	commands: [RecordSpend, RecordReview, WriteSignIn, TrackRunOwner, ClaimDeviceId],
+	commands: [RecordSpend, RecordReview, WriteSignIn, TrackRunOwner, ClaimDeviceId, ClaimSessionKey],
 	keyOf: (command) => command.instance,
 	decide: {
 		RecordSpend: (state, { row }) => {
@@ -130,23 +147,50 @@ export class InstanceAggregate extends Domain.Aggregate("Instance", {
 				: new StaleSignIn(),
 		TrackRunOwner: (state, { owner }) => ((state.runOwners ?? []).includes(owner) ? [] : [new RunOwnerTracked({ owner })]),
 		ClaimDeviceId: (state, { candidate }) => (state.deviceId === undefined ? [new DeviceIdSet({ deviceId: candidate })] : []),
+		ClaimSessionKey: (state, { candidate }) => (state.sessionKey === undefined ? [new SessionKeySet({ sessionKey: candidate })] : []),
 	},
 	evolve: {
-		SpendRecorded: (state, { row }) => ({ ...state, spend: { ...state.spend, [rowKey(row)]: row } }),
-		ReviewRecorded: (state, { review }) => ({ ...state, reviews: [...state.reviews, review] }),
+		SpendRecorded: (state, { row }) => withoutOldMonths({ ...state, spend: { ...state.spend, [rowKey(row)]: row } }, row.month),
+		ReviewRecorded: (state, { review }) => {
+			const next = { ...state, reviews: [...state.reviews, review] };
+			return review.month === undefined ? next : withoutOldMonths(next, review.month);
+		},
 		SignInWritten: (state, { login, revision, sealed }) => ({
 			...state,
 			signIns: { ...state.signIns, [login]: { revision, ...(sealed !== undefined && { sealed }) } },
 		}),
 		RunOwnerTracked: (state, { owner }) => ({ ...state, runOwners: [...(state.runOwners ?? []), owner] }),
 		DeviceIdSet: (state, { deviceId }) => ({ ...state, deviceId }),
+		SessionKeySet: (state, { sessionKey }) => ({ ...state, sessionKey }),
 	},
 	reply: {
 		ClaimDeviceId: (state, events) => ({
 			deviceId: events.find((e): e is DeviceIdSet => e._tag === "DeviceIdSet")?.deviceId ?? state.deviceId ?? "",
 		}),
+		ClaimSessionKey: (state, events) => ({
+			sessionKey: events.find((e): e is SessionKeySet => e._tag === "SessionKeySet")?.sessionKey ?? state.sessionKey ?? "",
+		}),
 	},
 }) {}
+
+/**
+ * `state` without the Spend and the Reviews of the months before the window that ends at `month`: `month` and the
+ * `SPEND_MONTHS_KEPT` months before it. An event of an older month removes nothing.
+ */
+function withoutOldMonths(state: InstanceState, month: string): InstanceState {
+	const first = shiftMonth(month, -SPEND_MONTHS_KEPT);
+	const spend = Object.entries(state.spend);
+	const reviews = state.reviews.filter((review) => review.month === undefined || review.month >= first);
+	if (!spend.some(([, row]) => row.month < first) && reviews.length === state.reviews.length) return state;
+	return { ...state, spend: Object.fromEntries(spend.filter(([, row]) => row.month >= first)), reviews };
+}
+
+/** The month `months` before (negative) or after `month` (UTC, `YYYY-MM`). */
+function shiftMonth(month: string, months: number): string {
+	const date = new Date(`${month}-01T00:00:00Z`);
+	date.setUTCMonth(date.getUTCMonth() + months);
+	return date.toISOString().slice(0, 7);
+}
 
 /** A row that replaces `before`: the tokens, the cost and the payer of `next`, with the month and account of `before`. */
 function keepFirst(before: SpendRow, next: SpendRow): SpendRow {

@@ -2,17 +2,11 @@
 // Run: OPEN_SHIP_E2B_CONTRACT=1 E2B_API_KEY=<key> bun run test test/e2b-contract.test.ts
 // Without E2B_API_KEY, only the wrong-key check runs. Each test removes the E2B Sandboxes that it starts.
 import { Sandbox as E2bSandbox } from "e2b";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
-import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const ENABLED = process.env.OPEN_SHIP_E2B_CONTRACT === "1";
 const KEY = process.env.E2B_API_KEY ?? "";
@@ -47,10 +41,7 @@ async function openShipSandboxes(): Promise<string[]> {
 	return items.map((s) => s.metadata["open-ship.sandbox"]).filter((id): id is string => id !== undefined);
 }
 
-describe.skipIf(!ENABLED).each(RUNTIMES)("e2b Sandbox backend contract (real E2B) (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe.skipIf(!ENABLED)("e2b Sandbox backend contract (real E2B)", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -60,7 +51,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("e2b Sandbox backend contract (real E2B
 	it(
 		"prints failing with the E2B error and exits 1 when the E2B key is wrong",
 		async () => {
-			instance = await startOn({ ...onE2b({}, { E2B_API_KEY: "e2b_0000000000000000000000000000000000000000" }), boot: false });
+			instance = await TestInstance.start({ ...onE2b({}, { E2B_API_KEY: "e2b_0000000000000000000000000000000000000000" }), boot: false });
 
 			const output = await instance.checkConfigOutput();
 
@@ -73,7 +64,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("e2b Sandbox backend contract (real E2B
 	it.skipIf(!KEY)(
 		"starts and removes one E2B Sandbox in the backend check",
 		async () => {
-			instance = await startOn({ ...onE2b({}, {}), boot: false });
+			instance = await TestInstance.start({ ...onE2b({}, {}), boot: false });
 
 			const output = await instance.checkConfigOutput();
 
@@ -87,7 +78,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("e2b Sandbox backend contract (real E2B
 	it.skipIf(!KEY)(
 		"runs a Steward round that clones, runs a command and commits, and the Instance pushes the commit",
 		async () => {
-			instance = await startOn(onE2b({}, {}));
+			instance = await TestInstance.start(onE2b({}, {}));
 			const pr = await failingPullRequest(instance, 51);
 			const seen: ToolResultSeen[] = [];
 			instance.steward.replyWithToolCall("bash", { command: `git log --oneline -1; ${NETWORK_PROBE}` });
@@ -113,7 +104,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("e2b Sandbox backend contract (real E2B
 	it.skipIf(!KEY)(
 		"runs the setup script with the variables of the Sandbox environment, stops network calls with network off, and keeps the E2B key out",
 		async () => {
-			instance = await startOn(
+			instance = await TestInstance.start(
 				onE2b(
 					{
 						environments: {

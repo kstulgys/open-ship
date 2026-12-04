@@ -1,13 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const REPO = "acme/app";
 const REVIEW_CHECK = "Open Ship Review";
@@ -40,10 +34,7 @@ const NIT = { path: "src/sum.ts", line: 4, body: "Name the total `sum`.", severi
 const TWO_SEATS = "Waiting on human review from any person (1/2)";
 const ONE_SEAT = "Passed with no approval from Open Ship";
 
-describe.each(RUNTIMES)("Finding IDs and Finding resolution (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Finding IDs and Finding resolution", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -51,7 +42,7 @@ describe.each(RUNTIMES)("Finding IDs and Finding resolution (%s)", (runtime) => 
 	});
 
 	async function start(policy: Record<string, unknown>): Promise<TestInstance> {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, policy);
 		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
 		return t;
@@ -168,7 +159,7 @@ describe.each(RUNTIMES)("Finding IDs and Finding resolution (%s)", (runtime) => 
 	}
 
 	it("in a Repo with no Policy, resolves the thread and replies that no Approvals result changes", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
 		t.lens.replyWithFindings([IMPORTANT]);
 		const pr = await open(t, 5);

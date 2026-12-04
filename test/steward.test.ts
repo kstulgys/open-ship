@@ -1,17 +1,12 @@
 import { spawnSync } from "node:child_process";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InMemorySandboxes } from "./harness/in-memory-sandboxes.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { connectPersonalSignIn, DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
-import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions, WEBHOOK_SECRET } from "./harness/test-instance.ts";
+import { TestInstance, WEBHOOK_SECRET } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM =
@@ -36,10 +31,7 @@ async function stewardSettled(instance: TestInstance, pr: FakePullRequest): Prom
 	await new Promise((resolve) => setTimeout(resolve, 300));
 }
 
-describe.each(RUNTIMES)("Steward fixes a failing check (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Steward fixes a failing check", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -47,7 +39,7 @@ describe.each(RUNTIMES)("Steward fixes a failing check (%s)", (runtime) => {
 	});
 
 	it("ends a scripted fix in the local Sandbox as one new commit on the head branch", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await failingPullRequest(instance, 31);
 		instance.steward.replyWithToolCall("bash", { command: "cat src/sum.ts" });
 		instance.steward.replyWithToolCall("edit", {
@@ -70,7 +62,7 @@ describe.each(RUNTIMES)("Steward fixes a failing check (%s)", (runtime) => {
 	});
 
 	it("posts a comment after the push that names the commit and gives the exact revert command", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await failingPullRequest(instance, 32);
 		instance.steward.replyWithToolCall("edit", {
 			path: "src/sum.ts",
@@ -91,8 +83,20 @@ describe.each(RUNTIMES)("Steward fixes a failing check (%s)", (runtime) => {
 		expect(comments[0]!.body).toContain(`git revert ${commit!.sha}`);
 	});
 
+	it("ends a round after 60 turns of a model that never finishes, and says so in a comment", async () => {
+		instance = await TestInstance.start();
+		const pr = await failingPullRequest(instance, 34);
+		instance.steward.fallback(() => fauxAssistantMessage([fauxToolCall("bash", { command: "true" })], { stopReason: "toolUse" }));
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor((f) => f.comments("acme/app", 34).length > 0, 60_000);
+
+		expect(instance.steward.calls).toBe(60);
+		expect(await instance.forge.branchHead("acme/app", pr.headRef)).toBe(pr.headSha);
+	}, 90_000);
+
 	it("says so in a comment, with no Sandbox and no model call, when no check fails", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await instance.forge.addGitPullRequest(
 			{ repo: "acme/app", number: 33 },
 			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
@@ -107,10 +111,7 @@ describe.each(RUNTIMES)("Steward fixes a failing check (%s)", (runtime) => {
 });
 
 
-describe.each(RUNTIMES)("Steward refuses pull requests that outside text could steer (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Steward refuses pull requests that outside text could steer", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -125,7 +126,7 @@ describe.each(RUNTIMES)("Steward refuses pull requests that outside text could s
 
 	for (const c of cases) {
 		it(`posts a tip comment and starts no Steward session for ${c.name}`, async () => {
-			instance = await startOn();
+			instance = await TestInstance.start();
 			instance.forge.setPermission("acme/app", "newcomer", "read");
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 21, ...c.pr });
 			instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "1 test failed" });
@@ -143,7 +144,7 @@ describe.each(RUNTIMES)("Steward refuses pull requests that outside text could s
 	}
 
 	it("posts the tip once when GitHub delivers the same comment twice", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 22, fork: true });
 		await instance.sendComment(pr, "@open-ship steward", { author: "maintainer", deliveryId: "same-delivery" });
 		await instance.sendComment(pr, "@open-ship steward", { author: "maintainer", deliveryId: "same-delivery" });
@@ -151,7 +152,7 @@ describe.each(RUNTIMES)("Steward refuses pull requests that outside text could s
 	});
 
 	it("ignores a Steward Command from a user without write access", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setPermission("acme/app", "drive-by", "read");
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 23, fork: true });
 		await instance.sendComment(pr, "@open-ship steward", { author: "drive-by" });
@@ -160,10 +161,7 @@ describe.each(RUNTIMES)("Steward refuses pull requests that outside text could s
 	});
 });
 
-describe.each(RUNTIMES)("The Instance refuses every push the Steward must not make (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Instance refuses every push the Steward must not make", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -171,7 +169,7 @@ describe.each(RUNTIMES)("The Instance refuses every push the Steward must not ma
 	});
 
 	it("refuses other branches, force-pushes, tags, approvals and merges that the Steward tries through its tools", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await failingPullRequest(instance, 41);
 		const seen: ToolResultSeen[] = [];
 		const after = (name: string, args: Record<string, string | boolean>) =>
@@ -213,10 +211,7 @@ describe.each(RUNTIMES)("The Instance refuses every push the Steward must not ma
 	});
 });
 
-describe.each(RUNTIMES)("The Sandbox holds no Forge token (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Sandbox holds no Forge token", () => {
 	let instance: TestInstance | undefined;
 	const saved = { ...process.env };
 	afterEach(async () => {
@@ -235,7 +230,7 @@ describe.each(RUNTIMES)("The Sandbox holds no Forge token (%s)", (runtime) => {
 			GH_TOKEN: "ghs_canaryInstallationToken0000",
 		};
 		Object.assign(process.env, secrets);
-		instance = await startOn({ env: secrets });
+		instance = await TestInstance.start({ env: secrets });
 		const pr = await failingPullRequest(instance, 51);
 		const seen: ToolResultSeen[] = [];
 		const values = Object.values(secrets);
@@ -262,10 +257,7 @@ describe.each(RUNTIMES)("The Sandbox holds no Forge token (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("The Sandbox holds no Personal sign-in (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Sandbox holds no Personal sign-in", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -274,7 +266,7 @@ describe.each(RUNTIMES)("The Sandbox holds no Personal sign-in (%s)", (runtime) 
 
 	it("has no token or pasted code of a Personal sign-in in any environment variable or file that the Steward can reach", async () => {
 		const code = "canary-personal-3c1e";
-		instance = await startOn({
+		instance = await TestInstance.start({
 			config: (c) => {
 				withDashboard(c);
 				c.personal_sign_ins = {};
@@ -307,10 +299,7 @@ describe.each(RUNTIMES)("The Sandbox holds no Personal sign-in (%s)", (runtime) 
 const dockerAvailable = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const DOCKER_IMAGE = process.env.OPEN_SHIP_TEST_DOCKER_IMAGE ?? "node:22-bookworm";
 
-describe.each(RUNTIMES)("Steward in the Docker Sandbox (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Steward in the Docker Sandbox", () => {
 	let instance: TestInstance | undefined;
 	const savedTmpdir = process.env.TMPDIR;
 	afterEach(async () => {
@@ -325,7 +314,7 @@ describe.each(RUNTIMES)("Steward in the Docker Sandbox (%s)", (runtime) => {
 	it.skipIf(!dockerAvailable)(
 		`runs the same fix flow in a container (${dockerAvailable ? `image ${DOCKER_IMAGE}` : "skipped: Docker is not available"})`,
 		async () => {
-			instance = await startOn({ config: (c) => (c.sandbox = { backend: "docker", image: DOCKER_IMAGE }) });
+			instance = await TestInstance.start({ config: (c) => (c.sandbox = { backend: "docker", image: DOCKER_IMAGE }) });
 			const pr = await failingPullRequest(instance, 61);
 			// The image runs with a read-only root file system: the Instance writes only to its data folder, never to
 			// the OS temp folder.
@@ -367,7 +356,7 @@ describe.each(RUNTIMES)("Steward in the Docker Sandbox (%s)", (runtime) => {
 	});
 
 	it("does the round in a Sandbox of the platform, whatever backend the Instance config names, and destroys it at the end", async () => {
-		instance = await TestInstance.start({ runtime: "alchemy", sandboxes: platform });
+		instance = await TestInstance.start({ sandboxes: platform });
 		const ops: string[] = [];
 		platform.failWhen = (call) => {
 			ops.push(call.op);

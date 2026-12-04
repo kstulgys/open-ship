@@ -12,18 +12,8 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { arr, int, obj, oneOf, str } from "@earendil-works/pi-schema";
 import { parse } from "yaml";
-import {
-	defineAgentOutput,
-	defineHostTool,
-	defineWorkflow,
-	type HostTool,
-	type HostToolCall,
-	type DurableRuntime,
-	type Json,
-	RunStopError,
-	type StartRunResult,
-	stopVerb,
-} from "../durable/durable.ts";
+import { defineAgentOutput, defineHostTool, defineWorkflow, type HostTool, type HostToolCall, type DurableRuntime, type Json, type StartRunResult } from "../runs/workflow.ts";
+import { RunStopError, stopVerb } from "../runs/stops.ts";
 import { type Forge, prOf, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import { upsertMarkedComment } from "../forge/marked-comment.ts";
 import { MODEL_ROLE_NAMES, type ModelRoleName } from "../instance-config/instance-config.ts";
