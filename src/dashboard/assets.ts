@@ -2,8 +2,11 @@
 // script of the Run page. The URL of
 // each file carries a hash of its content, so a browser keeps the file for a year and gets a new URL when it changes.
 // The files hold no data, so the asset route needs no sign-in. It serves only these files; any other path is 404.
+//
+// The files live in src/dashboard/assets/, and src/dashboard/asset-files.ts holds them as base64 (see
+// scripts/dashboard-assets.ts), so a bundle of the Instance program carries them.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { ASSET_FILES } from "./asset-files.ts";
 
 export const ASSET_PREFIX = "/assets/";
 
@@ -14,10 +17,10 @@ interface Asset {
 	readonly body: Buffer;
 }
 
-const FOLDER = new URL("./assets/", import.meta.url);
-
 function asset(file: string, type: string, transform?: (text: string) => string): Asset {
-	const raw = readFileSync(new URL(file, FOLDER));
+	const kept = ASSET_FILES[file];
+	if (kept === undefined) throw new Error(`No dashboard asset ${file}: run bun scripts/dashboard-assets.ts`);
+	const raw = Buffer.from(kept, "base64");
 	const body = transform ? Buffer.from(transform(raw.toString("utf8"))) : raw;
 	const hash = createHash("sha256").update(body).digest("hex").slice(0, 10);
 	const dot = file.lastIndexOf(".");
@@ -35,10 +38,7 @@ interface Loaded {
 
 let loaded: Loaded | undefined;
 
-/**
- * The files, read at the first use and not when the module loads: the bundle of an Instance stack server holds this
- * module but not the files, and serves no dashboard page.
- */
+/** The files, decoded at the first use and not when the module loads. */
 function load(): Loaded {
 	if (loaded) return loaded;
 	const font = asset("geist.woff2", "font/woff2");

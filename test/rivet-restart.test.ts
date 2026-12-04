@@ -114,7 +114,9 @@ it("continues a Review Run that a restart cuts off during verification, and post
 	models.replyWithToolCall("submit_verdict", { verdict: "confirmed", severity: "important", reason: "sum([]) returns 1." });
 	node = await engine.startNode(env);
 
-	await engine.until(() => forge.reviews(REPO, 1).length > 0, 120_000, "the review on the pull request");
+	// The objects of the killed node move to the new node one at a time, about 30 s apart: about 65 s in all on a
+	// quiet machine, and more under load.
+	await engine.until(() => forge.reviews(REPO, 1).length > 0, 220_000, "the review on the pull request");
 	await engine.until(() => forge.checks(REPO).some((c) => c.name === "Open Ship Review" && c.status === "completed"), 30_000, "the completed Review Check");
 	const reviews = forge.reviews(REPO, 1);
 	expect(reviews).toHaveLength(1);
@@ -122,4 +124,4 @@ it("continues a Review Run that a restart cuts off during verification, and post
 	expect(forge.checks(REPO).filter((c) => c.name === "Open Ship Review")).toHaveLength(1);
 	const lensCalls = models.requests.filter((r) => JSON.stringify(r.body.messages).includes("Lens: general"));
 	expect(lensCalls).toHaveLength(1);
-}, 300_000);
+}, 360_000);

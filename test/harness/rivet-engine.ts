@@ -2,6 +2,7 @@
 // test and on free ports, and the processes of its pool. `stop` kills each process and waits until it has ended, so no
 // engine or node outlives its test file.
 import { type ChildProcess, spawn } from "node:child_process";
+import { openSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { getEnginePath } from "@rivetkit/engine-cli";
@@ -60,9 +61,12 @@ export class RivetEngine {
 				RIVET__STORAGE__AUTO_PROVISION_PARTITIONS: "true",
 				RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH: join(data, "objects"),
 				RIVET__TELEMETRY__ENABLED: "false",
-				...(options.nodeLostMs !== undefined && { RIVET__PEGBOARD__NODE_LOST_THRESHOLD: String(options.nodeLostMs) }),
+				...(options.nodeLostMs !== undefined && {
+					RIVET__PEGBOARD__NODE_LOST_THRESHOLD: String(options.nodeLostMs),
+				}),
 			},
-			stdio: "ignore",
+			// OPEN_SHIP_RIVET_LOG names a file for the log of the engine, to debug a test.
+			stdio: globalThis.process.env.OPEN_SHIP_RIVET_LOG ? ["ignore", openSync(globalThis.process.env.OPEN_SHIP_RIVET_LOG, "a"), openSync(globalThis.process.env.OPEN_SHIP_RIVET_LOG, "a")] : "ignore",
 		});
 		const engine = new RivetEngine(`http://127.0.0.1:${guard}`, process);
 		try {
