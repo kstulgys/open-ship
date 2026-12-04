@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
-import { RUNTIMES, TestInstance } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-describe.each(RUNTIMES)("GET /healthz (%s runtime)", (runtime) => {
+describe("GET /healthz", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -15,7 +15,7 @@ describe.each(RUNTIMES)("GET /healthz (%s runtime)", (runtime) => {
 	}
 
 	it("answers 200 with status ok on a running Instance, with no sign-in and no log line", async () => {
-		instance = await TestInstance.start({ runtime, config: withDashboard, env: DASHBOARD_ENV });
+		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
 		const logged = instance.logs.length;
 
 		const answer = await healthz();
@@ -25,7 +25,7 @@ describe.each(RUNTIMES)("GET /healthz (%s runtime)", (runtime) => {
 	});
 
 	it("answers 503 when the state of the Instance cannot be read", async () => {
-		instance = await TestInstance.start({ runtime });
+		instance = await TestInstance.start();
 		const logged = instance.logs.length;
 		await instance.breakStorage();
 

@@ -5,7 +5,7 @@
 // the same head commit and the same definition, because a Classifier run is named by both. When the push removed the
 // root Policy, the Default Policy takes its place. With no Default Policy, each Approvals Check from before completes
 // neutral.
-import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../durable/durable.ts";
+import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../runs/workflow.ts";
 import type { Forge, OpenPullRequest, PullRequestRef, RepoRef } from "../forge/forge.ts";
 import { noPolicyResult, policyChangedResult, type CheckResult } from "./evaluate.ts";
 import { approvalsExternalId } from "./outcome.ts";

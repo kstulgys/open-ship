@@ -13,18 +13,8 @@
 // fast-forward.
 import { createHash } from "node:crypto";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
-import {
-	defineAgentOutput,
-	defineHostTool,
-	defineWorkflow,
-	type DurableRuntime,
-	type HostToolCall,
-	type Json,
-	type RunContext,
-	type SignalRunResult,
-	type StartRunResult,
-	stopVerb,
-} from "../durable/durable.ts";
+import { defineAgentOutput, defineHostTool, defineWorkflow, type DurableRuntime, type HostToolCall, type Json, type RunContext, type SignalRunResult, type StartRunResult } from "../runs/workflow.ts";
+import { stopVerb } from "../runs/stops.ts";
 import {
 	canWrite,
 	type CheckFailure,

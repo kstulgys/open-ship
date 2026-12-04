@@ -1,7 +1,7 @@
 // What the Approvals Commands record on a pull request before the Policy is evaluated again: `@open-ship approve` and
 // the edit or delete of its comment, `@open-ship approvals rerun` (which can vouch for a fork commit), and
 // `@open-ship approvals resolve` (a Finding resolution). Each record can be written again after a restart.
-import type { Json, RunContext } from "../durable/durable.ts";
+import type { Json, RunContext } from "../runs/workflow.ts";
 import type { Forge, PullRequestRef } from "../forge/forge.ts";
 import { readPullRequestFindings } from "../review/result.ts";
 import type { FindingResolutions } from "./code-review.ts";

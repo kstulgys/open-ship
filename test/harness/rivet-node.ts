@@ -1,6 +1,6 @@
-// A node of the local Rivet pool that hosts the Review on the Instance program: what the node image of a pool runs.
-import "./rivet-runtime.ts";
-import program from "./rivet-program.ts";
+// A node of the local Rivet pool: what the node image of a pool runs, with the Instance program of
+// src/program/rivet-program.ts and the Instance config at OPEN_SHIP_CONFIG.
+import program from "../../src/program/rivet-program.ts";
 
 // The bootstrap that the node image of a pool runs. Its package does not export it, so the test imports the file, by a
 // path that the type check does not follow into the sources of the package.

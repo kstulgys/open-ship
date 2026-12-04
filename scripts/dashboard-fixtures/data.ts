@@ -1,5 +1,5 @@
 // Fixture data for the dashboard fixture pages: a fixed clock, the shell of each sign-in mode, and Runs.
-import type { RunSummary } from "../../src/durable/durable.ts";
+import type { RunSummary } from "../../src/runs/views.ts";
 import type { PageContext } from "../../src/dashboard/pages/layout.ts";
 import type { RunRow } from "../../src/dashboard/pages/parts.ts";
 import type { SpendTotal } from "../../src/spend/spend.ts";

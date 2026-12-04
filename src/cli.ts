@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 // The open-ship command line. Commands: serve, setup, login, check-config, personal-sign-ins, import-0.3.
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { parseArgs } from "node:util";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { createGitHubForge } from "./forge/github.ts";
 import { startSetup } from "./forge/setup.ts";
+import { readSetupState } from "./forge/setup-page.ts";
 import {
 	CONFIG_YAML_ENV,
 	configFromEnv,
@@ -15,7 +15,6 @@ import {
 	instanceConfigSource,
 	loadInstanceConfig,
 } from "./instance-config/instance-config.ts";
-import { bootInstance } from "./instance.ts";
 import { type AuthInteraction, type AuthPrompt, LoginError, signIn } from "./models/models.ts";
 import {
 	checkConfigCommand,
@@ -25,14 +24,17 @@ import {
 } from "./operator-commands.ts";
 import { importDataFolder } from "./program/import-0-3.ts";
 import { SELF_HOSTED } from "./program/instance-id.ts";
+import { type ProgramServer, serveProgram } from "./program/serve.ts";
 import type { SignInCommand } from "./program/sign-in-commands.ts";
 
 const USAGE = `Usage: open-ship <command> [options]
 
 Commands:
-  serve [--config <path>]   Start the Instance. When the Instance config does not exist or sets no github.app_id,
-                            serve starts in setup state and logs the URL of the setup page, which creates the
-                            GitHub App.
+  serve [--config <path>]   Serve the HTTP API of the Instance (webhooks, the health check, the setup page and the
+                            dashboard) on server.host and server.port, for the Instance on the Instance stack at
+                            RIVET_ENDPOINT, with RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL. When the Instance
+                            config does not exist or sets no github.app_id, serve starts in setup state and logs
+                            the URL of the setup page, which creates the GitHub App.
   setup --url <public URL> [--org <org>] [--name <app name>] [--config <path>]
         [--github-url <url>] [--api-url <url>] [--host <host>] [--port <port>]
                             Create the GitHub App from a manifest and write its ID and keys for the Instance config.
@@ -82,7 +84,12 @@ async function login(args: string[]): Promise<number> {
 	const interaction = terminalInteraction(rl);
 	try {
 		const config = await loadInstanceConfig(configPath, process.env);
-		const { file } = await signIn(config, provider, interaction, { source: configPath });
+		// With an Instance stack, the device ID of the Instance is in its Instance aggregate, the same on each node.
+		const deviceId =
+			process.env.RIVET_ENDPOINT === undefined
+				? undefined
+				: await onInstanceStack(configPath, async () => (await import("./program/sign-in-commands.ts")).instanceDeviceId(SELF_HOSTED));
+		const { file } = await signIn(config, provider, interaction, { source: configPath, ...(deviceId !== undefined && { deviceId: async () => deviceId }) });
 		console.log(`Stored the Subscription sign-in for ${provider} in ${file}.`);
 		console.log(`Name it in the Instance config:\n\ncredentials:\n  ${provider}:\n    type: subscription\n    provider: ${provider}`);
 		return 0;
@@ -217,14 +224,14 @@ async function importFrom03(args: string[]): Promise<number> {
  * Run `command` on the Instance stack at RIVET_ENDPOINT: the Instance program reaches its Durable Objects through the
  * gateway of the stack.
  */
-async function onInstanceStack(configPath: string, command: () => Promise<Effect.Effect<CommandOutput, unknown, any>>): Promise<CommandOutput> {
+async function onInstanceStack<A>(configPath: string, command: () => Promise<Effect.Effect<A, unknown, any>>): Promise<A> {
 	// Loaded only here: the module puts this process in Alchemy's runtime phase, where Durable Objects bind.
 	const { gatewayRuntime, rivetProgram } = await import("./program/rivet-program.ts");
 	const runtime = gatewayRuntime(process.env);
 	const program = rivetProgram({ configPath, env: process.env, log: (message) => console.error(message) }).pipe(Layer.provide(runtime));
 	const effect = await command();
 	// The object host asks for the deploy providers in its type only: a caller deploys nothing.
-	return Effect.runPromise(effect.pipe(Effect.provide(Layer.merge(program, runtime))) as Effect.Effect<CommandOutput, unknown>);
+	return Effect.runPromise(effect.pipe(Effect.provide(Layer.merge(program, runtime))) as Effect.Effect<A, unknown>);
 }
 
 /** Load the Instance config, run `command` on it and print what it gives. */
@@ -245,13 +252,25 @@ async function runCommand(configPath: string, command: (config: InstanceConfig) 
 	return output.code;
 }
 
+/** What `serve` prints when no Instance stack is named. */
+const SERVE_WITHOUT_STACK = `serve needs the Instance stack: set RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL to its control plane.
+To create an Instance stack, run: bun alchemy deploy --stage <stage>`;
+
 async function serve(args: string[]): Promise<number> {
 	const { values } = parseArgs({ args, options: { config: { type: "string", short: "c" } } });
 	const configPath = values.config ?? process.env.OPEN_SHIP_CONFIG ?? "open-ship.yml";
-	let instance: Awaited<ReturnType<typeof bootInstance>>;
+	let server: ProgramServer;
 	try {
-		instance = await bootInstance({ configPath, env: process.env, forge: (config) => createGitHubForge(config.github, { gitDir: join(config.dataDir, "forge-git"), tempDir: join(config.dataDir, "tmp") }),
-		});
+		// Setup state has no complete Instance config, so the address comes from the setup state settings first.
+		const address = (await readSetupState(configPath, process.env)) ?? (await loadInstanceConfig(configPath, process.env)).server;
+		if (process.env.RIVET_ENDPOINT === undefined) {
+			console.error(SERVE_WITHOUT_STACK);
+			return 1;
+		}
+		// Loaded only here: the module puts this process in Alchemy's runtime phase, where Durable Objects bind.
+		const { gatewayRuntime, rivetProgram } = await import("./program/rivet-program.ts");
+		const program = rivetProgram({ configPath, env: process.env, log: (message, error) => console.error(message, ...(error === undefined ? [] : [error])) });
+		server = await serveProgram({ program: program.pipe(Layer.provide(gatewayRuntime(process.env))) as never, host: address.host, port: address.port });
 	} catch (error) {
 		if (error instanceof InstanceConfigError) {
 			console.error(error.message);
@@ -259,13 +278,13 @@ async function serve(args: string[]): Promise<number> {
 		}
 		throw error;
 	}
-	console.log(`Open Ship listening on ${instance.url}`);
+	console.log(`Open Ship listening on ${server.url}`);
 	await new Promise<void>((resolve) => {
 		const stop = () => resolve();
 		process.once("SIGTERM", stop);
 		process.once("SIGINT", stop);
 	});
-	await instance.close();
+	await server.close();
 	return 0;
 }
 

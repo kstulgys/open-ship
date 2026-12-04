@@ -2,7 +2,7 @@
 // are the "Open Ship Review" Check of the head commit, the inline Finding threads, and Durable records. This module
 // holds the keys of the records and reads all three. So a change to the Check text or a record changes one module.
 // Only the Review module folder uses a record key. Other modules read through the readers.
-import type { Json } from "../durable/durable.ts";
+import type { Json } from "../runs/workflow.ts";
 import type { CheckRun, Forge, PullRequestRef, RepoRef } from "../forge/forge.ts";
 import { REVIEW_LEVELS, type ReviewLevel } from "../instance-config/instance-config.ts";
 import { parseFindingComment, readFindingsLine, readSeverityLine, SEVERITIES, type Severity, type SeverityCounts } from "./findings.ts";

@@ -1,27 +1,43 @@
 // The Instance program on Rivet: the pull request aggregate, the Instance aggregate, their policy and the agent sessions
 // are Durable Objects of one class, `OpenShip`, and the sessions keep their conversations in `RivetStorage`. A node of the
-// pool builds this Layer to host the objects. A caller, such as `import-0.3`, builds it to reach the objects through the
-// gateway of the control plane, with the gateway that `gatewayRuntime` binds.
+// pool loads this module and hosts the objects of its default export. A caller, such as `open-ship serve` or
+// `import-0.3`, builds `rivetProgram` to reach the objects through the gateway of the control plane, with the gateway
+// that `gatewayRuntime` binds.
+//
+// The class deploys to the pool that `ProgramPool` names: the Instance stack gives `InstancePool`. With no
+// `ProgramPool`, the control plane and its pool run already, and building the class deploys nothing.
 import "./runtime-phase.ts";
 import { join } from "node:path";
 import * as DomainRivet from "@alchemy.run/domain/Rivet";
 import * as Rivet from "@alchemy.run/rivet";
 import { PoolHost } from "@alchemy.run/rivet/Host";
 import { RuntimeContext } from "alchemy/RuntimeContext";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { createGitHubForge } from "../forge/github.ts";
 import { selfHostConfigSource } from "./config-source.ts";
 import { ControlPlane } from "./control-plane.ts";
 import { ProgramOptions, reviewProgram } from "./review-program.ts";
 import { RivetStorage } from "./rivet-storage.ts";
 
-// The control plane and its pool run already: building this Layer deploys nothing.
-const Pool = Layer.succeed(PoolHost, {
+/** The pool that the `OpenShip` class deploys to. The class phase builds it, so the pool registers with the class. */
+export class ProgramPool extends Context.Service<ProgramPool, Layer.Layer<PoolHost, never, any>>()("open-ship/ProgramPool") {}
+
+/** A pool that runs already: deploying to it does nothing. */
+const RunningPool = Layer.succeed(PoolHost, {
 	deployExternal: () => Effect.void,
 	deployCrate: () => Effect.void,
 	deployDockerfile: () => Effect.void,
 } as never);
+
+const Pool: Layer.Layer<PoolHost, never, any> = Layer.unwrap(
+	Effect.map(Effect.serviceOption(ProgramPool), (pool) => Option.getOrElse(pool, () => RunningPool)),
+);
+
+/** The host of the `OpenShip` objects: on a node it hosts them, and elsewhere it reaches them through the gateway. */
+export const OpenShipObjects = Rivet.layerObjectHost("OpenShip", { main: import.meta.url, pool: Pool });
 
 /** The self-hosted Instance program on Rivet, with the Instance config at `configPath` and the secrets in `env`. */
 export function rivetProgram(options: {
@@ -29,7 +45,6 @@ export function rivetProgram(options: {
 	readonly env: Record<string, string | undefined>;
 	readonly log: (message: string, error?: unknown) => void;
 }) {
-	const Objects = Rivet.layerObjectHost("OpenShip", { main: import.meta.url, pool: Pool });
 	const Options = Layer.succeed(ProgramOptions, {
 		forge: (_instance, config) =>
 			createGitHubForge(config.github, { gitDir: join(config.dataDir, "forge-git"), tempDir: join(config.dataDir, "tmp"), log: options.log }),
@@ -39,9 +54,14 @@ export function rivetProgram(options: {
 	const Answers = Layer.succeed(ControlPlane, { answers: Effect.succeed(true) });
 	return reviewProgram(RivetStorage).pipe(
 		Layer.provideMerge(Layer.mergeAll(Config, Options, Answers)),
-		Layer.provide(DomainRivet.layerDurableObjects().pipe(Layer.provideMerge(Objects))),
+		Layer.provide(DomainRivet.layerDurableObjects().pipe(Layer.provideMerge(OpenShipObjects))),
 	);
 }
+
+const log = (message: string, error?: unknown) => console.log(message, ...(error === undefined ? [] : [error]));
+
+/** The program that a node of the pool hosts: the Instance config at OPEN_SHIP_CONFIG (default `open-ship.yml`). */
+export default rivetProgram({ configPath: process.env.OPEN_SHIP_CONFIG ?? "open-ship.yml", env: process.env, log });
 
 /**
  * What a deploy binds into the environment of a caller of the `OpenShip` objects: the gateway of the control plane, from

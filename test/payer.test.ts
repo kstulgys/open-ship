@@ -1,19 +1,13 @@
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { classificationMessage, findingsMessage, type ScriptedRole } from "./harness/scripted-models.ts";
-import { type ConfigObject, RUNTIMES, type Runtime, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
 // Each Run gets a Payer when it starts: the opener of the pull request for automatic Runs, and the person who started
 // a Steward session for every round of it. A pull request that a bot opened has no Payer.
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 const ENV = { ...DASHBOARD_ENV, ...SIGN_IN_KEY };
@@ -68,7 +62,7 @@ afterEach(async () => {
 });
 
 async function start(): Promise<TestInstance> {
-	instance = await startOn({ config: personalSignIns, env: ENV });
+	instance = await TestInstance.start({ config: personalSignIns, env: ENV });
 	return instance;
 }
 
@@ -112,10 +106,7 @@ function pause(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-describe.each(RUNTIMES)("The Payer of an automatic Run is the opener of the pull request (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Payer of an automatic Run is the opener of the pull request", () => {
 	it("an automatic Review on a pull request that a connected Member opened uses that Member's sign-in", async () => {
 		const open = await start();
 		await connect(open, "alice");
@@ -192,10 +183,7 @@ describe.each(RUNTIMES)("The Payer of an automatic Run is the opener of the pull
 	});
 });
 
-describe.each(RUNTIMES)("The Payer of a review always subscription is the person who commented it (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Payer of a review always subscription is the person who commented it", () => {
 	it("the Reviews on later pushes use the commenter's sign-in, not the opener's", async () => {
 		const open = await start();
 		await connect(open, "alice");
@@ -215,10 +203,7 @@ describe.each(RUNTIMES)("The Payer of a review always subscription is the person
 	});
 });
 
-describe.each(RUNTIMES)("The Payer of a Review from the re-run button is the person who clicked it (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Payer of a Review from the re-run button is the person who clicked it", () => {
 	it("the re-run uses the clicker's sign-in, and the Check names the clicker as Payer", async () => {
 		const open = await start();
 		await connect(open, "alice");
@@ -240,10 +225,7 @@ describe.each(RUNTIMES)("The Payer of a Review from the re-run button is the per
 	});
 });
 
-describe.each(RUNTIMES)("The Payer of a Steward session is the person who started it (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Payer of a Steward session is the person who started it", () => {
 	it("a session started with the label uses that Member's sign-in in every round, after another Member's instruction and after a restart", async () => {
 		const open = await start();
 		await connect(open, "alice");

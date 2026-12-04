@@ -4,8 +4,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
 import {
@@ -88,15 +86,10 @@ export async function readSetupState(
 	};
 }
 
-export interface SetupStateServer {
-	readonly url: string;
-	close(): Promise<void>;
-}
-
 /** The text that answers each request other than the setup page and the health check while the Instance waits for setup. */
 export const SETUP_WAIT_TEXT = "Open Ship waits for setup: no GitHub App is set.";
 
-/** The setup page of an Instance in setup state, with its Setup token. Both runtimes of the Instance serve it. */
+/** The setup page of an Instance in setup state, with its Setup token. The HTTP routes of the Instance program serve it. */
 export interface SetupState {
 	/** Answer a request to `/setup` or `/setup/callback`. */
 	handle(request: Request): Promise<Response>;
@@ -217,71 +210,6 @@ ${manifestForm(newAppUrl(githubUrl, org, stateOf(token)), manifest)}
 /** Whether `path` is the setup page or its callback. */
 export function isSetupPath(path: string): boolean {
 	return path === SETUP_PATH || path === `${SETUP_PATH}/callback`;
-}
-
-/**
- * Start the HTTP server of setup state. It answers `/setup`, `/setup/callback` and `/healthz`, and each other path with
- * 503. At start it logs the setup URL with the Setup token.
- */
-export async function startSetupState(
-	settings: SetupStateSettings,
-	options: { log: (message: string) => void; healthPath: string },
-): Promise<SetupStateServer> {
-	const setup = await openSetupState(settings, options);
-
-	const server = createServer((req, res) => {
-		handle(req, res).catch((error) => {
-			options.log(`Setup failed: ${(error as Error).message}`);
-			if (!res.headersSent) page(res, 500, "Setup failed", `<p>${escapeHtml((error as Error).message)}</p>`);
-		});
-	});
-
-	async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-		const url = new URL(req.url ?? "/", "http://localhost");
-		if (req.method === "GET" && url.pathname === options.healthPath) {
-			res
-				.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
-				.end(JSON.stringify({ status: "setup" }));
-			return;
-		}
-		if (!isSetupPath(url.pathname)) {
-			res.writeHead(503, { "content-type": "text/plain; charset=utf-8" }).end(SETUP_WAIT_TEXT);
-			return;
-		}
-		const answer = await setup.handle(webRequest(req));
-		res.writeHead(answer.status, Object.fromEntries(answer.headers)).end(await answer.text());
-	}
-
-	await new Promise<void>((resolveListen, reject) => {
-		server.once("error", reject);
-		server.listen(settings.port, settings.host, () => {
-			server.off("error", reject);
-			resolveListen();
-		});
-	});
-	const address = server.address() as AddressInfo;
-	const host = address.family === "IPv6" ? `[${address.address}]` : address.address;
-	const url = `http://${host}:${address.port}`;
-	options.log(setup.notice(url));
-	return {
-		url,
-		close: () =>
-			new Promise<void>((resolveClose) => {
-				server.close(() => resolveClose());
-				server.closeAllConnections();
-			}),
-	};
-}
-
-/** A GET request of the setup page as a web request. The setup page reads no request body. */
-function webRequest(req: IncomingMessage): Request {
-	const scheme = "encrypted" in req.socket && req.socket.encrypted ? "https" : "http";
-	const headers = new Headers();
-	for (const [name, value] of Object.entries(req.headers)) {
-		if (value === undefined) continue;
-		for (const one of Array.isArray(value) ? value : [value]) headers.append(name, one);
-	}
-	return new Request(new URL(req.url ?? "/", `${scheme}://${req.headers.host ?? "localhost"}`).href, { method: req.method, headers });
 }
 
 /** The Setup token in `file`, or a new one: 32 random bytes as hex, written with mode 0600. */

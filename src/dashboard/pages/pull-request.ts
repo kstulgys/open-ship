@@ -1,6 +1,6 @@
 // The page of one pull request (`/pulls/<owner>/<repo>/<number>`), as a story: the Spend and a link to GitHub at the
 // top, then the Findings of the newest Review by Severity, then the Steward pushes, then all the Runs of the pull request.
-import type { Json } from "../../durable/durable.ts";
+import type { Json } from "../../runs/workflow.ts";
 import type { SpendTotal } from "../../spend/spend.ts";
 import { escapeHtml } from "../../shared/html.ts";
 import { layout, type PageContext } from "./layout.ts";

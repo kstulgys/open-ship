@@ -582,7 +582,7 @@ export async function signIn(
 	if (!provider.auth.oauth) {
 		throw new LoginError(`Provider ${providerId} has no Subscription sign-in. Use an api_key credential for it.`);
 	}
-	const deviceId = await instanceDeviceId(config.dataDir);
+	const deviceId = await (options.deviceId ?? (() => instanceDeviceId(config.dataDir)))();
 	await collection.login(providerId, "oauth", interaction, { getDeviceId: () => deviceId, agentName: "open-ship" });
 	return { file: signIns.file };
 }

@@ -1,16 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Usage } from "@earendil-works/pi-ai";
 import { type Browser, connectPersonalSignIn, DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { candidateOf, classificationMessage, verdictMessage } from "./harness/scripted-models.ts";
-import { type ConfigObject, RUNTIMES, type Runtime, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const ENV = { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 const PRICES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
@@ -32,7 +26,7 @@ afterEach(async () => {
 });
 
 async function start(config: (c: ConfigObject) => void = personalSignIns): Promise<TestInstance> {
-	instance = await startOn({ config, env: ENV });
+	instance = await TestInstance.start({ config, env: ENV });
 	instance.now = new Date("2026-11-20T10:00:00Z");
 	for (const login of ["alice", "bob"]) instance.forge.addOrgMember("acme", login);
 	instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
@@ -57,10 +51,7 @@ function tokensOf(usages: readonly Usage[]): number {
 	return usages.reduce((total, u) => total + u.totalTokens, 0);
 }
 
-describe.each(RUNTIMES)("Spend of a Run on a Personal sign-in (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Spend of a Run on a Personal sign-in", () => {
 	it("records the tokens with the Payer and no cost; the Instance Credential's calls keep their cost and no Payer", async () => {
 		const open = await start();
 		await open.connectPersonalSignIn("alice", "scripted-sub");
@@ -108,10 +99,7 @@ describe.each(RUNTIMES)("Spend of a Run on a Personal sign-in (%s)", (runtime) =
 	});
 });
 
-describe.each(RUNTIMES)("A Review when the Spend left is below the expected cost of one Review (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Review when the Spend left is below the expected cost of one Review", () => {
 	it("is not skipped when a Personal sign-in pays for all of it", async () => {
 		const open = await start((c) => {
 			personalSignIns(c);
@@ -138,10 +126,7 @@ describe.each(RUNTIMES)("A Review when the Spend left is below the expected cost
 	});
 });
 
-describe.each(RUNTIMES)("Spend of a Run on a Personal sign-in with a role that the Instance Credential pays for (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Spend of a Run on a Personal sign-in with a role that the Instance Credential pays for", () => {
 	it("stops at a Repo Spend limit: the verifier role has no model for the Payer's provider", async () => {
 		const open = await start();
 		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, spend_limits: { review: 0.1 } });
@@ -157,10 +142,7 @@ describe.each(RUNTIMES)("Spend of a Run on a Personal sign-in with a role that t
 	});
 });
 
-describe.each(RUNTIMES)("My Spend (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("My Spend", () => {
 	type SpendTotal = { totalTokens: number; cost: number | null };
 	type MySpend = { total: SpendTotal; agents: Record<string, SpendTotal>; repos: { repo: string; total: SpendTotal; agents: Record<string, SpendTotal> }[] };
 
@@ -195,10 +177,7 @@ describe.each(RUNTIMES)("My Spend (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("The payer line (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The payer line", () => {
 	it("names the Member and the provider in the Review Check details and on the Run page for a Personal sign-in", async () => {
 		const open = await start();
 		const alice = await member(open, "alice");
@@ -237,15 +216,12 @@ describe.each(RUNTIMES)("The payer line (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("The payer line of the Steward and the Classifiers (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The payer line of the Steward and the Classifiers", () => {
 	const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 	const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 
 	it("is in the Steward comments that say the session waits and what it pushed", async () => {
-		const open = (instance = await startOn());
+		const open = (instance = await TestInstance.start());
 		const pr = await open.forge.addGitPullRequest(
 			{ repo: "acme/app", number: 10 },
 			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
@@ -265,7 +241,7 @@ describe.each(RUNTIMES)("The payer line of the Steward and the Classifiers (%s)"
 	});
 
 	it("is beside each Classifier answer in the Approvals Check details", async () => {
-		const open = (instance = await startOn());
+		const open = (instance = await TestInstance.start());
 		open.forge.setPolicy("acme/app", {
 			version: 1,
 			mode: "enforce",
@@ -288,10 +264,7 @@ describe.each(RUNTIMES)("The payer line of the Steward and the Classifiers (%s)"
 	});
 });
 
-describe.each(RUNTIMES)("Spend limits and the payer line of other Runs on a Personal sign-in (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Spend limits and the payer line of other Runs on a Personal sign-in", () => {
 	const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 	const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 
@@ -348,10 +321,7 @@ describe.each(RUNTIMES)("Spend limits and the payer line of other Runs on a Pers
 	});
 });
 
-describe.each(RUNTIMES)("AI spend of a pull request on a Personal sign-in (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("AI spend of a pull request on a Personal sign-in", () => {
 	it("shows Paid by subscription on the pull request page when the calls have tokens and no cost", async () => {
 		const open = await start((c) => {
 			personalSignIns(c);

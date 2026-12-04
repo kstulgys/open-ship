@@ -1,17 +1,11 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { systemText, userText } from "./harness/scripted-models.ts";
-import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM =
@@ -61,10 +55,7 @@ function pause(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-describe.each(RUNTIMES)("A Steward session waits across events (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Steward session waits across events", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -72,7 +63,7 @@ describe.each(RUNTIMES)("A Steward session waits across events (%s)", (runtime) 
 	});
 
 	it("makes no model call while it waits, and a new failing check wakes it to push a fix", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 101);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -92,10 +83,7 @@ describe.each(RUNTIMES)("A Steward session waits across events (%s)", (runtime) 
 	});
 });
 
-describe.each(RUNTIMES)("A Steward session ends (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Steward session ends", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -110,7 +98,7 @@ describe.each(RUNTIMES)("A Steward session ends (%s)", (runtime) => {
 
 	for (const c of ends) {
 		it(`at ${c.name}, and no push follows`, async () => {
-			instance = await startOn();
+			instance = await TestInstance.start();
 			const pr = await gitPullRequest(instance, 111);
 			await instance.sendLabel("labeled", pr, "open-ship-steward");
 			await waiting(instance, pr);
@@ -129,7 +117,7 @@ describe.each(RUNTIMES)("A Steward session ends (%s)", (runtime) => {
 	}
 
 	it("at `@open-ship stop` during a round: the push of that round is refused", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 112);
 		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
 		instance.steward.reply(async () => {
@@ -147,7 +135,7 @@ describe.each(RUNTIMES)("A Steward session ends (%s)", (runtime) => {
 	});
 
 	it("at a merge during a round: the push is refused, and the comment says that the change is on no branch", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 116);
 		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
 		instance.steward.reply(async () => {
@@ -168,7 +156,7 @@ describe.each(RUNTIMES)("A Steward session ends (%s)", (runtime) => {
 	});
 
 	it("after 7 days with no activity, on a durable sleep with a controlled clock", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 113);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -191,7 +179,7 @@ describe.each(RUNTIMES)("A Steward session ends (%s)", (runtime) => {
 	});
 
 	it("at its Spend limit for the pull request, with a comment that says why", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
 		instance.steward.prices = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
 		const pr = await gitPullRequest(instance, 114);
@@ -222,7 +210,7 @@ describe.each(RUNTIMES)("A Steward session ends (%s)", (runtime) => {
 	});
 
 	it("before any model call when the pull request has no Spend left", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0 } });
 		const pr = await gitPullRequest(instance, 115);
 		instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "expected 1 to be 0" });
@@ -233,10 +221,7 @@ describe.each(RUNTIMES)("A Steward session ends (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("A Steward session follows events (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Steward session follows events", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -244,7 +229,7 @@ describe.each(RUNTIMES)("A Steward session follows events (%s)", (runtime) => {
 	});
 
 	it("takes `@open-ship <instruction>` as the task of its next round", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 121);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -266,7 +251,7 @@ describe.each(RUNTIMES)("A Steward session follows events (%s)", (runtime) => {
 	});
 
 	it("calls the lens model when the Instance config maps no steward role", async () => {
-		instance = await startOn({ config: (c) => delete c.model_roles.steward });
+		instance = await TestInstance.start({ config: (c) => delete c.model_roles.steward });
 		const pr = await gitPullRequest(instance, 125);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -284,7 +269,7 @@ describe.each(RUNTIMES)("A Steward session follows events (%s)", (runtime) => {
 	});
 
 	it("sleeps again after the clock wakes it with no event, and a later instruction and `@open-ship stop` still reach it", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 126);
 		// The Forge does not know yet whether the pull request conflicts, as after a push: the session asks again later.
 		instance.forge.setMergeable(pr, null);
@@ -313,7 +298,7 @@ describe.each(RUNTIMES)("A Steward session follows events (%s)", (runtime) => {
 	});
 
 	it("ignores an instruction from a user without write access", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setPermission("acme/app", "drive-by", "read");
 		const pr = await gitPullRequest(instance, 122);
 		await instance.sendComment(pr, "@open-ship steward");
@@ -324,7 +309,7 @@ describe.each(RUNTIMES)("A Steward session follows events (%s)", (runtime) => {
 	});
 
 	it("survives an Instance restart while it waits, and the next failing check still wakes it", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 123);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -337,7 +322,7 @@ describe.each(RUNTIMES)("A Steward session follows events (%s)", (runtime) => {
 	});
 
 	it("follows its instructions from the base branch, not from the pull request", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 124);
 		instance.forge.setFile("acme/app", "main", "AGENTS.md", "Start every commit message with [steward].");
 		instance.forge.setFile("acme/app", pr.headRef, "AGENTS.md", "Start every commit message with [head].");
@@ -356,7 +341,7 @@ describe.each(RUNTIMES)("A Steward session follows events (%s)", (runtime) => {
 		expect(commit!.subject).toBe("[steward] Start the sum at 0");
 	});
 	it("follows the Steward instructions file of the base branch before AGENTS.md", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 125);
 		instance.forge.setFile("acme/app", "main", ".open-ship/steward.md", "Start every commit message with [rules].");
 		instance.forge.setFile("acme/app", "main", "AGENTS.md", "Start every commit message with [agents].");
@@ -375,7 +360,7 @@ describe.each(RUNTIMES)("A Steward session follows events (%s)", (runtime) => {
 	});
 
 	it("ignores a Steward instructions file that the pull request changes", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 126);
 		instance.forge.setFile("acme/app", pr.headRef, ".open-ship/steward.md", "Start every commit message with [head].");
 		instance.forge.setFile("acme/app", pr.headSha, ".open-ship/steward.md", "Start every commit message with [head].");
@@ -394,10 +379,7 @@ describe.each(RUNTIMES)("A Steward session follows events (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("A Steward session that fails (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Steward session that fails", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -405,7 +387,7 @@ describe.each(RUNTIMES)("A Steward session that fails (%s)", (runtime) => {
 	});
 
 	it("posts a comment that names the error, removes its Sandbox and ends, when a round throws", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 131);
 		await instance.sendComment(pr, "@open-ship steward");
 		await waiting(instance, pr);
@@ -427,7 +409,7 @@ describe.each(RUNTIMES)("A Steward session that fails (%s)", (runtime) => {
 	});
 
 	it("replies to an instruction on a pull request with no running session, and says how to start one", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 132);
 
 		// GitHub can deliver the same comment twice.
@@ -443,10 +425,7 @@ describe.each(RUNTIMES)("A Steward session that fails (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("A Steward round whose model fails (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Steward round whose model fails", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -454,7 +433,7 @@ describe.each(RUNTIMES)("A Steward round whose model fails (%s)", (runtime) => {
 	});
 
 	it("names the authentication error in its comment, with no key in it", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = await gitPullRequest(instance, 141);
 		await failCheckBeforeStart(instance, pr);
 		instance.steward.reply(
@@ -472,10 +451,7 @@ describe.each(RUNTIMES)("A Steward round whose model fails (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("The Steward mode of the Repo config (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Steward mode of the Repo config", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -483,7 +459,7 @@ describe.each(RUNTIMES)("The Steward mode of the Repo config (%s)", (runtime) =>
 	});
 
 	async function withMode(steward: Record<string, unknown>): Promise<TestInstance> {
-		const started = await startOn();
+		const started = await TestInstance.start();
 		started.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward });
 		return started;
 	}
@@ -622,10 +598,7 @@ describe.each(RUNTIMES)("The Steward mode of the Repo config (%s)", (runtime) =>
 	});
 });
 
-describe.each(RUNTIMES)("A Steward session pauses at a monthly Spend limit (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Steward session pauses at a monthly Spend limit", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -640,7 +613,7 @@ describe.each(RUNTIMES)("A Steward session pauses at a monthly Spend limit (%s)"
 	 * limit is less than one model call costs.
 	 */
 	async function pausedSession(number: number): Promise<FakePullRequest> {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.now = new Date("2026-11-20T10:00:00Z");
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward: 0.000001 } });
 		instance.steward.prices = PRICES;
@@ -718,7 +691,7 @@ describe.each(RUNTIMES)("A Steward session pauses at a monthly Spend limit (%s)"
 	});
 
 	it("pauses at the Instance Spend limit for the month", async () => {
-		instance = await startOn({ config: (c) => (c.spend_limit = 0.000001) });
+		instance = await TestInstance.start({ config: (c) => (c.spend_limit = 0.000001) });
 		instance.now = new Date("2026-11-20T10:00:00Z");
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
 		instance.steward.prices = PRICES;

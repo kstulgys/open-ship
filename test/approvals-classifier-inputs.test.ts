@@ -1,13 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { diffOf } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { classificationMessage, userText } from "./harness/scripted-models.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 
@@ -45,10 +42,7 @@ function twoDepths(first: number, second: number): Record<string, unknown> {
 	};
 }
 
-describe.each(RUNTIMES)("Classifier inputs (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Classifier inputs", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -56,7 +50,7 @@ describe.each(RUNTIMES)("Classifier inputs (%s)", (runtime) => {
 	});
 
 	async function start(policy: Record<string, unknown>, classifiers: Record<string, Record<string, unknown>>): Promise<TestInstance> {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, policy);
 		for (const [name, definition] of Object.entries(classifiers)) t.forge.setClassifier(REPO, name, definition);
 		return t;
@@ -195,7 +189,7 @@ describe.each(RUNTIMES)("Classifier inputs (%s)", (runtime) => {
 	});
 
 	it("starts a Deep Review for open-ship/code_review(level=deep) when the Repo config level is Standard", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setRepoConfig(REPO, { review: { trigger: "once", level: "standard" } });
 		t.forge.setPolicy(REPO, {
 			version: 1,
@@ -222,7 +216,7 @@ describe.each(RUNTIMES)("Classifier inputs (%s)", (runtime) => {
 	});
 
 	it("replaces a Standard Review of the head commit with a Deep one when the Policy starts to ask for Deep", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setRepoConfig(REPO, { review: { trigger: "once", level: "standard" } });
 		const relaxOn = (call: string) => ({
 			version: 1,

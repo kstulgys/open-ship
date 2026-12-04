@@ -1,23 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 /** Review checks on one head commit. */
 function reviewChecks(t: TestInstance, pr: FakePullRequest) {
 	return t.forge.checks(pr.repo).filter((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
 }
 
-describe.each(RUNTIMES)("Review triggers from the Repo config (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Review triggers from the Repo config", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -25,7 +16,7 @@ describe.each(RUNTIMES)("Review triggers from the Repo config (%s)", (runtime) =
 	});
 
 	it("starts no Review on a Repo with no Repo config", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 1 });
 
 		await instance.sendPullRequest("opened", pr);
@@ -36,7 +27,7 @@ describe.each(RUNTIMES)("Review triggers from the Repo config (%s)", (runtime) =
 	});
 
 	it("with trigger once, reviews on opened, reopened and ready for review, and not on a push", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const opened = instance.forge.addPullRequest({ repo: "acme/app", number: 2 });
 		const reopened = instance.forge.addPullRequest({ repo: "acme/app", number: 3 });
@@ -59,7 +50,7 @@ describe.each(RUNTIMES)("Review triggers from the Repo config (%s)", (runtime) =
 	});
 
 	it("with trigger every-push, also reviews each push", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 5 });
 		instance.lens.replyWithFindings([]);
@@ -76,7 +67,7 @@ describe.each(RUNTIMES)("Review triggers from the Repo config (%s)", (runtime) =
 	});
 
 	it("with trigger manual, starts no Review on opened or on a push", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 6 });
 
@@ -88,7 +79,7 @@ describe.each(RUNTIMES)("Review triggers from the Repo config (%s)", (runtime) =
 	});
 
 	it("reads the trigger from the base branch, so a pull request cannot change it for itself", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } }, "main");
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 7 });
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "every-push" } }, pr.headSha);
@@ -101,7 +92,7 @@ describe.each(RUNTIMES)("Review triggers from the Repo config (%s)", (runtime) =
 	});
 
 	it("reads the base branch of the pull request, not the default branch", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } }, "release");
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 8, baseRef: "release" });
 		instance.lens.replyWithFindings([]);

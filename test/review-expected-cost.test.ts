@@ -1,15 +1,9 @@
 import { readFile, writeFile } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { RUNTIMES, type Runtime, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const REPO = "acme/app";
 const SKIPPED = "Skipped: Spend left is below the cost of one Review";
@@ -23,7 +17,7 @@ afterEach(async () => {
 });
 
 async function start(config?: Parameters<typeof TestInstance.start>[0]): Promise<TestInstance> {
-	instance = await startOn(config);
+	instance = await TestInstance.start(config);
 	instance.now = new Date("2026-11-20T10:00:00Z");
 	instance.lens.prices = HIGH_PRICES;
 	return instance;
@@ -72,10 +66,7 @@ function reviewChecks(t: TestInstance, pr: FakePullRequest) {
 	return t.forge.checks(REPO).filter((c) => c.headSha === pr.headSha && c.name === "Open Ship Review");
 }
 
-describe.each(RUNTIMES)("A Review that the Spend left cannot pay for (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Review that the Spend left cannot pay for", () => {
 	it("does not start when the Spend left under the Repo Review limit is below the expected cost of one Review", async () => {
 		const t = await start();
 		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });
@@ -165,10 +156,7 @@ describe.each(RUNTIMES)("A Review that the Spend left cannot pay for (%s)", (run
 	});
 });
 
-describe.each(RUNTIMES)("The expected-cost skip comes after the checks that start nothing (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The expected-cost skip comes after the checks that start nothing", () => {
 	it("posts no Skipped Check and no comment for a duplicate webhook or a pull request event whose Review already ran", async () => {
 		const { t, pr } = await nearTheLimit("once");
 
@@ -214,10 +202,7 @@ describe.each(RUNTIMES)("The expected-cost skip comes after the checks that star
 	});
 });
 
-describe.each(RUNTIMES)("A re-run of the Skipped Check (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A re-run of the Skipped Check", () => {
 	it("starts a normal Review that completes the Review Check of the head commit", async () => {
 		const t = await start();
 		t.forge.setRepoConfig(REPO, { review: { trigger: "once" } });

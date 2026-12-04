@@ -11,14 +11,8 @@ import { remoteDriver } from "../src/sandbox/remote.ts";
 import { createSandboxBackend } from "../src/sandbox/sandbox.ts";
 import { FakeForge } from "./harness/fake-forge.ts";
 import { FakeRemoteSandboxes } from "./harness/fake-remote-sandboxes.ts";
-import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const URL = "https://sandboxes.example.com";
 
@@ -32,10 +26,7 @@ function onRemote(
 
 const TOKEN = "remote-sandbox-token-for-tests";
 
-describe.each(RUNTIMES)("remote Sandbox backend check on a fake Sandbox service (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("remote Sandbox backend check on a fake Sandbox service", () => {
 	let instance: TestInstance | undefined;
 	let service: FakeRemoteSandboxes;
 	beforeEach(async () => {
@@ -52,7 +43,7 @@ describe.each(RUNTIMES)("remote Sandbox backend check on a fake Sandbox service 
 	}
 
 	it("check-config creates one Sandbox, prints the git version that it runs, and destroys it", async () => {
-		instance = await startOn({ ...onFake(), boot: false });
+		instance = await TestInstance.start({ ...onFake(), boot: false });
 
 		const output = await instance.checkConfigOutput();
 
@@ -65,7 +56,7 @@ describe.each(RUNTIMES)("remote Sandbox backend check on a fake Sandbox service 
 	});
 
 	it("check-config sends network off, and prints failing and destroys the Sandbox when the service does not report it", async () => {
-		instance = await startOn({ ...onFake({ environments: { default: { network: "off" } } }), boot: false });
+		instance = await TestInstance.start({ ...onFake({ environments: { default: { network: "off" } } }), boot: false });
 		service.reportedNetwork = "on";
 
 		const output = await instance.checkConfigOutput();
@@ -78,7 +69,7 @@ describe.each(RUNTIMES)("remote Sandbox backend check on a fake Sandbox service 
 	});
 
 	it("check-config prints failing with the error of the service for a wrong token", async () => {
-		instance = await startOn({ ...onFake({}, "revoked-token"), boot: false });
+		instance = await TestInstance.start({ ...onFake({}, "revoked-token"), boot: false });
 
 		const output = await instance.checkConfigOutput();
 
@@ -88,7 +79,7 @@ describe.each(RUNTIMES)("remote Sandbox backend check on a fake Sandbox service 
 	});
 
 	it("check-config prints failing with a 429 of the service at once, and does not send the create again", async () => {
-		instance = await startOn({ ...onFake(), boot: false });
+		instance = await TestInstance.start({ ...onFake(), boot: false });
 		service.refuseCreates = 1;
 
 		const output = await instance.checkConfigOutput();

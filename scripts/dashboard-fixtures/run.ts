@@ -3,7 +3,7 @@
 // script, which opens and sends that one view, so the page shows the live activity. The fixture pages have no Content
 // Security Policy, so the fake can be an inline script.
 import { renderRun } from "../../src/dashboard/pages/run.ts";
-import type { RunAgentView } from "../../src/durable/runs.ts";
+import type { RunAgentView } from "../../src/runs/views.ts";
 import { GITHUB, MINUTE, PROXY, run } from "./data.ts";
 import type { Fixture } from "./fixture.ts";
 

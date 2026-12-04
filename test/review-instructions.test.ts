@@ -1,13 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { findingsMessage, systemText, userText } from "./harness/scripted-models.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const SUM = `export function sum(values: number[]): number {
 	let total = 1;
@@ -81,10 +75,7 @@ index 0000000..6666666
 `;
 }
 
-describe.each(RUNTIMES)("Review instructions (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Review instructions", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -98,7 +89,7 @@ describe.each(RUNTIMES)("Review instructions (%s)", (runtime) => {
 	 * posted review which instruction text reached the Lens.
 	 */
 	async function start() {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		t.lens.fallback((context) => {
 			const text = `${systemText(context)}\n${userText(context)}`.replace(/```diff[\s\S]*?```/g, "");

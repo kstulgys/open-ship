@@ -1,15 +1,9 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { findingsMessage, type ScriptedContext, toolNames, toolResults } from "./harness/scripted-models.ts";
-import { type ConfigObject, TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const SEVERITY_LINE = /<!-- open-ship-severity: (\{.*\}) -->$/;
 
@@ -22,10 +16,7 @@ function level(name: string, edit?: (config: ConfigObject) => void) {
 	};
 }
 
-describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Review pipeline", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -49,7 +40,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 
 	describe("Review levels", () => {
 		it("Quick runs one general Lens and verifies only Important Candidate findings", async () => {
-			instance = await startOn(level("quick"));
+			instance = await TestInstance.start(level("quick"));
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 1 });
 			const lenses = instance.lens.findingsByLens({
@@ -68,7 +59,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 		});
 
 		it("Standard runs the general, correctness and security Lenses and verifies every Candidate finding", async () => {
-			instance = await startOn(level("standard"));
+			instance = await TestInstance.start(level("standard"));
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 2 });
 			const lenses = instance.lens.findingsByLens({
@@ -85,7 +76,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 		});
 
 		it("uses Standard when the Instance config sets no Review level", async () => {
-			instance = await startOn({ config: (c) => delete c.review });
+			instance = await TestInstance.start({ config: (c) => delete c.review });
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 3 });
 			const lenses = instance.lens.findingsByLens({});
@@ -96,7 +87,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 		});
 
 		it("Deep adds the performance, concurrency and tests Lenses and verifies with the deep_verifier role", async () => {
-			instance = await startOn(
+			instance = await TestInstance.start(
 				level("deep", (c) => {
 					c.model_roles.deep_verifier = { provider: "scripted-deep_verifier", model: "scripted", credential: "scripted" };
 				}),
@@ -117,7 +108,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 		});
 
 		it("Deep verifies with the verifier role when the Instance config maps no deep_verifier", async () => {
-			instance = await startOn(level("deep"));
+			instance = await TestInstance.start(level("deep"));
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 5 });
 			instance.lens.findingsByLens({
@@ -132,7 +123,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 	});
 
 	it("does not post a Candidate finding that the verifier disproves", async () => {
-		instance = await startOn(level("standard"));
+		instance = await TestInstance.start(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 10 });
 		instance.lens.findingsByLens({
@@ -152,7 +143,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 	});
 
 	it("merges the same problem from two Lenses into one Finding", async () => {
-		instance = await startOn(level("standard"));
+		instance = await TestInstance.start(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 11 });
 		instance.lens.findingsByLens({
@@ -170,7 +161,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 	});
 
 	it("merges one problem that two Lenses report on nearby lines into one Finding", async () => {
-		instance = await startOn(level("standard"));
+		instance = await TestInstance.start(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 17 });
 		instance.lens.findingsByLens({
@@ -190,7 +181,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 	});
 
 	it("keeps two problems that two Lenses report on nearby lines as two Findings", async () => {
-		instance = await startOn(level("standard"));
+		instance = await TestInstance.start(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 18 });
 		instance.lens.findingsByLens({
@@ -211,7 +202,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 	});
 
 	it("marks each inline comment with its Severity, and the verifier can change the Severity", async () => {
-		instance = await startOn(level("standard"));
+		instance = await TestInstance.start(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 12 });
 		instance.lens.findingsByLens({
@@ -232,7 +223,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 	});
 
 	it("lists Findings by Severity in a neutral Check, with the Severity counts on the last line", async () => {
-		instance = await startOn(level("standard"));
+		instance = await TestInstance.start(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 13 });
 		instance.lens.findingsByLens({
@@ -258,7 +249,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 	});
 
 	it("ends the Check neutral with zero counts when there are no Findings", async () => {
-		instance = await startOn(level("quick"));
+		instance = await TestInstance.start(level("quick"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 14 });
 
@@ -269,7 +260,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 	});
 
 	it("leaves out the Severity line when no Lens gave a result", async () => {
-		instance = await startOn(level("quick"));
+		instance = await TestInstance.start(level("quick"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 15 });
 		instance.lens.reply(fauxAssistantMessage("I could not finish the review."));
@@ -283,7 +274,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 	});
 
 	it("puts a Finding with no line that GitHub can comment on into the summary", async () => {
-		instance = await startOn(level("standard"));
+		instance = await TestInstance.start(level("standard"));
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 16 });
 		instance.lens.findingsByLens({
@@ -306,7 +297,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 
 	describe("read-only checkout", () => {
 		it("lets a Lens read a file outside the diff, with read, grep, find and ls and no shell", async () => {
-			instance = await startOn(level("quick"));
+			instance = await TestInstance.start(level("quick"));
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({
 				repo: "acme/app",
@@ -336,7 +327,7 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 		});
 
 		it("answers grep, find and ls inside the checkout and refuses paths outside it", async () => {
-			instance = await startOn(level("quick"));
+			instance = await TestInstance.start(level("quick"));
 			instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 			const pr = instance.forge.addPullRequest({
 				repo: "acme/app",
@@ -382,26 +373,5 @@ describe.each(RUNTIMES)("Review pipeline (%s)", (runtime) => {
 		});
 	});
 
-	// The in-memory hosts keep nothing across a restart. test/rivet-restart.test.ts runs this case on the local Rivet host.
-	it.skipIf(runtime === "alchemy")("finishes a Review cut off during verification, with one Check and one review", async () => {
-		instance = await startOn(level("standard"));
-		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
-		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 30 });
-		instance.lens.findingsByLens({
-			general: [{ path: "src/sum.ts", line: 2, severity: "important", body: "The total starts at 1." }],
-		});
-		const verifying = instance.verifier.hang();
-		await instance.sendPullRequest("opened", pr);
-		await verifying.reached;
-
-		await instance.stop();
-		await instance.boot();
-		await instance.reviewCompleted(pr);
-
-		expect(instance.forge.checks("acme/app")).toHaveLength(1);
-		const reviews = instance.forge.reviews("acme/app", 30);
-		expect(reviews).toHaveLength(1);
-		expect(reviews[0]!.comments).toMatchObject([{ path: "src/sum.ts", line: 2 }]);
-	});
 });
 

@@ -1,15 +1,9 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { isPaymentRequired } from "../src/models/models.ts";
-import { RUNTIMES, type Runtime, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 // A model provider answers HTTP 402 when the account that pays for the model calls has reached its payment limit.
 const PAYMENT_REQUIRED = '402 {"error":{"code":"instance_budget_exhausted","message":"The budget of this instance is exhausted."}}';
@@ -22,10 +16,7 @@ function pause(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-describe.each(RUNTIMES)("A Review whose model provider answers 402 (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Review whose model provider answers 402", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -33,7 +24,7 @@ describe.each(RUNTIMES)("A Review whose model provider answers 402 (%s)", (runti
 	});
 
 	it("stops with the model payment limit message on the Check and makes no retry", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 40 });
 		instance.lens.fallback(refused);
@@ -83,10 +74,7 @@ describe("The 402 check of a model error", () => {
 	});
 });
 
-describe.each(RUNTIMES)("A model call that the provider refuses with 402 and text that looks transient (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A model call that the provider refuses with 402 and text that looks transient", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -105,13 +93,13 @@ describe.each(RUNTIMES)("A model call that the provider refuses with 402 and tex
 	}
 
 	it("is not tried again when the text says 402 Provider returned error", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.lens.fallback(() => fauxAssistantMessage("", { stopReason: "error", errorMessage: "402 Provider returned error" }));
 		await reviewStopsAfterOneCall(t, 45);
 	});
 
 	it("is not tried again when only the status of the response says 402", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.lens.fallback(() => ({
 			...fauxAssistantMessage("", { stopReason: "error", errorMessage: "Provider returned error" }),
 			diagnostics: [{ type: "provider_error", timestamp: 0, details: { status: 402 } }],
@@ -120,10 +108,7 @@ describe.each(RUNTIMES)("A model call that the provider refuses with 402 and tex
 	});
 });
 
-describe.each(RUNTIMES)("A Steward session whose model provider answers 402 (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Steward session whose model provider answers 402", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -131,7 +116,7 @@ describe.each(RUNTIMES)("A Steward session whose model provider answers 402 (%s)
 	});
 
 	it("is Paused, makes no retry, and works again at the next event when the provider answers", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
 		const i = instance;
 		const pr = await i.forge.addGitPullRequest(
@@ -166,10 +151,7 @@ describe.each(RUNTIMES)("A Steward session whose model provider answers 402 (%s)
 	});
 });
 
-describe.each(RUNTIMES)("A model call that the provider refuses with another status (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A model call that the provider refuses with another status", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -177,7 +159,7 @@ describe.each(RUNTIMES)("A model call that the provider refuses with another sta
 	});
 
 	it("is tried again after a 5xx answer, and the Review finishes", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 42 });
 		instance.lens.reply(fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable" }));
@@ -193,7 +175,7 @@ describe.each(RUNTIMES)("A model call that the provider refuses with another sta
 	});
 
 	it("ends the Review with the model error after a 4xx answer, as before", async () => {
-		instance = await startOn();
+		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 43 });
 		instance.lens.reply(fauxAssistantMessage("", { stopReason: "error", errorMessage: '400 {"error":{"message":"invalid_request: bad tool schema"}}' }));
@@ -208,10 +190,7 @@ describe.each(RUNTIMES)("A model call that the provider refuses with another sta
 	});
 });
 
-describe.each(RUNTIMES)("A Classifier run whose model provider answers 402 (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A Classifier run whose model provider answers 402", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -219,7 +198,7 @@ describe.each(RUNTIMES)("A Classifier run whose model provider answers 402 (%s)"
 	});
 
 	it("ends with the model payment limit message and makes no retry", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy("acme/app", {
 			version: 1,
 			mode: "enforce",

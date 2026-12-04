@@ -17,7 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { CHECKOUT_TOOLS, checkoutEnv } from "../durable/checkout-tools.ts";
+import { CHECKOUT_TOOLS, checkoutEnv } from "./checkout-tools.ts";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import { isPaymentRefusal, modelErrorText, paymentRefusalText } from "../models/models.ts";
 import { ForgeAccessError } from "../shared/errors.ts";
@@ -79,8 +79,10 @@ export interface SessionModels {
 export interface AgentAsked {
 	readonly role?: ModelRoleName;
 	readonly costUsd?: number;
-	/** The instructions of the Run for this agent: they come first in the system prompt, as in the old runtime. */
+	/** The instructions of the Run for this agent: they come first in the system prompt. */
 	readonly instructions?: string;
+	/** How many model calls one answer of the agent may take; the Pi harness allows 100 when the Run names none. */
+	readonly maxTurns?: number;
 }
 
 /** The record in which a Run keeps what it asked of the agent `<Run name>/<agent key>`. */
@@ -173,6 +175,16 @@ function answerParts(answer: AssistantMessage): Record<string, unknown>[] {
 
 const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
+/** How many model calls the agent made since the last input: the assistant messages after the last user message. */
+function turnsSinceInput(prompt: Prompt.Prompt): number {
+	let turns = 0;
+	for (const message of prompt.content) {
+		if (message.role === "user") turns = 0;
+		else if (message.role === "assistant") turns++;
+	}
+	return turns;
+}
+
 /** The pi-ai context of an Effect prompt: the system text, the messages and the tools. */
 function piContext(prompt: Prompt.Prompt, tools: ReadonlyArray<AiTool.Any>, instructions?: string) {
 	const messages: Message[] = [];
@@ -256,6 +268,9 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 					const models = session;
 					if (reached !== undefined) return textParts(`${SPEND_STOP}${JSON.stringify(reached)}`);
 					if (spent !== undefined) return textParts(`${BUDGET_STOP}${JSON.stringify({ cost: spent })}`);
+					// At its turn limit, the agent ends with no output, as the Pi harness ends a run at its `maxTurns`.
+					const maxTurns = models.asked.maxTurns;
+					if (maxTurns !== undefined && turnsSinceInput(options.prompt) >= maxTurns) return textParts(`The agent took its limit of ${maxTurns} turns.`);
 					const role = fixed === "asked" ? models.asked.role : fixed;
 					const answer = yield* Effect.promise(async () => {
 						let mapped: { readonly provider: string; readonly modelId: string };

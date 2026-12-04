@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { RUNTIMES, TestInstance } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 import { pullRequestPayload } from "./harness/webhooks.ts";
 
 describe("Webhook deliveries", () => {
@@ -128,7 +128,7 @@ describe("Webhook deliveries", () => {
 	});
 });
 
-describe.each(RUNTIMES)("Webhook signatures (%s runtime)", (runtime) => {
+describe("Webhook signatures", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -136,8 +136,8 @@ describe.each(RUNTIMES)("Webhook signatures (%s runtime)", (runtime) => {
 	});
 
 	it("answers 401 to a delivery with a bad signature or none, and 202 to a signed one", async () => {
-		instance = await TestInstance.start({ runtime });
-		// A Repo that the Instance does not serve: the signed delivery starts no Run on either runtime.
+		instance = await TestInstance.start();
+		// A Repo that the Instance does not serve: the signed delivery starts no Run.
 		const pr = instance.forge.addPullRequest({ repo: "someone/else", number: 1 });
 
 		const forged = await instance.sendPullRequest("opened", pr, { signature: "sha256=" + "0".repeat(64) });

@@ -1,18 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { diffOf, rule } from "./harness/approvals.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const POLICY = ".open-ship/approvals.yml";
 
-describe.each(RUNTIMES)("A pull request that changes the Policy (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("A pull request that changes the Policy", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -20,7 +14,7 @@ describe.each(RUNTIMES)("A pull request that changes the Policy (%s)", (runtime)
 	});
 
 	async function open(number: number, headPolicy: string, basePolicy?: Record<string, unknown>) {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		if (basePolicy) t.forge.setPolicy(REPO, basePolicy);
 		const pr = t.forge.addPullRequest({ repo: REPO, number, diff: diffOf(POLICY) });
 		t.forge.setFile(REPO, pr.headSha, POLICY, headPolicy);

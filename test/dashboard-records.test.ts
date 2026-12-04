@@ -3,13 +3,11 @@
 // that a TestInstance does not reach on its own: a Run whose payer record has a Model role and no payer, a Review that
 // runs while an earlier one has Findings, connected Repos whose owner has two spellings, a Steward session that waits for
 // its next event, and the month picker on the current month.
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDashboard, type Dashboard } from "../src/dashboard/dashboard.ts";
-import { type Json, type RunSummary, SYSTEM_CLOCK } from "../src/durable/durable.ts";
-import type { RunStatus } from "../src/durable/runs.ts";
+import { newSessionKey } from "../src/dashboard/session.ts";
+import { type Json, SYSTEM_CLOCK } from "../src/runs/workflow.ts";
+import type { RunStatus, RunSummary } from "../src/runs/views.ts";
 import { reviewFindingsKey } from "../src/review/result.ts";
 import type { SpendTotal } from "../src/spend/spend.ts";
 import { proxySignInHeader, PROXY_SECRET } from "./harness/dashboard.ts";
@@ -19,12 +17,10 @@ const NOW = Date.parse("2026-12-03T12:00:00Z");
 const MINUTE = 60_000;
 
 let dashboard: Dashboard | undefined;
-let dataDir: string | undefined;
 
 afterEach(async () => {
 	await dashboard?.close();
-	if (dataDir) await rm(dataDir, { recursive: true, force: true });
-	dashboard = dataDir = undefined;
+	dashboard = undefined;
 });
 
 /** A Run listing with the fields that a test does not set filled in. */
@@ -44,11 +40,10 @@ function run(fields: Partial<RunSummary> & Pick<RunSummary, "name" | "workflow">
 
 /** Serve a dashboard with proxy sign-in over these Runs and records; give a function that reads a page as alice. */
 async function serve(options: { repos: string[]; runs: RunSummary[]; records?: Record<string, Json> }): Promise<(path: string) => Promise<string>> {
-	dataDir = await mkdtemp(join(tmpdir(), "open-ship-dashboard-"));
 	const records = options.records ?? {};
 	dashboard = await createDashboard({
 		settings: { signIn: { kind: "proxy", secret: PROXY_SECRET }, publicUrl: undefined },
-		dataDir,
+		sessionKey: async () => newSessionKey(),
 		repos: options.repos,
 		forge: { getPermission: async () => "read", listComments: async () => [] },
 		signIn: { authorizeUrl: () => "", signIn: async () => undefined },

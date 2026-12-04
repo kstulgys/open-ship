@@ -6,14 +6,8 @@ import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import {
-	defineAgentOutput,
-	defineWorkflow,
-	type DurableRuntime,
-	type Json,
-	type StartRunResult,
-	stopVerb,
-} from "../durable/durable.ts";
+import { defineAgentOutput, defineWorkflow, type DurableRuntime, type Json, type StartRunResult } from "../runs/workflow.ts";
+import { stopVerb } from "../runs/stops.ts";
 import { type Forge, type PullRequestRef, type RepoRef, type ReviewThread, shortSha } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";
 import { mappedRole, type ModelRoleName, type ReviewLevel } from "../instance-config/instance-config.ts";

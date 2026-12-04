@@ -3,17 +3,11 @@
 // Without SPRITES_TOKEN, only the wrong-token check runs. Each test removes the Sprites that it starts.
 import { randomBytes } from "node:crypto";
 import { SpritesClient } from "@fly/sprites";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
-import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const ENABLED = process.env.OPEN_SHIP_SPRITES_CONTRACT === "1";
 const TOKEN = process.env.SPRITES_TOKEN ?? "";
@@ -49,10 +43,7 @@ async function openShipSprites(): Promise<string[]> {
 	return sprites.map((s) => s.name);
 }
 
-describe.skipIf(!ENABLED).each(RUNTIMES)("sprites Sandbox backend contract (real Sprites) (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe.skipIf(!ENABLED)("sprites Sandbox backend contract (real Sprites)", () => {
 	let instance: TestInstance | undefined;
 	/** The Open Ship Sprites that were on the account before these tests. The tests leave them alone. */
 	let before: string[] = [];
@@ -75,7 +66,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("sprites Sandbox backend contract (real
 	it(
 		"prints failing with the Sprites error and exits 1 when the token is wrong",
 		async () => {
-			instance = await startOn({ ...onSprites({}, { SPRITES_TOKEN: "open-ship-contract/0/not-a-real-token" }), boot: false });
+			instance = await TestInstance.start({ ...onSprites({}, { SPRITES_TOKEN: "open-ship-contract/0/not-a-real-token" }), boot: false });
 
 			const output = await instance.checkConfigOutput();
 
@@ -88,7 +79,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("sprites Sandbox backend contract (real
 	it.skipIf(!TOKEN)(
 		"starts and removes one Sprite in the backend check",
 		async () => {
-			instance = await startOn({ ...onSprites({}, {}), boot: false });
+			instance = await TestInstance.start({ ...onSprites({}, {}), boot: false });
 
 			const output = await instance.checkConfigOutput();
 
@@ -102,7 +93,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("sprites Sandbox backend contract (real
 	it.skipIf(!TOKEN)(
 		"runs a Steward round with a code bundle over 16 MiB that clones, runs a command and commits, and the Instance pushes the commit",
 		async () => {
-			instance = await startOn(onSprites({}, {}));
+			instance = await TestInstance.start(onSprites({}, {}));
 			// Random text does not compress, so the code bundle is larger than one Sprites file write.
 			const pr = await failingPullRequest(instance, 71, { "assets/blob.txt": randomBytes(18 * MIB).toString("base64") });
 			const seen: ToolResultSeen[] = [];
@@ -133,7 +124,7 @@ describe.skipIf(!ENABLED).each(RUNTIMES)("sprites Sandbox backend contract (real
 	it.skipIf(!TOKEN)(
 		"runs the setup script with the variables of the Sandbox environment, stops network calls with network off, and keeps the Sprites token out",
 		async () => {
-			instance = await startOn(
+			instance = await TestInstance.start(
 				onSprites(
 					{
 						environments: {

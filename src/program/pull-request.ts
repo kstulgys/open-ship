@@ -63,8 +63,10 @@ const Run = Schema.Struct({
 });
 
 export const PullRequestState = Schema.Struct({
-	/** The request IDs (webhook deliveries) that started a Run. */
+	/** The request IDs (webhook deliveries) that started a Run in the last `REQUEST_RETENTION_MS`. */
 	requests: Schema.Array(Schema.String),
+	/** When each request ID in `requests` started its Run, in epoch milliseconds on the Instance clock. */
+	requestTimes: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
 	/** Every Run of the pull request, by Run name. */
 	runs: Schema.Record(Schema.String, Run),
 	/** For a Run name that started again: how many Runs it has, and the name of the latest (`<name>/<count>`). */
@@ -197,12 +199,32 @@ export class WriteRecord extends Domain.Command("WriteRecord", {
 	events: [RecordWritten],
 }) {}
 
+/**
+ * How long a request ID blocks a second start: 30 days, longer than GitHub keeps a webhook delivery that it can send
+ * again. After that, the same delivery ID is a new request.
+ */
+export const REQUEST_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Whether the request ID started a Run before, inside the retention window that ends at `at` (no time: at any time). */
+export function handledBefore(handled: readonly string[], times: Readonly<Record<string, number>> | undefined, requestId: string, at: number | undefined): boolean {
+	if (!handled.includes(requestId)) return false;
+	const time = times?.[requestId];
+	return time === undefined || at === undefined || at - time < REQUEST_RETENTION_MS;
+}
+
+/** The request IDs and their times, without the ones that are older than the retention window that ends at `at`. */
+export function keepRecent(handled: readonly string[], times: Readonly<Record<string, number>> | undefined, at: number | undefined) {
+	if (at === undefined || times === undefined) return { handled, times };
+	const kept = handled.filter((id) => times[id] === undefined || at - times[id]! < REQUEST_RETENTION_MS);
+	return { handled: kept, times: Object.fromEntries(Object.entries(times).filter(([id]) => kept.includes(id))) };
+}
+
 /** Why a request to start a Run would start nothing; `undefined` when it would start one. */
 export function startBlocked(
 	state: PullRequestState,
-	request: { readonly name: string; readonly requestId: string; readonly again: "never" | "when-idle" },
+	request: { readonly name: string; readonly requestId: string; readonly again: "never" | "when-idle"; readonly at?: number | undefined },
 ): "duplicate-request" | "run-exists" | "run-active" | undefined {
-	if (state.requests.includes(request.requestId)) return "duplicate-request";
+	if (handledBefore(state.requests, state.requestTimes, request.requestId, request.at)) return "duplicate-request";
 	if (state.runs[request.name] === undefined) return undefined;
 	if (request.again !== "when-idle") return "run-exists";
 	const latest = state.series[request.name]?.latest ?? request.name;
@@ -278,24 +300,29 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 		WriteRecord: (_state, { key, value }) => [new RecordWritten({ key, value })],
 	},
 	evolve: {
-		RunStarted: (state, event) => ({
-			...state,
-			requests: [...state.requests, event.requestId],
-			runs: {
-				...state.runs,
-				[event.run]: {
-					workflow: event.workflow,
-					input: event.input,
-					paidBy: event.paidBy,
-					phase: event.phase,
-					state: null,
-					steps: 0,
-					status: "running" as const,
-					...(event.at !== undefined && { startedAt: event.at }),
+		RunStarted: (state, event) => {
+			// The request IDs older than the retention window go, so a pull request with many deliveries keeps few of them.
+			const recent = keepRecent(state.requests.filter((id) => id !== event.requestId), state.requestTimes, event.at);
+			return {
+				...state,
+				requests: [...recent.handled, event.requestId],
+				...(event.at !== undefined && { requestTimes: { ...recent.times, [event.requestId]: event.at } }),
+				runs: {
+					...state.runs,
+					[event.run]: {
+						workflow: event.workflow,
+						input: event.input,
+						paidBy: event.paidBy,
+						phase: event.phase,
+						state: null,
+						steps: 0,
+						status: "running" as const,
+						...(event.at !== undefined && { startedAt: event.at }),
+					},
 				},
-			},
-			series: event.again ? { ...state.series, [event.again.name]: { count: event.again.count, latest: event.run } } : state.series,
-		}),
+				series: event.again ? { ...state.series, [event.again.name]: { count: event.again.count, latest: event.run } } : state.series,
+			};
+		},
 		StepRecorded: (state, event) => {
 			const run = state.runs[event.run];
 			if (!run) return state;

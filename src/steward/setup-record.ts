@@ -1,7 +1,7 @@
 // The setup script record of a Steward session: for each round with a setup script, the exit code, the duration and
 // the end of the output, with the values of the Sandbox environment hidden. The Steward writes it, and the dashboard
 // shows it on the Run page. The model and the pull request comments do not get the output of a script that passes.
-import type { Json } from "../durable/durable.ts";
+import type { Json } from "../runs/workflow.ts";
 
 /** The setup script of one round. */
 export interface SetupScriptRun {

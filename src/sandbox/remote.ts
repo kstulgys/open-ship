@@ -17,7 +17,7 @@
 // Sandbox, and the lifecycle destroys a Sandbox whose record does not say `off`.
 import type { Socket } from "node:net";
 import { join } from "node:path";
-import type { Clock } from "../durable/durable.ts";
+import type { Clock } from "../runs/workflow.ts";
 import type { SandboxBackendSettingsByName, SandboxEnvironment, SandboxNetwork, ServiceSettings } from "../instance-config/instance-config.ts";
 import { type Raw, readUrl, type Validator } from "../instance-config/validator.ts";
 import { bridgeCommand, bridgeSockets, daemonRequest } from "./daemon-bridge.ts";

@@ -1,19 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { diffOf, rule } from "./harness/approvals.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const POLICY = ".open-ship/approvals.yml";
 
-describe.each(RUNTIMES)("Approvals (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Approvals", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -21,7 +15,7 @@ describe.each(RUNTIMES)("Approvals (%s)", (runtime) => {
 	});
 
 	async function start(policy: string | Record<string, unknown>): Promise<TestInstance> {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, policy);
 		return t;
 	}
@@ -84,7 +78,7 @@ describe.each(RUNTIMES)("Approvals (%s)", (runtime) => {
 	});
 
 	it("gives a Repo without a Policy on the default branch no Approvals Check", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("All", ["**"], "approves")] }, "feature-4");
 		const pr = await open(t, 4);
 		await t.settle();
@@ -93,7 +87,7 @@ describe.each(RUNTIMES)("Approvals (%s)", (runtime) => {
 	});
 
 	it("reads the Policy from the default branch, not from the base branch of the pull request", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setDefaultBranch(REPO, "trunk");
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("All", ["**"], "blocks")] }, "trunk");
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("All", ["**"], "approves")] }, "release");
@@ -133,10 +127,7 @@ describe.each(RUNTIMES)("Approvals (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("Approvals Check titles (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Approvals Check titles", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -231,7 +222,7 @@ describe.each(RUNTIMES)("Approvals Check titles (%s)", (runtime) => {
 	for (const mode of ["enforce", "observe"] as const) {
 		for (const [index, row] of rows.entries()) {
 			it(`${mode} mode: ${row.name}`, async () => {
-				const t = (instance = await startOn());
+				const t = (instance = await TestInstance.start());
 				t.forge.setPolicy(REPO, row.policyText ? row.policyText(mode) : { version: 1, mode, rules: row.rules });
 				const pr = t.forge.addPullRequest({ repo: REPO, number: 100 + index, ...row.pr });
 				row.prepare?.(t, pr);

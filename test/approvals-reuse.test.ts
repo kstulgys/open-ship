@@ -1,12 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { diffOf } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 import { pullRequestReviewPayload } from "./harness/webhooks.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 
@@ -52,10 +49,7 @@ function policy(reuse: unknown, openShip = "comments"): Record<string, unknown> 
 	};
 }
 
-describe.each(RUNTIMES)("Diff Classifier and reuse (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Diff Classifier and reuse", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -63,7 +57,7 @@ describe.each(RUNTIMES)("Diff Classifier and reuse (%s)", (runtime) => {
 	});
 
 	async function start(p: Record<string, unknown>): Promise<TestInstance> {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, p);
 		return t;
 	}

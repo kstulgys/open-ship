@@ -1,19 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { diffOf, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 
-describe.each(RUNTIMES)("Approvals path syntax and People lists (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Approvals path syntax and People lists", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -21,7 +15,7 @@ describe.each(RUNTIMES)("Approvals path syntax and People lists (%s)", (runtime)
 	});
 
 	async function start(rules: Record<string, unknown>[]): Promise<TestInstance> {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules });
 		return t;
 	}
@@ -79,10 +73,7 @@ describe.each(RUNTIMES)("Approvals path syntax and People lists (%s)", (runtime)
 	});
 });
 
-describe.each(RUNTIMES)("The Policy file name (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("The Policy file name", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -92,7 +83,7 @@ describe.each(RUNTIMES)("The Policy file name (%s)", (runtime) => {
 	const YAML = ".open-ship/approvals.yaml";
 
 	it("is read as approvals.yaml when approvals.yml does not exist", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setFile(REPO, "main", YAML, "version: 1\nmode: enforce\nrules: [{ purpose: All, paths: ['**'], verdict: { open_ship: blocks } }]\n");
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
 		await t.sendPullRequest("opened", pr);
@@ -101,7 +92,7 @@ describe.each(RUNTIMES)("The Policy file name (%s)", (runtime) => {
 	});
 
 	it("is approvals.yml when both files exist", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("All", ["**"], "approves")] });
 		t.forge.setFile(REPO, "main", YAML, "version: 1\nmode: enforce\nrules: [{ purpose: All, paths: ['**'], verdict: { open_ship: blocks } }]\n");
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 2 });
@@ -111,7 +102,7 @@ describe.each(RUNTIMES)("The Policy file name (%s)", (runtime) => {
 	});
 
 	it("treats approvals.yaml as a protected file and checks a change to it", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setFile(REPO, "main", YAML, "version: 1\nmode: enforce\nrules: [{ purpose: All, paths: ['**'], verdict: { open_ship: approves } }]\n");
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 3, diff: diffOf(YAML) });
 		t.forge.setFile(REPO, pr.headSha, YAML, "version: 2\n");
@@ -128,10 +119,7 @@ describe.each(RUNTIMES)("The Policy file name (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("Policy limits (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Policy limits", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -195,7 +183,7 @@ describe.each(RUNTIMES)("Policy limits (%s)", (runtime) => {
 
 	for (const [index, row] of rows.entries()) {
 		it(`refuses a Policy with ${row.name}`, async () => {
-			const t = (instance = await startOn());
+			const t = (instance = await TestInstance.start());
 			const pr = t.forge.addPullRequest({ repo: REPO, number: index + 1, diff: diffOf(POLICY) });
 			t.forge.setFile(REPO, pr.headSha, POLICY, row.text);
 			await t.sendPullRequest("opened", pr);
@@ -206,7 +194,7 @@ describe.each(RUNTIMES)("Policy limits (%s)", (runtime) => {
 	}
 
 	it("accepts a Policy at each limit", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		const atLimits = policy([
 			{
 				purpose: "p".repeat(1000),
@@ -229,10 +217,7 @@ describe.each(RUNTIMES)("Policy limits (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("Very large pull requests (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Very large pull requests", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -240,7 +225,7 @@ describe.each(RUNTIMES)("Very large pull requests (%s)", (runtime) => {
 	});
 
 	async function start(rules: Record<string, unknown>[], mode = "enforce"): Promise<TestInstance> {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode, rules });
 		return t;
 	}
@@ -294,10 +279,7 @@ describe.each(RUNTIMES)("Very large pull requests (%s)", (runtime) => {
 	});
 });
 
-describe.each(RUNTIMES)("Withheld (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Withheld", () => {
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -308,7 +290,7 @@ describe.each(RUNTIMES)("Withheld (%s)", (runtime) => {
 	const SHARED = "shared".padEnd(40, "0");
 
 	async function twoWithOneHead(mode = "enforce") {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode, rules: [rule("Routine", ["**"], "approves")] });
 		const first = t.forge.addPullRequest({ repo: REPO, number: 1, headSha: SHARED, headRef: "one" });
 		await t.sendPullRequest("opened", first);
@@ -358,7 +340,7 @@ describe.each(RUNTIMES)("Withheld (%s)", (runtime) => {
 	});
 
 	it("fetches the diff once in the Approvals Run of a Withheld pull request", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
 		const first = t.forge.addPullRequest({ repo: REPO, number: 1, headSha: SHARED, headRef: "one" });
 		await t.sendPullRequest("opened", first);
@@ -374,7 +356,7 @@ describe.each(RUNTIMES)("Withheld (%s)", (runtime) => {
 	});
 
 	it("fetches the diff once in the Approvals Run of a pull request that is alone", async () => {
-		const t = (instance = await startOn());
+		const t = (instance = await TestInstance.start());
 		t.forge.setPolicy(REPO, { version: 1, mode: "enforce", rules: [rule("Routine", ["**"], "approves")] });
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 1 });
 		// This event starts an Approvals Run and no other read of the diff.

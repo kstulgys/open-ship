@@ -3,14 +3,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Browser, DASHBOARD_ENV, type MySignIn, mySignInWrite, signIn, startConnect, waitForMySignIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { type ConfigObject, type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
-/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
-let currentRuntime: Runtime = "old";
-const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
-beforeEach(() => {
-	currentRuntime = "old";
-});
 
 const ENV = { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 
@@ -30,7 +24,7 @@ afterEach(async () => {
 
 /** An Instance whose two scripted subscriptions sign in with device codes. */
 async function start(): Promise<TestInstance> {
-	instance = await startOn({ config: personalSignIns, env: ENV });
+	instance = await TestInstance.start({ config: personalSignIns, env: ENV });
 	instance.subscription.signInFlow = "device-code";
 	instance.subscriptionB.signInFlow = "device-code";
 	for (const login of ["alice", "bob"]) instance.forge.addOrgMember("acme", login);
@@ -54,10 +48,7 @@ async function commandReview(open: TestInstance, number: number, login: string):
 
 const connected = (page: MySignIn) => page.flow === null && page.signIn !== null;
 
-describe.each(RUNTIMES)("My AI subscription with a device code (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("My AI subscription with a device code", () => {
 	it("shows the device code and the URL while the flow waits, then the state working", async () => {
 		const open = await start();
 		const browser = await member(open, "alice");
@@ -163,8 +154,8 @@ describe.each(RUNTIMES)("My AI subscription with a device code (%s)", (runtime) 
 		expect(rest).toEqual([]);
 		expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 		expect(second).toBe(first);
-		// The old runtime keeps the ID in a file of the data folder, the Instance program in the Instance aggregate.
-		expect(existsSync(join(open.dataDir, "device-id"))).toBe(currentRuntime === "old");
+		// The Instance program keeps the ID in the Instance aggregate, not in a file of the data folder.
+		expect(existsSync(join(open.dataDir, "device-id"))).toBe(false);
 	});
 
 	it("drops an open flow at a restart, and the Member can start again", async () => {
@@ -186,10 +177,7 @@ describe.each(RUNTIMES)("My AI subscription with a device code (%s)", (runtime) 
 	});
 });
 
-describe.each(RUNTIMES)("Replace and disconnect a Personal sign-in (%s)", (runtime) => {
-	beforeEach(() => {
-		currentRuntime = runtime;
-	});
+describe("Replace and disconnect a Personal sign-in", () => {
 	it("replaces the earlier sign-in with a new provider: the next Command Review uses the new sign-in", async () => {
 		const open = await start();
 		const browser = await member(open, "alice");
@@ -232,9 +220,8 @@ describe.each(RUNTIMES)("Replace and disconnect a Personal sign-in (%s)", (runti
 		await startConnect(browser, "scripted-sub");
 		open.subscription.approveDevice("alice");
 		await waitForMySignIn(browser, connected);
-		// The old runtime keeps the sign-in in a file of the data folder, the Instance program in the Instance aggregate.
+		// The Instance program keeps the sign-in in the Instance aggregate, not in a file of the data folder.
 		const file = join(open.dataDir, "personal-sign-ins", "alice.enc");
-		if (currentRuntime === "old") expect(existsSync(file)).toBe(true);
 		expect((await open.personalSignIns()).stdout).toContain("alice");
 		expect((await browser.post("/me/sign-in/disconnect", {})).status).toBe(403);
 
@@ -250,10 +237,10 @@ describe.each(RUNTIMES)("Replace and disconnect a Personal sign-in (%s)", (runti
 	});
 });
 
-describe.each(RUNTIMES)("A Personal sign-in that the Member replaces or disconnects (%s runtime)", (runtime) => {
+describe("A Personal sign-in that the Member replaces or disconnects", () => {
 	let open: TestInstance;
 	beforeEach(async () => {
-		open = instance = await TestInstance.start({ config: personalSignIns, env: ENV, runtime });
+		open = instance = await TestInstance.start({ config: personalSignIns, env: ENV });
 		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
 	});
 
