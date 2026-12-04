@@ -12,7 +12,14 @@ import { createSandboxBackend } from "../src/sandbox/sandbox.ts";
 import { FakeForge, type FakePullRequest } from "./harness/fake-forge.ts";
 import { FakeSprites } from "./harness/fake-sprites.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
-import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const TOKEN = "fake-org/1/sprites-token-for-round-tests";
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
@@ -28,7 +35,10 @@ async function failingPullRequest(forge: FakeForge, number: number, base: Record
 	return pr;
 }
 
-describe("Steward rounds on the sprites backend (fake Sprites API)", () => {
+describe.each(RUNTIMES)("Steward rounds on the sprites backend (fake Sprites API) (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	let sprites: FakeSprites;
 	beforeEach(async () => {
@@ -52,7 +62,7 @@ describe("Steward rounds on the sprites backend (fake Sprites API)", () => {
 	it(
 		"runs a round in its own Sprite with a code bundle over 16 MiB, runs the setup script with the variables, pushes the fix and removes the Sprite",
 		async () => {
-			instance = await TestInstance.start(
+			instance = await startOn(
 				onSprites(
 					{
 						environments: { ci: { env: ["CI_CANARY"], setup: 'printf "setup saw %s" "$CI_CANARY" > "$HOME/setup.txt"\n' } },
@@ -107,7 +117,7 @@ describe("Steward rounds on the sprites backend (fake Sprites API)", () => {
 	it(
 		"continues a round in the same Sprite after an Instance restart",
 		async () => {
-			instance = await TestInstance.start(onSprites());
+			instance = await startOn(onSprites());
 			const pr = await failingPullRequest(instance.forge, 62);
 			instance.steward.replyWithToolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
 			const hung = instance.steward.hang();
@@ -189,4 +199,3 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id and its network po
 		]);
 	});
 });
-

@@ -27,6 +27,9 @@ export const driverCase: DriverCase = {
 				// The empty policy means no limit on Sprites.
 				sprites.reportedPolicy = { rules: [] };
 			},
+			limitSandboxes: (count) => {
+				sprites.spriteLimit = count;
+			},
 			dispose: async () => {
 				await sprites.close();
 				await rm(dataDir, { recursive: true, force: true });

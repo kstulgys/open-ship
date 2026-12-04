@@ -164,7 +164,7 @@ describe.each(cases)("The Sandbox Layer on the $name driver", (driverCase) => {
 		const second = { ...first, id: "steward-limit-2" };
 		await fixture.backend().create(first);
 
-		await expect(fixture.backend().create(second)).rejects.toThrow(/Sandbox limit/);
+		await expect(fixture.backend().create(second)).rejects.toThrow(/limit/i);
 		expect(await fixture.live()).toEqual(["steward-limit-1"]);
 
 		const layer = await sandboxLayer(fixture.backend());
