@@ -10,13 +10,14 @@ import { describe, expect, it } from "vitest";
 import { instanceId } from "../src/program/instance-id.ts";
 import { LegacyRecords, legacyReader, legacyRecordsLive } from "../src/program/legacy-records.ts";
 import { EndRun, PullRequest, RecordStep, StartRun, WriteRecord } from "../src/program/pull-request.ts";
+import { ReviewRun } from "../src/program/review-run.ts";
 import { RunList } from "../src/program/run-list.ts";
 import { runRecords } from "../src/program/runs.ts";
 
 const INSTANCE = instanceId("acme");
 const PR = "acme/acme/app#7";
 
-class Runs extends Domain.Model("Runs", { aggregates: [PullRequest], views: [RunList] }) {}
+class Runs extends Domain.Model("Runs", { aggregates: [PullRequest, ReviewRun], views: [RunList] }) {}
 
 const program = Runs.layer(Layer.empty).pipe(Layer.provideMerge(Domain.InMemory), Layer.provideMerge(RuntimeContext.phantom));
 

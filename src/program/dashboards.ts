@@ -12,6 +12,7 @@ import { sessionKeyOf } from "./instance-store.ts";
 import { InstanceRuntimes, LateDomain, ProgramOptions } from "./review-program.ts";
 import { ReviewAgents } from "./review-agents.ts";
 import { programRuns } from "./run-views.ts";
+import { reviewRunView } from "./review-saga.ts";
 import { StewardAgents } from "./steward-agent.ts";
 
 /** The dashboard of each Instance; `undefined` for an Instance whose Instance config has no `dashboard`. */
@@ -43,14 +44,26 @@ export const dashboardsLive = Layer.effect(
 		const build = async (instance: InstanceId, runtime: Effect.Success<ReturnType<typeof runtimes.of>>) => {
 			const { config, forge, models, spend } = runtime;
 			if (!config.dashboard) return undefined;
-			const { prs, instances, run, runList, legacy } = await late.clients;
+			const clients = await late.clients;
+			const { prs, instances, run, runList, legacy } = clients;
 			return createDashboard({
 				settings: config.dashboard,
 				sessionKey: sessionKeyOf({ instance, instances, run }),
 				repos: config.repos,
 				forge,
 				signIn: options.signIn?.(instance, config) ?? createGitHubSignIn(config.github),
-				runs: programRuns({ instance, prs, runList, legacy, agents, steward, run, workflows: runtime.workflows, models }),
+				runs: programRuns({
+					instance,
+					prs,
+					runList,
+					legacy,
+					agents,
+					steward,
+					run,
+					workflows: runtime.workflows,
+					models,
+					sagaRun: (name) => run(reviewRunView(clients, instance, name)),
+				}),
 				spend: () => spend.read(),
 				log: options.log,
 				...(models.personalSignIns &&

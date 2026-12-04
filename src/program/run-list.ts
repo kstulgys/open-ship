@@ -6,6 +6,7 @@ import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
 import { instanceOfKey } from "./instance-id.ts";
 import { PullRequest } from "./pull-request.ts";
+import { REVIEW_KIND, ReviewRun } from "./review-run.ts";
 
 /** The status of a Run as the dashboard shows it (`RunStatus` of `src/runs/views.ts`). */
 const RunListStatus = Schema.Literals(["running", "waiting", "completed", "stopped", "failed"]);
@@ -44,7 +45,8 @@ function changed(state: RunListState, run: string, change: Partial<RunRow>): Run
 
 /** The Runs of each Instance, keyed by the Instance id. */
 export class RunList extends Domain.View("RunList", {
-	from: [PullRequest],
+	from: [PullRequest, ReviewRun],
+	version: 2,
 	key: Schema.String,
 	keyOf: {
 		RunStarted: instanceOf,
@@ -52,6 +54,8 @@ export class RunList extends Domain.View("RunList", {
 		RunWoke: instanceOf,
 		RunSignalled: instanceOf,
 		RunEnded: instanceOf,
+		ReviewRunOpened: instanceOf,
+		ReviewRunEnded: instanceOf,
 	},
 	state: RunListState,
 	initial: { runs: {} },
@@ -74,5 +78,23 @@ export class RunList extends Domain.View("RunList", {
 		RunSignalled: (state, event) => (event.woke ? changed(state, event.run, { status: "running" }) : state),
 		RunEnded: (state, event) =>
 			changed(state, event.run, { status: event.outcome === "done" ? "completed" : event.outcome, ...(event.at !== undefined && { endedAt: event.at }) }),
+		ReviewRunOpened: (state, { run }, { source }) => ({
+			runs: {
+				...state.runs,
+				[run.name]: {
+					kind: REVIEW_KIND,
+					owner: source.id,
+					status: "running" as const,
+					paidBy: JSON.parse(run.paidBy),
+					repo: run.repo,
+					pullRequest: run.number,
+					headSha: run.headSha,
+					agent: "review",
+					...(run.startedAt !== null && { startedAt: run.startedAt }),
+				},
+			},
+		}),
+		ReviewRunEnded: (state, event) =>
+			changed(state, event.run, { status: event.outcome === "done" ? "completed" : event.outcome, ...(event.at !== null && { endedAt: event.at }) }),
 	},
 }) {}

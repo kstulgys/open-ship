@@ -18,6 +18,8 @@ import { type PullRequest, type PullRequestState, runOwnerOf } from "./pull-requ
 import { type AgentTranscript, type LiveAgent, liveAgentKey, type ReviewAgents } from "./review-agents.ts";
 import type { RunList, RunRow } from "./run-list.ts";
 import { runRecords } from "./runs.ts";
+import type { AgentStop } from "./agent-stop.ts";
+import type { SagaRunView } from "./review-saga.ts";
 import type { StewardAgents } from "./steward-agent.ts";
 
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
@@ -39,6 +41,8 @@ export interface ProgramRunsOptions {
 	readonly run: RunPromise;
 	readonly workflows: ReadonlyMap<string, Workflow<any, any>>;
 	readonly models: InstanceModels;
+	/** The live view of a saga Run: its row, Payer, agents and their stops; `undefined` for no saga Run of that name. */
+	readonly sagaRun?: (name: string) => Promise<SagaRunView | undefined>;
 }
 
 /** What the dashboard reads of the Runs of one Instance on the Instance program. */
@@ -118,7 +122,24 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		readRecord: (key) => records.read(key),
 		async watchRun(name, listener): Promise<RunWatch | undefined> {
 			const aggregate = await aggregateOf(name);
-			if (aggregate === undefined) return undefined;
+			if (aggregate === undefined && (await options.sagaRun?.(name)) === undefined) return undefined;
+			/** The Run as the live view shows it: from the aggregate of a Run of the step engine, or from a saga Run. */
+			const runOf = async (): Promise<{ summary: RunSummary; paidBy: PaidBy; agents: LiveAgent[]; stopOf: (key: string) => AgentStop | undefined } | undefined> => {
+				if (aggregate === undefined) {
+					const view = await options.sagaRun?.(name);
+					if (view === undefined) return undefined;
+					return { summary: summarize(name, view.row), paidBy: view.paidBy, agents: [...view.agents], stopOf: (key) => view.stops[key] };
+				}
+				const state = await run(prs.get(aggregate));
+				const stored = state.runs[name];
+				if (!stored) return undefined;
+				return {
+					summary: summarize(name, rowOf(name, aggregate, stored)),
+					paidBy: (stored.paidBy as PaidBy | null) ?? { type: "instance" as const },
+					agents: agentsOf(state, name),
+					stopOf: (key) => stored.stops?.[key],
+				};
+			};
 			let stopped = false;
 			let stop!: () => void;
 			const closed = new Promise<void>((resolve) => {
@@ -127,13 +148,11 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 			const sessions = new Map<string, { messages: RunMessage[]; after: number | undefined; working: boolean; failure?: string }>();
 			let last = "";
 			const read = async (): Promise<boolean> => {
-				const state = await run(prs.get(aggregate));
-				const stored = state.runs[name];
-				if (!stored) return false;
-				const summary = summarize(name, rowOf(name, aggregate, stored));
-				const paidBy = (stored.paidBy as PaidBy | null) ?? { type: "instance" as const };
+				const found = await runOf();
+				if (!found) return false;
+				const { summary, paidBy } = found;
 				const agents: RunAgentView[] = [];
-				for (const [id, agent] of agentsOf(state, name).entries()) {
+				for (const [id, agent] of found.agents.entries()) {
 					const kept = sessions.get(agent.key) ?? { messages: [], after: undefined, working: false };
 					sessions.set(agent.key, kept);
 					const transcript: AgentTranscript = await run(
@@ -143,7 +162,7 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 					).catch(() => ({ working: false, items: [] }));
 					// A session that stopped told its Run why (`AgentStopped`): a failed model call shows as the failure of the
 					// agent, and the answer that ended the session is not a message of the model.
-					const stop = stored.stops?.[agent.key];
+					const stop = found.stopOf(agent.key);
 					if (stop?.reason === "model-error") kept.failure = stop.error;
 					for (const { seq, item } of transcript.items) {
 						kept.after = seq;
