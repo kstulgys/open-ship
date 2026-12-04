@@ -3,7 +3,9 @@
 // feed it from the pull request aggregate. A Run kind that moves to a saga feeds it from the events of its own aggregate:
 // add that aggregate to `from`, add its events to `keyOf` and `evolve`, and bump `version`.
 import * as Domain from "@alchemy.run/domain";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import { ApprovalsQueue, PolicyChangeRun } from "../approvals/approvals-state.ts";
 import { instanceOfKey } from "./instance-id.ts";
 import { PullRequest } from "./pull-request.ts";
 
@@ -42,9 +44,16 @@ function changed(state: RunListState, run: string, change: Partial<RunRow>): Run
 	return row === undefined ? state : { runs: { ...state.runs, [run]: { ...row, ...change } } };
 }
 
+/** The name of the Run that the aggregate `id` holds: the id without its Instance. */
+function runOfId(id: string): string {
+	const instance = instanceOfKey(id);
+	return instance === undefined ? id : id.slice(instance.length + 1);
+}
+
 /** The Runs of each Instance, keyed by the Instance id. */
 export class RunList extends Domain.View("RunList", {
-	from: [PullRequest],
+	from: [PullRequest, ApprovalsQueue, PolicyChangeRun],
+	version: 2,
 	key: Schema.String,
 	keyOf: {
 		RunStarted: instanceOf,
@@ -52,6 +61,10 @@ export class RunList extends Domain.View("RunList", {
 		RunWoke: instanceOf,
 		RunSignalled: instanceOf,
 		RunEnded: instanceOf,
+		EvaluationBegan: instanceOf,
+		ApprovalsEvaluated: instanceOf,
+		PolicyChangeStarted: instanceOf,
+		PolicyChangeEnded: instanceOf,
 	},
 	state: RunListState,
 	initial: { runs: {} },
@@ -74,5 +87,31 @@ export class RunList extends Domain.View("RunList", {
 		RunSignalled: (state, event) => (event.woke ? changed(state, event.run, { status: "running" }) : state),
 		RunEnded: (state, event) =>
 			changed(state, event.run, { status: event.outcome === "done" ? "completed" : event.outcome, ...(event.at !== undefined && { endedAt: event.at }) }),
+		// An Approvals evaluation (`owner/repo#n/approvals/<sha>/<request ID>`) on the queue of its pull request.
+		EvaluationBegan: (state, { request }, { source, at }) => {
+			const pr = /^(.+)#(\d+)$/.exec(runOfId(source.id));
+			return {
+				runs: {
+					...state.runs,
+					[request.run]: {
+						kind: "openship.approvals",
+						owner: source.id,
+						status: "running" as const,
+						...(pr && { repo: pr[1]!, pullRequest: Number(pr[2]) }),
+						headSha: request.headSha,
+						startedAt: DateTime.toEpochMillis(at),
+					},
+				},
+			};
+		},
+		ApprovalsEvaluated: (state, { request, outcome }, { at }) =>
+			changed(state, request.run, { status: outcome === "done" ? "completed" : "failed", endedAt: DateTime.toEpochMillis(at) }),
+		PolicyChangeStarted: (state, { repo }, { source, at }) => ({
+			runs: {
+				...state.runs,
+				[runOfId(source.id)]: { kind: "openship.policy-change", owner: source.id, status: "running" as const, repo, startedAt: DateTime.toEpochMillis(at) },
+			},
+		}),
+		PolicyChangeEnded: (state, _event, { source, at }) => changed(state, runOfId(source.id), { status: "completed", endedAt: DateTime.toEpochMillis(at) }),
 	},
 }) {}

@@ -1,24 +1,28 @@
 // The Policy change Run. A push to the default branch that adds, changes or removes a Policy file or a Classifier
-// definition starts one for the Repo. It sets the Approvals Check of each open pull request to wait, so that no pull
-// request merges on a result of the old Policy, and then evaluates the pull requests again, one at a time. Each
-// evaluation is one step, so a restart goes on with the next pull request. A Classifier answer counts again only for
-// the same head commit and the same definition, because a Classifier run is named by both. When the push removed the
-// root Policy, the Default Policy takes its place. With no Default Policy, each Approvals Check from before completes
-// neutral.
-import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../runs/workflow.ts";
-import type { Forge, OpenPullRequest, PullRequestRef, RepoRef } from "../forge/forge.ts";
+// definition starts one for the Repo (the `PolicyChange` saga). It sets the Approvals Check of each open pull request
+// to wait, so that no pull request merges on a result of the old Policy, and then evaluates the pull requests again,
+// one at a time. Each write goes through the evaluation queue of its pull request, so it never comes between an
+// evaluation and the result that it writes. A Classifier answer counts again only for the same head commit and the same
+// definition, because a Classifier run is named by both. When the push removed the root Policy, the Default Policy
+// takes its place. With no Default Policy, each Approvals Check from before completes neutral.
+import type { Forge, PullRequestRef, RepoRef } from "../forge/forge.ts";
 import { noPolicyResult, policyChangedResult, type CheckResult } from "./evaluate.ts";
 import { approvalsExternalId } from "./outcome.ts";
 import { CLASSIFIERS_DIR } from "./classifiers.ts";
 import type { GoverningPoliciesModule } from "./governing-policies.ts";
 import { policyFolder } from "./policy.ts";
-
-type PolicyChangeInput = { owner: string; repo: string };
-type PolicyChangeState = { branch: string; pulls: { number: number; headSha: string }[]; next: number } | null;
+import type { ApprovalsRun } from "./records.ts";
 
 export interface PolicyChangeRequest {
 	readonly repo: RepoRef;
 	readonly deliveryId: string;
+}
+
+/** What the Policy change Run works on: the default branch, whether it has a root Policy, and the open pull requests. */
+export interface PolicyChangeListing {
+	readonly branch: string;
+	readonly rooted: boolean;
+	readonly pulls: readonly { readonly number: number; readonly headSha: string }[];
 }
 
 /** Whether a change to `path` on the default branch changes the Policy: a Policy file at any depth, or a Classifier definition. */
@@ -30,66 +34,37 @@ export function createPolicyChange(
 	forge: Forge,
 	governingPolicies: GoverningPoliciesModule,
 	deps: {
-		/** Whether Approvals is on. With `agents.approvals: off`, a Policy change Run ends at once and writes nothing. */
-		readonly on: boolean;
-		/** Evaluate the Policy for a head commit of a pull request, and write the result, as an Approvals Run does. */
-		evaluate(ref: PullRequestRef, headSha: string, run: RunContext): Promise<void>;
-		/** Write the result of an evaluation that failed, as an Approvals Run does. */
+		/** Evaluate the Policy for a head commit of a pull request, and write the result, as an Approvals evaluation does. */
+		evaluate(ref: PullRequestRef, headSha: string, run: ApprovalsRun): Promise<void>;
+		/** Write the result of an evaluation that failed, as an Approvals evaluation does. */
 		failed(ref: PullRequestRef, headSha: string, error: unknown): Promise<void>;
 		/** Create or update the Approvals Check of a pull request on its head commit. */
 		writeCheck(ref: PullRequestRef, headSha: string, result: CheckResult): Promise<void>;
 	},
 ) {
-	const workflow = defineWorkflow<PolicyChangeInput, PolicyChangeState>({
-		name: "openship.policy-change",
-		version: 1,
-		start: "list",
-		initial: () => null,
-		steps: {
-			async list(input) {
-				if (!deps.on) return { done: true };
-				const repo: RepoRef = { owner: input.owner, name: input.repo };
-				const branch = await forge.getDefaultBranch(repo);
-				const pulls: OpenPullRequest[] = [...(await forge.listOpenPullRequests(repo))];
-				// With no root Policy, nothing is evaluated: the next step completes each Check from before.
-				if ((await governingPolicies.rootPolicy(repo, branch)) !== undefined) {
-					for (const pull of pulls) await deps.writeCheck({ repo, number: pull.number }, pull.headSha, policyChangedResult(branch));
-				}
-				return { next: "evaluate", state: { branch, pulls: pulls.map((p) => ({ number: p.number, headSha: p.headSha })), next: 0 } };
-			},
-			async evaluate(input, state, run) {
-				const pull = state?.pulls[state.next];
-				if (!state || !pull) return { done: true };
-				const repo: RepoRef = { owner: input.owner, name: input.repo };
-				const ref: PullRequestRef = { repo, number: pull.number };
-				if ((await governingPolicies.rootPolicy(repo, state.branch)) === undefined) {
-					// Only a pull request that has an Approvals Check gets a result: a Repo with no Policy gets no Check.
-					if (await forge.findCheck(repo, pull.headSha, approvalsExternalId(ref, pull.headSha))) {
-						await deps.writeCheck(ref, pull.headSha, noPolicyResult(state.branch));
-					}
-				} else {
-					// One pull request that cannot be evaluated does not stop the others.
-					try {
-						await deps.evaluate(ref, pull.headSha, run);
-					} catch (error) {
-						await deps.failed(ref, pull.headSha, error);
-					}
-				}
-				return { next: "evaluate", state: { ...state, next: state.next + 1 } };
-			},
-		},
-	});
-
 	return {
-		workflow,
-		/** Start the Policy change Run of a push. A redelivered push starts nothing. */
-		start(runtime: DurableRuntime, request: PolicyChangeRequest): Promise<StartRunResult> {
-			const { repo } = request;
-			return runtime.startRun(workflow, {
-				name: `${repo.owner}/${repo.name}/policy-change/${request.deliveryId}`,
-				requestId: `${request.deliveryId}/policy-change`,
-				input: { owner: repo.owner, repo: repo.name } satisfies PolicyChangeInput & Json,
-			});
+		/** The default branch, whether it has a root Policy, and the open pull requests of the Repo, oldest first. */
+		async list(repo: RepoRef): Promise<PolicyChangeListing> {
+			const branch = await forge.getDefaultBranch(repo);
+			const pulls = (await forge.listOpenPullRequests(repo)).map((p) => ({ number: p.number, headSha: p.headSha }));
+			return { branch, rooted: (await governingPolicies.rootPolicy(repo, branch)) !== undefined, pulls };
+		},
+		/** Set the Approvals Check of the pull request to wait for the new Policy. */
+		wait: (ref: PullRequestRef, headSha: string, branch: string) => deps.writeCheck(ref, headSha, policyChangedResult(branch)),
+		/**
+		 * Evaluate the pull request again. With no root Policy, only a pull request that has an Approvals Check gets a
+		 * result: a Repo with no Policy gets no Check. One pull request that cannot be evaluated does not stop the others.
+		 */
+		async evaluate(ref: PullRequestRef, headSha: string, branch: string, run: ApprovalsRun): Promise<void> {
+			if ((await governingPolicies.rootPolicy(ref.repo, branch)) === undefined) {
+				if (await forge.findCheck(ref.repo, headSha, approvalsExternalId(ref, headSha))) await deps.writeCheck(ref, headSha, noPolicyResult(branch));
+				return;
+			}
+			try {
+				await deps.evaluate(ref, headSha, run);
+			} catch (error) {
+				await deps.failed(ref, headSha, error);
+			}
 		},
 	};
 }

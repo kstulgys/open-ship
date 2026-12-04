@@ -118,7 +118,7 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		readRecord: (key) => records.read(key),
 		async watchRun(name, listener): Promise<RunWatch | undefined> {
 			const aggregate = await aggregateOf(name);
-			if (aggregate === undefined) return undefined;
+			if (aggregate === undefined) return watchRow(name, listener);
 			let stopped = false;
 			let stop!: () => void;
 			const closed = new Promise<void>((resolve) => {
@@ -188,6 +188,47 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 			};
 		},
 	};
+
+	/**
+	 * The live view of a saga Run with no agent session, such as an Approvals evaluation or a Policy change Run: its row
+	 * of the Run list, read again until it ends. `undefined` for no Run of that name.
+	 */
+	async function watchRow(name: string, listener: (view: RunView) => void): Promise<RunWatch | undefined> {
+		const rowOfName = async () => (await scan()).find((found) => found.name === name)?.row;
+		const first = await rowOfName();
+		if (first === undefined) return undefined;
+		let stopped = false;
+		let stop!: () => void;
+		const closed = new Promise<void>((resolve) => {
+			stop = resolve;
+		});
+		let last = "";
+		const send = (row: RunRow) => {
+			const view: RunView = { run: summarize(name, row), agents: [] };
+			const text = JSON.stringify(view);
+			if (text !== last && !stopped) {
+				last = text;
+				listener(view);
+			}
+			return row.status === "running" || row.status === "waiting";
+		};
+		let active = send(first);
+		(async () => {
+			while (!stopped && active) {
+				await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+				if (stopped) break;
+				const row = await rowOfName().catch(() => undefined);
+				if (row !== undefined) active = send(row);
+			}
+		})();
+		return {
+			closed,
+			async stop() {
+				stopped = true;
+				stop();
+			},
+		};
+	}
 
 	/** The aggregate that holds the Run `name`: its pull request, or its Repo; `undefined` for no Run of that name. */
 	async function aggregateOf(name: string): Promise<string | undefined> {
