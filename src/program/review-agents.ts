@@ -66,6 +66,11 @@ export interface SessionModels {
 	record(role: ModelRoleName, provider: string, modelId: string, usage: ConversationUsage): Promise<void>;
 	/** The Spend limit that the Run reached, when its calls can go to the Instance Credential; `undefined` otherwise. */
 	reached(): Promise<SpendStop | undefined>;
+	/**
+	 * What the Run asked of this agent when it gave its own Model role or instructions (a Steward round does): the role
+	 * replaces the role of the process, and the instructions follow the prose of the process in the system text.
+	 */
+	readonly agent?: { readonly role?: ModelRoleName; readonly instructions?: string };
 }
 
 /** The models of the session `<Instance id>/<Run name>/<agent key>`, for its Run. */
@@ -75,7 +80,7 @@ export class RunModels extends Context.Service<
 >()("open-ship/RunModels") {}
 
 /** The output tools: a session that calls one has done its work. */
-const OUTPUT_TOOLS = new Set(["submit_findings", "submit_verdict", "submit_follow_up"]);
+const OUTPUT_TOOLS = new Set(["submit_findings", "submit_verdict", "submit_follow_up", "finish_steward"]);
 
 /**
  * The start of the answer that a session gets in place of a model answer when the model call fails. The Run reads the
@@ -210,8 +215,9 @@ export const roleLanguageModel = (role: ModelRoleName): Layer.Layer<LanguageMode
 					if (reached !== undefined) return textParts(`${SPEND_STOP}${JSON.stringify(reached)}`);
 					const answer = yield* Effect.promise(async () => {
 						let mapped: { readonly provider: string; readonly modelId: string };
+						const ownRole = models.agent?.role ?? role;
 						try {
-							mapped = models.model(role);
+							mapped = models.model(ownRole);
 						} catch (error) {
 							return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
 						}
@@ -220,13 +226,15 @@ export const roleLanguageModel = (role: ModelRoleName): Layer.Layer<LanguageMode
 						for (let attempt = 1; ; attempt++) {
 							let answer: AssistantMessage;
 							try {
-								answer = await models.complete(mapped, piContext(options.prompt, options.tools));
+								const context = piContext(options.prompt, options.tools);
+								if (models.agent?.instructions) context.systemPrompt += `\n\n${models.agent.instructions}`;
+								answer = await models.complete(mapped, context);
 							} catch (error) {
 								return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
 							}
 							const sum = addUsage(usage.get(name), usageOf(answer));
 							usage.set(name, sum);
-							await models.record(role, mapped.provider, mapped.modelId, sum);
+							await models.record(ownRole, mapped.provider, mapped.modelId, sum);
 							if (answer.stopReason !== "error" && answer.stopReason !== "aborted") {
 								reached = await models.reached();
 								return { answer };
@@ -398,7 +406,7 @@ const followUpLayer = (tag: typeof FollowUp | typeof DeepFollowUp): ProcessLayer
 	tag.toLayer({ description: "Decide what happened to one Finding of an earlier Review." })(...prose(FOLLOW_UP_INSTRUCTIONS, SubmitFollowUp));
 
 /** The Pi harness of one Model role: its sessions run on the model of the role, and keep their state in `storage`. */
-function harness<Self>(model: AI.ModelClass<Self, string>, role: ModelRoleName, storage: Layer.Layer<Pi.Storage>) {
+export function harness<Self>(model: AI.ModelClass<Self, string>, role: ModelRoleName, storage: Layer.Layer<Pi.Storage>) {
 	return Layer.mergeAll(Pi.HarnessLive, AI.DefaultModel(model)).pipe(
 		Layer.provideMerge(Layer.mergeAll(storage, model.layer(roleLanguageModel(role)))),
 	);

@@ -25,6 +25,8 @@ export class InMemorySandboxes {
 	reportedNetwork: SandboxNetwork | undefined;
 	/** When it returns true for a call, that call fails: a command exits 1, and every other call throws. */
 	failWhen: ((call: InMemoryCall) => boolean) | undefined;
+	/** When set, the platform holds at most this many Sandboxes, and refuses to start another one. */
+	sandboxLimit: number | undefined;
 
 	private constructor(root: string) {
 		this.#root = root;
@@ -89,6 +91,9 @@ export class InMemorySandboxes {
 			kind: "local",
 			enforcesNetwork: true,
 			start: async (id: string, environment: SandboxEnvironment) => {
+				if (this.sandboxLimit !== undefined && !this.#sandboxes.has(id) && this.#sandboxes.size >= this.sandboxLimit) {
+					throw new Error(`Sandbox limit reached: the platform holds ${this.sandboxLimit} Sandboxes`);
+				}
 				// The platform makes the Sandbox before the call can fail, as a real platform can.
 				this.#sandboxes.set(id, { network: environment.network });
 				await mkdir(this.#layout(id).home, { recursive: true });

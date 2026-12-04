@@ -53,6 +53,8 @@ export interface HostToolCall {
 export interface HostTool {
 	readonly name: string;
 	readonly tool: ToolRegistration;
+	/** What the tool does, for a runtime that calls it with its own `HostToolCall` (the Instance program). */
+	execute(args: unknown, call: HostToolCall): Promise<string>;
 }
 
 type ToolParameters = Parameters<typeof defineTool>[0]["parameters"];
@@ -96,7 +98,7 @@ export function defineHostTool<A>(spec: {
 			return { output: [{ type: "text", text }] };
 		},
 	});
-	return { name: spec.name, tool: tool as ToolRegistration };
+	return { name: spec.name, tool: tool as ToolRegistration, execute: (args, call) => spec.execute(args as A, call) };
 }
 
 /**
@@ -130,6 +132,11 @@ export function workspaceEnvs(resolve: (sandboxId: string, environment: Json) =>
 			envs.clear();
 		},
 	};
+}
+
+/** The ExecutionEnv of the coding tools in a Sandbox, with the fixed environment of the Sandbox. `close` ends its connection. */
+export function executionEnv(target: ExecTarget): { env: ExecutionEnv; close(): void } {
+	return build(target);
 }
 
 function build(target: ExecTarget): { env: ExecutionEnv; close(): void } {

@@ -195,8 +195,7 @@ describe.each(RUNTIMES)("Spend limits (%s)", (runtime) => {
 		expect(instance.spend.total({ month: "2026-12" })).toEqual(instance.spend.run(instance.reviewRunName(december)));
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("stops a Steward round before its next model call when its model calls pass the limit of the pull request", async () => {
+	it("stops a Steward round before its next model call when its model calls pass the limit of the pull request", async () => {
 		instance = await startOn();
 		// Less than one model call costs: the session starts, and its first model call passes the limit.
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0.000001 } });
@@ -214,8 +213,7 @@ describe.each(RUNTIMES)("Spend limits (%s)", (runtime) => {
 		expect(instance.spend.total({ agent: "steward" })).toMatchObject({ totalTokens: reported(instance.steward.usages).totalTokens });
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("shows the Spend of a running Steward round in the ledger before the round ends", async () => {
+	it("shows the Spend of a running Steward round in the ledger before the round ends", async () => {
 		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
 		instance.steward.prices = PRICES;
@@ -237,8 +235,7 @@ describe.each(RUNTIMES)("Spend limits (%s)", (runtime) => {
 		expect(during!.cost).toBeCloseTo(first.cost, 10);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("starts no Steward session when the Steward Spend limit of the pull request is reached", async () => {
+	it("starts no Steward session when the Steward Spend limit of the pull request is reached", async () => {
 		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0 } });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 9 });

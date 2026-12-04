@@ -35,7 +35,17 @@ const Run = Schema.Struct({
 	/** How many steps the Run has recorded. A step result for another count comes from a step that ran twice. */
 	steps: Schema.Number,
 	status: Schema.Literals(["running", "done", "failed", "stopped"]),
+	/** The events that a signal sent to the Run and that no step took yet, oldest first. */
+	inbox: Schema.optional(Schema.Array(Json)),
+	/**
+	 * The Run sleeps before its next step: until `until` on the Instance clock, or until an event comes. `until: null`
+	 * sleeps until an event. `null` or absent: the Run does not sleep.
+	 */
+	sleep: Schema.optional(Schema.NullOr(Schema.Struct({ until: Schema.NullOr(Schema.Number) }))),
 });
+
+/** A sleep of a Run: until a time on the Instance clock, or until an event when `until` is `null`. */
+export const Sleep = Schema.Struct({ until: Schema.NullOr(Schema.Number) });
 
 export const PullRequestState = Schema.Struct({
 	/** The request IDs (webhook deliveries) that started a Run. */
@@ -46,6 +56,8 @@ export const PullRequestState = Schema.Struct({
 	series: Schema.Record(Schema.String, Schema.Struct({ count: Schema.Number, latest: Schema.String })),
 	/** The records of the Reviews, by key. */
 	records: Schema.Record(Schema.String, Json),
+	/** The signals that reached a Run, as `<run>:<request ID>`, so each request ID reaches a Run once. */
+	signals: Schema.optional(Schema.Array(Schema.String)),
 });
 export type PullRequestState = typeof PullRequestState.Type;
 
@@ -67,7 +79,16 @@ export class StepRecorded extends Domain.Event("StepRecorded", {
 	steps: Schema.Number,
 	phase: Schema.String,
 	state: Json,
+	/** How many events of the inbox the step took. */
+	taken: Schema.optional(Schema.Number),
+	sleep: Schema.optional(Sleep),
 }) {}
+
+/** A signal put an event in the inbox of a running Run. */
+export class RunSignalled extends Domain.Event("RunSignalled", { run: Schema.String, requestId: Schema.String, event: Json }) {}
+
+/** The time of a sleeping Run came. */
+export class RunWoken extends Domain.Event("RunWoken", { run: Schema.String, steps: Schema.Number }) {}
 
 export class RunEnded extends Domain.Event("RunEnded", { run: Schema.String, outcome: RunOutcome }) {}
 
@@ -104,7 +125,15 @@ export class StartRun extends Domain.Command("StartRun", {
 
 /** Record the result of the step that ran after `steps` steps: the next step and its state. */
 export class RecordStep extends Domain.Command("RecordStep", {
-	input: { pullRequest: PullRequestId, run: Schema.String, steps: Schema.Number, phase: Schema.String, state: Json },
+	input: {
+		pullRequest: PullRequestId,
+		run: Schema.String,
+		steps: Schema.Number,
+		phase: Schema.String,
+		state: Json,
+		taken: Schema.optional(Schema.Number),
+		sleep: Schema.optional(Sleep),
+	},
 	events: [StepRecorded],
 	rejects: [StaleStep],
 }) {}
@@ -114,6 +143,22 @@ export class EndRun extends Domain.Command("EndRun", {
 	input: { pullRequest: PullRequestId, run: Schema.String, steps: Schema.Number, outcome: RunOutcome },
 	events: [RunEnded],
 	rejects: [StaleStep],
+}) {}
+
+/**
+ * Send an event to the running Run of the name (the latest Run of its series), and wake it when it sleeps. Each request
+ * ID reaches a Run once. `delivered` is false when no Run of the name runs or the request ID reached it before.
+ */
+export class SignalRun extends Domain.Command("SignalRun", {
+	input: { pullRequest: PullRequestId, name: Schema.String, requestId: Schema.String, event: Json },
+	events: [RunSignalled],
+	reply: { delivered: Schema.Boolean },
+}) {}
+
+/** The time of a sleep came. It records nothing when the Run moved on or ended before. */
+export class WakeRun extends Domain.Command("WakeRun", {
+	input: { pullRequest: PullRequestId, run: Schema.String, steps: Schema.Number },
+	events: [RunWoken],
 }) {}
 
 export class WriteRecord extends Domain.Command("WriteRecord", {
@@ -133,6 +178,16 @@ export function startBlocked(
 	return state.runs[latest]?.status === "running" ? "run-active" : undefined;
 }
 
+/** The Run that a signal to `name` reaches: the latest Run of its series. */
+export function latestRun(state: PullRequestState, name: string): string {
+	return state.series[name]?.latest ?? name;
+}
+
+/** The key that records that a signal with this request ID reached the Run. */
+function signalKey(run: string, requestId: string): string {
+	return `${run}:${requestId}`;
+}
+
 /** A step result or an end of the Run fits only the Run that is running, after exactly `steps` steps. */
 function current(state: PullRequestState, run: string, steps: number): boolean {
 	const found = state.runs[run];
@@ -143,7 +198,7 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 	id: PullRequestId,
 	state: PullRequestState,
 	initial: INITIAL_STATE,
-	commands: [StartRun, RecordStep, EndRun, WriteRecord],
+	commands: [StartRun, RecordStep, EndRun, WriteRecord, SignalRun, WakeRun],
 	keyOf: (command) => command.pullRequest,
 	decide: {
 		StartRun: (state, command) => {
@@ -166,8 +221,25 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 				}),
 			];
 		},
-		RecordStep: (state, { run, steps, phase, state: next }) =>
-			current(state, run, steps) ? [new StepRecorded({ run, steps: steps + 1, phase, state: next })] : new StaleStep(),
+		RecordStep: (state, { run, steps, phase, state: next, taken, sleep }) =>
+			current(state, run, steps)
+				? [
+						new StepRecorded({
+							run,
+							steps: steps + 1,
+							phase,
+							state: next,
+							...(taken !== undefined && { taken }),
+							...(sleep !== undefined && { sleep }),
+						}),
+					]
+				: new StaleStep(),
+		SignalRun: (state, { name, requestId, event }) => {
+			const run = latestRun(state, name);
+			if (state.runs[run]?.status !== "running" || (state.signals ?? []).includes(signalKey(run, requestId))) return [];
+			return [new RunSignalled({ run, requestId, event })];
+		},
+		WakeRun: (state, { run, steps }) => (current(state, run, steps) && state.runs[run]?.sleep ? [new RunWoken({ run, steps })] : []),
 		EndRun: (state, { run, steps, outcome }) => (current(state, run, steps) ? [new RunEnded({ run, outcome })] : new StaleStep()),
 		WriteRecord: (_state, { key, value }) => [new RecordWritten({ key, value })],
 	},
@@ -192,8 +264,22 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 		StepRecorded: (state, event) => {
 			const run = state.runs[event.run];
 			if (!run) return state;
-			return { ...state, runs: { ...state.runs, [event.run]: { ...run, phase: event.phase, state: event.state, steps: event.steps } } };
+			const inbox = (run.inbox ?? []).slice(event.taken ?? 0);
+			return {
+				...state,
+				runs: { ...state.runs, [event.run]: { ...run, phase: event.phase, state: event.state, steps: event.steps, inbox, sleep: event.sleep ?? null } },
+			};
 		},
+		RunSignalled: (state, event) => {
+			const run = state.runs[event.run];
+			if (!run) return state;
+			return {
+				...state,
+				signals: [...(state.signals ?? []), signalKey(event.run, event.requestId)],
+				runs: { ...state.runs, [event.run]: { ...run, inbox: [...(run.inbox ?? []), event.event] } },
+			};
+		},
+		RunWoken: (state) => state,
 		RunEnded: (state, event) => {
 			const run = state.runs[event.run];
 			if (!run) return state;
@@ -203,5 +289,6 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 	},
 	reply: {
 		StartRun: (_state, events) => ({ run: events.find((e): e is RunStarted => e._tag === "RunStarted")?.run ?? "" }),
+		SignalRun: (_state, events) => ({ delivered: events.length > 0 }),
 	},
 }) {}

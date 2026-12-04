@@ -1,6 +1,6 @@
 // The in-memory hosts that the Instance test harness boots the Instance program on: the Domain model in memory, the
 // AI sessions on an object host in memory, a control plane that a test can take down, and the Effect test clock.
-import * as Domain from "@alchemy.run/domain";
+import * as InMemory from "@alchemy.run/domain/InMemory";
 import {
 	bindState,
 	type ListOptions,
@@ -21,9 +21,13 @@ import { ControlPlane } from "../../src/program/control-plane.ts";
 import { instanceOfKey } from "../../src/program/instance-id.ts";
 import { ObjectName } from "../../src/program/review-agents.ts";
 
-/** The hosts of the Instances in `instances`, all in this process. */
-export function inMemoryHosts(options: { readonly instances: ReadonlySet<string> }) {
-	return Layer.mergeAll(Domain.InMemory, inMemoryObjectHost(options.instances), TestClock.layer());
+/**
+ * The hosts of the Instances in `instances`, all in this process. `now`: the clock of the Domain model, which a
+ * scheduled command, such as the wake of a sleeping Steward session, is due by. The default is `Date.now`.
+ */
+export function inMemoryHosts(options: { readonly instances: ReadonlySet<string>; readonly now?: () => number }) {
+	const domain = Layer.suspend(() => InMemory.make(options.now ? { now: options.now } : {}).layer);
+	return Layer.mergeAll(domain, inMemoryObjectHost(options.instances), TestClock.layer());
 }
 
 /** A control plane in memory. It answers until `down` is called. */

@@ -34,6 +34,8 @@ import { serveProgram } from "../../src/program/serve.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
 import { InMemoryControlPlane, inMemoryHosts } from "./program-hosts.ts";
 import { TestClock } from "./test-clock.ts";
+import type { InMemorySandboxes } from "./in-memory-sandboxes.ts";
+import { driverSandboxBackends } from "../../src/program/sandboxes.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
 import { checkRunPayload, checkRunRerequestedPayload, checkSuiteRerequestedPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
 
@@ -77,7 +79,12 @@ export interface TestInstanceOptions {
 	 * fake API answers only calls whose `Authorization` header `accepts` takes. It sets `github.base_url`.
 	 */
 	readonly githubApi?: { accepts(authorization: string | undefined): boolean };
-}
+	/**
+	* The in-memory Sandbox platform that the Sandbox Layer of the Instance program uses, whatever backend the Instance
+	* config names. Each boot gets a new driver on it, as an Instance after a restart does. Only on the `alchemy` runtime.
+	*/
+	readonly sandboxes?: InMemorySandboxes;
+	}
 
 export interface SendOptions {
 	readonly deliveryId?: string;
@@ -127,6 +134,7 @@ export class TestInstance {
 	/** Messages the Instance logged, oldest first. A message with an error is also printed. */
 	readonly logs: string[] = [];
 	readonly runtime: Runtime;
+	#sandboxes: InMemorySandboxes | undefined;
 	/** The control plane of the Instance program. */
 	readonly #controlPlane = new InMemoryControlPlane();
 	#instance: Instance | undefined;
@@ -210,6 +218,7 @@ export class TestInstance {
 		};
 		const dataDir = resolve(folder, String(config.data_dir));
 		const harness = new TestInstance(folder, configPath, env, forge, dataDir, githubApi, options.runtime ?? "old");
+		harness.#sandboxes = options.sandboxes;
 		try {
 			if (options.restoreData) await cp(options.restoreData, harness.dataDir, { recursive: true });
 			options.prepare?.(harness);
@@ -272,6 +281,12 @@ export class TestInstance {
 		if (error !== undefined) console.error(message, error);
 	}
 
+	/** The Sandbox Layer options of the Instance program: the in-memory Sandbox platform, when the test gives one. */
+	#sandboxProgramOptions() {
+		const platform = this.#sandboxes;
+		return platform ? { sandboxes: driverSandboxBackends(() => platform.driver()) } : {};
+	}
+
 	/**
 	 * Boot the Instance program on the in-memory hosts, with the Review on it, the fake Forge and the scripted models. Its
 	 * Effect test clock starts at the Instance clock and follows it.
@@ -285,13 +300,13 @@ export class TestInstance {
 			log: (message, error) => this.#log(message, error),
 		});
 		const server = await serveProgram({
-			program: reviewProgram(Pi.MemoryStorage).pipe(
+			program: reviewProgram(Pi.MemoryStorage, this.#sandboxProgramOptions()).pipe(
 				Layer.provideMerge(
 					Layer.mergeAll(
 						selfHostConfigSource({ configPath: this.configPath, env: this.env, log: (message) => this.logs.push(message) }),
 						this.#controlPlane.layer,
 						options,
-						inMemoryHosts({ instances: new Set([SELF_HOSTED]) }),
+						inMemoryHosts({ instances: new Set([SELF_HOSTED]), now: () => this.clock.now() }),
 					),
 				),
 			),

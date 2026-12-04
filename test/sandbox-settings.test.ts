@@ -4,11 +4,18 @@
 // fake services are in the test file of each backend.
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SandboxSettingsOf } from "../src/instance-config/instance-config.ts";
 import { backendDefinition } from "../src/sandbox/backends.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 import { expectRefused, on, type SettingsCase } from "./sandbox-settings/settings-case.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const FOLDER = join(import.meta.dirname, "sandbox-settings");
 const cases: SettingsCase[] = await Promise.all(
@@ -37,9 +44,9 @@ describe.each(cases)("Sandbox settings of the $backend backend", (settings) => {
 	}
 
 	it("accepts a valid config, and check-config shows the backend, what each environment starts from and the size line", async () => {
-		instance = await TestInstance.start(valid());
+		instance = await startOn(valid());
 		await instance.close();
-		instance = await TestInstance.start({ ...valid(), boot: false });
+		instance = await startOn({ ...valid(), boot: false });
 
 		const output = await instance.checkConfigOutput({ skipSandbox: true });
 
@@ -53,10 +60,10 @@ describe.each(cases)("Sandbox settings of the $backend backend", (settings) => {
 	});
 
 	it("check-config prints the warnings that serve logs at boot", async () => {
-		instance = await TestInstance.start(valid());
+		instance = await startOn(valid());
 		const logs = instance.logs.join("\n");
 		await instance.close();
-		instance = await TestInstance.start({ ...valid(), boot: false });
+		instance = await startOn({ ...valid(), boot: false });
 
 		const output = await instance.checkConfigOutput({ skipSandbox: true });
 
@@ -110,7 +117,10 @@ describe.each(cases)("Sandbox settings of the $backend backend", (settings) => {
 	});
 });
 
-describe("the sandbox mapping", () => {
+describe.each(RUNTIMES)("the sandbox mapping (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("names every allowed key of sandbox, in the order of the text before backend definitions", async () => {
 		const docker = cases.find((c) => c.backend === "docker")!;
 		await expectRefused(

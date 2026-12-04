@@ -1,8 +1,15 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { toolResults, userText } from "./harness/scripted-models.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const HEAD_SUM =
@@ -35,7 +42,10 @@ function toolCall(name: string, args: JsonObject) {
 	return fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
 }
 
-describe("The Steward acts on review comments from the bots that steward.bots lists", () => {
+describe.each(RUNTIMES)("The Steward acts on review comments from the bots that steward.bots lists (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -43,7 +53,7 @@ describe("The Steward acts on review comments from the bots that steward.bots li
 	});
 
 	it("wakes for a review comment from a listed bot, pushes a fix and posts no reply in the bot's thread", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", bots: ["lintbot"] } });
 		const pr = await gitPullRequest(instance, 501);
 		await startSession(instance, pr);
@@ -79,7 +89,7 @@ describe("The Steward acts on review comments from the bots that steward.bots li
 	});
 
 	it("wakes for the text of a review from a listed bot and pushes a fix", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", bots: ["LintBot"] } });
 		const pr = await gitPullRequest(instance, 502);
 		await startSession(instance, pr);
@@ -104,7 +114,7 @@ describe("The Steward acts on review comments from the bots that steward.bots li
 	});
 
 	it("takes a person's reply in a listed bot's thread as an instruction, and posts no reply in that thread", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", bots: ["lintbot"] } });
 		const pr = await gitPullRequest(instance, 504);
 		await startSession(instance, pr);
@@ -141,7 +151,7 @@ describe("The Steward acts on review comments from the bots that steward.bots li
 	});
 
 	it("does not wake for a review comment or a review from a bot that the list does not name", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", bots: ["lintbot"] } });
 		const pr = await gitPullRequest(instance, 503);
 		await startSession(instance, pr);
@@ -163,7 +173,10 @@ describe("The Steward acts on review comments from the bots that steward.bots li
 	});
 });
 
-describe("The Repo config check for steward.bots", () => {
+describe.each(RUNTIMES)("The Repo config check for steward.bots (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -171,7 +184,7 @@ describe("The Repo config check for steward.bots", () => {
 	});
 
 	async function check(number: number, config: string): Promise<string> {
-		const t = (instance ??= await TestInstance.start());
+		const t = (instance ??= await startOn());
 		const pr = t.forge.addPullRequest({ repo: "acme/app", number, diff: "diff --git a/.open-ship/config.yml b/.open-ship/config.yml\n" });
 		t.forge.setFile("acme/app", pr.headSha, ".open-ship/config.yml", config);
 		await t.sendPullRequest("opened", pr);
