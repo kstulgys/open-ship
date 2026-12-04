@@ -1,6 +1,7 @@
 // The Spend and the Personal sign-ins of an Instance, kept in its Instance aggregate. The Spend guard reads the aggregate
 // again for each check, because another node can record Spend at any time. `latest` keeps what this process read or
 // wrote last, for a reader that cannot wait, such as a test.
+import { randomUUID } from "node:crypto";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -11,6 +12,7 @@ import { recordedRow, SpendBook } from "../spend/spend-book.ts";
 import { createSpendGuard, type RepoSpendLimits, type SpendEntry, type SpendGuard } from "../spend/spend.ts";
 import {
 	INITIAL_INSTANCE_STATE,
+	ClaimDeviceId,
 	type InstanceAggregate,
 	instanceAggregateId,
 	type InstanceState,
@@ -75,6 +77,23 @@ export function instanceSpend(options: InstanceStoreOptions): InstanceSpend {
 			await read();
 		},
 		guard: createSpendGuard({ ledger: read, instanceLimit: options.instanceLimit, repoLimits: options.repoLimits }),
+	};
+}
+
+/**
+ * The device ID of an Instance, which some sign-in flows send: the first call keeps a new random ID in the Instance
+ * aggregate, and every later call, on any node, gets that ID.
+ */
+export function deviceIdOf(options: Pick<InstanceStoreOptions, "instance" | "instances" | "run">): () => Promise<string> {
+	const id = instanceAggregateId(options.instance);
+	let kept: Promise<string> | undefined;
+	return () => {
+		kept ??= options.run(options.instances.send(new ClaimDeviceId({ instance: id, candidate: randomUUID() }))).then((receipt) => receipt.reply.deviceId);
+		// A failed claim is tried again at the next sign-in.
+		kept.catch(() => {
+			kept = undefined;
+		});
+		return kept;
 	};
 }
 

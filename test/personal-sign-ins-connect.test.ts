@@ -3,7 +3,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Browser, DASHBOARD_ENV, type MySignIn, mySignInWrite, signIn, startConnect, waitForMySignIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { type ConfigObject, RUNTIMES, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const ENV = { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 
@@ -23,7 +30,7 @@ afterEach(async () => {
 
 /** An Instance whose two scripted subscriptions sign in with device codes. */
 async function start(): Promise<TestInstance> {
-	instance = await TestInstance.start({ config: personalSignIns, env: ENV });
+	instance = await startOn({ config: personalSignIns, env: ENV });
 	instance.subscription.signInFlow = "device-code";
 	instance.subscriptionB.signInFlow = "device-code";
 	for (const login of ["alice", "bob"]) instance.forge.addOrgMember("acme", login);
@@ -47,7 +54,10 @@ async function commandReview(open: TestInstance, number: number, login: string):
 
 const connected = (page: MySignIn) => page.flow === null && page.signIn !== null;
 
-describe("My AI subscription with a device code", () => {
+describe.each(RUNTIMES)("My AI subscription with a device code (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("shows the device code and the URL while the flow waits, then the state working", async () => {
 		const open = await start();
 		const browser = await member(open, "alice");
@@ -137,6 +147,26 @@ describe("My AI subscription with a device code", () => {
 		expect(html).toContain('action="/me/sign-in/connect"');
 	});
 
+	it("sends the same device ID of the Instance at each connect, also after a restart", async () => {
+		const open = await start();
+		const browser = await member(open, "alice");
+		await startConnect(browser, "scripted-sub");
+		open.subscription.approveDevice("alice");
+		await waitForMySignIn(browser, connected);
+
+		await open.restart();
+		await startConnect(browser, "scripted-sub-b");
+		open.subscriptionB.approveDevice("alice-b");
+		await waitForMySignIn(browser, (p) => connected(p) && p.signIn?.provider === "scripted-sub-b");
+
+		const [first, second, ...rest] = [...open.subscription.deviceIds, ...open.subscriptionB.deviceIds];
+		expect(rest).toEqual([]);
+		expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		expect(second).toBe(first);
+		// The old runtime keeps the ID in a file of the data folder, the Instance program in the Instance aggregate.
+		expect(existsSync(join(open.dataDir, "device-id"))).toBe(currentRuntime === "old");
+	});
+
 	it("drops an open flow at a restart, and the Member can start again", async () => {
 		const open = await start();
 		const browser = await member(open, "alice");
@@ -156,9 +186,10 @@ describe("My AI subscription with a device code", () => {
 	});
 });
 
-// The dashboard is not on the Instance program yet (ticket 08), so these cases run on the old runtime only. The
-// describe "A Personal sign-in that the Member replaces or disconnects" below runs the same Review side on both runtimes.
-describe("Replace and disconnect a Personal sign-in", () => {
+describe.each(RUNTIMES)("Replace and disconnect a Personal sign-in (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("replaces the earlier sign-in with a new provider: the next Command Review uses the new sign-in", async () => {
 		const open = await start();
 		const browser = await member(open, "alice");
@@ -201,13 +232,16 @@ describe("Replace and disconnect a Personal sign-in", () => {
 		await startConnect(browser, "scripted-sub");
 		open.subscription.approveDevice("alice");
 		await waitForMySignIn(browser, connected);
+		// The old runtime keeps the sign-in in a file of the data folder, the Instance program in the Instance aggregate.
 		const file = join(open.dataDir, "personal-sign-ins", "alice.enc");
-		expect(existsSync(file)).toBe(true);
+		if (currentRuntime === "old") expect(existsSync(file)).toBe(true);
+		expect((await open.personalSignIns()).stdout).toContain("alice");
 		expect((await browser.post("/me/sign-in/disconnect", {})).status).toBe(403);
 
 		expect((await mySignInWrite(browser, "disconnect")).status).toBe(303);
 
 		expect(existsSync(file)).toBe(false);
+		expect((await open.personalSignIns()).stdout).toBe("No Member has a Personal sign-in.\n");
 		expect((await browser.json<MySignIn>("/me/sign-in")).signIn).toBeNull();
 		expect(await mySignInWrite(browser, "disconnect")).toEqual({ status: 409, body: "You have no Personal sign-in." });
 		await commandReview(open, 3, "alice");

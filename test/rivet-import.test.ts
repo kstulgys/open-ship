@@ -3,6 +3,7 @@
 // rivet-engine binary of @rivetkit/engine-cli, with its data in a temporary folder, on free ports) and a node of its pool,
 // and runs the command as an Operator does.
 import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,10 +11,12 @@ import { join } from "node:path";
 import { getEnginePath } from "@rivetkit/engine-cli";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { stringify } from "yaml";
+import { PersonalSignInFiles } from "../src/models/personal-sign-ins.ts";
 import { monthOf, SpendLedger } from "../src/spend/spend.ts";
 import { FakeControlPlane } from "./harness/fake-control-plane.ts";
 
 const TOKEN = "rivet-test-token";
+const SIGN_IN_KEY = "a long random passphrase for tests";
 const ROOT = join(import.meta.dirname, "..");
 
 let folder: string;
@@ -51,7 +54,12 @@ const rivet = (path: string, init?: RequestInit) =>
 
 /** Run `open-ship import-0.3 <folder>` against the Instance on the engine; resolve with its exit code and output. */
 function importData(from: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
-	const command = spawn("bun", ["src/cli.ts", "import-0.3", from, "--config", configPath], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
+	return openShip("import-0.3", from);
+}
+
+/** Run an `open-ship` command against the Instance on the engine; resolve with its exit code and output. */
+function openShip(...args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+	const command = spawn("bun", ["src/cli.ts", ...args, "--config", configPath], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
 	let stdout = "";
 	let stderr = "";
 	command.stdout!.on("data", (data) => (stdout += String(data)));
@@ -78,6 +86,8 @@ beforeAll(async () => {
 			},
 			repos: ["acme/app"],
 			sandbox: { backend: "local", allow_unsafe_local: true },
+			dashboard: { organization: "acme", client_id: "Iv1.dashboard", client_secret_env: "DASHBOARD_CLIENT_SECRET" },
+			personal_sign_ins: {},
 		}),
 	);
 	env = {
@@ -86,6 +96,8 @@ beforeAll(async () => {
 		OPEN_SHIP_BROKER_TOKEN: plane.instanceToken,
 		GITHUB_WEBHOOK_SECRET: "test-webhook-secret",
 		LOCAL_MODEL_KEY: "local-key",
+		OPEN_SHIP_SIGN_IN_KEY: SIGN_IN_KEY,
+		DASHBOARD_CLIENT_SECRET: "dashboard-test-secret",
 		ALCHEMY_STACK_NAME: "open-ship",
 		ALCHEMY_STAGE: "test",
 		RIVET_ENDPOINT: endpoint,
@@ -141,4 +153,23 @@ it("imports the Spend of the current month into the Instance on Rivet, and nothi
 	expect(second.stdout).toContain(`Spend of ${month} (UTC): 0 entries imported, $0.00.`);
 	expect(second.stdout).toContain(`Spend of ${month} (UTC): 1 entry already on this Instance, $0.25.`);
 	expect(second.code).toBe(0);
+}, 120_000);
+
+it("lists and removes the Personal sign-ins of the Instance on Rivet, and reads no file of the data folder", async () => {
+	const old = join(folder, "data-0.3-sign-ins");
+	const connectedAt = Date.parse("2026-12-01T10:00:00Z");
+	await new PersonalSignInFiles(join(old, "personal-sign-ins"), SIGN_IN_KEY)
+		.connectStore("carol", () => connectedAt)
+		.modify("scripted-sub", async () => ({ type: "api_key", key: "test-access" }));
+	expect((await importData(old)).stdout).toContain("Personal sign-ins: 1 imported (carol)");
+
+	const listed = await openShip("personal-sign-ins", "list");
+	const removed = await openShip("personal-sign-ins", "remove", "carol");
+	const after = await openShip("personal-sign-ins", "list");
+
+	expect(listed.code).toBe(0);
+	expect(listed.stdout).toMatch(/^carol\s+scripted-sub\s+2026-12-01T10:00:00.000Z\s+working$/m);
+	expect(removed).toMatchObject({ code: 0, stdout: "Removed the Personal sign-in of carol.\n" });
+	expect(after).toMatchObject({ code: 0, stdout: "No Member has a Personal sign-in.\n" });
+	expect(existsSync(join(folder, "data", "personal-sign-ins"))).toBe(false);
 }, 120_000);

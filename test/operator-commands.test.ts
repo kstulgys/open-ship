@@ -1,6 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Browser, connectPersonalSignIn, DASHBOARD_ENV, type MySignIn, signIn, withDashboard } from "./harness/dashboard.ts";
-import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import { type ConfigObject, type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 const ENV = { ...DASHBOARD_ENV, ...SIGN_IN_KEY };
@@ -21,7 +28,7 @@ afterEach(async () => {
 });
 
 async function start(config: (c: ConfigObject) => void = personalSignIns): Promise<TestInstance> {
-	instance = await TestInstance.start({ config, env: ENV });
+	instance = await startOn({ config, env: ENV });
 	for (const login of ["alice", "bob"]) instance.forge.addOrgMember("acme", login);
 	instance.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
 	return instance;
@@ -40,7 +47,10 @@ async function commandReview(open: TestInstance, number: number, login: string):
 	await open.reviewCompleted(pr);
 }
 
-describe("open-ship personal-sign-ins list", () => {
+describe.each(RUNTIMES)("open-ship personal-sign-ins list (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("shows each Member's provider, connection time and state, and no token", async () => {
 		const open = await start();
 		const alice = await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice-code");
@@ -58,7 +68,10 @@ describe("open-ship personal-sign-ins list", () => {
 	});
 });
 
-describe("open-ship personal-sign-ins remove", () => {
+describe.each(RUNTIMES)("open-ship personal-sign-ins remove (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("deletes the Member's sign-in: the next Run of that Member uses the Instance Credential", async () => {
 		const open = await start();
 		const browser = await member(open, "alice");
@@ -87,7 +100,10 @@ describe("open-ship personal-sign-ins remove", () => {
 	});
 });
 
-describe("open-ship check-config", () => {
+describe.each(RUNTIMES)("open-ship check-config (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("prints the Personal sign-in settings and each role's model for each provider, with no call on a Personal sign-in", async () => {
 		const open = await start();
 		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");

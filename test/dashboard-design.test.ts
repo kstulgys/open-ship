@@ -1,8 +1,15 @@
 // The look of the dashboard over HTTP: the asset route, the CSP, the top bar and the status screens. The JSON answers do
 // not change; test/dashboard.test.ts checks them.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Browser, DASHBOARD_ENV, PROXY_ENV, proxyBrowser, signIn, withDashboard, withProxySignIn } from "./harness/dashboard.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 let instance: TestInstance | undefined;
 
@@ -18,9 +25,12 @@ function linkHref(body: string, rel: string): string {
 	return match[1]!;
 }
 
-describe("dashboard assets", () => {
+describe.each(RUNTIMES)("dashboard assets (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("serves the stylesheet, the font, its licence and the mark with no sign-in and a long cache time", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		const { browser } = await signIn(open, "alice");
@@ -57,7 +67,7 @@ describe("dashboard assets", () => {
 	});
 
 	it("serves the assets with no sign-in when a proxy signs people in", async () => {
-		instance = await TestInstance.start({ config: withProxySignIn, env: PROXY_ENV });
+		instance = await startOn({ config: withProxySignIn, env: PROXY_ENV });
 		const home = (await proxyBrowser(instance, "alice").page("/")).body;
 		const css = await new Browser(instance).request(linkHref(home, "stylesheet"));
 		expect(css.status).toBe(200);
@@ -78,9 +88,12 @@ function topBar(body: string): string {
 const CSP =
 	"default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https://avatars.githubusercontent.com; script-src 'self'; connect-src 'self'";
 
-describe("dashboard pages", () => {
+describe.each(RUNTIMES)("dashboard pages (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("keep default-src 'none' and allow only the assets, the GitHub avatars and the live view script from the asset route", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		const { browser } = await signIn(open, "alice");
@@ -93,7 +106,7 @@ describe("dashboard pages", () => {
 	});
 
 	it("send no Referer to another site, so the avatar request does not give GitHub the dashboard URL", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		const { browser } = await signIn(open, "alice");
@@ -106,7 +119,7 @@ describe("dashboard pages", () => {
 	});
 
 	it("load the live view of a Run as a script from the asset route, with the Run in a data block that does not run", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 3 });
@@ -130,7 +143,7 @@ describe("dashboard pages", () => {
 	});
 
 	it("show the organization of GitHub sign-in, the nav, the avatar and Sign out in the top bar", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		const { browser } = await signIn(open, "alice");
@@ -142,7 +155,7 @@ describe("dashboard pages", () => {
 	});
 
 	it("show the one owner of the connected Repos with proxy sign-in, and no Sign out", async () => {
-		instance = await TestInstance.start({ config: withProxySignIn, env: PROXY_ENV });
+		instance = await startOn({ config: withProxySignIn, env: PROXY_ENV });
 		const body = (await proxyBrowser(instance, "alice").page("/")).body;
 		expect(topBar(body)).toBe("Open Ship acme Pull requests AI spend Reviews alice Signed in as alice");
 		expect(body).not.toContain("/auth/logout");
@@ -150,7 +163,7 @@ describe("dashboard pages", () => {
 	});
 
 	it("show no organization with proxy sign-in when the connected Repos have two owners", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => {
 				withProxySignIn(c);
 				c.repos = ["acme/app", "globex/site"];
@@ -162,9 +175,12 @@ describe("dashboard pages", () => {
 	});
 });
 
-describe("status screens", () => {
+describe.each(RUNTIMES)("status screens (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("say that the person is signed out, with one button to sign in again", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		const { browser } = await signIn(open, "alice");
@@ -177,7 +193,7 @@ describe("status screens", () => {
 	});
 
 	it("say that a page is not found, with one button back to Pull requests", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		const { browser } = await signIn(open, "alice");
@@ -189,7 +205,7 @@ describe("status screens", () => {
 	});
 
 	it("say that a sign-in failed, with one button to sign in again", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const response = await fetch(new URL("/auth/callback?code=x&state=forged", instance.url), { redirect: "manual" });
 		const body = await response.text();
 		expect(response.status).toBe(400);
@@ -199,7 +215,7 @@ describe("status screens", () => {
 	});
 
 	it("tell a visitor with no proxy sign-in where to open the dashboard", async () => {
-		instance = await TestInstance.start({ config: withProxySignIn, env: PROXY_ENV });
+		instance = await startOn({ config: withProxySignIn, env: PROXY_ENV });
 		const response = await fetch(new URL("/", instance.url), { headers: { accept: "text/html" } });
 		expect(response.status).toBe(401);
 		const body = await response.text();
@@ -215,7 +231,7 @@ describe("status screens", () => {
 	});
 
 	it("tell a person who is not a member of the organization to ask an owner, with no button that signs in again", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const refused = await signIn(instance, "mallory");
 		expect(refused.status).toBe(403);
 		expect(refused.body).toContain("Not a member");
@@ -225,7 +241,7 @@ describe("status screens", () => {
 	});
 
 	it("give a person who is not a member a Go back button to the home URL", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => {
 				withDashboard(c);
 				c.dashboard.home_url = "https://home.example/orgs/acme";
@@ -238,7 +254,7 @@ describe("status screens", () => {
 	});
 
 	it("say in one sentence what to ask an owner when GitHub does not confirm the membership", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		instance.forge.addOrgMember("acme", "alice");
 		instance.forge.refuseMembershipCheck("acme");
 		const refused = await signIn(instance, "alice");
@@ -250,11 +266,14 @@ describe("status screens", () => {
 	});
 });
 
-describe("the home URL of the dashboard", () => {
+describe.each(RUNTIMES)("the home URL of the dashboard (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	const HOME = "https://home.example/orgs/acme";
 
 	it("links the organization in the top bar to the home URL with GitHub sign-in", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => {
 				withDashboard(c);
 				c.dashboard.home_url = HOME;
@@ -270,7 +289,7 @@ describe("the home URL of the dashboard", () => {
 	});
 
 	it("links the organization in the top bar to the home URL with proxy sign-in", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => {
 				withProxySignIn(c);
 				c.dashboard.home_url = HOME;
@@ -282,7 +301,7 @@ describe("the home URL of the dashboard", () => {
 	});
 
 	it("shows the organization as plain text when no home URL is set", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		const { browser } = await signIn(open, "alice");
@@ -292,7 +311,7 @@ describe("the home URL of the dashboard", () => {
 	});
 
 	it("gives a visitor with no proxy sign-in a Go back button to the home URL", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => {
 				withProxySignIn(c);
 				c.dashboard.home_url = HOME;
@@ -310,7 +329,7 @@ describe("the home URL of the dashboard", () => {
 	});
 
 	it("gives a visitor with no proxy sign-in no button when no home URL is set", async () => {
-		instance = await TestInstance.start({ config: withProxySignIn, env: PROXY_ENV });
+		instance = await startOn({ config: withProxySignIn, env: PROXY_ENV });
 		const response = await fetch(new URL("/", instance.url), { headers: { accept: "text/html" } });
 		const body = await response.text();
 		expect(body).toContain("Not signed in");

@@ -32,6 +32,7 @@ import type { PersonalSignIns } from "../../src/models/models.ts";
 import { type Browser, connectPersonalSignIn, signIn as dashboardSignIn } from "./dashboard.ts";
 import { serveProgram } from "../../src/program/serve.ts";
 import { importDataFolder } from "../../src/program/import-0-3.ts";
+import { personalSignInsCommand, type SignInCommand } from "../../src/program/sign-in-commands.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
 import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeRuns } from "./program-hosts.ts";
 import { TestClock } from "./test-clock.ts";
@@ -147,6 +148,8 @@ export class TestInstance {
 	#programSignIns: PersonalSignIns | undefined;
 	/** Runs `import-0.3` against the running Instance program; `undefined` on the old runtime. */
 	#importData: ((folder: string) => Promise<CommandOutput>) | undefined;
+	/** Runs `personal-sign-ins` against the running Instance program; `undefined` on the old runtime. */
+	#signInCommand: ((command: SignInCommand) => Promise<CommandOutput>) | undefined;
 
 	private constructor(
 		folder: string,
@@ -302,6 +305,8 @@ export class TestInstance {
 			extraProviders: this.#extraProviders(),
 			now: () => this.clock.now(),
 			spendNow: () => this.now ?? new Date(),
+			signIn: () => this.forge,
+			clock: this.clock,
 			log: (message, error) => this.#log(message, error),
 		});
 		const kept = this.#kept;
@@ -339,6 +344,10 @@ export class TestInstance {
 			.catch(() => undefined);
 		this.#programSignIns = runtime?.models.personalSignIns;
 		const spend: InstanceSpend | undefined = runtime?.spend;
+		this.#signInCommand = async (command) => {
+			const config = await loadInstanceConfig(this.configPath, this.env);
+			return server.run(personalSignInsCommand({ instance: SELF_HOSTED, config, command }));
+		};
 		this.#importData = async (folder) => {
 			const config = await loadInstanceConfig(this.configPath, this.env);
 			const output = await server.run(importDataFolder({ folder, instance: SELF_HOSTED, config, now: () => this.now ?? new Date() }));
@@ -385,8 +394,8 @@ export class TestInstance {
 
 	/**
 	 * `login` connects a Personal sign-in of `provider` on "My AI subscription", pasting `code` (default: the login). On
-	 * the old runtime the Member signs in to the dashboard and runs the flow there. The Instance program has no dashboard
-	 * yet (ticket 08), so the harness runs the same connect flow of the Models module directly.
+	 * the old runtime the Member signs in to the dashboard and runs the flow there. On the Instance program the harness
+	 * runs the same connect flow of the Models module directly, so a test needs no dashboard in its Instance config.
 	 */
 	async connectPersonalSignIn(login: string, provider: string, code = login): Promise<void> {
 		if (this.runtime === "alchemy") {
@@ -467,14 +476,24 @@ export class TestInstance {
 		return this.#importData(folder);
 	}
 
-	/** Run `personal-sign-ins list` against this Instance's config and data folder, and return what it prints. */
+	/**
+	 * Run `personal-sign-ins list` against this Instance, and return what it prints: on the data folder of the old runtime,
+	 * or on the Instance aggregate of the running Instance program.
+	 */
 	async personalSignIns(): Promise<CommandOutput> {
+		if (this.runtime === "alchemy") return this.#programSignInCommand({ action: "list" });
 		return listPersonalSignInsCommand(await loadInstanceConfig(this.configPath, this.env));
 	}
 
-	/** Run `personal-sign-ins remove <login>` against this Instance's config and data folder, and return what it prints. */
+	/** Run `personal-sign-ins remove <login>` against this Instance, as `personalSignIns` does, and return what it prints. */
 	async removePersonalSignIn(login: string): Promise<CommandOutput> {
+		if (this.runtime === "alchemy") return this.#programSignInCommand({ action: "remove", login });
 		return removePersonalSignInCommand(await loadInstanceConfig(this.configPath, this.env), login);
+	}
+
+	#programSignInCommand(command: SignInCommand): Promise<CommandOutput> {
+		if (!this.#signInCommand) throw new Error("personal-sign-ins runs against a running Instance program");
+		return this.#signInCommand(command);
 	}
 
 	/** Stop the Instance as a crash or a deploy would, keeping its storage. */
@@ -484,6 +503,7 @@ export class TestInstance {
 		this.#readRecord = undefined;
 		this.#programSignIns = undefined;
 		this.#importData = undefined;
+		this.#signInCommand = undefined;
 		await instance?.close();
 	}
 

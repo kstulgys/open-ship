@@ -52,7 +52,7 @@ import {
 	WriteRecord,
 } from "./pull-request.ts";
 import { ClaimRequest, RequestClaims, requestClaimsId } from "./request-claims.ts";
-import { type AgentAsk, agentAskedKey, ReviewAgents } from "./review-agents.ts";
+import { type AgentAsk, agentAskedKey, type ForgeFailure, forgeErrorOf, type LiveAgent, liveAgentKey, ReviewAgents } from "./review-agents.ts";
 import { roundKey, StewardAgents } from "./steward-agent.ts";
 
 /** How many times a step runs before its transient error fails the Run, and the wait before each retry: as the old runtime. */
@@ -110,8 +110,7 @@ export function runRecords(prs: PullRequests, run: RunPromise, instance: Instanc
 
 /**
  * The part of the Durable runtime that starts and signals Runs and reads and writes records, for the modules that start
- * a Review or a Steward session. Listing and watching Runs belong to the dashboard, which is not on the Instance program
- * yet, and throw.
+ * a Review or a Steward session. Listing and watching Runs throw: the dashboard reads the Runs through `programRuns`.
  */
 export function runHost(options: {
 	readonly instance: InstanceId;
@@ -120,6 +119,13 @@ export function runHost(options: {
 	readonly run: RunPromise;
 	/** The request claims of the Instance. Without them, `claimRequest` throws. */
 	readonly claims?: Claims;
+	/** The Instance clock: the start time of each Run. */
+	readonly now?: () => number;
+	/**
+	 * Notes the aggregate that a Run starts on (a pull request, or a Repo), so the dashboard can list the Runs of the
+	 * Instance. It runs before the Run starts, so no Run is left out of the list.
+	 */
+	readonly track?: (owner: string) => Promise<void>;
 }): DurableRuntime {
 	const { instance, prs, models, run, claims } = options;
 	const missing = (name: string) => () => {
@@ -137,6 +143,7 @@ export function runHost(options: {
 				if (blocked !== undefined) return blocked;
 				if (await request.spendStopped()) return "spend-stopped";
 			}
+			await options.track?.(pullRequest);
 			const start = new StartRun({
 				pullRequest,
 				name: request.name,
@@ -146,6 +153,7 @@ export function runHost(options: {
 				phase: workflow.start,
 				input: request.input,
 				paidBy,
+				...(options.now && { at: options.now() }),
 			});
 			return run(
 				prs.send(start).pipe(
@@ -208,10 +216,28 @@ function runContext(options: {
 		...(request.tools !== undefined && { tools: request.tools.map((tool) => tool.name) }),
 		...(request.scope !== undefined && { scope: request.scope }),
 	});
+	/** Name the agent for the live view of the Run, before its session starts. */
+	const announce = (key: string, request: AgentRequest<unknown>) => {
+		const live: LiveAgent = {
+			run: runName,
+			key,
+			role: request.role,
+			...(!request.workspace && {
+				ask: {
+					role: request.role,
+					output: { name: request.output.name },
+					...(request.checkout !== undefined && { checkout: request.checkout }),
+					...(request.tools !== undefined && { tools: request.tools.map((tool) => tool.name) }),
+				},
+			}),
+		};
+		return writeRecord(prs, run, instance, liveAgentKey(`${runName}/${key}`), live as unknown as Json);
+	};
 	return {
 		runName,
 		paidBy: options.paidBy,
 		async agent(key, request) {
+			await announce(key, request);
 			let answer;
 			if (request.workspace) {
 				// A Steward round: its Model role and instructions reach the model of its session through this record.
@@ -231,6 +257,7 @@ function runContext(options: {
 		async agentWithin(key, request, budget) {
 			// The Model role and the cost budget reach the model of the agent through this record. The time budget runs
 			// from the first call, so the start stays the same after a restart.
+			await announce(key, request);
 			const asked = `${runName}/${key}`;
 			const kept = (await readRecord(prs, run, instance, agentAskedKey(asked))) as { startedAt?: number } | null;
 			const startedAt = kept?.startedAt ?? options.now();
@@ -269,7 +296,13 @@ function runContext(options: {
  * Stop the Run when an agent ended with no output for a reason that a Run of the old runtime stopped at: a response
  * reached a Spend limit, the provider rejected the Personal sign-in that pays, or the provider refused a call with 402.
  */
-async function stopOnAnswer(paidBy: PaidBy, models: InstanceModels, answer: { readonly error: string | undefined; readonly stopped?: SpendStop }): Promise<void> {
+async function stopOnAnswer(
+	paidBy: PaidBy,
+	models: InstanceModels,
+	answer: { readonly error: string | undefined; readonly stopped?: SpendStop; readonly forge?: ForgeFailure },
+): Promise<void> {
+	// The Spend check of the session could not read the Forge: the Run stops, and the next event starts it again.
+	if (answer.forge) throw forgeErrorOf(answer.forge);
 	if (answer.stopped) throw new SpendLimitReached(answer.stopped);
 	// A model call that a rejected refresh failed sets the Member's state to needs-reconnect: the Run ends.
 	if (paidBy.type === "personal") {
@@ -441,7 +474,7 @@ export const RunStepsLive = Layer.unwrap(
 				const pullRequest = source.id;
 				const command =
 					"end" in outcome
-						? new EndRun({ pullRequest, run: runName, steps, outcome: outcome.end })
+						? new EndRun({ pullRequest, run: runName, steps, outcome: outcome.end, at: host.now() })
 						: new RecordStep({
 								pullRequest,
 								run: runName,

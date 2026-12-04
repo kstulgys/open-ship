@@ -453,6 +453,8 @@ export class ScriptedSubscription extends ScriptedRole {
 	readonly accessTokens: (string | undefined)[] = [];
 	/** The model ID of each model request, in order. */
 	readonly modelIds: string[] = [];
+	/** The device ID that the Instance sent at each login, in order. */
+	readonly deviceIds: (string | undefined)[] = [];
 	/**
 	 * How `login` signs in. `paste-code`: it shows a URL and asks for the code to paste. `device-code`: it shows a
 	 * device code and waits until the test calls `approveDevice` or `denyDevice`, or the flow is cancelled.
@@ -476,7 +478,8 @@ export class ScriptedSubscription extends ScriptedRole {
 				oauth: {
 					name: `${provider} (subscription)`,
 					isSubscription: true,
-					async login(interaction) {
+					async login(interaction, options) {
+						subscription.deviceIds.push(options?.getDeviceId?.());
 						let code: string;
 						if (subscription.signInFlow === "device-code") {
 							const userCode = `CODE-${++subscription.#deviceCodes}`;

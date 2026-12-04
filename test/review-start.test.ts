@@ -240,8 +240,7 @@ describe.each(RUNTIMES)("A Review subscription (%s)", (runtime) => {
 		await connectPersonalSignIn(browser as Browser, "scripted-sub", login);
 	}
 
-	// The dashboard is not on the Instance program yet: ticket 08 moves it.
-	it.skipIf(runtime === "alchemy")("makes the subscriber the Payer of the Review of a new head commit, also when the Policy starts it first", async () => {
+	it("makes the subscriber the Payer of the Review of a new head commit, also when the Policy starts it first", async () => {
 		const t = await start({ review: { trigger: "once" } }, { config: personalSignIns, env: { ...DASHBOARD_ENV, ...SIGN_IN_KEY } });
 		await connect(t, "alice");
 		await connect(t, "bob");

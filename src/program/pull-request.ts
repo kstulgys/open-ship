@@ -57,6 +57,9 @@ const Run = Schema.Struct({
 	sleep: Schema.optional(Sleep),
 	/** The events that a signal sent to the Run and that no step took yet, oldest first. */
 	inbox: Schema.optional(Schema.Array(Json)),
+	/** When the Run started and ended, in epoch milliseconds on the Instance clock. A Run from before ticket 08 has neither. */
+	startedAt: Schema.optional(Schema.Number),
+	endedAt: Schema.optional(Schema.Number),
 });
 
 export const PullRequestState = Schema.Struct({
@@ -84,6 +87,7 @@ export class RunStarted extends Domain.Event("RunStarted", {
 	phase: Schema.String,
 	input: Json,
 	paidBy: Json,
+	at: Schema.optional(Schema.Number),
 }) {}
 
 export class StepRecorded extends Domain.Event("StepRecorded", {
@@ -111,7 +115,7 @@ export class RunSignalled extends Domain.Event("RunSignalled", {
 /** A Run woke at its step: its next step runs now. */
 export class RunWoke extends Domain.Event("RunWoke", { run: Schema.String, steps: Schema.Number }) {}
 
-export class RunEnded extends Domain.Event("RunEnded", { run: Schema.String, outcome: RunOutcome }) {}
+export class RunEnded extends Domain.Event("RunEnded", { run: Schema.String, outcome: RunOutcome, at: Schema.optional(Schema.Number) }) {}
 
 export class RecordWritten extends Domain.Event("RecordWritten", { key: Schema.String, value: Json }) {}
 
@@ -138,6 +142,8 @@ export class StartRun extends Domain.Command("StartRun", {
 		phase: Schema.String,
 		input: Json,
 		paidBy: Json,
+		/** The time of the start on the Instance clock, which the dashboard shows. */
+		at: Schema.optional(Schema.Number),
 	},
 	events: [RunStarted],
 	rejects: [DuplicateRequest, RunExists, RunActive],
@@ -181,7 +187,7 @@ export class SignalRun extends Domain.Command("SignalRun", {
 
 /** End the Run after its step number `steps`. */
 export class EndRun extends Domain.Command("EndRun", {
-	input: { pullRequest: PullRequestId, run: Schema.String, steps: Schema.Number, outcome: RunOutcome },
+	input: { pullRequest: PullRequestId, run: Schema.String, steps: Schema.Number, outcome: RunOutcome, at: Schema.optional(Schema.Number) },
 	events: [RunEnded],
 	rejects: [StaleStep],
 }) {}
@@ -231,7 +237,7 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 			if (blocked === "duplicate-request") return new DuplicateRequest();
 			if (blocked === "run-exists") return new RunExists();
 			if (blocked === "run-active") return new RunActive();
-			const { requestId, workflow, phase, input, paidBy } = command;
+			const { requestId, workflow, phase, input, paidBy, at } = command;
 			const count = state.runs[command.name] === undefined ? undefined : (state.series[command.name]?.count ?? 1) + 1;
 			const run = count === undefined ? command.name : `${command.name}/${count}`;
 			return [
@@ -243,6 +249,7 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 					phase,
 					input,
 					paidBy,
+					...(at !== undefined && { at }),
 				}),
 			];
 		},
@@ -266,7 +273,8 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 			return [new RunSignalled({ run, requestId, event, steps: found.steps, woke: found.sleep !== undefined })];
 		},
 		WakeRun: (state, { run, steps }) => (current(state, run, steps) ? [new RunWoke({ run, steps })] : []),
-		EndRun: (state, { run, steps, outcome }) => (current(state, run, steps) ? [new RunEnded({ run, outcome })] : new StaleStep()),
+		EndRun: (state, { run, steps, outcome, at }) =>
+			current(state, run, steps) ? [new RunEnded({ run, outcome, ...(at !== undefined && { at }) })] : new StaleStep(),
 		WriteRecord: (_state, { key, value }) => [new RecordWritten({ key, value })],
 	},
 	evolve: {
@@ -283,6 +291,7 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 					state: null,
 					steps: 0,
 					status: "running" as const,
+					...(event.at !== undefined && { startedAt: event.at }),
 				},
 			},
 			series: event.again ? { ...state.series, [event.again.name]: { count: event.again.count, latest: event.run } } : state.series,
@@ -311,7 +320,7 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 		RunEnded: (state, event) => {
 			const run = state.runs[event.run];
 			if (!run) return state;
-			return { ...state, runs: { ...state.runs, [event.run]: { ...run, status: event.outcome } } };
+			return { ...state, runs: { ...state.runs, [event.run]: { ...run, status: event.outcome, ...(event.at !== undefined && { endedAt: event.at }) } } };
 		},
 		RecordWritten: (state, event) => ({ ...state, records: { ...state.records, [event.key]: event.value } }),
 	},

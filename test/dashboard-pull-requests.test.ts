@@ -1,10 +1,17 @@
 // The home page (`/`): the Runs of the current page, grouped by pull request.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { rule } from "./harness/approvals.ts";
 import { DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
 import { POLICY_PATH } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 let instance: TestInstance | undefined;
 
@@ -35,9 +42,12 @@ function count(text: string, part: string): number {
 	return text.split(part).length - 1;
 }
 
-describe("Pull requests page", () => {
+describe.each(RUNTIMES)("Pull requests page (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("shows the Runs of one pull request as one row, with the status of the newest Run of each Agent", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		const first = await open.forge.addGitPullRequest(
@@ -72,7 +82,7 @@ describe("Pull requests page", () => {
 	});
 
 	it("gives the Repo config check no badge of its own, and shows a Run with no pull request as its own row", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		open.forge.setPolicy("acme/app", { version: 1, mode: "observe", rules: [rule("Code changes", ["**"], "comments", 2)] });
@@ -99,7 +109,7 @@ describe("Pull requests page", () => {
 	});
 
 	it("shows the empty state when the person can read no Run", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		open.forge.setPermission("acme/app", "alice", "none");

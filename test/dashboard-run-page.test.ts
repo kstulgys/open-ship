@@ -1,6 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 // The Run page as a person reads it: the summary sentence first, the Run name as secondary text, the Findings, and
 // the live activity. The JSON answer and the live view protocol have their own tests in dashboard.test.ts.
@@ -28,9 +35,12 @@ function heading(html: string): string {
 	return /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(html)?.[1] ?? "";
 }
 
-describe("Run page", () => {
+describe.each(RUNTIMES)("Run page (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	it("opens with one sentence: the Agent, the pull request, the status word and the AI spend; the Run name is secondary", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		open.lens.prices = PRICES;
@@ -57,7 +67,7 @@ describe("Run page", () => {
 	});
 
 	it("says Running while the Agent still works", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 8 });
@@ -73,7 +83,7 @@ describe("Run page", () => {
 	});
 
 	it("lists the problems by Severity, as the pull request page does: the most severe first, each with its file and line", async () => {
-		instance = await TestInstance.start({ config: withDashboard, env: DASHBOARD_ENV });
+		instance = await startOn({ config: withDashboard, env: DASHBOARD_ENV });
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 9 });

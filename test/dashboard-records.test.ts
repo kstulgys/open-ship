@@ -1,10 +1,9 @@
-// The dashboard over HTTP with Run listings that the test gives in place of the Durable runtime. These cases cover states
+// The dashboard, asked with web requests as the Instance program asks it, with Run listings that the test gives in place
+// of the Durable runtime. These cases cover states
 // that a TestInstance does not reach on its own: a Run whose payer record has a Model role and no payer, a Review that
 // runs while an earlier one has Findings, connected Repos whose owner has two spellings, a Steward session that waits for
 // its next event, and the month picker on the current month.
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -19,15 +18,13 @@ const NO_SPEND: SpendTotal = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
 const NOW = Date.parse("2026-12-03T12:00:00Z");
 const MINUTE = 60_000;
 
-let server: Server | undefined;
 let dashboard: Dashboard | undefined;
 let dataDir: string | undefined;
 
 afterEach(async () => {
 	await dashboard?.close();
-	await new Promise((resolve) => (server ? server.close(resolve) : resolve(undefined)));
 	if (dataDir) await rm(dataDir, { recursive: true, force: true });
-	server = dashboard = dataDir = undefined;
+	dashboard = dataDir = undefined;
 });
 
 /** A Run listing with the fields that a test does not set filled in. */
@@ -60,16 +57,13 @@ async function serve(options: { repos: string[]; runs: RunSummary[]; records?: R
 			watchRun: async () => undefined,
 			readRecord: async (key) => records[key] ?? null,
 		},
-		spend: { run: () => NO_SPEND, total: () => NO_SPEND, month: () => "2026-12" },
+		spend: async () => ({ run: () => NO_SPEND, total: () => NO_SPEND, month: () => "2026-12" }),
 		log: () => {},
 		clock: { ...SYSTEM_CLOCK, now: () => NOW },
 	});
 	const open = dashboard;
-	server = createServer((req, res) => void open.handle(req, res));
-	await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
-	const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 	return async (path) => {
-		const response = await fetch(base + path, { headers: { accept: "text/html", ...proxySignInHeader("alice", NOW) } });
+		const response = await open.fetch(new Request(`http://127.0.0.1${path}`, { headers: { accept: "text/html", ...proxySignInHeader("alice", NOW) } }));
 		expect(response.status, path).toBe(200);
 		return response.text();
 	};

@@ -208,6 +208,17 @@ export interface CreateModelsOptions {
 	 * config. The Instance program keeps them in the Instance aggregate.
 	 */
 	readonly personalSignIns?: (secret: string) => PersonalSignInStore;
+	/**
+	 * The stable ID of the Instance that some sign-in flows (OpenAI) send. Default: the `device-id` file of the data
+	 * folder. The Instance program keeps it in the Instance aggregate.
+	 */
+	readonly deviceId?: () => Promise<string>;
+	/**
+	 * Register the provider of each stored Personal sign-in at the start, for the Runs that a restart resumes. Default:
+	 * true. The Instance program sets it to false: it asks for each model through `role`, which registers the provider,
+	 * and a node of a pool cannot read the Instance aggregate before the node itself starts.
+	 */
+	readonly personalProvidersAtStart?: boolean;
 }
 
 /**
@@ -324,7 +335,8 @@ export async function createInstanceModels(
 		return id;
 	}
 	// The Runs that a restart resumes call these providers before any Run asks for a role.
-	for (const login of (await personalFiles?.logins()) ?? []) {
+	const resumed = options.personalProvidersAtStart === false ? [] : ((await personalFiles?.logins()) ?? []);
+	for (const login of resumed) {
 		for (const provider of personalProviders) personalProviderOf(provider, login);
 	}
 
@@ -386,7 +398,7 @@ export async function createInstanceModels(
 			async connect(login, provider, interaction, now) {
 				if (!personalProviders.includes(provider)) throw new LoginError(`No Model role maps a model to provider ${provider}`);
 				const signInCollection = buildCollection(config, personalFiles.connectStore(login, now, interaction.signal), options);
-				const deviceId = await instanceDeviceId(config.dataDir);
+				const deviceId = await (options.deviceId ?? (() => instanceDeviceId(config.dataDir)))();
 				await signInCollection.login(provider, "oauth", serverInteraction(interaction), {
 					getDeviceId: () => deviceId,
 					agentName: "open-ship",
@@ -589,9 +601,15 @@ export class PersonalSignInsError extends Error {
 	}
 }
 
-/** The Personal sign-ins on the data volume, by login. Reads each file with the sign-in key; makes no model call. */
-export async function listPersonalSignIns(config: InstanceConfig): Promise<readonly PersonalSignInEntry[]> {
-	const files = personalSignInFiles(config);
+/**
+ * The Personal sign-ins by login, from `store`: the files of the data folder by default. Reads each sign-in with the
+ * sign-in key; makes no model call.
+ */
+export async function listPersonalSignIns(
+	config: InstanceConfig,
+	store: (secret: string) => PersonalSignInStore = (secret) => personalSignInFiles(config, secret),
+): Promise<readonly PersonalSignInEntry[]> {
+	const files = store(signInKeyOf(config));
 	const entries: PersonalSignInEntry[] = [];
 	for (const login of (await files.logins()).sort()) {
 		const signIn = await files.read(login).catch((error: unknown) => {
@@ -602,23 +620,32 @@ export async function listPersonalSignIns(config: InstanceConfig): Promise<reado
 	return entries;
 }
 
-/** Delete the Personal sign-in of a Member. `false`: the Member has none. */
-export async function removePersonalSignIn(config: InstanceConfig, login: string): Promise<boolean> {
-	return personalSignInFiles(config)
+/** Delete the Personal sign-in of a Member from `store` (default: the data folder). `false`: the Member has none. */
+export async function removePersonalSignIn(
+	config: InstanceConfig,
+	login: string,
+	store: (secret: string) => PersonalSignInStore = (secret) => personalSignInFiles(config, secret),
+): Promise<boolean> {
+	return store(signInKeyOf(config))
 		.remove(login)
 		.catch((error: unknown) => {
 			throw new PersonalSignInsError(`Cannot remove the Personal sign-in of ${login}: ${errorText(error)}`);
 		});
 }
 
-/** The Personal sign-in files of the data volume. They are there also when the config turns Personal sign-ins off. */
-function personalSignInFiles(config: InstanceConfig): PersonalSignInFiles {
+/** The key of the Personal sign-ins. The Operator commands need it also when the config turns Personal sign-ins off. */
+function signInKeyOf(config: InstanceConfig): string {
 	if (config.signIns.key === undefined) {
 		throw new PersonalSignInsError(
 			`The environment variable ${config.signIns.keyEnv} is not set. It holds the key of the Personal sign-ins.`,
 		);
 	}
-	return new PersonalSignInFiles(config.personalSignIns?.folder ?? personalSignInsFolder(config.dataDir), config.signIns.key);
+	return config.signIns.key;
+}
+
+/** The Personal sign-in files of the data volume. They are there also when the config turns Personal sign-ins off. */
+function personalSignInFiles(config: InstanceConfig, secret: string): PersonalSignInFiles {
+	return new PersonalSignInFiles(config.personalSignIns?.folder ?? personalSignInsFolder(config.dataDir), secret);
 }
 
 /** A stable ID for this Instance, kept on the data volume. Some sign-in flows (OpenAI) send it. */

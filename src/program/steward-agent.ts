@@ -19,7 +19,18 @@ import { CODING_TOOLS } from "../durable/workspace.ts";
 import { errorText } from "../shared/errors.ts";
 import type { SpendStop } from "../spend/spend.ts";
 import { type InstanceId, objectKey } from "./instance-id.ts";
-import { type AgentAnswer, harness, MODEL_ERROR, RunModels, SPEND_STOP, sessionKey } from "./review-agents.ts";
+import {
+	type AgentAnswer,
+	type AgentTranscript,
+	FORGE_ERROR,
+	type ForgeFailure,
+	harness,
+	MODEL_ERROR,
+	RunModels,
+	readTranscript,
+	SPEND_STOP,
+	sessionKey,
+} from "./review-agents.ts";
 
 /** What a Steward session acts as: its round. Stored with the session, so a session that resumes finds its Sandbox. */
 export interface RoundAs {
@@ -253,6 +264,8 @@ export class StewardAgents extends Context.Service<
 	StewardAgents,
 	{
 		readonly run: (instance: InstanceId, runName: string, key: string, ask: RoundAsk) => Effect.Effect<AgentAnswer, unknown, RuntimeContext>;
+		/** The transcript of the session of a round after `after`, for the live view. */
+		readonly transcript: (instance: InstanceId, runName: string, key: string, after: number | undefined) => Effect.Effect<AgentTranscript, unknown, RuntimeContext>;
 		readonly release: (sandboxId: string) => void;
 	}
 >()("open-ship/StewardAgents") {}
@@ -266,6 +279,7 @@ export const StewardAgentsLive = Layer.effect(
 		const tools = yield* StewardTools;
 		return {
 			release: tools.release,
+			transcript: (instance, runName, key, after) => readTranscript(client.get(objectKey(instance, `${runName}/${key}`)), after),
 			run: (instance, runName, key, ask) =>
 				Effect.gen(function* () {
 					const name = objectKey(instance, `${runName}/${key}`);
@@ -276,6 +290,7 @@ export const StewardAgentsLive = Layer.effect(
 					let value: unknown;
 					let error: string | undefined;
 					let stopped: SpendStop | undefined;
+					let forge: ForgeFailure | undefined;
 					let after: number | undefined;
 					do {
 						const page = yield* session.history({ take: 100, ...(after !== undefined && { after }) });
@@ -285,11 +300,12 @@ export const StewardAgentsLive = Layer.effect(
 							if (output) value = output.input;
 							if (item.text.startsWith(MODEL_ERROR)) error = item.text.slice(MODEL_ERROR.length);
 							if (item.text.startsWith(SPEND_STOP)) stopped = JSON.parse(item.text.slice(SPEND_STOP.length)) as SpendStop;
+							if (item.text.startsWith(FORGE_ERROR)) forge = JSON.parse(item.text.slice(FORGE_ERROR.length)) as ForgeFailure;
 						}
 						after = page.next;
 					} while (after !== undefined);
 					if (value !== undefined) return { value, error: undefined };
-					return { value, error, ...(stopped !== undefined && { stopped }) };
+					return { value, error, ...(stopped !== undefined && { stopped }), ...(forge !== undefined && { forge }) };
 				}),
 		};
 	}),
