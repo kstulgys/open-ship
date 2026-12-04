@@ -13,7 +13,8 @@ import type { RunAgentView, RunMessage, RunStatus, RunSummary, RunView, RunWatch
 import type { InstanceModels, PaidBy } from "../models/models.ts";
 import type { SpendAgent } from "../spend/spend.ts";
 import { stopText } from "./agent-stop.ts";
-import type { InstanceId } from "./instance-id.ts";
+import type { ClassifierRun } from "../approvals/classifier-run.ts";
+import { type InstanceId, objectKey } from "./instance-id.ts";
 import type { LegacyRecords } from "./legacy-records.ts";
 import { type PullRequest, type PullRequestState, runOwnerOf } from "./pull-request.ts";
 import { type AgentTranscript, type LiveAgent, liveAgentKey, type ReviewAgents } from "./review-agents.ts";
@@ -41,6 +42,8 @@ export interface ProgramRunsOptions {
 	readonly steward: Context.Service.Shape<typeof StewardAgents>;
 	/** The Steward sessions, which hold the Runs of the Steward. */
 	readonly stewardSessions: Context.Service.Shape<typeof StewardSession>;
+	/** The Classifier runs, each on its own aggregate. */
+	readonly classifierRuns?: Context.Service.Shape<typeof ClassifierRun>;
 	readonly run: RunPromise;
 	readonly workflows: ReadonlyMap<string, Workflow<any, any>>;
 	readonly models: InstanceModels;
@@ -122,7 +125,7 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		},
 		readRecord: (key) => records.read(key),
 		async watchRun(name, listener): Promise<RunWatch | undefined> {
-			const source = (await pullRequestSource(name)) ?? (await stewardSource(name));
+			const source = (await pullRequestSource(name)) ?? (await stewardSource(name)) ?? (await classifierSource(name));
 			if (source === undefined) return watchRow(name, listener);
 			let stopped = false;
 			let stop!: () => void;
@@ -233,6 +236,52 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 				paidBy: state.paidBy as PaidBy,
 				agents: state.agents.map((a) => ({ key: a.key, role: a.role as LiveAgent["role"] })),
 				stopOf: (key) => state.stops.find((s) => s.key === key)?.stop as AgentStop | undefined,
+			};
+		};
+	}
+
+	/** A Classifier run, which its ClassifierRun aggregate holds, with its one agent. */
+	async function classifierSource(name: string): Promise<Source | undefined> {
+		const runs = options.classifierRuns;
+		if (runs === undefined || !/#\d+\/classifier\//.test(name)) return undefined;
+		const id = objectKey(instance, name);
+		if ((await run(runs.get(id))).status === "None") return undefined;
+		return async () => {
+			const state = await run(runs.get(id));
+			const status = state.status === "Ended" ? (state.outcome === "done" ? "completed" : (state.outcome ?? "failed")) : "running";
+			const pr = /^(.+)#(\d+)$/.exec(state.pullRequest);
+			const row: RunRow = {
+				kind: "openship.classifier",
+				owner: id,
+				status,
+				paidBy: state.paidBy,
+				...(pr && { repo: pr[1]!, pullRequest: Number(pr[2]) }),
+				headSha: state.headSha,
+				agent: "approvals",
+				...(state.startedAt !== null && { startedAt: state.startedAt }),
+				...(state.endedAt !== null && { endedAt: state.endedAt }),
+			};
+			const asked = state.asked;
+			const agents =
+				asked === null
+					? []
+					: [
+							{
+								key: "classifier",
+								role: asked.role as LiveAgent["role"],
+								ask: {
+									role: asked.role as LiveAgent["role"],
+									output: { name: asked.output },
+									...(asked.checkout !== undefined && { checkout: asked.checkout }),
+									...(asked.tools !== undefined && { tools: asked.tools }),
+								},
+							},
+						];
+			return {
+				summary: summarize(name, row),
+				paidBy: state.paidBy as PaidBy,
+				agents,
+				stopOf: (key) => (key === "classifier" ? ((state.stop ?? undefined) as AgentStop | undefined) : undefined),
 			};
 		};
 	}
