@@ -13,7 +13,7 @@
 // The parts of an evaluation live in their own modules: the Governing Policies (`governing-policies.ts`), the Command
 // records (`commands.ts`), Withheld (`withheld.ts`), Reuse after a push (`reuse.ts`), the Classifier calls
 // (`classifier-calls.ts`), the people facts (`facts.ts`), the writes (`outcome.ts`), the wakes after a result
-// (`wakes.ts`) and the Merge queue stamp (`merge-queue.ts`).
+// (`wakes.ts`). The Merge queue stamp (`merge-queue.ts`) runs as a saga of the Repo (src/program/repo-runs.ts).
 import { defineWorkflow, type DurableRuntime, type Json, type RunContext, type StartRunResult } from "../runs/workflow.ts";
 import { diffFiles } from "../forge/diff.ts";
 import type { Forge, PullRequest, PullRequestRef, RepoRef, SubmittedReview } from "../forge/forge.ts";
@@ -36,7 +36,6 @@ import {
 	unusablePolicyResult,
 } from "./evaluate.ts";
 import { gatherFacts } from "./facts.ts";
-import { createMergeQueueStamp, type MergeGroupRequest } from "./merge-queue.ts";
 import { createPolicyChange, type PolicyChangeRequest } from "./policy-change.ts";
 import { createApprovalsOutput, type KeptApprovals } from "./outcome.ts";
 import { createGoverningPolicies, type GoverningPolicies } from "./governing-policies.ts";
@@ -95,7 +94,6 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	const governingPolicies = createGoverningPolicies(forge, options.defaultPolicy);
 	const output = createApprovalsOutput(forge);
 	const withheld = createWithheld(forge, options.evaluate);
-	const stamp = createMergeQueueStamp(forge, governingPolicies, { on: options.on });
 
 	/** The key of the queue in which the Runs of one pull request wait for each other. */
 	function pullRequestQueue(ref: PullRequestRef): string {
@@ -287,7 +285,7 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	}
 
 	return {
-		workflows: [workflow, stamp.workflow, policyChange.workflow],
+		workflows: [workflow, policyChange.workflow],
 		/**
 		 * Evaluate the Policy again after a Review of a head commit ended, when a Rule of the usable Governing Policies
 		 * reads the Review. No Policy, Policies that Open Ship cannot read with the diff, and Policies that cannot be used
@@ -305,10 +303,6 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		/** Evaluate each open pull request of a Repo again after a push changed the Policy. A redelivered push starts nothing. */
 		policyChanged(runtime: DurableRuntime, request: PolicyChangeRequest): Promise<StartRunResult> {
 			return policyChange.start(runtime, request);
-		},
-		/** Post the Merge queue stamp on a merge group commit. A redelivered event starts nothing. */
-		stampMergeGroup(runtime: DurableRuntime, request: MergeGroupRequest): Promise<StartRunResult> {
-			return stamp.start(runtime, request);
 		},
 				start(runtime: DurableRuntime, request: ApprovalsRequest): Promise<StartRunResult> {
 			const { repo } = request;

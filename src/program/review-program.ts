@@ -1,7 +1,7 @@
 // The Review, Approvals and the Steward on the Instance program. A pull request event or a Command reaches the
-// Dispatcher, which starts a Run on the pull request aggregate: a Review, an Approvals evaluation, a Classifier run, a
-// Repo config check or a Steward session. A Policy change Run and a Merge queue stamp start on the aggregate of their
-// Repo. The RunSteps policy carries each Run out, with the agent sessions for the Review, the Classifiers and the
+// Dispatcher, which starts a Run on the pull request aggregate: a Review, an Approvals evaluation, a Classifier run or a
+// Steward session. A Policy change Run starts on the aggregate of its Repo. The Repo aggregate holds the Repo config
+// checks and the Merge queue stamps, which a policy and a saga carry out (`repo-runs.ts`). The RunSteps policy carries each Run out, with the agent sessions for the Review, the Classifiers and the
 // Steward. A Steward round reaches its Sandbox through the `AI.Sandboxes` Layer of the Sandbox backend of its Instance.
 // The Instance aggregate keeps the Spend and the Personal sign-ins, and the Spend limits of the Instance config apply.
 import { join } from "node:path";
@@ -18,7 +18,7 @@ import { createDispatcher, type Dispatcher } from "../dispatcher/dispatcher.ts";
 import type { Clock, DurableRuntime, Json, Workflow } from "../runs/workflow.ts";
 import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "../forge/forge.ts";
 import { createGitHubForge } from "../forge/github.ts";
-import { type InstanceConfig, repoConfigCheckOptions, repoConfigOptions } from "../instance-config/instance-config.ts";
+import { type InstanceConfig, repoConfigOptions } from "../instance-config/instance-config.ts";
 import { createInstanceModels, INSTANCE_PAYS, type InstanceModels, type PaidBy } from "../models/models.ts";
 import { PersonalSignInRecords } from "../models/personal-sign-ins.ts";
 import { repoConfigLoader } from "../repo-config/repo-config.ts";
@@ -26,7 +26,6 @@ import { createReviewEngine, type ReviewEngine } from "../review/review.ts";
 import { createReviewStart, type ReviewStart } from "../review/start.ts";
 import { createApprovalsEngine } from "../approvals/approvals.ts";
 import { createClassifierEngine } from "../approvals/classifiers.ts";
-import { createRepoConfigCheck } from "../repo-config/config-check.ts";
 import { executionEnv } from "./coding-tools.ts";
 import { type HostTool } from "../runs/workflow.ts";
 import { backendDefinition } from "../sandbox/backends.ts";
@@ -47,6 +46,9 @@ import { AgentStopped, PullRequest, RefusePayment, runOwnerOf } from "./pull-req
 import { GitHubForgeLive } from "./forge-live.ts";
 import { LegacyRecords, legacyRecordsLive } from "./legacy-records.ts";
 import { RunList } from "./run-list.ts";
+import { Repo } from "./repo.ts";
+import { MergeQueueStamps, RepoConfigCheck, repoRunHandlers, RepoRunStarts, repoRunStartsLive, StampMergeGroup } from "./repo-runs.ts";
+import { repoRunSettingsLive } from "./repo-runs-live.ts";
 import { HostStops, NeverStops } from "./saga-runs.ts";
 import { type AgentAsked, agentAskedKey, type ConversationUsage, HostToolRunner, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
 import { DeliveryInbox, Dispatch } from "./delivery-inbox.ts";
@@ -85,7 +87,7 @@ export const githubProgramOptions = (log: (message: string, error?: unknown) => 
 
 /**
  * One Instance as the program runs it: its config, Forge, models, Spend, its engines (Review, Approvals, Classifiers,
- * Repo config check) and the Run host that they start Runs on.
+ * Steward) and the Run host that they start Runs on.
  */
 export interface InstanceRuntime {
 	readonly config: InstanceConfig;
@@ -96,7 +98,6 @@ export interface InstanceRuntime {
 	readonly review: ReviewEngine;
 	readonly reviewStart: ReviewStart;
 	readonly approvals: ApprovalsEngine;
-	readonly configCheck: RepoConfigCheck;
 	readonly steward: StewardEngine;
 	/** The Sandbox backend of the Instance, with the Sandbox lifecycle around its driver. */
 	readonly sandboxes: SandboxBackend;
@@ -116,7 +117,6 @@ export class InstanceRuntimes extends Context.Service<
 
 type PullRequests = Context.Service.Shape<typeof PullRequest>;
 type ApprovalsEngine = ReturnType<typeof createApprovalsEngine>;
-type RepoConfigCheck = ReturnType<typeof createRepoConfigCheck>;
 type Instances = Context.Service.Shape<typeof InstanceAggregate>;
 
 /** The aggregates of the Domain model, and a way to run their commands. */
@@ -363,9 +363,8 @@ const host = runHost({
 				},
 				reviewStart,
 			});
-			const configCheck = createRepoConfigCheck(forge, repoConfigCheckOptions(config.sandbox));
 			const workflows = new Map(
-				[...review.workflows, ...approvals.workflows, ...classifiers.workflows, ...configCheck.workflows, ...steward.workflows].map((w) => [
+				[...review.workflows, ...approvals.workflows, ...classifiers.workflows, ...steward.workflows].map((w) => [
 					w.name,
 					w as Workflow<any, any>,
 				]),
@@ -379,7 +378,6 @@ const host = runHost({
 				review,
 				reviewStart,
 				approvals,
-				configCheck,
 				steward,
 				sandboxes,
 				host,
@@ -592,9 +590,10 @@ const runInstancesLive = Layer.effect(
  * inboxes of the webhook deliveries with the policy that dispatches them, and the list of the Runs of each Instance.
  */
 export class OpenShip extends Domain.Model("OpenShip", {
-	aggregates: [PullRequest, InstanceAggregate, DeliveryInbox, StewardPushes],
+	aggregates: [PullRequest, InstanceAggregate, DeliveryInbox, StewardPushes, Repo],
 	views: [RunList],
-	policies: [RunSteps, Dispatch],
+	policies: [RunSteps, Dispatch, RepoConfigCheck, MergeQueueStamps],
+	sagas: [StampMergeGroup],
 }) {}
 
 /** The record that holds the `@open-ship review always` subscription of a pull request: the login of the commenter. */
@@ -610,11 +609,16 @@ export class RunRecords extends Context.Service<
 
 /**
  * The Dispatcher of an Instance, as the `Dispatch` policy runs it. `forge` is the Forge External System, so the reads
- * of the Dispatcher, its reactions and its refusal comments go through it. The targets start Runs on the Run host of the
- * Instance.
+ * of the Dispatcher, its reactions and its refusal comments go through it. The targets start the Runs of a Repo with a
+ * command on the Repo (`repoRuns`), and the other Runs on the Run host of the Instance.
  */
-export function instanceDispatcher(runtime: InstanceRuntime, forge: Forge): Dispatcher {
-	const { config, reviewStart, approvals, configCheck, steward, host, log } = runtime;
+export function instanceDispatcher(
+	instance: InstanceId,
+	runtime: InstanceRuntime,
+	forge: Forge,
+	repoRuns: Context.Service.Shape<typeof RepoRunStarts>,
+): Dispatcher {
+	const { config, reviewStart, approvals, steward, host, log } = runtime;
 	const repoConfigOf = repoConfigLoader(forge, config.repoDefaults, repoConfigOptions(config.sandbox));
 	return createDispatcher({
 		repos: config.repos,
@@ -626,9 +630,9 @@ export function instanceDispatcher(runtime: InstanceRuntime, forge: Forge): Disp
 		spend: runtime.spend.guard,
 		log: (message) => log(message),
 		targets: {
-			checkRepoConfig: (request) => configCheck.start(host, request),
+			checkRepoConfig: (request) => repoRuns.checkRepoConfig(instance, request),
 			evaluateApprovals: (request) => approvals.start(host, request),
-			stampMergeGroup: (request) => approvals.stampMergeGroup(host, request),
+			stampMergeGroup: (request) => repoRuns.stampMergeGroup(instance, request),
 			policyChanged: (request) => approvals.policyChanged(host, request),
 			setReviewSubscription: (pr, payer) => host.writeRecord(subscriptionKey(pr), payer ?? false),
 			startSteward: (request, spendStopped) => steward.request(host, request, spendStopped),
@@ -682,11 +686,11 @@ export function reviewProgram(
 	// Only the Steward tools see the `AI.Sandboxes` Layer: a harness that sees one opens a Sandbox of its own for each call.
 	const tools = stewardToolsLive.pipe(Layer.provide(roundSandboxesLive.pipe(Layer.provideMerge(roundSpecsLive))));
 	const agents = Layer.mergeAll(ReviewAgentsLive, StewardAgentsLive).pipe(Layer.provide(processes), Layer.provideMerge(tools));
-	const domain = OpenShip.layer(Layer.mergeAll(RunStepsLive, DispatchLive));
+	const domain = OpenShip.layer(Layer.mergeAll(RunStepsLive, DispatchLive.pipe(Layer.provide(repoRunStartsLive)), repoRunHandlers));
 	const program = Layer.mergeAll(inboxDeliveriesLive, runRecordsLive, bindDomain, dashboardsLive).pipe(
 		Layer.provideMerge(domain),
 		// The Forge External System and the stops of the host are for the sagas.
-		Layer.provide(Layer.mergeAll(agents, runInstancesLive, GitHubForgeLive, options.stops ?? NeverStops)),
+		Layer.provide(Layer.mergeAll(agents, runInstancesLive, GitHubForgeLive, repoRunSettingsLive, options.stops ?? NeverStops)),
 		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive)),
 		Layer.provideMerge(instanceRuntimesLive),
 		Layer.provideMerge(setupEndsLive),

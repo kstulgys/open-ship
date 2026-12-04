@@ -15,6 +15,7 @@ import { errorText, ForgeAccessError } from "../shared/errors.ts";
 import { Deliveries, DeliveryNotKept } from "./deliveries.ts";
 import { DeliveryInbox, Dispatch, deliveryEventOf, inboxIdOf, MarkDispatched, ReceiveDelivery, storedEvent } from "./delivery-inbox.ts";
 import { instanceOfKey } from "./instance-id.ts";
+import { RepoRunStarts } from "./repo-runs.ts";
 import { InstanceRuntimes, instanceDispatcher } from "./review-program.ts";
 
 /**
@@ -68,6 +69,7 @@ export const DispatchLive = Layer.unwrap(
 				const inboxes = yield* DeliveryInbox;
 				const runtimes = yield* InstanceRuntimes;
 				const ops = yield* Forge;
+				const repoRuns = yield* RepoRunStarts;
 				return ({ source, event }) => {
 					const delivery = deliveryEventOf(event);
 					const dispatch = Effect.gen(function* () {
@@ -76,7 +78,7 @@ export const DispatchLive = Layer.unwrap(
 						const runtime = yield* runtimes.of(instance);
 						const forge = yield* forgeOf(instance, runtime.forge).pipe(Effect.provideService(Forge, ops));
 						yield* Effect.promise(() =>
-							instanceDispatcher(runtime, forge)
+							instanceDispatcher(instance, runtime, forge, repoRuns)
 								.dispatch(delivery)
 								.catch((error: unknown) => {
 									if (error instanceof ForgeAccessError) runtime.log(`${error.message}. Open Ship did not act on this delivery.`);
