@@ -94,7 +94,7 @@ async function login(args: string[]): Promise<number> {
 			return 1;
 		}
 		// The Subscription sign-ins and the device ID of the Instance are in its Instance aggregate, the same on each node.
-		const { file } = await onInstanceStack(configPath, async () => {
+		const { where } = await onInstanceStack(configPath, async () => {
 			const { instanceDeviceId, subscriptionSignInsOf } = await import("./program/sign-in-commands.ts");
 			return Effect.gen(function* () {
 				const config = yield* stackConfig(configPath);
@@ -107,7 +107,7 @@ async function login(args: string[]): Promise<number> {
 				});
 			});
 		});
-		console.log(`Stored the Subscription sign-in for ${provider} in ${file}.`);
+		console.log(`Stored the Subscription sign-in for ${provider} in ${where}.`);
 		console.log(`Name it in the Instance config:\n\ncredentials:\n  ${provider}:\n    type: subscription\n    provider: ${provider}`);
 		return 0;
 	} catch (error) {
@@ -298,9 +298,9 @@ async function stackCommand(
 async function onInstanceStack<A>(configPath: string, command: () => Promise<Effect.Effect<A, unknown, any>>): Promise<A> {
 	// Loaded only here: this process enters Alchemy's runtime phase, where Durable Objects bind.
 	await import("./program/runtime-phase.ts");
-	const { gatewayRuntime, rivetProgram } = await import("./program/rivet-program.ts");
+	const { gatewayRuntime, selfHostedProgram } = await import("./program/rivet-program.ts");
 	const runtime = gatewayRuntime(process.env);
-	const program = rivetProgram({ configPath, env: process.env, log: (message) => console.error(message) }).pipe(Layer.provide(runtime));
+	const program = selfHostedProgram({ configPath, env: process.env, log: (message) => console.error(message) }).pipe(Layer.provide(runtime));
 	const effect = await command();
 	// The object host asks for the deploy providers in its type only: a caller deploys nothing.
 	return Effect.runPromise(effect.pipe(Effect.provide(Layer.merge(program, runtime))) as Effect.Effect<A, unknown>);
@@ -341,8 +341,8 @@ async function serve(args: string[]): Promise<number> {
 		}
 		// Loaded only here: this process enters Alchemy's runtime phase, where Durable Objects bind.
 		await import("./program/runtime-phase.ts");
-		const { gatewayRuntime, rivetProgram } = await import("./program/rivet-program.ts");
-		const program = rivetProgram({ configPath, env: process.env, log: (message, error) => console.error(message, ...(error === undefined ? [] : [error])) });
+		const { gatewayRuntime, selfHostedProgram } = await import("./program/rivet-program.ts");
+		const program = selfHostedProgram({ configPath, env: process.env, log: (message, error) => console.error(message, ...(error === undefined ? [] : [error])) });
 		server = await serveProgram({ program: program.pipe(Layer.provide(gatewayRuntime(process.env))) as never, host: address.host, port: address.port });
 	} catch (error) {
 		if (error instanceof InstanceConfigError) {

@@ -129,7 +129,7 @@ Use the stage of your deploy in place of `prod`. `RIVET_TOKEN` is the admin toke
 - [Fly](hosting/fly.md): the control plane, the nodes and the server on Fly Machines, with no Docker on your computer.
 - [Hetzner](hosting/hetzner.md): the control plane, the nodes and the server on Hetzner Cloud servers.
 - [Rivet Cloud](hosting/rivet-cloud.md): the control plane and the nodes on Rivet Cloud, and the server on Fly.
-- [Kubernetes, AWS and GCP](hosting/kubernetes.md): one-line changes that Alchemy offers, which this repository does not test.
+- [Kubernetes, AWS and GCP](hosting/kubernetes.md): the edits that a move to one of these clouds takes. This repository does not test them.
 - [Railway](hosting/railway.md): the Railway template of 0.3 is retired. The page says what replaces it.
 - [Upgrade from 0.3](hosting/upgrade-0.3.md): move a 0.3 Instance to an Instance stack, with its Personal sign-ins and the Spend of the month.
 

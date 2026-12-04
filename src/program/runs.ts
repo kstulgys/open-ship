@@ -1,7 +1,7 @@
 // The Runs of the Instance program. A Run of a Durable workflow (`defineWorkflow`) starts with a command to the pull
 // request aggregate, and the RunSteps policy carries out its steps: it runs the step that the aggregate names, then
 // records the next step and its state there. A policy runs at least once, so a step that a restart cuts off runs again,
-// as a step of the old runtime does. Each step stays idempotent, and an agent session answers a repeated request from
+// with the same input and state. Each step stays idempotent, and an agent session answers a repeated request from
 // what it stored.
 //
 // A step can sleep, as a Steward session does between its events. A signal puts an event in the inbox of the Run and
@@ -16,7 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { type DurableRuntime, type Json, type AgentRequest, type RunContext, type SignalRunResult, type StartRunResult, type StepResult, type Workflow } from "../runs/workflow.ts";
 import { ModelPaymentRefused, notPaidStop, PersonalSignInRejected, RunStopError, type RunStop, SpendLimitReached, spendStop } from "../runs/stops.ts";
-import { type InstanceModels, INSTANCE_PAYS, isPaymentRequired, type PaidBy } from "../models/models.ts";
+import { type InstanceModels, INSTANCE_PAYS, type PaidBy } from "../models/models.ts";
 import type { SpendGuard, SpendStop } from "../spend/spend.ts";
 import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
 import { type InstanceId, instanceOfKey } from "./instance-id.ts";
@@ -40,7 +40,7 @@ import { ClaimRequest, RequestClaims, requestClaimsId } from "./request-claims.t
 import { type AgentAsk, agentAskedKey, type ForgeFailure, forgeErrorOf, type LiveAgent, liveAgentKey, ReviewAgents } from "./review-agents.ts";
 import { roundKey, StewardAgents } from "./steward-agent.ts";
 
-/** How many times a step runs before its transient error fails the Run, and the wait before each retry: as the old runtime. */
+/** How many times a step runs before its transient error fails the Run, and the wait before each retry. */
 const STEP_ATTEMPTS = 3;
 const STEP_RETRY_DELAYS_MS = [1_000, 5_000];
 
@@ -94,8 +94,8 @@ export function runRecords(prs: PullRequests, run: RunPromise, instance: Instanc
 }
 
 /**
- * The part of the Durable runtime that starts and signals Runs and reads and writes records, for the modules that start
- * a Review or a Steward session. Listing and watching Runs throw: the dashboard reads the Runs through `programRuns`.
+ * The Durable runtime of an Instance: it starts and signals Runs and reads and writes records, for the modules that start
+ * a Review or a Steward session. The dashboard reads the Runs through `programRuns`.
  */
 export function runHost(options: {
 	readonly instance: InstanceId;
@@ -113,9 +113,6 @@ export function runHost(options: {
 	readonly track?: (owner: string) => Promise<void>;
 }): DurableRuntime {
 	const { instance, prs, models, run, claims } = options;
-	const missing = (name: string) => () => {
-		throw new Error(`${name} is not on the Instance program yet`);
-	};
 	return {
 		async startRun(workflow, request) {
 			const roles = workflow.spend?.roles(request.input) ?? [];
@@ -166,8 +163,6 @@ export function runHost(options: {
 			const receipt = await run(claims.send(new ClaimRequest({ claims: requestClaimsId(instance), requestId, ...(at !== undefined && { at }) })));
 			return receipt.reply.claimed;
 		},
-		listRuns: missing("listRuns"),
-		watchRun: missing("watchRun"),
 		close: async () => {},
 	};
 }
@@ -193,6 +188,11 @@ function runContext(options: {
 }): RunContext {
 	const { instance, runName, prs, agents, steward, run } = options;
 	const errors = new Map<string, string | undefined>();
+	/** Whether the session of agent `key` sent `RefusePayment` during this step. */
+	const paymentRefused = async (key: string) => {
+		const state = await run(prs.get(pullRequestIdOf(instance, runName)));
+		return state.runs[runName]?.refused?.includes(key) ?? false;
+	};
 	/** What the agent of `key` is asked, as `AgentRequest` gives it. */
 	const ask = (request: AgentRequest<unknown>): AgentAsk => ({
 		role: request.role,
@@ -241,7 +241,7 @@ function runContext(options: {
 				answer = await run(agents.run(instance, runName, key, ask(request)));
 			}
 			errors.set(key, answer.error);
-			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer);
+			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer, () => paymentRefused(key));
 			return answer.value as never;
 		},
 		async agentWithin(key, request, budget) {
@@ -262,7 +262,7 @@ function runContext(options: {
 			);
 			errors.set(key, answer.error);
 			if (answer.over !== undefined) return { value: undefined, stopped: answer.over, costUsd: answer.costUsd ?? 0 };
-			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer);
+			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer, () => paymentRefused(key));
 			return { value: answer.value as never, costUsd: 0 };
 		},
 		releaseWorkspace: (sandboxId) => steward.release(sandboxId),
@@ -283,13 +283,15 @@ function runContext(options: {
 }
 
 /**
- * Stop the Run when an agent ended with no output for a reason that a Run of the old runtime stopped at: a response
+ * Stop the Run when an agent ended with no output for one of these reasons: a response
  * reached a Spend limit, the provider rejected the Personal sign-in that pays, or the provider refused a call with 402.
+ * `paymentRefused` reads the 402 from the aggregate of the Run, where the session sent `RefusePayment`.
  */
 async function stopOnAnswer(
 	paidBy: PaidBy,
 	models: InstanceModels,
 	answer: { readonly error: string | undefined; readonly stopped?: SpendStop; readonly forge?: ForgeFailure },
+	paymentRefused: () => Promise<boolean>,
 ): Promise<void> {
 	// The Spend check of the session could not read the Forge: the Run stops, and the next event starts it again.
 	if (answer.forge) throw forgeErrorOf(answer.forge);
@@ -299,7 +301,7 @@ async function stopOnAnswer(
 		const signIn = await models.personalSignIns?.read(paidBy.login).catch(() => undefined);
 		if (signIn?.state === "needs-reconnect") throw new PersonalSignInRejected(paidBy);
 	}
-	if (answer.error !== undefined && isPaymentRequired(answer.error)) throw new ModelPaymentRefused();
+	if (await paymentRefused()) throw new ModelPaymentRefused();
 }
 
 /** What a step gave: the next step and its state, or the end of the Run. `stopped`: a Spend limit or a refused payment ended it. */
@@ -313,7 +315,7 @@ function outcomeOf(result: StepResult<Json>): StepOutcome {
 }
 
 /**
- * Run one step, as the old runtime does: a transient error runs it again, up to `STEP_ATTEMPTS` times in all. When it
+ * Run one step: a transient error runs it again, up to `STEP_ATTEMPTS` times in all. When it
  * still fails, `fail` completes what the Run owns on the Forge, and the Run ends as failed. Without access to the
  * Forge, the Run ends and the next event starts it again. A limit that can lift later (a monthly Spend limit, a 402)
  * pauses a workflow that can pause, such as a Steward session; it stops any other Run.
@@ -339,7 +341,7 @@ async function runStep(
 			if (stop.pausable && spend?.pause) return outcomeOf(await spend.pause(input, state, run, stop));
 			await spend?.stop(input, state, run, stop);
 		} catch (error) {
-			log("Durable runtime report", error);
+			log(`Run ${run.runName}: the stop at the step ${phase} failed`, error);
 			return { end: "failed" };
 		}
 		return { end: "stopped" };
@@ -363,15 +365,15 @@ async function runStep(
 				return { end: "failed" };
 			}
 			if (workflow.fail && attempt < STEP_ATTEMPTS && isTransientError(error)) {
-				log("Durable runtime report", error);
+				log(`Run ${run.runName}: the step ${phase} failed, and runs again`, error);
 				await new Promise((resolve) => setTimeout(resolve, STEP_RETRY_DELAYS_MS[attempt - 1]));
 				continue;
 			}
-			log("Durable runtime report", error);
+			log(`Run ${run.runName}: the step ${phase} failed`, error);
 			try {
 				await workflow.fail?.(input, state, run, error);
 			} catch (failure) {
-				log("Durable runtime report", failure);
+				log(`Run ${run.runName}: the fail handler of ${workflow.name} failed`, failure);
 			}
 			return { end: "failed" };
 		}

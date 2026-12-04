@@ -87,7 +87,8 @@ export function assetFiles(): readonly { readonly path: string; readonly body: B
 export function assetResponse(path: string): Response {
 	const found = load().byPath.get(path);
 	if (!found) return new Response("not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-	return new Response(found.body, {
+	// A Uint8Array over its own ArrayBuffer: the DOM type of a Response body takes it, and a Node Buffer it does not.
+	return new Response(new Uint8Array(found.body), {
 		status: 200,
 		headers: {
 			"content-type": found.type,

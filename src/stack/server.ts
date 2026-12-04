@@ -10,9 +10,9 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { InstanceConfigSource } from "../program/config-source.ts";
 import { ControlPlane } from "../program/control-plane.ts";
-import { OpenShipObjects, ProgramPool, rivetProgram } from "../program/rivet-program.ts";
+import { OpenShipObjects, ProgramPool, selfHostedProgram } from "../program/rivet-program.ts";
 import { httpApp } from "../program/routes.ts";
-import { InstancePool } from "./cluster.ts";
+import { InstancePool } from "./instance-pool.ts";
 import { secretNames } from "./host.ts";
 import PoolHealth from "./pool-health.ts";
 
@@ -83,7 +83,7 @@ export const serverProgram = Effect.gen(function* () {
 		yield* Layer.build(OpenShipObjects.pipe(Layer.provide(StackProgramPool)));
 		return { fetch: Effect.die(new Error("The Instance server serves only where it runs")) };
 	}
-	const program = rivetProgram({
+	const program = selfHostedProgram({
 		configPath: process.env.OPEN_SHIP_CONFIG ?? `${DATA_DIR}/open-ship.yml`,
 		env: process.env,
 		log: console.log,

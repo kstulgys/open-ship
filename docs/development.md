@@ -13,10 +13,16 @@ CI runs on your machine, not on GitHub Actions. Run it before you push:
 
 ```sh
 bun run ci                  # bun install, typecheck, tests, then the deploy smoke test of the Instance stack on Docker (needs Docker, curl and openssl)
-SKIP_IMAGE=1 bun run ci     # with no Docker: install, typecheck and tests only (needs only Bun)
+SKIP_SMOKE=1 bun run ci     # with no Docker: install, typecheck and tests only (needs only Bun)
 ```
 
 With Docker, the tests also run the Steward in the Docker Sandbox, a Sandbox environment in Docker, and a round through a remote Docker host (`tcp://` with TLS, which also needs openssl, and `ssh://`, which also needs sshd). Without Docker, these tests are skipped.
+
+## Patched dependencies
+
+`patches/alchemy@2.0.0-beta.88.patch` changes how Alchemy packs a Redacted value into the environment of a runtime, so the stack state keeps each secret sealed. open-ship-cloud has the same file. When you change the patch or the `alchemy` version, change both repositories together.
+
+`pi-durable-harness` in `package.json` is `@earendil-works/pi-durable` at the version that `@alchemy.run/pi` pins. The Pi harness stores its sessions in the records of that version, so `src/program/rivet-storage.ts` imports its SQLite storage from it. When you change the `@alchemy.run/pi` version, set `pi-durable-harness` to the pi-durable version that it pins.
 
 ## Dashboard fixture pages
 

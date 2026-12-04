@@ -6,7 +6,7 @@ import { DEFAULT_SIGN_IN_KEY_ENV } from "../instance-config/instance-config.ts";
 
 /**
  * The hosts that an Instance stack runs on. `rivet-cloud` runs the control plane and the nodes on Rivet Cloud, and the
- * HTTP server on Fly. Kubernetes, AWS and GCP are Alchemy swaps that this repo does not test.
+ * HTTP server on Fly. docs/hosting/kubernetes.md gives the edits for Kubernetes, AWS and GCP, which this repo does not test.
  */
 export const HOSTS = ["docker", "fly", "hetzner", "rivet-cloud"] as const;
 export type HostName = (typeof HOSTS)[number];

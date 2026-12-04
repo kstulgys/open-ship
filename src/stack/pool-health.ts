@@ -2,7 +2,7 @@
 // plane, to prove that the control plane answers and that a node of the pool runs the Instance program.
 import * as Rivet from "@alchemy.run/rivet";
 import * as Effect from "effect/Effect";
-import { InstancePool } from "./cluster.ts";
+import { InstancePool } from "./instance-pool.ts";
 
 export default class PoolHealth extends Rivet.DurableObject<PoolHealth>()(
 	"PoolHealth",

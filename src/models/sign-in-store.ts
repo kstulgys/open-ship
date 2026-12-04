@@ -75,7 +75,7 @@ export class Sealer {
 }
 
 /** One JSON value in one encrypted file, read and written under the lock. */
-export class SealedFile<T> {
+export class SealedFile<T> implements SealedValue<T> {
 	readonly file: string;
 	readonly #sealer: Sealer;
 	#chain: Promise<unknown> = Promise.resolve();
@@ -83,6 +83,11 @@ export class SealedFile<T> {
 	private constructor(file: string, secret: string) {
 		this.file = file;
 		this.#sealer = new Sealer(secret);
+	}
+
+	/** Where the value is kept, for messages: the file path. */
+	get where(): string {
+		return this.file;
 	}
 
 	/** Open the file. Throws `SignInStoreError` when the file exists and the key cannot decrypt it. */
@@ -180,7 +185,7 @@ export class SealedFile<T> {
 /** One sealed JSON value, wherever it is kept: `SealedFile` or `SealedRecord`. */
 export interface SealedValue<T> {
 	/** Where the value is kept, for messages: a file path, or a name such as "the Instance aggregate". */
-	readonly file: string;
+	readonly where: string;
 	read(): Promise<T | undefined>;
 	update(change: (current: T | undefined) => Promise<T | undefined>): Promise<T | undefined>;
 }
@@ -197,14 +202,14 @@ const RECORD_WRITE_ATTEMPTS = 10;
 
 /** One JSON value sealed in a record. A write that another process made first makes `update` read and change it again. */
 export class SealedRecord<T> implements SealedValue<T> {
-	readonly file: string;
+	readonly where: string;
 	readonly #cell: SealedCell;
 	readonly #sealer: Sealer;
 	#chain: Promise<unknown> = Promise.resolve();
 
 	/** `where`: the name of the record in messages, such as "the Instance aggregate". */
 	constructor(cell: SealedCell, secret: string, where: string) {
-		this.file = where;
+		this.where = where;
 		this.#cell = cell;
 		this.#sealer = new Sealer(secret);
 	}
@@ -214,15 +219,29 @@ export class SealedRecord<T> implements SealedValue<T> {
 	}
 
 	update(change: (current: T | undefined) => Promise<T | undefined>): Promise<T | undefined> {
+		return this.#write(change);
+	}
+
+	/** Delete the value. A record that holds no value stays as it is. */
+	async remove(): Promise<void> {
+		await this.#write(async () => null);
+	}
+
+	/**
+	 * Write what `change` gives for the value as it is now, after the earlier writes of this process. `undefined` keeps
+	 * the value, and `null` deletes it. When another process wrote first, read and change the value again.
+	 */
+	#write(change: (current: T | undefined) => Promise<T | null | undefined>): Promise<T | undefined> {
 		const run = this.#chain.then(async () => {
 			for (let attempt = 1; ; attempt++) {
 				const record = await this.#cell.read();
 				const current = await this.#open(record);
 				const next = await change(current);
-				if (next === undefined) return current;
+				if (next === undefined || (next === null && record.sealed === undefined)) return current;
 				// The salt of the value before keeps the derived key, so a refresh costs no new scrypt run.
-				if (await this.#cell.write(record.revision, await this.#sealer.seal(next, record.sealed?.salt))) return next;
-				if (attempt >= RECORD_WRITE_ATTEMPTS) throw new SignInStoreError(`${this.file} changed ${attempt} times during one write`);
+				const sealed = next === null ? undefined : await this.#sealer.seal(next, record.sealed?.salt);
+				if (await this.#cell.write(record.revision, sealed)) return next ?? undefined;
+				if (attempt >= RECORD_WRITE_ATTEMPTS) throw new SignInStoreError(`${this.where} changed ${attempt} times during one write`);
 			}
 		});
 		this.#chain = run.catch(() => undefined);
@@ -234,18 +253,19 @@ export class SealedRecord<T> implements SealedValue<T> {
 		try {
 			return await this.#sealer.open<T>(record.sealed);
 		} catch (error) {
-			throw new SignInStoreError(`cannot decrypt ${this.file}: the key is wrong or the record is damaged`, { cause: error });
+			throw new SignInStoreError(`cannot decrypt ${this.where}: the key is wrong or the record is damaged`, { cause: error });
 		}
 	}
 }
 
 /** The Subscription sign-ins of the Instance, by provider ID. */
 export class SignInStore implements CredentialStore {
-	readonly file: string;
+	/** Where the sign-ins are kept, for messages. */
+	readonly where: string;
 	readonly #sealed: SealedValue<Contents>;
 
 	constructor(sealed: SealedValue<Contents>) {
-		this.file = sealed.file;
+		this.where = sealed.where;
 		this.#sealed = sealed;
 	}
 

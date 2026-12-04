@@ -36,4 +36,4 @@ The maintainers checked this host with a plan only, which stops at the first cal
 
 ## Nodes on Railway
 
-Rivet Cloud can take nodes from any cloud that reaches it, Railway too. Alchemy has a Railway pool, `RivetRailway.ServicePool` from `@alchemy.run/rivet/Railway`. To use it, change the `rivet-cloud` line of `pools` in `src/stack/cluster.ts` to that pool, and add `@alchemy.run/railway` and its token. This repository does not test that change. Railway keeps the token of the control plane and each secret of the nodes as plain service variables, which each person who can read the variables of the project can read.
+Rivet Cloud can take nodes from any cloud that reaches it, Railway too. Alchemy has a Railway pool, `RivetRailway.ServicePool` from `@alchemy.run/rivet/Railway`. To use it, change the `rivet-cloud` line of `pools` in `src/stack/instance-pool.ts` to that pool, and add `@alchemy.run/railway` and its token. This repository does not test that change. Railway keeps the token of the control plane and each secret of the nodes as plain service variables, which each person who can read the variables of the project can read.

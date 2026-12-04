@@ -9,10 +9,12 @@ import { stepKey } from "../src/program/runs.ts";
 import {
 	DuplicateRequest,
 	EndRun,
+	PaymentRefused,
 	PullRequest,
 	pullRequestOf,
 	RecordStep,
 	RecordWritten,
+	RefusePayment,
 	RunActive,
 	RunEnded,
 	RunExists,
@@ -66,6 +68,15 @@ describe("The pull request aggregate", () => {
 			Story.replied({ run: `${REVIEW}/2` }),
 			Story.when(start("d-3", "when-idle")),
 			Story.rejected(new RunActive()),
+		));
+
+	it("records a 402 refusal of an agent session for a running Run only", () =>
+		run(
+			Story.given(pr, started(REVIEW, "d-1")),
+			Story.when(new RefusePayment({ pullRequest: ID, run: REVIEW, agent: "lens/correctness" })),
+			Story.then(pr, new PaymentRefused({ run: REVIEW, agent: "lens/correctness" })),
+			Story.when(new RefusePayment({ pullRequest: ID, run: "acme/app#7/review/other", agent: "lens/correctness" })),
+			Story.then(pr),
 		));
 
 	it("records the result of a step once: a step that runs again after a restart records nothing", () =>

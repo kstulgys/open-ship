@@ -3,9 +3,10 @@
 // next node. @alchemy.run/pi ships storage for Cloudflare Durable Objects, a SQLite file and memory, but none for Rivet.
 import * as Pi from "@alchemy.run/pi";
 // The SQLite storage of the pi-durable that @alchemy.run/pi runs on (1.5), not of the one that Open Ship depends on (1.7):
-// the harness reads and writes the records of its own version.
-import type { SqliteDatabase, SqliteExecutor, SqliteValue } from "../../node_modules/@alchemy.run/pi/node_modules/@earendil-works/pi-durable/dist/storage/sqlite/index.js";
-import { SqliteStorage } from "../../node_modules/@alchemy.run/pi/node_modules/@earendil-works/pi-durable/dist/storage/sqlite/index.js";
+// the harness reads and writes the records of its own version. package.json names that version `pi-durable-harness`.
+// Keep it at the version that @alchemy.run/pi pins.
+import type { SqliteDatabase, SqliteExecutor, SqliteValue } from "pi-durable-harness/storage/sqlite";
+import { SqliteStorage } from "pi-durable-harness/storage/sqlite";
 import { Callbacks } from "alchemy/Callback";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

@@ -21,9 +21,9 @@
     "@alchemy.run/ai": "2.0.0-beta.88",
     "@alchemy.run/docker": "2.0.0-beta.88",
     "@alchemy.run/domain": "2.0.0-beta.88",
-    "@alchemy.run/pi": "2.0.0-beta.88",
     "@alchemy.run/fly": "2.0.0-beta.88",
     "@alchemy.run/hetzner": "2.0.0-beta.88",
+    "@alchemy.run/pi": "2.0.0-beta.88",
     "@alchemy.run/rivet": "2.0.0-beta.88",
     "@earendil-works/chord": "1.7.0",
     "@earendil-works/pi-ai": "1.7.0",
@@ -38,6 +38,7 @@
     "alchemy": "2.0.0-beta.88",
     "e2b": "2.66.0",
     "effect": "4.2.0",
+    "pi-durable-harness": "npm:@earendil-works/pi-durable@1.5.0",
     "rivetkit": "3.1.2",
     "yaml": "2.9.1"
   },
@@ -53,4 +54,3 @@
     "alchemy@2.0.0-beta.88": "patches/alchemy@2.0.0-beta.88.patch"
   }
 }
-

@@ -21,7 +21,7 @@ import { isImageProgram, makePoolLayer } from "./pool-host.js";
 export const NODE_IMAGE_CONTEXT = fileURLToPath(new URL("./node-image", import.meta.url));
 
 /** The version of the pi-env package that the deploy resolves, which the node image installs. Read at deploy only. */
-function piEnvVersion(): string {
+export function piEnvVersion(): string {
 	// packagedDaemon gives <package>/bin/pi-env-linux-x64/pi-env.
 	const root = dirname(dirname(dirname(packagedDaemon({ platform: "linux", arch: "x64" }))));
 	return (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }).version;

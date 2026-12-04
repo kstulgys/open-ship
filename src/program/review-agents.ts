@@ -1,7 +1,7 @@
 // The agents of a Review on the Pi harness. Each Lens, the verifier and the follow-up of an earlier Finding is an
 // AI.Process, and the verifier and the follow-up each have a Deep form that runs on the deep_verifier role. A session
 // reads the read-only checkout of the head commit with read, grep, find and ls, and ends by calling its output tool,
-// as a subagent of the old runtime does.
+// and the session ends there.
 import * as AI from "@alchemy.run/ai";
 import { MentionTypeId } from "@alchemy.run/ai/Process";
 import * as Pi from "@alchemy.run/pi";
@@ -69,6 +69,11 @@ export interface SessionModels {
 	/** The Spend limit that the Run reached, when its calls can go to the Instance Credential; `undefined` otherwise. */
 	reached(): Promise<SpendStop | undefined>;
 	/**
+	 * Tell the Run that the model provider refused a call of this session with HTTP 402: send `RefusePayment` with the
+	 * session key to the aggregate of the Run.
+	 */
+	refusePayment(): Promise<void>;
+	/**
 	 * What the Run asked of this agent, for a process that runs on the Model role that the Run names (a Classifier): the
 	 * Model role, and the cost budget of the conversation in US dollars.
 	 */
@@ -101,14 +106,13 @@ const OUTPUT_TOOLS = new Set(["submit_findings", "submit_verdict", "submit_follo
 
 /**
  * The start of the answer that a session gets in place of a model answer when the conversation passed the cost budget
- * of its agent. The cost of the conversation follows as JSON. The session ends there, as a subagent of the old runtime
- * that `agentWithin` aborted at its budget.
+ * of its agent. The cost of the conversation follows as JSON. The session ends there.
  */
 export const BUDGET_STOP = "Open Ship agent budget reached: ";
 
 /**
  * The start of the answer that a session gets in place of a model answer when the model call fails. The Run reads the
- * error from it, as the old runtime read the failure of a subagent. Pi does not try the call again.
+ * error from it. Pi does not try the call again.
  */
 export const MODEL_ERROR = "Open Ship model error: ";
 
@@ -120,7 +124,7 @@ export const SPEND_STOP = "Open Ship Spend limit reached: ";
 
 /**
  * The answer of a session whose Spend check could not read the Forge, such as a Repo config through a token broker
- * that fails: the Run stops as a Run of the old runtime stopped at a `ForgeAccessError`, and the next event starts it
+ * that fails: the Run stops at a `ForgeAccessError`, and the next event starts it
  * again. JSON of `ForgeFailure` follows it.
  */
 export const FORGE_ERROR = "Open Ship Forge error: ";
@@ -243,11 +247,10 @@ function addUsage(a: ConversationUsage | undefined, b: ConversationUsage): Conve
 /**
  * The LanguageModel of a Model role: each call goes through the pi-ai model collection of the session's Instance, to the
  * model that the Instance config maps to the role for the Payer of the session's Run. A call after the output tool
- * answers without a model call, so a session ends where a subagent of the old runtime ended.
+ * answers without a model call, so the session ends after its output tool.
  *
  * After each response, it records the Spend of the conversation and asks whether the Run reached a Spend limit. When it
- * did, the next call answers `SPEND_STOP` without a model call, so the session ends before its next model call, as a
- * subagent of the old runtime did. A call that fails with a passing error is made again, and a 402 is never made again.
+ * did, the next call answers `SPEND_STOP` without a model call, so the session ends before its next model call. A call that fails with a passing error is made again, and a 402 is never made again.
  */
 export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<LanguageModel.LanguageModel, never, RunModels> =>
 	Layer.effect(
@@ -272,7 +275,14 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 					const maxTurns = models.asked.maxTurns;
 					if (maxTurns !== undefined && turnsSinceInput(options.prompt) >= maxTurns) return textParts(`The agent took its limit of ${maxTurns} turns.`);
 					const role = fixed === "asked" ? models.asked.role : fixed;
-					const answer = yield* Effect.promise(async () => {
+					// One model call: its answer, or `retry` for an error that passes, such as a 5xx or a rate limit.
+					type Attempt =
+						| { readonly answer: AssistantMessage }
+						| { readonly error: string }
+						| { readonly spent: number }
+						| { readonly forge: ForgeFailure }
+						| { readonly retry: true };
+					const answer = yield* Effect.gen(function* () {
 						let mapped: { readonly provider: string; readonly modelId: string };
 						let named: ModelRoleName;
 						try {
@@ -282,38 +292,49 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 						} catch (error) {
 							return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
 						}
-						usage ??= new Map(await models.recorded());
+						const known = usage ?? (usage = new Map(yield* Effect.promise(() => models.recorded())));
 						const name = `${mapped.provider}/${mapped.modelId}`;
-						for (let attempt = 1; ; attempt++) {
-							let answer: AssistantMessage;
-							try {
-								answer = await models.complete(mapped, piContext(options.prompt, options.tools, models.asked.instructions));
-							} catch (error) {
-								return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
-							}
-							const sum = addUsage(usage.get(name), usageOf(answer));
-							usage.set(name, sum);
-							await models.record(named, mapped.provider, mapped.modelId, sum);
-							if (answer.stopReason !== "error" && answer.stopReason !== "aborted") {
-								// An answer past the cost budget is dropped, as the old runtime aborted the subagent at its budget.
-								const budget = models.asked.costUsd;
-								const cost = [...usage.values()].reduce((total, used) => total + used.cost, 0);
-								if (budget !== undefined && cost >= budget) return { spent: cost };
+						const attempt = (count: number): Promise<Attempt> =>
+							(async () => {
+								let answer: AssistantMessage;
 								try {
-									reached = await models.reached();
+									answer = await models.complete(mapped, piContext(options.prompt, options.tools, models.asked.instructions));
 								} catch (error) {
-									if (error instanceof ForgeAccessError) return { forge: { message: error.message, detail: error.detail } satisfies ForgeFailure };
-									throw error;
+									return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
 								}
-								return { answer };
-							}
-							const errorMessage = answer.errorMessage ?? "no message";
-							// The account that pays has reached its payment limit: another call would be refused too.
-							if (isPaymentRefusal(answer)) return { error: modelErrorText(paymentRefusalText(answer.errorMessage)) };
-							if (attempt >= MODEL_ATTEMPTS || answer.stopReason === "aborted" || !isRetryableAssistantError(answer)) {
-								return { error: modelErrorText(errorMessage) };
-							}
-							await new Promise((resolve) => setTimeout(resolve, MODEL_RETRY_DELAYS_MS[attempt - 1]));
+								const sum = addUsage(known.get(name), usageOf(answer));
+								known.set(name, sum);
+								await models.record(named, mapped.provider, mapped.modelId, sum);
+								if (answer.stopReason !== "error" && answer.stopReason !== "aborted") {
+									// An answer past the cost budget is dropped: the agent stops at its budget.
+									const budget = models.asked.costUsd;
+									const cost = [...known.values()].reduce((total, used) => total + used.cost, 0);
+									if (budget !== undefined && cost >= budget) return { spent: cost };
+									try {
+										reached = await models.reached();
+									} catch (error) {
+										if (error instanceof ForgeAccessError) return { forge: { message: error.message, detail: error.detail } satisfies ForgeFailure };
+										throw error;
+									}
+									return { answer };
+								}
+								// The account that pays has reached its payment limit: another call would be refused too. The Run learns it
+								// from the command, and the error text only says why the session ended.
+								if (isPaymentRefusal(answer)) {
+									await models.refusePayment();
+									return { error: modelErrorText(paymentRefusalText(answer.errorMessage)) };
+								}
+								if (count >= MODEL_ATTEMPTS || answer.stopReason === "aborted" || !isRetryableAssistantError(answer)) {
+									return { error: modelErrorText(answer.errorMessage ?? "no message") };
+								}
+								return { retry: true };
+							})();
+						for (let count = 1; ; count++) {
+							const result = yield* Effect.promise(() => attempt(count));
+							if (!("retry" in result)) return result;
+							// The wait runs on the Effect clock (the test clock in tests). A stop of the host during the wait interrupts it,
+							// and the session makes the call again when it resumes.
+							yield* Effect.sleep(MODEL_RETRY_DELAYS_MS[count - 1]!);
 						}
 					});
 					if ("spent" in answer) {
@@ -321,8 +342,8 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 						return textParts(`${BUDGET_STOP}${JSON.stringify({ cost: spent })}`);
 					}
 					if ("forge" in answer) return textParts(`${FORGE_ERROR}${JSON.stringify(answer.forge)}`);
-					if (answer.error !== undefined) return textParts(`${MODEL_ERROR}${answer.error}`);
-					return answerParts(answer.answer!);
+					if ("error" in answer) return textParts(`${MODEL_ERROR}${answer.error}`);
+					return answerParts(answer.answer);
 				});
 			return yield* LanguageModel.make({
 				generateText: (options) => call(options) as never,
@@ -410,7 +431,7 @@ const CHECKOUT_PARAMETERS: Readonly<Record<string, Schema.Top>> = {
 	}),
 };
 
-/** One checkout tool of the old runtime, run in the checkout that the session keeps. A refused path is an error result. */
+/** One checkout tool (see `CHECKOUT_TOOLS`), run in the checkout that the session keeps. A refused path is an error result. */
 function checkoutTool(registration: ToolRegistration) {
 	return AI.Tool(
 		registration.name,

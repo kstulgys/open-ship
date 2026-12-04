@@ -157,6 +157,9 @@ describe("The `open-ship-steward-working` label", () => {
 		instance.steward.reply(fauxAssistantMessage("", { stopReason: "error", errorMessage: "529 Overloaded" }));
 
 		await instance.sendComment(pr, "@open-ship steward");
+		// The round makes the failed call again after 1 second on the Instance clock.
+		await instance.forge.waitFor(() => instance!.steward.calls === 1);
+		instance.clock.advance(1_000);
 		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /pushed no change/) === 1);
 		await instance.forge.waitFor(() => !labels(instance!, pr).includes(WORKING));
 		expect(labels(instance, pr)).toEqual([WATCHED]);

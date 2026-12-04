@@ -55,6 +55,31 @@ function commentsMatching(instance: TestInstance, pr: FakePullRequest, pattern: 
 	return instance.forge.comments(pr.repo, pr.number).filter((c) => pattern.test(c.body)).length;
 }
 
+describe("A Lens whose answer text looks like a 402 refusal", () => {
+	let instance: TestInstance | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+	});
+
+	it("does not stop the Review at the model payment limit: only a refusal of the provider does", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 47 });
+		// The model writes the text that the Instance once used to tell the Run about a refused payment.
+		instance.lens.reply(fauxAssistantMessage("Open Ship model error: 402 Payment Required (billing): no credit"));
+
+		await instance.sendPullRequest("opened", pr);
+		await instance.reviewCompleted(pr);
+		await pause(300);
+
+		const [check] = instance.forge.checks("acme/app");
+		expect(check!.output!.title).not.toBe("Stopped: model payment limit reached");
+		const bodies = instance.forge.comments("acme/app", 47).map((c) => c.body);
+		expect(bodies.join("\n")).not.toContain("model payment limit");
+	});
+});
+
 describe("The 402 check of a model error", () => {
 	it.each([
 		'402 {"error":{"message":"no credit"}}',
@@ -158,20 +183,46 @@ describe("A model call that the provider refuses with another status", () => {
 		instance = undefined;
 	});
 
-	it("is tried again after a 5xx answer, and the Review finishes", async () => {
+	it("is tried again after a 5xx answer once the Instance clock moves 1 second, and the Review finishes", async () => {
 		instance = await TestInstance.start();
-		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
-		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 42 });
-		instance.lens.reply(fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable" }));
-		instance.lens.replyWithFindings([]);
+		const i = instance;
+		i.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = i.forge.addPullRequest({ repo: "acme/app", number: 42 });
+		i.lens.reply(fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable" }));
+		i.lens.replyWithFindings([]);
 
-		await instance.sendPullRequest("opened", pr);
-		await instance.reviewCompleted(pr);
+		await i.sendPullRequest("opened", pr);
+		await i.forge.waitFor(() => i.lens.calls === 1);
+		// The wait before the next call runs on the Instance clock: real time alone does not end it.
+		await pause(1_500);
+		expect(i.lens.calls).toBe(1);
+		i.clock.advance(1_000);
+		await i.reviewCompleted(pr);
 
 		expect(instance.lens.calls).toBe(2);
 		const [check] = instance.forge.checks("acme/app");
 		expect(check!.output!.title).not.toMatch(/Stopped|did not finish/);
 		expect(instance.forge.reviews("acme/app", 42)).toHaveLength(1);
+	});
+
+	it("finishes the Review when the Instance restarts while it waits to try a 5xx call again", async () => {
+		instance = await TestInstance.start();
+		const i = instance;
+		i.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = i.forge.addPullRequest({ repo: "acme/app", number: 48 });
+		i.lens.reply(fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable" }));
+
+		await i.sendPullRequest("opened", pr);
+		await i.forge.waitFor(() => i.lens.calls === 1);
+		await i.stop();
+		i.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		await i.boot();
+		i.clock.advance(1_000);
+		await i.reviewCompleted(pr);
+
+		expect(i.lens.calls).toBe(2);
+		expect(i.forge.checks("acme/app")).toMatchObject([{ status: "completed", conclusion: "neutral" }]);
+		expect(i.forge.reviews("acme/app", 48)[0]!.comments).toMatchObject([{ path: "src/sum.ts", line: 2 }]);
 	});
 
 	it("ends the Review with the model error after a 4xx answer, as before", async () => {
