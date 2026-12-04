@@ -275,7 +275,14 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 					const maxTurns = models.asked.maxTurns;
 					if (maxTurns !== undefined && turnsSinceInput(options.prompt) >= maxTurns) return textParts(`The agent took its limit of ${maxTurns} turns.`);
 					const role = fixed === "asked" ? models.asked.role : fixed;
-					const answer = yield* Effect.promise(async () => {
+					// One model call: its answer, or `retry` for an error that passes, such as a 5xx or a rate limit.
+					type Attempt =
+						| { readonly answer: AssistantMessage }
+						| { readonly error: string }
+						| { readonly spent: number }
+						| { readonly forge: ForgeFailure }
+						| { readonly retry: true };
+					const answer = yield* Effect.gen(function* () {
 						let mapped: { readonly provider: string; readonly modelId: string };
 						let named: ModelRoleName;
 						try {
@@ -285,42 +292,49 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 						} catch (error) {
 							return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
 						}
-						usage ??= new Map(await models.recorded());
+						const known = usage ?? (usage = new Map(yield* Effect.promise(() => models.recorded())));
 						const name = `${mapped.provider}/${mapped.modelId}`;
-						for (let attempt = 1; ; attempt++) {
-							let answer: AssistantMessage;
-							try {
-								answer = await models.complete(mapped, piContext(options.prompt, options.tools, models.asked.instructions));
-							} catch (error) {
-								return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
-							}
-							const sum = addUsage(usage.get(name), usageOf(answer));
-							usage.set(name, sum);
-							await models.record(named, mapped.provider, mapped.modelId, sum);
-							if (answer.stopReason !== "error" && answer.stopReason !== "aborted") {
-								// An answer past the cost budget is dropped: the agent stops at its budget.
-								const budget = models.asked.costUsd;
-								const cost = [...usage.values()].reduce((total, used) => total + used.cost, 0);
-								if (budget !== undefined && cost >= budget) return { spent: cost };
+						const attempt = (count: number): Promise<Attempt> =>
+							(async () => {
+								let answer: AssistantMessage;
 								try {
-									reached = await models.reached();
+									answer = await models.complete(mapped, piContext(options.prompt, options.tools, models.asked.instructions));
 								} catch (error) {
-									if (error instanceof ForgeAccessError) return { forge: { message: error.message, detail: error.detail } satisfies ForgeFailure };
-									throw error;
+									return { error: `No model: ${error instanceof Error ? error.message : String(error)}` };
 								}
-								return { answer };
-							}
-							const errorMessage = answer.errorMessage ?? "no message";
-							// The account that pays has reached its payment limit: another call would be refused too. The Run learns it
-							// from the command, and the error text only says why the session ended.
-							if (isPaymentRefusal(answer)) {
-								await models.refusePayment();
-								return { error: modelErrorText(paymentRefusalText(answer.errorMessage)) };
-							}
-							if (attempt >= MODEL_ATTEMPTS || answer.stopReason === "aborted" || !isRetryableAssistantError(answer)) {
-								return { error: modelErrorText(errorMessage) };
-							}
-							await new Promise((resolve) => setTimeout(resolve, MODEL_RETRY_DELAYS_MS[attempt - 1]));
+								const sum = addUsage(known.get(name), usageOf(answer));
+								known.set(name, sum);
+								await models.record(named, mapped.provider, mapped.modelId, sum);
+								if (answer.stopReason !== "error" && answer.stopReason !== "aborted") {
+									// An answer past the cost budget is dropped: the agent stops at its budget.
+									const budget = models.asked.costUsd;
+									const cost = [...known.values()].reduce((total, used) => total + used.cost, 0);
+									if (budget !== undefined && cost >= budget) return { spent: cost };
+									try {
+										reached = await models.reached();
+									} catch (error) {
+										if (error instanceof ForgeAccessError) return { forge: { message: error.message, detail: error.detail } satisfies ForgeFailure };
+										throw error;
+									}
+									return { answer };
+								}
+								// The account that pays has reached its payment limit: another call would be refused too. The Run learns it
+								// from the command, and the error text only says why the session ended.
+								if (isPaymentRefusal(answer)) {
+									await models.refusePayment();
+									return { error: modelErrorText(paymentRefusalText(answer.errorMessage)) };
+								}
+								if (count >= MODEL_ATTEMPTS || answer.stopReason === "aborted" || !isRetryableAssistantError(answer)) {
+									return { error: modelErrorText(answer.errorMessage ?? "no message") };
+								}
+								return { retry: true };
+							})();
+						for (let count = 1; ; count++) {
+							const result = yield* Effect.promise(() => attempt(count));
+							if (!("retry" in result)) return result;
+							// The wait runs on the Effect clock (the test clock in tests). A stop of the host during the wait interrupts it,
+							// and the session makes the call again when it resumes.
+							yield* Effect.sleep(MODEL_RETRY_DELAYS_MS[count - 1]!);
 						}
 					});
 					if ("spent" in answer) {
@@ -328,8 +342,8 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 						return textParts(`${BUDGET_STOP}${JSON.stringify({ cost: spent })}`);
 					}
 					if ("forge" in answer) return textParts(`${FORGE_ERROR}${JSON.stringify(answer.forge)}`);
-					if (answer.error !== undefined) return textParts(`${MODEL_ERROR}${answer.error}`);
-					return answerParts(answer.answer!);
+					if ("error" in answer) return textParts(`${MODEL_ERROR}${answer.error}`);
+					return answerParts(answer.answer);
 				});
 			return yield* LanguageModel.make({
 				generateText: (options) => call(options) as never,
