@@ -31,6 +31,7 @@ import { followUpReplies } from "../review/continuity.ts";
 import { type PullRequestFinding, readPullRequestFindings, readRecordedFindings, type RecordedFinding } from "../review/result.ts";
 import { payerLine } from "../models/models.ts";
 import { errorText } from "../shared/errors.ts";
+import { postCommentOnce } from "../forge/marked-comment.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 import { chooseEnvironment, type EnvironmentChoice, resolveEnvironment, resolveWorkspaceEnvironment } from "../sandbox/environment.ts";
 import {
@@ -1039,8 +1040,8 @@ export function createStewardEngine(options: {
 			if (!pull.open) return "refused";
 			const refusal = await refusalOf(forge, request.pr, pull);
 			if (refusal !== undefined) {
-				if (!(await runtime.claimRequest(request.deliveryId))) return "duplicate-request";
-				if (!request.automatic) await forge.postComment(request.pr, refusal);
+				// A dispatch can run twice: the marker of the delivery keeps the refusal to one comment.
+				if (!request.automatic) await postCommentOnce(forge, request.pr, `<!-- open-ship-steward-refused: ${request.deliveryId} -->`, refusal);
 				return "refused";
 			}
 			const { repo, number } = request.pr;
@@ -1070,9 +1071,11 @@ export function createStewardEngine(options: {
 			const result = await runtime.signalRun(stewardRunName(pr.repo, pr.number), deliveryId, event as unknown as Json);
 			// An instruction reaches only a running session; without one, the person learns that nothing took it.
 			// A reply in a bot's thread is a review comment for the person, so it gets no such comment.
-			if (event.type === "instruction" && !event.inBotThread && result === "no-run" && (await runtime.claimRequest(`${deliveryId}/no-steward-session`))) {
-				await forge.postComment(
+			if (event.type === "instruction" && !event.inBotThread && result === "no-run") {
+				await postCommentOnce(
+					forge,
 					pr,
+					`<!-- open-ship-no-steward-session: ${deliveryId} -->`,
 					`**Open Ship Steward** did not take this instruction: there is no Steward session on this pull request. Comment \`${triggerPhrase} steward\` or add the \`${STEWARD_LABEL}\` label to start one, then give the instruction again.`,
 				);
 			}

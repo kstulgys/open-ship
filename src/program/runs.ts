@@ -36,7 +36,6 @@ import {
 	WakeRun,
 	WriteRecord,
 } from "./pull-request.ts";
-import { ClaimRequest, RequestClaims, requestClaimsId } from "./request-claims.ts";
 import { type AgentStop, forgeErrorOfStop } from "./agent-stop.ts";
 import { LegacyRecords } from "./legacy-records.ts";
 import { type AgentAsk, agentAskedKey, type LiveAgent, liveAgentKey, ReviewAgents } from "./review-agents.ts";
@@ -63,7 +62,6 @@ export class RunInstances extends Context.Service<
 >()("open-ship/RunInstances") {}
 
 type PullRequests = Context.Service.Shape<typeof PullRequest>;
-type Claims = Context.Service.Shape<typeof RequestClaims>;
 type Legacy = Context.Service.Shape<typeof LegacyRecords>;
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
 
@@ -113,12 +111,10 @@ export function runHost(options: {
 	readonly run: RunPromise;
 	/** The readers of the old record keys of the Run kinds that moved to new state. */
 	readonly legacy: Legacy;
-	/** The request claims of the Instance. Without them, `claimRequest` throws. */
-	readonly claims?: Claims;
 	/** The Instance clock: the start time of each Run. */
 	readonly now?: () => number;
 }): DurableRuntime {
-	const { instance, prs, models, run, claims, legacy } = options;
+	const { instance, prs, models, run, legacy } = options;
 	return {
 		async startRun(workflow, request) {
 			const roles = workflow.spend?.roles(request.input) ?? [];
@@ -161,12 +157,6 @@ const start = new StartRun({
 			if (state.runs[latestRun(state, name)]?.status !== "running") return "no-run";
 			const receipt = await run(prs.send(new SignalRun({ pullRequest, name, requestId, event })));
 			return (receipt.reply.delivered ? "delivered" : "duplicate-request") satisfies SignalRunResult;
-		},
-		async claimRequest(requestId) {
-			if (!claims) throw new Error("claimRequest is not on the Instance program yet");
-			const at = options.now?.();
-			const receipt = await run(claims.send(new ClaimRequest({ claims: requestClaimsId(instance), requestId, ...(at !== undefined && { at }) })));
-			return receipt.reply.claimed;
 		},
 		close: async () => {},
 	};

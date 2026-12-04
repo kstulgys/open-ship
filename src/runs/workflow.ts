@@ -278,8 +278,6 @@ export interface DurableRuntime {
 	 * `requestId` reaches a Run once.
 	 */
 	signalRun(name: string, requestId: string, event: Json): Promise<SignalRunResult>;
-	/** Mark `requestId` handled. True the first time, false when it was handled before. */
-	claimRequest(requestId: string): Promise<boolean>;
 	/** The value of a record, or `null` when it was never written. */
 	readRecord(key: string): Promise<Json>;
 	writeRecord(key: string, value: Json): Promise<void>;

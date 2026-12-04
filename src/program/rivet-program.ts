@@ -62,6 +62,12 @@ export interface RivetProgramOptions<E> {
 	readonly objects?: typeof OpenShipObjects;
 }
 
+/**
+ * How long the platform keeps a command receipt: a webhook delivery is a command whose ID is the delivery ID, so a
+ * redelivery within 30 days decides nothing.
+ */
+const RETENTION = { receipts: "30 days" } as const;
+
 /** The Instance program on Rivet, with the Instance configs and secrets of `config`. */
 export function rivetProgram<E>(options: RivetProgramOptions<E>) {
 	const workDir = options.workDir ?? ((_instance, config) => config.dataDir);
@@ -77,7 +83,7 @@ export function rivetProgram<E>(options: RivetProgramOptions<E>) {
 	const Answers = options.controlPlane ?? Layer.succeed(ControlPlane, { answers: Effect.succeed(true) });
 	return reviewProgram(RivetStorage).pipe(
 		Layer.provideMerge(Layer.mergeAll(options.config, Options, Answers)),
-		Layer.provide(DomainRivet.layerDurableObjects().pipe(Layer.provideMerge(options.objects ?? OpenShipObjects))),
+		Layer.provide(DomainRivet.layerDurableObjects({ retention: RETENTION }).pipe(Layer.provideMerge(options.objects ?? OpenShipObjects))),
 	);
 }
 
