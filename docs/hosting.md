@@ -8,6 +8,7 @@ From release 0.4.0, an Operator deploys an Instance as an Instance stack: a Rive
 - An account on the host that runs the stack. Docker on one machine needs no account. See [Platforms](#platforms).
 - The Instance config, a YAML file: `open-ship.yml` in the clone, or the file that `OPEN_SHIP_CONFIG` names. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables that hold them. The deploy gives the whole file to the server and the nodes as `OPEN_SHIP_CONFIG_YAML`.
 - The secrets that the Instance config names, such as `ANTHROPIC_API_KEY`, `GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET`, in the environment of the deploy or in `.env` in the clone. The deploy copies each one to the server and the nodes. It never writes a secret to `alchemy.run.ts` or to `open-ship.yml`.
+- `OPEN_SHIP_SIGN_IN_KEY` (or the variable that `sign_in_key_env` names), for the setup page and for `open-ship login`: the Instance seals the GitHub App of the setup page and the Subscription sign-ins with it. Make it once, such as with `openssl rand -base64 32`, and keep it in a secret manager.
 - `ALCHEMY_STATE_PASSPHRASE`: the key that encrypts each secret in `.alchemy/`. Make it once, such as with `openssl rand -base64 32`, and keep it in a secret manager. A deploy with another passphrase cannot read the state.
 - A public HTTPS URL that forwards to the server. GitHub sends webhooks to `<public URL>/webhooks/github`. On Fly, the server has `https://<app>.fly.dev`. On Docker, the server listens on port 3000 of the machine, and you give it a public URL, such as with Tailscale Funnel or Caddy.
 
@@ -34,6 +35,7 @@ The deploy reads these variables from the environment, then from `.env` in the c
 | `OPEN_SHIP_NODES` | The number of nodes in the pool. The default is 1. |
 | `OPEN_SHIP_PORT` | Docker: the port of the server on the machine. The default is 3000. |
 | `OPEN_SHIP_RIVET_PORT` | Docker: the port of the control plane API on the machine. The default is 6420. |
+| `OPEN_SHIP_DOCKER_SOCKET` | Docker: the socket of the Docker daemon that each node mounts, for the `docker` Sandbox backend. The default is `/var/run/docker.sock`. |
 | `OPEN_SHIP_REGION` | Fly: the region. Hetzner: the location. |
 | `OPEN_SHIP_PROTECTED_STAGES` | The protected stages, separated by commas. The default is `prod,production`. |
 | `ALCHEMY_STATE_PASSPHRASE` | The key of each secret in `.alchemy/`. |
@@ -60,7 +62,12 @@ bun alchemy deploy --stage prod
 
 ## The GitHub App on an Instance stack
 
-The nodes of the pool write to GitHub, so they need the GitHub App. They read it only from the Instance config and the secrets of the deploy. Create the GitHub App with `setup` on the computer of the deploy, then give its keys to the deploy:
+The nodes of the pool write to GitHub, so they need the GitHub App. There are two ways to give it to them:
+
+- The setup page of the Instance (see [On the Instance: the setup page](configure.md#on-the-instance-the-setup-page)). Deploy with no `github.app_id` and with `OPEN_SHIP_SIGN_IN_KEY` in `.env`, then open the setup URL from the log of the server. The setup page seals the keys of the new app with the sign-in key and keeps them in the Instance aggregate on the control plane. The server and every node read the app from there, and the Instance runs with it in a few seconds, with no new deploy. A later deploy keeps the app.
+- The `setup` command on the computer of the deploy, then the keys in `.env`. Use it when the keys must be in your secret manager.
+
+To use `setup`:
 
 1. Create the app with `setup` (see [On your computer: `setup`](configure.md#on-your-computer-setup)). With no `data_dir` in `open-ship.yml`, `setup` writes the keys to `./data/github-app/` in the clone. Git ignores that folder.
 
@@ -88,11 +95,11 @@ The nodes of the pool write to GitHub, so they need the GitHub App. They read it
 
 4. Deploy. `GITHUB_CLIENT_SECRET` is for the dashboard: `client_secret_env` of the `dashboard` block names it (see [Dashboard](dashboard.md)).
 
-The setup page of the Instance (see [On the Instance: the setup page](configure.md#on-the-instance-the-setup-page)) writes the app to the data volume of the server only. The nodes do not see that volume, so on an Instance stack the setup page does not give the nodes a GitHub App. Use `setup` as above.
+When the Instance config sets `github.app_id`, the Instance uses that app, and the app of the setup page stays unused.
 
 ## Reach the Instance stack from your computer
 
-`open-ship import-0.3` and `open-ship personal-sign-ins` work on the Instance through the control plane. They read four variables: `RIVET_ENDPOINT`, `RIVET_TOKEN`, `RIVET_NAMESPACE` and `RIVET_POOL`. On each host, the state of the deploy holds all four in the record of the pool `Nodes`. Read them in the clone, with the passphrase of the state in `.env`:
+`open-ship login`, `open-ship import-0.3` and `open-ship personal-sign-ins` work on the Instance through the control plane. `open-ship check-config` also reads the GitHub App of the setup page and the Subscription sign-ins there. They read four variables: `RIVET_ENDPOINT`, `RIVET_TOKEN`, `RIVET_NAMESPACE` and `RIVET_POOL`. On each host, the state of the deploy holds all four in the record of the pool `Nodes`. Read them in the clone, with the passphrase of the state in `.env`:
 
 ```sh
 bun alchemy state read OpenShip/prod/Nodes --reveal | bun scripts/rivet-env.ts > rivet.env

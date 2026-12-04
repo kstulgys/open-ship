@@ -14,8 +14,9 @@ import {
 	InstanceConfigError,
 	instanceConfigSource,
 	loadInstanceConfig,
+	type StoredGitHubApp,
 } from "./instance-config/instance-config.ts";
-import { type AuthInteraction, type AuthPrompt, LoginError, signIn } from "./models/models.ts";
+import { type AuthInteraction, type AuthPrompt, checkLogin, LoginError, signIn } from "./models/models.ts";
 import {
 	checkConfigCommand,
 	type CommandOutput,
@@ -40,13 +41,16 @@ Commands:
                             Create the GitHub App from a manifest and write its ID and keys for the Instance config.
                             Open the printed local page in a browser. --github-url is for GitHub Enterprise Server.
   login <provider> [--config <path>]
-                            Sign in to a model subscription and store the sign-in, encrypted, in the data folder.
+                            Sign in to a model subscription and store the sign-in, sealed with the sign-in key, in
+                            the Instance aggregate of the Instance stack at RIVET_ENDPOINT, where every node reads it.
                             The maintainers tested anthropic, openai-codex, github-copilot and openrouter. The
                             other OAuth providers of pi-ai also work.
   check-config [--config <path>] [--skip-sandbox]
                             Validate the Instance config and make one test call per Credential. Print the
                             Personal sign-in settings, with no call on a Personal sign-in. Start one Sandbox,
-                            run git --version in it and remove it; --skip-sandbox leaves this step out.
+                            run git --version in it and remove it; --skip-sandbox leaves this step out. When
+                            RIVET_ENDPOINT is set, the command reads the Subscription sign-ins and the GitHub App
+                            of the setup page from the Instance on the Instance stack.
   personal-sign-ins list [--config <path>]
                             List the Personal sign-ins of the Members: login, provider, time of connection, state.
   personal-sign-ins remove <login> [--config <path>]
@@ -83,13 +87,26 @@ async function login(args: string[]): Promise<number> {
 	// Listen at once: piped answers can arrive while the config loads.
 	const interaction = terminalInteraction(rl);
 	try {
-		const config = await loadInstanceConfig(configPath, process.env);
-		// With an Instance stack, the device ID of the Instance is in its Instance aggregate, the same on each node.
-		const deviceId =
-			process.env.RIVET_ENDPOINT === undefined
-				? undefined
-				: await onInstanceStack(configPath, async () => (await import("./program/sign-in-commands.ts")).instanceDeviceId(SELF_HOSTED));
-		const { file } = await signIn(config, provider, interaction, { source: configPath, ...(deviceId !== undefined && { deviceId: async () => deviceId }) });
+		if (process.env.RIVET_ENDPOINT === undefined) {
+			// The key and the provider come first, so that their errors do not wait for a deploy.
+			checkLogin(await loadInstanceConfig(configPath, process.env), provider);
+			console.error(LOGIN_WITHOUT_STACK);
+			return 1;
+		}
+		// The Subscription sign-ins and the device ID of the Instance are in its Instance aggregate, the same on each node.
+		const { file } = await onInstanceStack(configPath, async () => {
+			const { instanceDeviceId, subscriptionSignInsOf } = await import("./program/sign-in-commands.ts");
+			return Effect.gen(function* () {
+				const config = yield* stackConfig(configPath);
+				const subscriptionSignIns = yield* subscriptionSignInsOf(SELF_HOSTED);
+				const context = yield* Effect.context<never>();
+				const deviceId = () => Effect.runPromiseWith(context)(instanceDeviceId(SELF_HOSTED) as Effect.Effect<string>);
+				return yield* Effect.tryPromise({
+					try: () => signIn(config, provider, interaction, { source: configPath, subscriptionSignIns, deviceId }),
+					catch: (error) => error,
+				});
+			});
+		});
 		console.log(`Stored the Subscription sign-in for ${provider} in ${file}.`);
 		console.log(`Name it in the Instance config:\n\ncredentials:\n  ${provider}:\n    type: subscription\n    provider: ${provider}`);
 		return 0;
@@ -177,12 +194,23 @@ function terminalInteraction(rl: Interface): AuthInteraction {
 	};
 }
 
+/** What `login` prints when no Instance stack is named. */
+const LOGIN_WITHOUT_STACK = `login stores the Subscription sign-in in the Instance aggregate of the Instance stack, where every node reads it.
+Set RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL to its control plane: bun scripts/rivet-env.ts prints them.`;
+
 async function checkConfig(args: string[]): Promise<number> {
 	const { values } = parseArgs({ args, options: { config: { type: "string", short: "c" }, "skip-sandbox": { type: "boolean" } } });
 	const configPath = values.config ?? process.env.OPEN_SHIP_CONFIG ?? "open-ship.yml";
-	return runCommand(configPath, (config) =>
-		checkConfigCommand(config, instanceConfigSource(configPath, process.env), { skipSandbox: values["skip-sandbox"] }),
-	);
+	const source = instanceConfigSource(configPath, process.env);
+	if (process.env.RIVET_ENDPOINT !== undefined) {
+		return stackCommand(configPath, async (config) => {
+			const { subscriptionSignInsOf } = await import("./program/sign-in-commands.ts");
+			return Effect.flatMap(subscriptionSignInsOf(SELF_HOSTED), (subscriptionSignIns) =>
+				Effect.promise(() => checkConfigCommand(config, source, { skipSandbox: values["skip-sandbox"], subscriptionSignIns })),
+			);
+		});
+	}
+	return runCommand(configPath, (config) => checkConfigCommand(config, source, { skipSandbox: values["skip-sandbox"] }));
 }
 
 const PERSONAL_SIGN_INS_USAGE = "Usage: open-ship personal-sign-ins list | remove <login> [--config <path>]";
@@ -198,10 +226,10 @@ async function personalSignIns(args: string[]): Promise<number> {
 	}
 	// With an Instance stack, the Personal sign-ins are in the Instance aggregate; without one, in the data folder.
 	if (process.env.RIVET_ENDPOINT !== undefined) {
-		return runCommand(configPath, (config) => onInstanceStack(configPath, async () => {
+		return stackCommand(configPath, async (config) => {
 			const { personalSignInsCommand } = await import("./program/sign-in-commands.ts");
 			return personalSignInsCommand({ instance: SELF_HOSTED, config, command });
-		}));
+		});
 	}
 	return runCommand(configPath, (config) => (command.action === "list" ? listPersonalSignInsCommand(config) : removePersonalSignInCommand(config, command.login)));
 }
@@ -215,9 +243,52 @@ async function importFrom03(args: string[]): Promise<number> {
 		console.error(`${IMPORT_USAGE}\n\n${USAGE}`);
 		return 1;
 	}
-	return runCommand(configPath, (config) =>
-		onInstanceStack(configPath, async () => importDataFolder({ folder: resolve(folder), instance: SELF_HOSTED, config, now: () => new Date() })),
-	);
+	return stackCommand(configPath, async (config) => importDataFolder({ folder: resolve(folder), instance: SELF_HOSTED, config, now: () => new Date() }));
+}
+
+/**
+ * The Instance config at `configPath`, read on the Instance stack: when the config gives no GitHub App, the app that the
+ * setup page keeps in the Instance aggregate fills it in.
+ */
+function stackConfig(configPath: string) {
+	return Effect.gen(function* () {
+		const settings = yield* Effect.promise(() => readSetupState(configPath, process.env));
+		const key = settings?.signInKey.value;
+		let storedApp: StoredGitHubApp | undefined;
+		if (key !== undefined) {
+			const { storedGitHubApp } = yield* Effect.promise(() => import("./program/sign-in-commands.ts"));
+			storedApp = yield* storedGitHubApp(SELF_HOSTED, key);
+		}
+		return yield* Effect.tryPromise({
+			try: () => loadInstanceConfig(configPath, process.env, storedApp === undefined ? {} : { storedApp }),
+			catch: (error) => error,
+		});
+	});
+}
+
+/** Run `command` on the Instance stack with the Instance config that `stackConfig` reads, and print what it gives. */
+async function stackCommand(
+	configPath: string,
+	command: (config: InstanceConfig) => Promise<Effect.Effect<CommandOutput, unknown, any>>,
+): Promise<number> {
+	let output: CommandOutput;
+	try {
+		output = await onInstanceStack(configPath, async () =>
+			Effect.gen(function* () {
+				const config = yield* stackConfig(configPath);
+				return yield* yield* Effect.promise(() => command(config));
+			}),
+		);
+	} catch (error) {
+		if (error instanceof InstanceConfigError) {
+			console.error(error.message);
+			return 1;
+		}
+		throw error;
+	}
+	process.stdout.write(output.stdout);
+	process.stderr.write(output.stderr);
+	return output.code;
 }
 
 /**

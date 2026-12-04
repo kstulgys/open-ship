@@ -94,7 +94,12 @@ The public URL exposes only the server, and each path has its own guard:
 
 ## The Steward on Docker
 
-In 0.4.0, the nodes of an Instance stack have no docker CLI and no Docker socket. So the `docker` and `local` Sandbox backends do not run on an Instance stack. Give the Steward a hosted Sandbox backend: `sprites`, `e2b` or `remote` (see [Remote Sandboxes](../steward/remote-sandboxes.md)). Put its token in `.env`, set the backend in `open-ship.yml`, and deploy.
+The image of the nodes has git and the docker CLI, and each node mounts the socket of the Docker daemon of the machine, `/var/run/docker.sock`. So the `docker` Sandbox backend starts each Steward round in a container on the same Docker as the stack (see [Sandbox](../steward/sandbox.md)). To use another socket, such as the socket of rootless Docker, set `OPEN_SHIP_DOCKER_SOCKET` in `.env` and deploy.
+
+> [!WARNING]
+> The socket gives each node root access to the machine: a node can start any container, with any folder of the machine mounted in it. The model commands run in the Sandbox containers, which do not get the socket. Do not run the stack on a machine that holds data that the Instance must not reach.
+
+A hosted Sandbox backend also works: `sprites`, `e2b` or `remote` (see [Remote Sandboxes](../steward/remote-sandboxes.md)). The `local` backend does not run on an Instance stack (see [Docker socket](../steward/sandbox.md#docker-socket)).
 
 ## On a laptop
 

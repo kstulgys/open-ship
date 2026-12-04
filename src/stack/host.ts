@@ -2,6 +2,7 @@
 // host with OPEN_SHIP_HOST, in the environment or in .env, and the stage with `bun alchemy deploy --stage <stage>`.
 import * as Config from "effect/Config";
 import { parse } from "yaml";
+import { DEFAULT_SIGN_IN_KEY_ENV } from "../instance-config/instance-config.ts";
 
 /**
  * The hosts that an Instance stack runs on. `rivet-cloud` runs the control plane and the nodes on Rivet Cloud, and the
@@ -41,10 +42,15 @@ const DEFAULT_SECRET_NAMES = ["E2B_API_KEY", "SPRITES_TOKEN", "REMOTE_SANDBOX_TO
 /**
  * The environment variables that an Instance config names as holders of secrets: the value of each `env` key and of
  * each key that ends in `_env`, the items of each `repo_secrets` and `secrets` list, and the defaults of the Sandbox
- * backends. The stack copies each one that the deploy environment has to the HTTP server and the nodes.
+ * backends. With no `sign_in_key_env`, also the default variable of the sign-in key, which opens the GitHub App of the
+ * setup page and the Subscription sign-ins. The stack copies each one that the deploy environment has to the HTTP server
+ * and the nodes.
  */
 export function secretNames(configYaml: string): string[] {
 	const names = new Set<string>(DEFAULT_SECRET_NAMES);
+	const parsed: unknown = parse(configYaml);
+	const top = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+	if (top.sign_in_key_env === undefined) names.add(DEFAULT_SIGN_IN_KEY_ENV);
 	const visit = (value: unknown): void => {
 		if (Array.isArray(value)) return value.forEach(visit);
 		if (value === null || typeof value !== "object") return;
@@ -55,6 +61,6 @@ export function secretNames(configYaml: string): string[] {
 			} else visit(item);
 		}
 	};
-	visit(parse(configYaml));
+	visit(parsed);
 	return [...names].sort();
 }

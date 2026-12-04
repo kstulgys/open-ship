@@ -209,6 +209,18 @@ export interface CreateModelsOptions {
 	 */
 	readonly personalSignIns?: (secret: string) => PersonalSignInStore;
 	/**
+	 * Where the Subscription sign-ins are kept, given the sign-in key. Default: the encrypted file of the data folder.
+	 * The Instance program keeps them in the Instance aggregate, so that each node reads what `open-ship login` stored.
+	 */
+	readonly subscriptionSignIns?: (secret: string) => SignInStore;
+	/**
+	 * Check that each credential of type `subscription` has a stored sign-in, and fail with `InstanceConfigError` when one
+	 * has none. Default: true. The Instance program sets it to false: a node of a pool cannot read the Instance aggregate
+	 * before the node itself starts. A Model role without its sign-in then fails at its model call, and `check-config`
+	 * names it.
+	 */
+	readonly checkSubscriptionSignIns?: boolean;
+	/**
 	 * The stable ID of the Instance that some sign-in flows (OpenAI) send. Default: the `device-id` file of the data
 	 * folder. The Instance program keeps it in the Instance aggregate.
 	 */
@@ -249,7 +261,7 @@ export async function createInstanceModels(
 	options: CreateModelsOptions = {},
 ): Promise<InstanceModels> {
 	const source = options.source ?? "(config)";
-	const signIns = config.signIns.key === undefined ? undefined : await openSignIns(config, source);
+	const signIns = config.signIns.key === undefined ? undefined : await openSignIns(config, source, options);
 	const personalFiles =
 		config.personalSignIns && config.signIns.key !== undefined
 			? (options.personalSignIns?.(config.signIns.key) ?? new PersonalSignInFiles(config.personalSignIns.folder, config.signIns.key))
@@ -296,7 +308,7 @@ export async function createInstanceModels(
 			issues.push(`${path}.provider: unknown provider ${credential.provider}`);
 		} else if (!provider.auth.oauth) {
 			issues.push(`${path}.provider: provider ${credential.provider} has no Subscription sign-in; use an api_key credential`);
-		} else if ((await signIns?.read(credential.provider))?.type !== "oauth") {
+		} else if (options.checkSubscriptionSignIns !== false && (await readSignIn(signIns, credential.provider, config, source))?.type !== "oauth") {
 			issues.push(
 				`${path}: no Subscription sign-in is stored for provider ${credential.provider}; run "open-ship login ${credential.provider}"`,
 			);
@@ -443,7 +455,18 @@ function buildCollection(config: InstanceConfig, store: CredentialStore, options
 	return collection;
 }
 
-async function openSignIns(config: InstanceConfig, source: string): Promise<SignInStore> {
+/** The stored Subscription sign-in of a provider. A store that the key cannot decrypt is an `InstanceConfigError`. */
+async function readSignIn(signIns: SignInStore | undefined, provider: string, config: InstanceConfig, source: string) {
+	try {
+		return await signIns?.read(provider);
+	} catch (error) {
+		if (!(error instanceof SignInStoreError)) throw error;
+		throw new InstanceConfigError(source, [`sign_in_key_env: the key in ${config.signIns.keyEnv} ${error.message}`]);
+	}
+}
+
+async function openSignIns(config: InstanceConfig, source: string, options: CreateModelsOptions = {}): Promise<SignInStore> {
+	if (options.subscriptionSignIns) return options.subscriptionSignIns(config.signIns.key ?? "");
 	try {
 		return await SignInStore.open(config.signIns.file, config.signIns.key ?? "");
 	} catch (error) {
@@ -561,8 +584,9 @@ export class LoginError extends Error {
 }
 
 /**
- * Run the pi-ai OAuth flow of a provider and store the Subscription sign-in, encrypted, on the data volume. A Model
- * role can then use it through a credential of type `subscription` with this provider.
+ * Run the pi-ai OAuth flow of a provider and store the Subscription sign-in, encrypted, where
+ * `options.subscriptionSignIns` keeps it: by default on the data volume. A Model role can then use it through a
+ * credential of type `subscription` with this provider.
  */
 export async function signIn(
 	config: InstanceConfig,
@@ -570,21 +594,29 @@ export async function signIn(
 	interaction: AuthInteraction,
 	options: CreateModelsOptions = {},
 ): Promise<{ readonly file: string }> {
+	checkLogin(config, providerId, options);
+	const signIns = await openSignIns(config, options.source ?? "(config)", options);
+	const collection = buildCollection(config, signIns, options);
+	const deviceId = await (options.deviceId ?? (() => instanceDeviceId(config.dataDir)))();
+	await collection.login(providerId, "oauth", interaction, { getDeviceId: () => deviceId, agentName: "open-ship" });
+	return { file: signIns.file };
+}
+
+/**
+ * Throw `LoginError` when `login` cannot run for `providerId`: the sign-in key is not set, or the provider is unknown or
+ * has no Subscription sign-in. It reads no store.
+ */
+export function checkLogin(config: InstanceConfig, providerId: string, options: CreateModelsOptions = {}): void {
 	if (config.signIns.key === undefined) {
 		throw new LoginError(
 			`The environment variable ${config.signIns.keyEnv} is not set. Set it to a long random secret: it encrypts the Subscription sign-ins.`,
 		);
 	}
-	const signIns = await openSignIns(config, options.source ?? "(config)");
-	const collection = buildCollection(config, signIns, options);
-	const provider = collection.getProvider(providerId);
+	const provider = buildCollection(config, new InMemoryCredentialStore(), options).getProvider(providerId);
 	if (!provider) throw new LoginError(`Unknown provider: ${providerId}`);
 	if (!provider.auth.oauth) {
 		throw new LoginError(`Provider ${providerId} has no Subscription sign-in. Use an api_key credential for it.`);
 	}
-	const deviceId = await (options.deviceId ?? (() => instanceDeviceId(config.dataDir)))();
-	await collection.login(providerId, "oauth", interaction, { getDeviceId: () => deviceId, agentName: "open-ship" });
-	return { file: signIns.file };
 }
 
 /** A Member's Personal sign-in, without its Credential, as the Operator commands show it. */

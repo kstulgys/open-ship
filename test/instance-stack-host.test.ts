@@ -25,13 +25,15 @@ describe("The Rivet engine of the control plane", () => {
 });
 
 describe("Secrets of the Instance config", () => {
-	it("names each variable of the example Instance config, and the default variables of the Sandbox backends", async () => {
+	// The nodes open the GitHub App of the setup page and the Subscription sign-ins with the sign-in key.
+	it("names each variable of the example Instance config, the default sign-in key, and the default variables of the Sandbox backends", async () => {
 		const yaml = await readFile(new URL("../open-ship.example.yml", import.meta.url), "utf8");
 		expect(secretNames(yaml)).toEqual([
 			"ANTHROPIC_API_KEY",
 			"E2B_API_KEY",
 			"GITHUB_APP_PRIVATE_KEY",
 			"GITHUB_WEBHOOK_SECRET",
+			"OPEN_SHIP_SIGN_IN_KEY",
 			"REMOTE_SANDBOX_TOKEN",
 			"SPRITES_TOKEN",
 		]);
@@ -51,5 +53,6 @@ describe("Secrets of the Instance config", () => {
 			"    default: { secrets: [PYPI_TOKEN] }",
 		].join("\n");
 		expect(secretNames(yaml)).toEqual(expect.arrayContaining(["OPENAI_KEY", "SIGN_IN_KEY", "PROXY_SECRET", "MY_SPRITES", "NPM_TOKEN", "PYPI_TOKEN"]));
+		expect(secretNames(yaml)).not.toContain("OPEN_SHIP_SIGN_IN_KEY");
 	});
 });

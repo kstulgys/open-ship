@@ -4,9 +4,11 @@ import { readFile } from "node:fs/promises";
 import * as Output from "alchemy/Output";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import { InstanceConfigSource } from "../program/config-source.ts";
 import { ControlPlane } from "../program/control-plane.ts";
 import { OpenShipObjects, ProgramPool, rivetProgram } from "../program/rivet-program.ts";
 import { httpApp } from "../program/routes.ts";
@@ -14,7 +16,7 @@ import { InstancePool } from "./cluster.ts";
 import { secretNames } from "./host.ts";
 import PoolHealth from "./pool-health.ts";
 
-/** Where the server keeps the Setup token and the GitHub App keys of a new Instance. */
+/** Where the server keeps the Setup token of a new Instance. The setup page keeps the GitHub App in the Instance aggregate. */
 export const DATA_DIR = "/data";
 /** The port that the server listens on in its container or Machine. */
 export const SERVER_PORT = 3000;
@@ -88,5 +90,7 @@ export const serverProgram = Effect.gen(function* () {
 		controlPlane: poolControlPlane(pool.getByName("health").ping()),
 	}).pipe(Layer.provide(StackProgramPool));
 	const context = yield* Layer.build(program).pipe(Effect.orDie);
+	// While the Instance waits for a GitHub App, the log of the server gives the setup URL with the Setup token.
+	yield* Context.get(context, InstanceConfigSource).started(`http://0.0.0.0:${SERVER_PORT}`);
 	return { fetch: httpApp.pipe(Effect.provideContext(context), Effect.orDie) };
 });

@@ -1,7 +1,8 @@
 // Import from 0.3: the `import-0.3` command of an Operator who moves an Instance from 0.3 to the Instance program. A 0.3
-// Instance keeps each Personal sign-in in a sealed file under `personal-sign-ins/` and its Spend in `spend.sqlite`, both
-// in the data folder. The import reads them and writes the Personal sign-ins and the Spend of the current calendar month
-// (UTC) into the Instance aggregate, so that Members do not connect again and the monthly Spend limits stay correct.
+// Instance keeps each Personal sign-in in a sealed file under `personal-sign-ins/`, the Subscription sign-ins of
+// `open-ship login` in the sealed file `sign-ins.enc`, and its Spend in `spend.sqlite`, all in the data folder. The
+// import reads them and writes the sign-ins and the Spend of the current calendar month (UTC) into the Instance
+// aggregate, so that Members and the Operator do not sign in again and the monthly Spend limits stay correct.
 //
 // The Runs, the Durable records (such as the Findings records) and the sleeping Runs in `state.sqlite` stay behind: an
 // open pull request gets a new Review at its next push or Command. The import counts them, so that the Operator sees
@@ -9,7 +10,7 @@
 //
 // The import writes nothing twice. A Spend entry keeps its key with the prefix `0.3/`, so a Run of the Instance program
 // with the same name does not replace it, and a second import finds it. A Member who has a sign-in record in the Instance
-// aggregate (connected, imported or disconnected) keeps it.
+// aggregate (connected, imported or disconnected) keeps it, and so do Subscription sign-ins that the aggregate has.
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -21,7 +22,15 @@ import { Sealer } from "../models/sign-in-store.ts";
 import type { CommandOutput } from "../operator-commands.ts";
 import { type ReviewRow, rowKey, type SpendRow } from "../spend/spend-book.ts";
 import { monthOf } from "../spend/spend.ts";
-import { InstanceAggregate, type InstanceState, instanceAggregateId, RecordReview, RecordSpend, WriteSignIn } from "./instance-aggregate.ts";
+import {
+	InstanceAggregate,
+	type InstanceState,
+	instanceAggregateId,
+	RecordReview,
+	RecordSpend,
+	WriteSignIn,
+	WriteSubscriptionSignIns,
+} from "./instance-aggregate.ts";
 import type { InstanceId } from "./instance-id.ts";
 
 /** The prefix of the key and the Run of each imported Spend entry. */
@@ -30,6 +39,7 @@ export const IMPORT_PREFIX = "0.3/";
 const SPEND_FILE = "spend.sqlite";
 const SIGN_INS_FOLDER = "personal-sign-ins";
 const STATE_FILE = "state.sqlite";
+const SUBSCRIPTION_FILE = "sign-ins.enc";
 const SIGN_IN_SUFFIX = ".enc";
 
 /** What a 0.3 data folder holds for the import. */
@@ -41,6 +51,8 @@ interface DataFolder {
 	/** The completed Reviews whose Spend is in `spend`, with the import prefix. */
 	readonly reviews: readonly ReviewRow[];
 	readonly signIns: readonly { readonly login: string; readonly sealed: Sealed }[];
+	/** The Subscription sign-ins of `open-ship login`, sealed together, when the folder has them. */
+	readonly subscriptionSignIns: Sealed | undefined;
 	/** The Runs, and the Runs of them that sleep or wait, in `state.sqlite`. */
 	readonly runs: number;
 	readonly sleeping: number;
@@ -115,17 +127,30 @@ function readRuns(folder: string): Pick<DataFolder, "runs" | "sleeping"> {
 }
 
 async function readDataFolder(folder: string, month: string): Promise<DataFolder> {
-	if (![SPEND_FILE, SIGN_INS_FOLDER, STATE_FILE].some((name) => existsSync(join(folder, name)))) {
-		throw new ImportError(`${folder} has no ${SPEND_FILE}, no ${SIGN_INS_FOLDER} folder and no ${STATE_FILE}: it is not the data folder of a 0.3 Instance.`);
+	if (![SPEND_FILE, SIGN_INS_FOLDER, SUBSCRIPTION_FILE, STATE_FILE].some((name) => existsSync(join(folder, name)))) {
+		throw new ImportError(
+			`${folder} has no ${SPEND_FILE}, no ${SIGN_INS_FOLDER} folder, no ${SUBSCRIPTION_FILE} and no ${STATE_FILE}: it is not the data folder of a 0.3 Instance.`,
+		);
 	}
-	return { ...readSpend(folder, month), signIns: await readSignIns(folder), ...readRuns(folder) };
+	const subscriptionFile = join(folder, SUBSCRIPTION_FILE);
+	const subscriptionSignIns = existsSync(subscriptionFile) ? (JSON.parse(await readFile(subscriptionFile, "utf8")) as Sealed) : undefined;
+	return { ...readSpend(folder, month), signIns: await readSignIns(folder), subscriptionSignIns, ...readRuns(folder) };
 }
 
-/** Each 0.3 sign-in must open with the sign-in key of the Instance, or the Member could not pay with it. */
-async function checkSignIns(signIns: DataFolder["signIns"], config: InstanceConfig): Promise<void> {
+/** Each 0.3 sign-in must open with the sign-in key of the Instance, or the Member or the Model role could not pay with it. */
+async function checkSignIns(data: DataFolder, config: InstanceConfig): Promise<void> {
 	const { key, keyEnv } = config.signIns;
-	if (key === undefined) return;
+	if (key === undefined) {
+		if (data.subscriptionSignIns === undefined) return;
+		throw new ImportError(`The environment variable ${keyEnv} is not set. Set it to the sign-in key of the 0.3 Instance, which opens ${SUBSCRIPTION_FILE}, then import again.`);
+	}
 	const sealer = new Sealer(key);
+	if (data.subscriptionSignIns !== undefined) {
+		await sealer.open(data.subscriptionSignIns).catch(() => {
+			throw new ImportError(`The sign-in key in ${keyEnv} cannot open ${SUBSCRIPTION_FILE}. Set ${keyEnv} to the sign-in key of the 0.3 Instance, then import again.`);
+		});
+	}
+	const { signIns } = data;
 	for (const { login, sealed } of signIns) {
 		await sealer.open(sealed).catch(() => {
 			throw new ImportError(
@@ -167,7 +192,7 @@ export function importDataFolder(options: ImportOptions) {
 		const data = yield* Effect.tryPromise({
 			try: async () => {
 				const data = await readDataFolder(options.folder, month);
-				await checkSignIns(data.signIns, options.config);
+				await checkSignIns(data, options.config);
 				return data;
 			},
 			catch: (error) => error,
@@ -193,9 +218,24 @@ export function importDataFolder(options: ImportOptions) {
 		for (const row of newSpend) yield* instances.send(new RecordSpend({ instance: id, row }));
 		for (const review of data.reviews) yield* instances.send(new RecordReview({ instance: id, review }));
 		const beforeSpend = data.spend.filter((row) => state.spend[rowKey(row)] !== undefined);
+		// Subscription sign-ins that the Instance has, from `open-ship login` or an earlier import, stay.
+		let subscription: "none" | "imported" | "before" = "none";
+		if (data.subscriptionSignIns !== undefined) {
+			const revision = state.subscriptionSignIns?.revision ?? 0;
+			const written =
+				state.subscriptionSignIns?.sealed === undefined &&
+				(yield* instances.send(new WriteSubscriptionSignIns({ instance: id, revision, sealed: data.subscriptionSignIns })).pipe(
+					Effect.as(true),
+					Effect.catchTag("StaleSignIn", () => Effect.succeed(false)),
+				));
+			subscription = written ? "imported" : "before";
+		}
+		const providers = data.subscriptionSignIns === undefined || options.config.signIns.key === undefined
+			? []
+			: Object.keys(yield* Effect.promise(() => new Sealer(options.config.signIns.key!).open<Record<string, unknown>>(data.subscriptionSignIns!)));
 
 		const lines: string[] = [];
-		if (importedSignIns.length === 0 && newSpend.length === 0) {
+		if (importedSignIns.length === 0 && newSpend.length === 0 && subscription !== "imported") {
 			lines.push(`Nothing to import: this Instance has each Personal sign-in and each Spend entry of ${options.folder} already.`);
 		} else {
 			lines.push(`Imported from ${options.folder} into the Instance ${options.instance}:`);
@@ -207,6 +247,8 @@ export function importDataFolder(options: ImportOptions) {
 			lines.push(`Personal sign-ins: ${importedSignIns.length} imported${names(importedSignIns)}.`);
 			if (beforeSignIns.length > 0) lines.push(`Personal sign-ins: ${beforeSignIns.length} already on this Instance${names(beforeSignIns)}.`);
 		}
+		if (subscription === "imported") lines.push(`Subscription sign-ins: imported${names(providers)}.`);
+		if (subscription === "before") lines.push("Subscription sign-ins: already on this Instance; the import keeps them.");
 		const when = `Spend of ${monthName(month)} (UTC)`;
 		lines.push(`${when}: ${plural(newSpend.length, "entry", "entries")} imported, ${usd(newSpend)}.`);
 		if (beforeSpend.length > 0) lines.push(`${when}: ${plural(beforeSpend.length, "entry", "entries")} already on this Instance, ${usd(beforeSpend)}.`);

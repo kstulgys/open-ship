@@ -335,21 +335,22 @@ export function instanceConfigSource(path: string, env: Env): string {
 /**
  * Load the Instance config from `OPEN_SHIP_CONFIG_YAML` when it is set, else from the file at `path`. A relative path in a
  * config from the variable starts at the working directory, because no config file gives a folder. When the config sets
- * no `github.app_id`, the GitHub App that setup wrote to the data folder fills the `github` keys (`savedGitHubApp`).
+ * no `github.app_id`, the GitHub App that setup wrote to the data folder fills the `github` keys (`savedGitHubApp`), or
+ * else `storedApp`: the GitHub App that the setup page keeps in the Instance aggregate.
  */
-export async function loadInstanceConfig(path: string, env: Env): Promise<InstanceConfig> {
+export async function loadInstanceConfig(path: string, env: Env, options: { readonly storedApp?: StoredGitHubApp } = {}): Promise<InstanceConfig> {
 	let text: string;
-	let options: { source: string; baseDir: string };
+	let source: { source: string; baseDir: string };
 	if (configFromEnv(env)) {
 		text = env[CONFIG_YAML_ENV]!;
-		options = { source: CONFIG_YAML_ENV, baseDir: process.cwd() };
+		source = { source: CONFIG_YAML_ENV, baseDir: process.cwd() };
 	} else {
 		try {
 			text = await readFile(path, "utf8");
 		} catch (error) {
 			throw new InstanceConfigError(path, [`cannot read the file: ${(error as Error).message}`]);
 		}
-		options = { source: path, baseDir: dirname(resolve(path)) };
+		source = { source: path, baseDir: dirname(resolve(path)) };
 	}
 	let raw: unknown;
 	try {
@@ -357,7 +358,55 @@ export async function loadInstanceConfig(path: string, env: Env): Promise<Instan
 	} catch {
 		// parseInstanceConfig reports the YAML error.
 	}
-	return parseInstanceConfig(text, env, { ...options, savedApp: await savedGitHubApp(raw, options.baseDir) });
+	const savedApp = await savedGitHubApp(raw, source.baseDir);
+	if (savedApp !== undefined || options.storedApp === undefined || !needsGitHubApp(raw)) {
+		return parseInstanceConfig(text, env, { ...source, savedApp });
+	}
+	const stored = options.storedApp;
+	// The keys reach the parser as variables with names that no Instance config uses, as a key from `private_key_env` does.
+	const keys: Env = {
+		[STORED_APP_ENV.privateKey]: stored.privateKey,
+		[STORED_APP_ENV.webhookSecret]: stored.webhookSecret,
+		...(stored.clientSecret !== undefined && { [STORED_APP_ENV.clientSecret]: stored.clientSecret }),
+	};
+	return parseInstanceConfig(text, { ...env, ...keys }, {
+		...source,
+		savedApp: {
+			folder: STORED_APP_SOURCE,
+			appId: stored.appId,
+			privateKeyEnv: STORED_APP_ENV.privateKey,
+			webhookSecretEnv: STORED_APP_ENV.webhookSecret,
+			clientId: stored.clientId,
+			clientSecretEnv: stored.clientSecret === undefined ? undefined : STORED_APP_ENV.clientSecret,
+		},
+	});
+}
+
+/** A GitHub App that the setup page keeps in the Instance aggregate, with its keys opened with the sign-in key. */
+export interface StoredGitHubApp {
+	readonly appId: number;
+	readonly privateKey: string;
+	readonly webhookSecret: string;
+	/** The OAuth client ID and secret of the app, for the dashboard sign-in. */
+	readonly clientId?: string;
+	readonly clientSecret?: string;
+}
+
+/** Where the Instance config says a GitHub App from the Instance aggregate comes from. */
+export const STORED_APP_SOURCE = "the Instance aggregate";
+
+/** The variables that carry the keys of a stored GitHub App to the parser. No Instance config names them. */
+const STORED_APP_ENV = {
+	privateKey: "OPEN_SHIP_STORED_GITHUB_APP_PRIVATE_KEY",
+	webhookSecret: "OPEN_SHIP_STORED_GITHUB_APP_WEBHOOK_SECRET",
+	clientSecret: "OPEN_SHIP_STORED_GITHUB_APP_CLIENT_SECRET",
+} as const;
+
+/** Whether the raw Instance config needs a GitHub App from elsewhere: it sets no `github.app_id` and no token broker. */
+export function needsGitHubApp(raw: unknown): boolean {
+	const top = raw ?? {};
+	if (!isRaw(top)) return false;
+	return !(isRaw(top.github) && (top.github.app_id !== undefined || top.github.token_broker !== undefined));
 }
 
 /** The folder in the data folder where setup writes the GitHub App: `app.json` with the app ID, and the key files. */
@@ -425,21 +474,36 @@ async function isFile(path: string): Promise<boolean> {
 	}
 }
 
+/** A GitHub App whose keys the parser reads from variables: one that the setup page keeps in the Instance aggregate. */
+export interface GitHubAppInVariables {
+	/** Where the app comes from, for messages. */
+	readonly folder: string;
+	readonly appId: number;
+	readonly privateKeyEnv: string;
+	readonly webhookSecretEnv: string;
+	readonly clientId: string | undefined;
+	readonly clientSecretEnv: string | undefined;
+}
+
 /**
  * The raw Instance config with the values of `app` in each `github` and `dashboard` key that it does not set. A secret
  * counts as set when the config sets its `_env` or its `_file` key.
  */
-function withSavedApp(top: Raw, app: SavedGitHubApp | undefined): Raw {
+function withSavedApp(top: Raw, app: SavedGitHubApp | GitHubAppInVariables | undefined): Raw {
 	if (!app) return top;
 	const unset = (raw: Raw, key: string) => raw[`${key}_env`] === undefined && raw[`${key}_file`] === undefined;
 	const github = top.github ?? {};
 	if (!isRaw(github)) return top;
+	const inFiles = "privateKeyFile" in app;
+	const clientSecret = inFiles
+		? app.clientSecretFile && { client_secret_file: app.clientSecretFile }
+		: app.clientSecretEnv && { client_secret_env: app.clientSecretEnv };
 	const result: Raw = {
 		...top,
 		github: {
 			app_id: app.appId,
-			...(unset(github, "private_key") && { private_key_file: app.privateKeyFile }),
-			...(unset(github, "webhook_secret") && { webhook_secret_file: app.webhookSecretFile }),
+			...(unset(github, "private_key") && (inFiles ? { private_key_file: app.privateKeyFile } : { private_key_env: app.privateKeyEnv })),
+			...(unset(github, "webhook_secret") && (inFiles ? { webhook_secret_file: app.webhookSecretFile } : { webhook_secret_env: app.webhookSecretEnv })),
 			...github,
 		},
 	};
@@ -448,7 +512,7 @@ function withSavedApp(top: Raw, app: SavedGitHubApp | undefined): Raw {
 		const dashboard = top.dashboard;
 		result.dashboard = {
 			...(app.clientId !== undefined && { client_id: app.clientId }),
-			...(app.clientSecretFile !== undefined && unset(dashboard, "client_secret") && { client_secret_file: app.clientSecretFile }),
+			...(clientSecret && unset(dashboard, "client_secret") && clientSecret),
 			...dashboard,
 		};
 	}
@@ -462,7 +526,7 @@ function withSavedApp(top: Raw, app: SavedGitHubApp | undefined): Raw {
 export function parseInstanceConfig(
 	text: string,
 	env: Env,
-	options: { source?: string; baseDir?: string; savedApp?: SavedGitHubApp } = {},
+	options: { source?: string; baseDir?: string; savedApp?: SavedGitHubApp | GitHubAppInVariables } = {},
 ): InstanceConfig {
 	const source = options.source ?? "(text)";
 	let raw: unknown;
@@ -504,7 +568,7 @@ export const DEFAULT_DATA_DIR = "./data";
 export const DEFAULT_SERVER_HOST = "0.0.0.0";
 export const DEFAULT_SERVER_PORT = 3000;
 
-function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: SavedGitHubApp | undefined): InstanceConfig | undefined {
+function readConfig(v: Validator, raw: unknown, baseDir: string, savedApp: SavedGitHubApp | GitHubAppInVariables | undefined): InstanceConfig | undefined {
 	const read = v.object("", raw ?? {}, TOP_KEYS);
 	if (!read) return undefined;
 	const top = withSavedApp(read, savedApp);

@@ -1,11 +1,13 @@
 // A data folder as a 0.3 Instance left it, for the tests of `import-0.3`: the Spend ledger `spend.sqlite`, the sealed
-// Personal sign-ins under `personal-sign-ins/`, and the Runs of the Durable runtime in `state.sqlite`. The tables have
-// the columns that 0.3 wrote, so the import reads the folder as it reads a real one.
+// Personal sign-ins under `personal-sign-ins/`, the sealed Subscription sign-ins in `sign-ins.enc`, and the Runs of the
+// Durable runtime in `state.sqlite`. The tables have the columns that 0.3 wrote, so the import reads the folder as it
+// reads a real one.
 import { Database } from "bun:sqlite";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Credential } from "@earendil-works/pi-ai";
 import { PersonalSignInFiles } from "../../src/models/personal-sign-ins.ts";
+import { SignInStore } from "../../src/models/sign-in-store.ts";
 
 /** One row of the 0.3 Spend ledger. `payer`: the login of the Member whose Personal sign-in paid; `null`: the Instance. */
 export interface SpendRow03 {
@@ -41,6 +43,8 @@ export interface DataFolder03 {
 	readonly runs?: { readonly ended: number; readonly sleeping: number };
 	/** A ledger from before Personal sign-ins has no `payer` column. */
 	readonly withoutPayer?: boolean;
+	/** The Subscription sign-ins that `open-ship login` stored on 0.3, by provider ID, in `sign-ins.enc`. */
+	readonly subscriptionSignIns?: Readonly<Record<string, Credential>>;
 }
 
 /** Write a 0.3 data folder at `folder`. */
@@ -76,6 +80,11 @@ export async function writeDataFolder03(folder: string, data: DataFolder03): Pro
 		for (const signIn of data.signIns) {
 			await files.connectStore(signIn.login, () => signIn.connectedAt).modify(signIn.provider, async () => signIn.credential);
 		}
+	}
+	if (data.subscriptionSignIns !== undefined) {
+		if (data.signInKey === undefined) throw new Error("A 0.3 data folder with sign-ins needs the sign-in key that sealed them");
+		const store = await SignInStore.open(join(folder, "sign-ins.enc"), data.signInKey);
+		for (const [provider, credential] of Object.entries(data.subscriptionSignIns)) await store.modify(provider, async () => credential);
 	}
 	if (data.runs !== undefined) {
 		const db = new Database(join(folder, "state.sqlite"));

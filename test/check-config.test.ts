@@ -135,4 +135,14 @@ describe("check-config", () => {
 
 		expect(report).toContainEqual({ credential: "spare", type: "api_key", status: "unused" });
 	});
+
+	it("says that the local Sandbox backend does not run on an Instance stack", async () => {
+		instance = await TestInstance.start({ boot: false, config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: true }) });
+		instance.lens.reply(fauxAssistantMessage("OK"));
+
+		const output = await instance.checkConfigOutput({ skipSandbox: true });
+
+		expect(output.stdout + output.stderr).toContain("WARNING: The local backend does not run on an Instance stack.");
+		expect(output.stdout + output.stderr).toContain("use docker (on the Docker host), sprites, e2b or remote");
+	});
 });

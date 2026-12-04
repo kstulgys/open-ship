@@ -121,6 +121,7 @@ describe("open-ship serve", () => {
 		expect(run.output().stderr).toContain("WARNING: sandbox.backend is local");
 		expect(run.output().stderr).toContain("can read the data folder");
 		expect(run.output().stderr).toContain("GitHub App private key");
+		expect(run.output().stderr).toContain("WARNING: The local backend does not run on an Instance stack.");
 	});
 
 	it("serves webhooks with a valid Instance config and stops on SIGTERM", async () => {
@@ -291,15 +292,16 @@ describe("open-ship login", () => {
 		expect(run.stderr).toContain("Unknown provider: no-such-provider");
 	});
 
-	it("runs the Claude Pro/Max flow in the terminal: a choice, then the sign-in URL", async () => {
+	// test/rivet-import.test.ts runs the sign-in flow on an Instance stack.
+	it("names the variables of the Instance stack when RIVET_ENDPOINT is not set, and starts no sign-in", async () => {
 		const configPath = await writeConfig();
 
 		const run = await runCli(["login", "anthropic", "--config", configPath], { ...SERVE_ENV, OPEN_SHIP_SIGN_IN_KEY: "k" }, "copy_code\n");
 
-		expect(run.stdout).toMatch(/1\) /);
-		expect(run.stdout).toMatch(/Open this URL in a browser:\s+https:\/\/\S+oauth\/authorize\S+/);
 		expect(run.code).toBe(1);
-		expect(run.stderr).toContain("Login stopped: the input ended before an answer.");
+		expect(run.stderr).toContain("login stores the Subscription sign-in in the Instance aggregate of the Instance stack");
+		expect(run.stderr).toContain("RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL");
+		expect(run.stdout).not.toContain("Open this URL in a browser");
 	});
 });
 

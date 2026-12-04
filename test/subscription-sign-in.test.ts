@@ -1,5 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readdir } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
@@ -36,17 +35,16 @@ describe("Subscription sign-in", () => {
 		]);
 	});
 
-	it("keeps the stored file encrypted on the data volume", async () => {
-		instance = await TestInstance.start({ boot: false, config: lensOnSubscription, env: SIGN_IN_KEY });
+	it("keeps the Subscription sign-in sealed in the Instance aggregate, where every node reads it, and not on the data volume", async () => {
+		instance = await TestInstance.start({ config: lensOnSubscription, env: SIGN_IN_KEY });
 		await instance.login("scripted-sub", "secret-code");
 
-		const dataDir = join(instance.folder, "data");
-		const files = await readdir(dataDir, { recursive: true });
-		expect(files.length).toBeGreaterThan(0);
-		for (const name of files) {
-			const text = await readFile(join(dataDir, name), "utf8").catch(() => "");
-			expect(text).not.toContain("secret-code");
-		}
+		const state = (await instance.instanceState()) as { subscriptionSignIns?: { revision: number; sealed?: unknown } };
+		expect(state.subscriptionSignIns?.revision).toBe(1);
+		expect(state.subscriptionSignIns?.sealed).toBeDefined();
+		expect(JSON.stringify(state)).not.toContain("secret-code");
+		const files = await readdir(instance.dataDir, { recursive: true }).catch(() => [] as string[]);
+		expect(files.filter((name) => name.endsWith("sign-ins.enc"))).toEqual([]);
 	});
 
 	it("refuses to start without the key and names the missing variable", async () => {
@@ -74,20 +72,27 @@ describe("Subscription sign-in", () => {
 		await expect(instance.boot()).rejects.toThrow("sign_in_key_env: the environment variable MY_SIGN_IN_KEY is not set");
 	});
 
-	it("refuses to start when the key cannot decrypt the stored file", async () => {
+	// A node of an Instance stack cannot read the Instance aggregate before it starts, so these checks are in check-config.
+	it("check-config names a key that cannot decrypt the Subscription sign-ins", async () => {
 		instance = await TestInstance.start({ boot: false, config: lensOnSubscription, env: SIGN_IN_KEY });
 		await instance.login("scripted-sub");
 		instance.env.OPEN_SHIP_SIGN_IN_KEY = "a different passphrase";
 
-		await expect(instance.boot()).rejects.toThrow(
-			/sign_in_key_env: the key in OPEN_SHIP_SIGN_IN_KEY cannot decrypt .*sign-ins\.enc/,
+		const output = await instance.checkConfigOutput({ skipSandbox: true });
+
+		expect(output.code).toBe(1);
+		expect(output.stderr).toContain(
+			"sign_in_key_env: the key in OPEN_SHIP_SIGN_IN_KEY cannot decrypt the Subscription sign-ins in the Instance aggregate",
 		);
 	});
 
-	it("refuses to start when a credential names a Subscription sign-in that login has not stored", async () => {
-		await expect(TestInstance.start({ config: lensOnSubscription, env: SIGN_IN_KEY })).rejects.toThrow(
-			'credentials.sub: no Subscription sign-in is stored for provider scripted-sub; run "open-ship login scripted-sub"',
-		);
+	it("check-config names a credential whose Subscription sign-in login has not stored", async () => {
+		instance = await TestInstance.start({ config: lensOnSubscription, env: SIGN_IN_KEY });
+
+		const output = await instance.checkConfigOutput({ skipSandbox: true });
+
+		expect(output.code).toBe(1);
+		expect(output.stderr).toContain('credentials.sub: no Subscription sign-in is stored for provider scripted-sub; run "open-ship login scripted-sub"');
 	});
 
 	it("refuses a Model role whose provider differs from its Subscription sign-in", async () => {

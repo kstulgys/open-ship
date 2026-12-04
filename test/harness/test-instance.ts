@@ -30,7 +30,9 @@ import type { InstanceSpend } from "../../src/program/instance-store.ts";
 import type { PersonalSignIns } from "../../src/models/models.ts";
 import { serveProgram } from "../../src/program/serve.ts";
 import { importDataFolder } from "../../src/program/import-0-3.ts";
-import { personalSignInsCommand, type SignInCommand } from "../../src/program/sign-in-commands.ts";
+import { instanceDeviceId, personalSignInsCommand, type SignInCommand, subscriptionSignInsOf } from "../../src/program/sign-in-commands.ts";
+import { InstanceAggregate, instanceAggregateId } from "../../src/program/instance-aggregate.ts";
+import type { SignInStore } from "../../src/models/sign-in-store.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
 import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeRuns } from "./program-hosts.ts";
 import { TestClock } from "./test-clock.ts";
@@ -157,6 +159,9 @@ export class TestInstance {
 	#importData: ((folder: string) => Promise<CommandOutput>) | undefined;
 	/** Runs `personal-sign-ins` against the running Instance program. */
 	#signInCommand: ((command: SignInCommand) => Promise<CommandOutput>) | undefined;
+	#login: ((provider: string, interaction: ReturnType<typeof scriptedInteraction>) => Promise<void>) | undefined;
+	#instanceState: (() => Promise<unknown>) | undefined;
+	#subscriptionSignIns: ((secret: string) => SignInStore) | undefined;
 
 	private constructor(
 		folder: string,
@@ -337,6 +342,27 @@ export class TestInstance {
 		const spend: InstanceSpend | undefined = runtime?.spend;
 		// The Spend as the Instance aggregate holds it now, also after a restart.
 		await spend?.read();
+		const extraProviders = this.#extraProviders();
+		this.#login = async (provider, interaction) => {
+			const config = await loadInstanceConfig(this.configPath, this.env);
+			await server.run(
+				Effect.gen(function* () {
+					const store = yield* subscriptionSignInsOf(SELF_HOSTED);
+					const deviceId = yield* instanceDeviceId(SELF_HOSTED);
+					yield* Effect.tryPromise({
+						try: () => signIn(config, provider, interaction, { extraProviders, subscriptionSignIns: store, deviceId: async () => deviceId }),
+						catch: (error) => error,
+					}).pipe(Effect.orDie);
+				}),
+			);
+		};
+		this.#subscriptionSignIns = await server.run(subscriptionSignInsOf(SELF_HOSTED));
+		this.#instanceState = () =>
+			server.run(
+				Effect.gen(function* () {
+					return yield* (yield* InstanceAggregate).get(instanceAggregateId(SELF_HOSTED));
+				}),
+			);
 		this.#signInCommand = async (command) => {
 			const config = await loadInstanceConfig(this.configPath, this.env);
 			return server.run(personalSignInsCommand({ instance: SELF_HOSTED, config, command }));
@@ -393,12 +419,26 @@ export class TestInstance {
 		return this.#programSignIns.disconnect(login);
 	}
 
-	/** Run `login <provider>` against this Instance's config and data folder, pasting `code` at the prompt. */
+	/**
+	 * Run `login <provider>` against the Instance aggregate of this Instance, pasting `code` at the prompt, as the command
+	 * does on an Instance stack. A stopped Instance boots for the login and stops again after it.
+	 */
 	async login(provider: string, code = "code-1"): Promise<{ urls: string[] }> {
-		const config = await loadInstanceConfig(this.configPath, this.env);
-		const interaction = scriptedInteraction(code);
-		await signIn(config, provider, interaction, { extraProviders: this.#extraProviders() });
-		return { urls: interaction.urls };
+		const stopped = this.#instance === undefined;
+		if (stopped) await this.boot();
+		try {
+			const interaction = scriptedInteraction(code);
+			await this.#login!(provider, interaction);
+			return { urls: interaction.urls };
+		} finally {
+			if (stopped) await this.stop();
+		}
+	}
+
+	/** The state of the Instance aggregate of the running Instance, as the aggregate keeps it. */
+	async instanceState(): Promise<unknown> {
+		if (!this.#instanceState) throw new Error("The Instance is stopped");
+		return this.#instanceState();
 	}
 
 	/** The name of the Review Run of the head commit of `pr`, as its "Open Ship Review" Check on the Forge carries it. */
@@ -436,13 +476,42 @@ export class TestInstance {
 	/** Run `check-config`: one small test call per Credential. */
 	async checkConfig(): Promise<readonly CredentialCheck[]> {
 		const config = await loadInstanceConfig(this.configPath, this.env);
-		return checkCredentials(config, { extraProviders: this.#extraProviders(), source: this.configPath });
+		return this.#onAggregate((subscriptionSignIns) =>
+			checkCredentials(config, { extraProviders: this.#extraProviders(), source: this.configPath, ...(subscriptionSignIns && { subscriptionSignIns }) }),
+		);
 	}
 
 	/** Run `check-config` against this Instance's config, and return what it prints. */
 	async checkConfigOutput(options: { skipSandbox?: boolean } = {}): Promise<CommandOutput> {
 		const config = await loadInstanceConfig(this.configPath, this.env);
-		return checkConfigCommand(config, instanceConfigSource(this.configPath, this.env), { extraProviders: this.#extraProviders(), ...options });
+		return this.#onAggregate((subscriptionSignIns) =>
+			checkConfigCommand(config, instanceConfigSource(this.configPath, this.env), {
+				extraProviders: this.#extraProviders(),
+				...(subscriptionSignIns && { subscriptionSignIns }),
+				...options,
+			}),
+		);
+	}
+
+	/**
+	 * Run `work` with the Subscription sign-ins of the Instance aggregate, as `check-config` on an Instance stack reads
+	 * them. A stopped Instance boots for it and stops after it. An Instance config that does not boot gives no store:
+	 * `check-config` then reports the errors of the config itself.
+	 */
+	async #onAggregate<A>(work: (subscriptionSignIns: ((secret: string) => SignInStore) | undefined) => Promise<A>): Promise<A> {
+		const stopped = this.#instance === undefined;
+		if (stopped) {
+			try {
+				await this.boot();
+			} catch {
+				return work(undefined);
+			}
+		}
+		try {
+			return await work(this.#subscriptionSignIns);
+		} finally {
+			if (stopped) await this.stop();
+		}
 	}
 
 	/** Run `import-0.3 <folder>` against the running Instance program, and return what it prints. */
@@ -474,6 +543,9 @@ export class TestInstance {
 		this.#programSignIns = undefined;
 		this.#importData = undefined;
 		this.#signInCommand = undefined;
+		this.#login = undefined;
+		this.#instanceState = undefined;
+		this.#subscriptionSignIns = undefined;
 		await instance?.close();
 	}
 

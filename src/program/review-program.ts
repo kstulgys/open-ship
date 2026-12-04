@@ -34,11 +34,15 @@ import { resolveWorkspaceEnvironment } from "../sandbox/environment.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
 import { createStewardEngine, type StewardEngine } from "../steward/steward.ts";
 import { errorText, ForgeAccessError } from "../shared/errors.ts";
-import { InstanceConfigSource } from "./config-source.ts";
+import { InstanceConfigSource, type LoadedInstance } from "./config-source.ts";
+import type { SetupAppStore } from "../forge/setup-page.ts";
+import { SignInStoreError } from "../models/sign-in-store.ts";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import { Deliveries } from "./deliveries.ts";
 import { InstanceAggregate, instanceAggregateId, TrackRunOwner } from "./instance-aggregate.ts";
 import { type InstanceId, instanceOfKey } from "./instance-id.ts";
-import { deviceIdOf, type InstanceSpend, instanceSpend, signInRecords } from "./instance-store.ts";
+import { deviceIdOf, githubAppStore, type InstanceSpend, instanceSpend, signInRecords, subscriptionSignInStore } from "./instance-store.ts";
 import { dashboardsLive } from "./dashboards.ts";
 import { PullRequest, runOwnerOf } from "./pull-request.ts";
 import { type AgentAsked, agentAskedKey, HostToolRunner, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
@@ -151,6 +155,90 @@ const bindDomain = Layer.effectDiscard(
 	}),
 );
 
+/**
+ * The Instance config source of the program: the source that the program is given, except that an Instance in setup
+ * state is ready once its Instance aggregate has the GitHub App from the setup page. While an Instance waits for setup,
+ * each load reads the aggregate again, so a setup that one node or server finishes ends setup state on every node, with
+ * no restart. The setup page keeps the new app in the aggregate, sealed with the sign-in key.
+ */
+const setupEndsLive = Layer.effect(
+	InstanceConfigSource,
+	Effect.gen(function* () {
+		const source = yield* InstanceConfigSource;
+		const late = yield* LateDomain;
+		const options = yield* ProgramOptions;
+		const ready = new Map<InstanceId, LoadedInstance>();
+		const reported = new Set<string>();
+		/** Log a problem once, not at each load. */
+		const report = (message: string) => {
+			if (reported.has(message)) return;
+			reported.add(message);
+			options.log(message);
+		};
+		const storeOf = async (instance: InstanceId, secret: string) => {
+			const { instances, run } = await late.clients;
+			return githubAppStore({ instance, instances, run }, secret);
+		};
+		const appsOf = (instance: InstanceId, loaded: Extract<LoadedInstance, { kind: "setup" }>): SetupAppStore => {
+			const secret = loaded.signInKey.value;
+			if (secret === undefined) {
+				return {
+					missing: `Set ${loaded.signInKey.env} to a long random secret, and deploy the Instance again. The sign-in key seals the keys of the GitHub App in the Instance aggregate.`,
+					save: async () => false,
+				};
+			}
+			return { save: async (app) => (await storeOf(instance, secret)).save(app) };
+		};
+		const load = (instance: InstanceId) =>
+			Effect.gen(function* () {
+				const kept = ready.get(instance);
+				if (kept) return kept;
+				const loaded = yield* source.load(instance);
+				if (loaded.kind !== "setup") return loaded;
+				const waiting: LoadedInstance = {
+					...loaded,
+					setup: { notice: (url) => loaded.setup.notice(url), handle: (request) => loaded.setup.handle(request, appsOf(instance, loaded)) },
+				};
+				const secret = loaded.signInKey.value;
+				if (secret === undefined) return waiting;
+				// The control plane may not answer yet, as a stack starts: the Instance then waits for setup a little longer.
+				const app = yield* Effect.tryPromise(async () => (await storeOf(instance, secret)).read()).pipe(
+					Effect.timeout("5 seconds"),
+					Effect.catchCause((cause) => {
+						const error = Cause.squash(cause);
+						if (error instanceof SignInStoreError) report(`The GitHub App of the setup page: the key in ${loaded.signInKey.env} ${error.message}`);
+						return Effect.succeed(undefined);
+					}),
+				);
+				if (app === undefined) return waiting;
+				const config = yield* Effect.tryPromise(() => loaded.withApp(app)).pipe(
+					Effect.catchCause((cause) => {
+						report(`The Instance config with the GitHub App of the setup page is not valid: ${errorText(Cause.squash(cause))}`);
+						return Effect.succeed(undefined);
+					}),
+				);
+				if (config === undefined) return waiting;
+				const next: LoadedInstance = { kind: "ready", config };
+				ready.set(instance, next);
+				return next;
+			});
+		return {
+			...source,
+			load,
+			// The setup URL is news only while the Instance waits for setup.
+			started: (url) =>
+				Effect.gen(function* () {
+					const instance = yield* source.byHost("");
+					if (Option.isSome(instance)) {
+						const loaded = yield* load(instance.value).pipe(Effect.catch(() => Effect.succeed(undefined)));
+						if (loaded?.kind === "ready") return;
+					}
+					yield* source.started(url);
+				}),
+		};
+	}),
+);
+
 const instanceRuntimesLive = Layer.effect(
 	InstanceRuntimes,
 	Effect.gen(function* () {
@@ -164,6 +252,9 @@ const instanceRuntimesLive = Layer.effect(
 			const models = await createInstanceModels(config, {
 				...(options.extraProviders && { extraProviders: options.extraProviders }),
 				personalSignIns: (secret) => new PersonalSignInRecords(signInRecords({ instance, instances, run }), secret),
+				subscriptionSignIns: (secret) => subscriptionSignInStore({ instance, instances, run }, secret),
+				// The start of a node builds this runtime: a read of the Instance aggregate then would wait for the node itself.
+				checkSubscriptionSignIns: false,
 				deviceId: deviceIdOf({ instance, instances, run }),
 				// The start of a node builds this runtime: a read of the Instance aggregate then would wait for the node itself.
 				personalProvidersAtStart: false,
@@ -601,6 +692,7 @@ export function reviewProgram(storage: Layer.Layer<Pi.Storage>, options: { reado
 		Layer.provide(Layer.mergeAll(agents, runInstancesLive)),
 		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive)),
 		Layer.provideMerge(instanceRuntimesLive),
+		Layer.provideMerge(setupEndsLive),
 		Layer.provideMerge(lateDomainLive),
 		Layer.provide(options.sandboxes ?? configuredSandboxBackends()),
 	);
