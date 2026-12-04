@@ -268,8 +268,7 @@ describe.each(RUNTIMES)("The payer line of the Steward and the Classifiers (%s)"
 		expect(comments.find((c) => c.includes("pushed 1 commit"))).toContain("Instance Credential");
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("is beside each Classifier answer in the Approvals Check details", async () => {
+	it("is beside each Classifier answer in the Approvals Check details", async () => {
 		const open = (instance = await startOn());
 		open.forge.setPolicy("acme/app", {
 			version: 1,
@@ -322,7 +321,7 @@ describe.each(RUNTIMES)("Spend limits and the payer line of other Runs on a Pers
 		expect(comments.join("\n")).not.toContain("Spend limit");
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
+	// The dashboard is not on the Instance program yet: ticket 08 moves it.
 	it.skipIf(runtime === "alchemy")("runs the Classifier of an opener with a Personal sign-in at an Approvals Spend limit and names the opener beside the answer", async () => {
 		const open = await start((c) => {
 			withDashboard(c);

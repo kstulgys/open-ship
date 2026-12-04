@@ -197,8 +197,7 @@ describe.each(RUNTIMES)("Command Review on a Personal sign-in (%s)", (runtime) =
 		}
 	});
 
-	// The in-memory hosts keep nothing across a restart, and this case boots the Instance again in the middle of a model call.
-	it.skipIf(runtime === "alchemy")("keeps the Payer across a restart: the calls after the restart use the same sign-in", async () => {
+	it("keeps the Payer across a restart: the calls after the restart use the same sign-in", async () => {
 		const open = await start((c) => {
 			personalSignIns(c);
 			c.model_roles.verifier.personal = { "scripted-sub": "scripted" };

@@ -1,14 +1,21 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rule } from "./harness/approvals.ts";
 import { type FakePullRequest, forgeHttpError, OPEN_SHIP_LOGIN } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
 import { pullRequestReviewPayload } from "./harness/webhooks.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const HELD = "Open Ship's approval still stands; dismiss it";
 const REFUSED = forgeHttpError(422, "Can not dismiss a review on this pull request");
 
-describe("A refused dismissal of Open Ship's approval", () => {
+describe.each(RUNTIMES)("A refused dismissal of Open Ship's approval (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -16,7 +23,7 @@ describe("A refused dismissal of Open Ship's approval", () => {
 	});
 
 	async function start(mode: "enforce" | "observe"): Promise<TestInstance> {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, { version: 1, mode, rules: [rule("Two people", ["**"], "approves", 2)] });
 		return t;
 	}

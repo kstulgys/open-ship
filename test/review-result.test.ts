@@ -170,8 +170,7 @@ describe.each(RUNTIMES)("The Findings of a pull request (%s)", (runtime) => {
 		expect((await t.findingsOf(pr)).map((f) => f.id).sort()).toEqual(review.findings.map((f) => f.id).sort());
 	});
 
-	// The Approvals Check is not on the Instance program yet: ticket 05 moves it.
-	it.skipIf(runtime === "alchemy")("gives a Finding of a custom Classifier with the Classifier as its source", async () => {
+	it("gives a Finding of a custom Classifier with the Classifier as its source", async () => {
 		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, {
 			version: 1,

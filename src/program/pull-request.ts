@@ -20,6 +20,24 @@ export function pullRequestOf(instance: InstanceId, key: string): string | undef
 	return match ? objectKey(instance, match[1]!) : undefined;
 }
 
+/**
+ * The aggregate that a Run name or a record key belongs to: its pull request, or the Repo for a Run that no one pull
+ * request owns, such as a Policy change Run (`owner/repo/policy-change/...`) or a Merge queue stamp
+ * (`owner/repo/merge-queue/...`). A Repo has an aggregate of the same kind, with the id `<Instance id>/<owner>/<repo>`.
+ */
+export function runOwnerOf(instance: InstanceId, key: string): string | undefined {
+	const pullRequest = pullRequestOf(instance, key);
+	if (pullRequest !== undefined) return pullRequest;
+	const match = /^([^/#\s]+\/[^/#\s]+)\//.exec(key);
+	return match ? objectKey(instance, match[1]!) : undefined;
+}
+
+/**
+ * A step that sleeps before the next one: until a time on the Instance clock (epoch milliseconds), or until an event
+ * wakes it when it has no `until`.
+ */
+const Sleep = Schema.Struct({ until: Schema.optional(Schema.Number) });
+
 /** How a Run ended. `stopped`: a Spend limit or a refused payment ended it before its last step. */
 export const RunOutcome = Schema.Literals(["done", "failed", "stopped"]);
 
@@ -35,6 +53,8 @@ const Run = Schema.Struct({
 	/** How many steps the Run has recorded. A step result for another count comes from a step that ran twice. */
 	steps: Schema.Number,
 	status: Schema.Literals(["running", "done", "failed", "stopped"]),
+	/** The Run sleeps before its next step. */
+	sleep: Schema.optional(Sleep),
 });
 
 export const PullRequestState = Schema.Struct({
@@ -67,7 +87,11 @@ export class StepRecorded extends Domain.Event("StepRecorded", {
 	steps: Schema.Number,
 	phase: Schema.String,
 	state: Json,
+	sleep: Schema.optional(Sleep),
 }) {}
+
+/** A Run woke at its step: its next step runs now. */
+export class RunWoke extends Domain.Event("RunWoke", { run: Schema.String, steps: Schema.Number }) {}
 
 export class RunEnded extends Domain.Event("RunEnded", { run: Schema.String, outcome: RunOutcome }) {}
 
@@ -102,11 +126,21 @@ export class StartRun extends Domain.Command("StartRun", {
 	reply: { run: Schema.String },
 }) {}
 
-/** Record the result of the step that ran after `steps` steps: the next step and its state. */
+/** Record the result of the step that ran after `steps` steps: the next step, its state, and the sleep before it. */
 export class RecordStep extends Domain.Command("RecordStep", {
-	input: { pullRequest: PullRequestId, run: Schema.String, steps: Schema.Number, phase: Schema.String, state: Json },
+	input: { pullRequest: PullRequestId, run: Schema.String, steps: Schema.Number, phase: Schema.String, state: Json, sleep: Schema.optional(Sleep) },
 	events: [StepRecorded],
 	rejects: [StaleStep],
+}) {}
+
+/**
+ * Wake the Run after `steps` steps: its next step runs again. It is sent at the time that a sleep ends, or for a Run
+ * whose step a stop of its host cut off. It never rejects, so it can be scheduled: for a Run that moved on or ended,
+ * it records nothing.
+ */
+export class WakeRun extends Domain.Command("WakeRun", {
+	input: { pullRequest: PullRequestId, run: Schema.String, steps: Schema.Number },
+	events: [RunWoke],
 }) {}
 
 /** End the Run after its step number `steps`. */
@@ -143,7 +177,7 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 	id: PullRequestId,
 	state: PullRequestState,
 	initial: INITIAL_STATE,
-	commands: [StartRun, RecordStep, EndRun, WriteRecord],
+	commands: [StartRun, RecordStep, WakeRun, EndRun, WriteRecord],
 	keyOf: (command) => command.pullRequest,
 	decide: {
 		StartRun: (state, command) => {
@@ -166,8 +200,9 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 				}),
 			];
 		},
-		RecordStep: (state, { run, steps, phase, state: next }) =>
-			current(state, run, steps) ? [new StepRecorded({ run, steps: steps + 1, phase, state: next })] : new StaleStep(),
+		RecordStep: (state, { run, steps, phase, state: next, sleep }) =>
+			current(state, run, steps) ? [new StepRecorded({ run, steps: steps + 1, phase, state: next, ...(sleep !== undefined && { sleep }) })] : new StaleStep(),
+		WakeRun: (state, { run, steps }) => (current(state, run, steps) ? [new RunWoke({ run, steps })] : []),
 		EndRun: (state, { run, steps, outcome }) => (current(state, run, steps) ? [new RunEnded({ run, outcome })] : new StaleStep()),
 		WriteRecord: (_state, { key, value }) => [new RecordWritten({ key, value })],
 	},
@@ -192,7 +227,15 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 		StepRecorded: (state, event) => {
 			const run = state.runs[event.run];
 			if (!run) return state;
-			return { ...state, runs: { ...state.runs, [event.run]: { ...run, phase: event.phase, state: event.state, steps: event.steps } } };
+			const { sleep: _slept, ...rest } = run;
+			const next = { ...rest, phase: event.phase, state: event.state, steps: event.steps, ...(event.sleep !== undefined && { sleep: event.sleep }) };
+			return { ...state, runs: { ...state.runs, [event.run]: next } };
+		},
+		RunWoke: (state, event) => {
+			const run = state.runs[event.run];
+			if (!run) return state;
+			const { sleep: _slept, ...awake } = run;
+			return { ...state, runs: { ...state.runs, [event.run]: awake } };
 		},
 		RunEnded: (state, event) => {
 			const run = state.runs[event.run];

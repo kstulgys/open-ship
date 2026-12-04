@@ -1,8 +1,12 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { userText } from "./harness/scripted-models.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
@@ -24,7 +28,10 @@ function pause(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-describe("The Steward and the Approvals Check", () => {
+describe.each(RUNTIMES)("The Steward and the Approvals Check (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -33,7 +40,7 @@ describe("The Steward and the Approvals Check", () => {
 
 	/** A running Steward session that waits, on a pull request with no failing check. */
 	async function waitingSession(number: number): Promise<{ t: TestInstance; pr: FakePullRequest }> {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		// Automatic Reviews are on, so a Policy that reads `open-ship/code_review` can start the Review it needs.
 		t.forge.setRepoConfig(REPO, { review: { trigger: "once" }, steward: { mode: "manual" } });
 		const pr = await gitPullRequest(t, number);
@@ -43,7 +50,8 @@ describe("The Steward and the Approvals Check", () => {
 		return { t, pr };
 	}
 
-	it("wakes a running Steward session when the Check waits on an open Important Finding", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("wakes a running Steward session when the Check waits on an open Important Finding", async () => {
 		const { t, pr } = await waitingSession(1);
 		t.forge.setPolicy(REPO, {
 			version: 1,
@@ -82,7 +90,8 @@ describe("The Steward and the Approvals Check", () => {
 		expect(t.forge.pushes).toHaveLength(1);
 	});
 
-	it("does not wake the Steward session when the Check waits only on people", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("does not wake the Steward session when the Check waits only on people", async () => {
 		const { t, pr } = await waitingSession(2);
 		t.forge.setPolicy(REPO, {
 			version: 1,
@@ -97,7 +106,8 @@ describe("The Steward and the Approvals Check", () => {
 		expect(t.steward.calls).toBe(0);
 	});
 
-	it("does not wake the Steward session when the Review passes", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("does not wake the Steward session when the Review passes", async () => {
 		const { t, pr } = await waitingSession(3);
 		t.forge.setPolicy(REPO, {
 			version: 1,
@@ -144,7 +154,8 @@ describe("The Steward and the Approvals Check", () => {
 		};
 	}
 
-	it("wakes a running Steward session once per head commit when a custom Classifier blocks the Check", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("wakes a running Steward session once per head commit when a custom Classifier blocks the Check", async () => {
 		const { t, pr } = await waitingSession(4);
 		t.forge.setClassifier(REPO, "has_tests", HAS_TESTS);
 		t.forge.setPolicy(REPO, blockWithoutTests("enforce"));
@@ -171,7 +182,8 @@ describe("The Steward and the Approvals Check", () => {
 		expect(t.steward.calls).toBe(calls);
 	});
 
-	it("does not wake the Steward session for a custom Classifier in observe mode", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("does not wake the Steward session for a custom Classifier in observe mode", async () => {
 		const { t, pr } = await waitingSession(5);
 		t.forge.setClassifier(REPO, "has_tests", HAS_TESTS);
 		t.forge.setPolicy(REPO, blockWithoutTests("observe"));
@@ -206,7 +218,8 @@ describe("The Steward and the Approvals Check", () => {
 		],
 	};
 
-	it("does not wake the Steward session for a Classifier answer that already asks for the fewest Seats", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("does not wake the Steward session for a Classifier answer that already asks for the fewest Seats", async () => {
 		const { t, pr } = await waitingSession(6);
 		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
 		t.forge.setPolicy(REPO, SEATS_BY_RISK);
@@ -219,7 +232,8 @@ describe("The Steward and the Approvals Check", () => {
 		expect(t.steward.calls).toBe(0);
 	});
 
-	it("wakes the Steward session for a Classifier answer when another answer asks for fewer Seats", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("wakes the Steward session for a Classifier answer when another answer asks for fewer Seats", async () => {
 		const { t, pr } = await waitingSession(7);
 		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
 		t.forge.setPolicy(REPO, SEATS_BY_RISK);
@@ -239,7 +253,8 @@ describe("The Steward and the Approvals Check", () => {
 		expect(t.forge.pushes).toHaveLength(0);
 	});
 
-	it("wakes the Steward session for a Classifier answer when another answer reads a Classifier this evaluation never read", async () => {
+	// The Steward is not on the Instance program yet: ticket 06 moves it.
+	it.skipIf(runtime === "alchemy")("wakes the Steward session for a Classifier answer when another answer reads a Classifier this evaluation never read", async () => {
 		const { t, pr } = await waitingSession(8);
 		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
 		// As in tutorial 05: `high` matches the first override, so the evaluation never reads `open-ship/code_review`.

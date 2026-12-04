@@ -53,6 +53,8 @@ export interface HostToolCall {
 export interface HostTool {
 	readonly name: string;
 	readonly tool: ToolRegistration;
+	/** What the tool does, for a runtime that calls it without pi-durable, such as the Instance program. */
+	readonly execute: (args: never, call: HostToolCall) => Promise<string>;
 }
 
 type ToolParameters = Parameters<typeof defineTool>[0]["parameters"];
@@ -96,7 +98,7 @@ export function defineHostTool<A>(spec: {
 			return { output: [{ type: "text", text }] };
 		},
 	});
-	return { name: spec.name, tool: tool as ToolRegistration };
+	return { name: spec.name, tool: tool as ToolRegistration, execute: spec.execute as HostTool["execute"] };
 }
 
 /**

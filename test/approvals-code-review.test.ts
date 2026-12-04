@@ -1,8 +1,12 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { diffOf } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { TestInstance } from "./harness/test-instance.ts";
+import { TestInstance, RUNTIMES, type Runtime, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
 
 const REPO = "acme/app";
 const REVIEW_CHECK = "Open Ship Review";
@@ -24,7 +28,10 @@ const RELAX_ON_CLEAN_REVIEW = {
 /** A Repo config that starts one automatic Review on each pull request, and none on later pushes. */
 const AUTOMATIC_REVIEW = { review: { trigger: "once" } };
 
-describe("The built-in Review Classifier open-ship/code_review", () => {
+describe.each(RUNTIMES)("The built-in Review Classifier open-ship/code_review (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -33,7 +40,7 @@ describe("The built-in Review Classifier open-ship/code_review", () => {
 
 	/** A Repo whose Repo config allows automatic Reviews, unless `repoConfig` says otherwise. */
 	async function start(policy: Record<string, unknown>, repoConfig: Record<string, unknown> | null = AUTOMATIC_REVIEW): Promise<TestInstance> {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, policy);
 		if (repoConfig) t.forge.setRepoConfig(REPO, repoConfig);
 		return t;
@@ -201,7 +208,10 @@ describe("The built-in Review Classifier open-ship/code_review", () => {
 	});
 });
 
-describe("open-ship/code_review when the Spend left is below the expected cost of one Review", () => {
+describe.each(RUNTIMES)("open-ship/code_review when the Spend left is below the expected cost of one Review (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -209,7 +219,7 @@ describe("open-ship/code_review when the Spend left is below the expected cost o
 	});
 
 	it("has no result: the Review that the Policy starts is skipped", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.now = new Date("2026-11-20T10:00:00Z");
 		t.lens.prices = { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000 };
 		t.forge.setPolicy(REPO, RELAX_ON_CLEAN_REVIEW);
@@ -238,7 +248,10 @@ describe("open-ship/code_review when the Spend left is below the expected cost o
 	});
 });
 
-describe("open-ship/code_review where the Repo config allows no automatic Review", () => {
+describe.each(RUNTIMES)("open-ship/code_review where the Repo config allows no automatic Review (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -253,7 +266,7 @@ describe("open-ship/code_review where the Repo config allows no automatic Review
 
 	for (const [index, row] of rows.entries()) {
 		it(`starts no Review for ${row.name}, until a person asks for one`, async () => {
-			const t = (instance = await TestInstance.start());
+			const t = (instance = await startOn());
 			t.forge.setPolicy(REPO, RELAX_ON_CLEAN_REVIEW);
 			if (row.repoConfig) t.forge.setRepoConfig(REPO, row.repoConfig);
 			const pr = t.forge.addPullRequest({ repo: REPO, number: 20 + index, ...row.pr });
@@ -270,7 +283,7 @@ describe("open-ship/code_review where the Repo config allows no automatic Review
 	}
 
 	it("starts no Review for a fork pull request after a maintainer vouches for the commit", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, RELAX_ON_CLEAN_REVIEW);
 		t.forge.setRepoConfig(REPO, AUTOMATIC_REVIEW);
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 30, fork: true, headSha: "f00d".padEnd(40, "3") });
@@ -285,7 +298,10 @@ describe("open-ship/code_review where the Repo config allows no automatic Review
 	});
 });
 
-describe("An Approvals Run after a Review ends", () => {
+describe.each(RUNTIMES)("An Approvals Run after a Review ends (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -310,7 +326,7 @@ describe("An Approvals Run after a Review ends", () => {
 	}
 
 	it("starts no Approvals Run when the Policy names open-ship/code_review only in a YAML comment", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(
 			REPO,
 			[
@@ -333,7 +349,7 @@ describe("An Approvals Run after a Review ends", () => {
 	});
 
 	it("starts an Approvals Run when a Nested Policy reads open-ship/code_review through a Fragment", async () => {
-		const t = (instance = await TestInstance.start());
+		const t = (instance = await startOn());
 		t.forge.setPolicy(REPO, {
 			version: 1,
 			mode: "enforce",

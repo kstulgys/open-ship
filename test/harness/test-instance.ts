@@ -32,7 +32,7 @@ import type { PersonalSignIns } from "../../src/models/models.ts";
 import { type Browser, connectPersonalSignIn, signIn as dashboardSignIn } from "./dashboard.ts";
 import { serveProgram } from "../../src/program/serve.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
-import { InMemoryControlPlane, inMemoryHosts } from "./program-hosts.ts";
+import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeRuns } from "./program-hosts.ts";
 import { TestClock } from "./test-clock.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
 import { checkRunPayload, checkRunRerequestedPayload, checkSuiteRerequestedPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
@@ -127,6 +127,8 @@ export class TestInstance {
 	/** Messages the Instance logged, oldest first. A message with an error is also printed. */
 	readonly logs: string[] = [];
 	readonly runtime: Runtime;
+	/** The state of the Instance program that outlives a stop, as a data volume does. */
+	readonly #kept = new KeptState(() => this.clock.now());
 	/** The control plane of the Instance program. */
 	readonly #controlPlane = new InMemoryControlPlane();
 	#instance: Instance | undefined;
@@ -284,14 +286,15 @@ export class TestInstance {
 			spendNow: () => this.now ?? new Date(),
 			log: (message, error) => this.#log(message, error),
 		});
+		const kept = this.#kept;
 		const server = await serveProgram({
-			program: reviewProgram(Pi.MemoryStorage).pipe(
+			program: reviewProgram(kept.piStorage).pipe(
 				Layer.provideMerge(
 					Layer.mergeAll(
 						selfHostConfigSource({ configPath: this.configPath, env: this.env, log: (message) => this.logs.push(message) }),
 						this.#controlPlane.layer,
 						options,
-						inMemoryHosts({ instances: new Set([SELF_HOSTED]) }),
+						inMemoryHosts({ instances: new Set([SELF_HOSTED]), kept }),
 					),
 				),
 			),
@@ -305,7 +308,9 @@ export class TestInstance {
 				}).pipe(Effect.orDie),
 			) as never;
 		await server.run(EffectTestClock.setTime(this.clock.now()));
-		const unfollow = this.clock.follow((ms) => void server.run(EffectTestClock.adjust(ms)));
+		if (kept.booted) await server.run(resumeRuns(kept.domain));
+		kept.booted = true;
+		const unfollow = this.clock.follow((ms) => void server.run(EffectTestClock.adjust(ms)).then(() => server.run(kept.domain.control.drain)));
 		// An Instance in setup has no runtime, and no Spend.
 		const runtime = await server
 			.run(
