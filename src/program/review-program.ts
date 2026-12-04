@@ -25,6 +25,19 @@ import { repoConfigLoader } from "../repo-config/repo-config.ts";
 import { createReviewEngine, type ReviewEngine } from "../review/review.ts";
 import { createReviewStart, type ReviewStart } from "../review/start.ts";
 import { createApprovalsEngine } from "../approvals/approvals.ts";
+import { ApprovalsQueue, PullRequestApprovals } from "../approvals/approvals-state.ts";
+import {
+	ApprovalsEngines,
+	ApprovalsEvaluations,
+	ApprovalsWorkLive,
+	approvalsFacts,
+	approvalsHandlers,
+	approvalsLegacyReader,
+	approvalsRequests,
+	EvaluateApprovals,
+	PolicyChange,
+	PolicyChangeStart,
+} from "../approvals/approvals-sagas.ts";
 import { createClassifierEngine } from "../approvals/classifiers.ts";
 import { executionEnv } from "./coding-tools.ts";
 import { type HostTool } from "../runs/workflow.ts";
@@ -140,6 +153,12 @@ interface DomainClients {
 	readonly pushes: Context.Service.Shape<typeof StewardPushes>;
 	readonly stewardSessions: Context.Service.Shape<typeof StewardSession>;
 	readonly runList: Context.Service.Shape<typeof RunList>;
+	/** The Approvals queue and facts of each pull request, and the Policy change Runs. */
+	readonly approvals: {
+		readonly queues: Context.Service.Shape<typeof ApprovalsQueue>;
+		readonly facts: Context.Service.Shape<typeof PullRequestApprovals>;
+		readonly repos: Context.Service.Shape<typeof Repo>;
+	};
 	/** The readers of the old record keys of the Run kinds that moved to new state (`recordOf`). */
 	readonly legacy: Context.Service.Shape<typeof LegacyRecords>;
 	readonly run: <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
@@ -173,8 +192,9 @@ const bindDomain = Layer.effectDiscard(
 		const stewardSessions = yield* StewardSession;
 		const runList = yield* RunList;
 		const legacy = yield* LegacyRecords;
+		const approvals = { queues: yield* ApprovalsQueue, facts: yield* PullRequestApprovals, repos: yield* Repo };
 		const context = yield* Effect.context<never>();
-		late.bind({ prs, instances, pushes, stewardSessions, runList, legacy, run: (effect) => Effect.runPromiseWith(context)(effect as Effect.Effect<never, unknown>) });
+		late.bind({ prs, instances, pushes, stewardSessions, runList, legacy, approvals, run: (effect) => Effect.runPromiseWith(context)(effect as Effect.Effect<never, unknown>) });
 	}),
 );
 
@@ -271,7 +291,7 @@ const instanceRuntimesLive = Layer.effect(
 		const sandboxBackends = yield* SandboxBackends;
 		const built = new Map<InstanceId, Promise<InstanceRuntime>>();
 		const build = async (instance: InstanceId, config: InstanceConfig): Promise<InstanceRuntime> => {
-			const { prs, instances, run, pushes, stewardSessions, runList, legacy } = await late.clients;
+			const { prs, instances, run, pushes, stewardSessions, runList, legacy, approvals: approvalsClients } = await late.clients;
 			const models = await createInstanceModels(config, {
 				...(options.extraProviders && { extraProviders: options.extraProviders }),
 				personalSignIns: (secret) => new PersonalSignInRecords(signInRecords({ instance, instances, run }), secret),
@@ -311,7 +331,7 @@ const host = runHost({
 				roles: new Set(config.modelRoles.keys()),
 				// A finished Review can change the result of `open-ship/code_review`, so the Policy is evaluated again, unless the
 				// Instance config turns Approvals off.
-				onDone: async (pr, headSha, runName) => (config.agents.approvals ? approvals.afterReview(host, pr, headSha, runName) : undefined),
+				onDone: async (pr, headSha, runName) => (config.agents.approvals ? approvals.afterReview(pr, headSha, runName) : undefined),
 				onReviewed: (runName, repo, level) => spend.recordReview(runName, repo, level),
 				onImportantFindings: (pr, requestId) => steward.signal(host, pr, requestId, { type: "look" }),
 			});
@@ -371,12 +391,16 @@ const host = runHost({
 				checkoutDir: join(config.dataDir, "checkouts"),
 				roles: new Set(config.modelRoles.keys()),
 				// A stored Classifier result can change the Approvals Check, so the Policy is evaluated again.
-				onDone: async (pr, headSha, runName) => (config.agents.approvals ? approvals.afterClassifier(host, pr, headSha, runName) : undefined),
+				onDone: async (pr, headSha, runName) => (config.agents.approvals ? approvals.afterClassifier(pr, headSha, runName) : undefined),
 			});
 			const approvals = createApprovalsEngine(forge, {
 				on: config.agents.approvals,
 				defaultPolicy: config.defaultPolicy,
-				evaluate: (request) => approvals.start(host, request),
+				requests: approvalsRequests({ instance, ...approvalsClients, run, now: options.now ?? Date.now }),
+				facts: approvalsFacts({ instance, facts: approvalsClients.facts, run }),
+				readRecord: (key) => host.readRecord(key),
+				now: options.now ?? Date.now,
+				log: options.log,
 				wakeSteward: (pr, requestId, event) => steward.signal(host, pr, requestId, event),
 				// A custom Classifier runs on the Approvals Spend limit; at the limit it has no result.
 				async startClassifier(request) {
@@ -389,7 +413,7 @@ const host = runHost({
 				reviewStart,
 			});
 			const workflows = new Map(
-				[...review.workflows, ...approvals.workflows, ...classifiers.workflows].map((w) => [
+				[...review.workflows, ...classifiers.workflows].map((w) => [
 					w.name,
 					w as Workflow<any, any>,
 				]),
@@ -639,6 +663,19 @@ const hostToolRunnerLive = Layer.effect(
 	}),
 );
 
+/** The Approvals engine of each Instance runtime, for the Approvals sagas. */
+const approvalsWorkLive = ApprovalsWorkLive.pipe(
+	Layer.provide(
+		Layer.effect(
+			ApprovalsEngines,
+			Effect.gen(function* () {
+				const runtimes = yield* InstanceRuntimes;
+				return { of: (instance) => Effect.map(runtimes.of(instance), (runtime) => runtime.approvals) };
+			}),
+		),
+	),
+);
+
 const runInstancesLive = Layer.effect(
 	RunInstances,
 	Effect.gen(function* () {
@@ -652,10 +689,10 @@ const runInstancesLive = Layer.effect(
  * inboxes of the webhook deliveries with the policy that dispatches them, and the list of the Runs of each Instance.
  */
 export class OpenShip extends Domain.Model("OpenShip", {
-	aggregates: [PullRequest, InstanceAggregate, DeliveryInbox, StewardPushes, Repo, StewardSession],
+	aggregates: [PullRequest, InstanceAggregate, DeliveryInbox, StewardPushes, Repo, StewardSession, ApprovalsQueue, PullRequestApprovals],
 	views: [RunList],
-	policies: [RunSteps, Dispatch, RepoConfigCheck, MergeQueueStamps, StewardWork],
-	sagas: [StampMergeGroup, StewardLook, StewardRound, StewardUpdate, StewardEnd],
+	policies: [RunSteps, Dispatch, RepoConfigCheck, MergeQueueStamps, StewardWork, ApprovalsEvaluations, PolicyChangeStart],
+	sagas: [StampMergeGroup, StewardLook, StewardRound, StewardUpdate, StewardEnd, EvaluateApprovals, PolicyChange],
 }) {}
 
 /** The record that holds the `@open-ship review always` subscription of a pull request: the login of the commenter. */
@@ -693,9 +730,9 @@ export function instanceDispatcher(
 		log: (message) => log(message),
 		targets: {
 			checkRepoConfig: (request) => repoRuns.checkRepoConfig(instance, request),
-			evaluateApprovals: (request) => approvals.start(host, request),
+			evaluateApprovals: (request) => approvals.start(request),
 			stampMergeGroup: (request) => repoRuns.stampMergeGroup(instance, request),
-			policyChanged: (request) => approvals.policyChanged(host, request),
+			policyChanged: (request) => approvals.policyChanged(request),
 			setReviewSubscription: (pr, payer) => host.writeRecord(subscriptionKey(pr), payer ?? false),
 			startSteward: (request, spendStopped) => steward.request(host, request, spendStopped),
 			signalSteward: (pr, deliveryId, event) => steward.signal(host, pr, deliveryId, event),
@@ -748,11 +785,11 @@ export function reviewProgram(
 	// Only the Steward tools see the `AI.Sandboxes` Layer: a harness that sees one opens a Sandbox of its own for each call.
 	const tools = stewardToolsLive.pipe(Layer.provide(roundSandboxesLive.pipe(Layer.provideMerge(roundSpecsLive))));
 	const agents = Layer.mergeAll(ReviewAgentsLive, StewardAgentsLive).pipe(Layer.provide(processes), Layer.provideMerge(tools));
-	const domain = OpenShip.layer(Layer.mergeAll(RunStepsLive, DispatchLive.pipe(Layer.provide(repoRunStartsLive)), repoRunHandlers, stewardWorkLive));
-	const program = Layer.mergeAll(inboxDeliveriesLive, runRecordsLive, bindDomain, dashboardsLive, stewardLegacyReader).pipe(
+	const domain = OpenShip.layer(Layer.mergeAll(RunStepsLive, DispatchLive.pipe(Layer.provide(repoRunStartsLive)), repoRunHandlers, stewardWorkLive, approvalsHandlers));
+	const program = Layer.mergeAll(inboxDeliveriesLive, runRecordsLive, bindDomain, dashboardsLive, stewardLegacyReader, approvalsLegacyReader).pipe(
 		Layer.provideMerge(domain),
 		// The Forge External System and the stops of the host are for the sagas.
-		Layer.provide(Layer.mergeAll(agents, runInstancesLive, GitHubForgeLive, repoRunSettingsLive, options.stops ?? NeverStops)),
+		Layer.provide(Layer.mergeAll(agents, runInstancesLive, GitHubForgeLive, repoRunSettingsLive, approvalsWorkLive, options.stops ?? NeverStops)),
 		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive)),
 		Layer.provideMerge(instanceRuntimesLive),
 		Layer.provideMerge(setupEndsLive),
@@ -761,5 +798,3 @@ export function reviewProgram(
 	);
 	return startInstances.pipe(Layer.provideMerge(program));
 }
-
-

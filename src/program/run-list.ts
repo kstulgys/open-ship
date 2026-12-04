@@ -4,7 +4,9 @@
 // add that aggregate to `from`, add its events to `keyOf` and `evolve`, and bump `version`. The Repo aggregate feeds the
 // Repo config checks and the Merge queue stamps.
 import * as Domain from "@alchemy.run/domain";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import { ApprovalsQueue } from "../approvals/approvals-state.ts";
 import { instanceOfKey } from "./instance-id.ts";
 import { PullRequest } from "./pull-request.ts";
 import { Repo, type RepoRunOutcome } from "./repo.ts";
@@ -45,6 +47,12 @@ function changed(state: RunListState, run: string, change: Partial<RunRow>): Run
 	return row === undefined ? state : { runs: { ...state.runs, [run]: { ...row, ...change } } };
 }
 
+/** The name of the Run that the aggregate `id` holds: the id without its Instance. */
+function runOfId(id: string): string {
+	const instance = instanceOfKey(id);
+	return instance === undefined ? id : id.slice(instance.length + 1);
+}
+
 /** The `owner/repo` of a Repo aggregate id. */
 const repoOf = (id: string) => id.slice((instanceOfKey(id)?.length ?? -1) + 1);
 
@@ -66,8 +74,8 @@ function repoRunRow(kind: string, source: { readonly id: string }, event: { read
 
 /** The Runs of each Instance, keyed by the Instance id. */
 export class RunList extends Domain.View("RunList", {
-	version: 2,
-	from: [PullRequest, Repo, StewardSession],
+	version: 3,
+	from: [PullRequest, Repo, StewardSession, ApprovalsQueue],
 	key: Schema.String,
 	keyOf: {
 		RunStarted: instanceOf,
@@ -83,6 +91,10 @@ export class RunList extends Domain.View("RunList", {
 		StewardStepRecorded: instanceOf,
 		StewardSessionWoke: instanceOf,
 		StewardSessionEnded: instanceOf,
+		EvaluationBegan: instanceOf,
+		ApprovalsEvaluated: instanceOf,
+		PolicyChangeStarted: instanceOf,
+		PolicyChangeEnded: instanceOf,
 	},
 	state: RunListState,
 	initial: { runs: {} },
@@ -133,5 +145,31 @@ export class RunList extends Domain.View("RunList", {
 		StewardSessionWoke: (state, event) => changed(state, event.run, { status: "running" }),
 		StewardSessionEnded: (state, event) =>
 			changed(state, event.run, { status: event.outcome === "done" ? "completed" : event.outcome, endedAt: event.at }),
+		// An Approvals evaluation (`owner/repo#n/approvals/<sha>/<request ID>`) on the queue of its pull request.
+		EvaluationBegan: (state, { request }, { source, at }) => {
+			const pr = /^(.+)#(\d+)$/.exec(runOfId(source.id));
+			return {
+				runs: {
+					...state.runs,
+					[request.run]: {
+						kind: "openship.approvals",
+						owner: source.id,
+						status: "running" as const,
+						...(pr && { repo: pr[1]!, pullRequest: Number(pr[2]) }),
+						headSha: request.headSha,
+						startedAt: DateTime.toEpochMillis(at),
+					},
+				},
+			};
+		},
+		ApprovalsEvaluated: (state, { request, outcome }, { at }) =>
+			changed(state, request.run, { status: outcome === "done" ? "completed" : "failed", endedAt: DateTime.toEpochMillis(at) }),
+		PolicyChangeStarted: (state, event, { source }) => ({
+			runs: {
+				...state.runs,
+				[event.run]: { kind: "openship.policy-change", owner: source.id, status: "running" as const, repo: repoOf(source.id), startedAt: event.at },
+			},
+		}),
+		PolicyChangeEnded: (state, event) => changed(state, event.run, { status: "completed", endedAt: event.at }),
 	},
 }) {}

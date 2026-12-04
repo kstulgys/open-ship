@@ -393,24 +393,16 @@ export async function runStep(
 export class RunSteps extends Domain.Policy("RunSteps", {
 	from: PullRequest,
 	on: [RunStarted, StepRecorded, RunWoke, RunSignalled],
-	// The steps of one key run in order, one at a time, in one object on one node (see `stepKey`).
+	// The steps of one Run run in order, one at a time, in one object on one node. Each Run has its own key, so the Runs
+	// of one pull request run side by side.
 	key: Schema.String,
 	keyOf: {
-		RunStarted: ({ source, event }) => stepKey(source.id, event.run),
-		StepRecorded: ({ source, event }) => stepKey(source.id, event.run),
-		RunWoke: ({ source, event }) => stepKey(source.id, event.run),
-		RunSignalled: ({ source, event }) => stepKey(source.id, event.run),
+		RunStarted: ({ source, event }) => `${source.id}:${event.run}`,
+		StepRecorded: ({ source, event }) => `${source.id}:${event.run}`,
+		RunWoke: ({ source, event }) => `${source.id}:${event.run}`,
+		RunSignalled: ({ source, event }) => `${source.id}:${event.run}`,
 	},
 }) {}
-
-/**
- * The key whose steps run one at a time. Each Run has its own key, so the Runs of one pull request run side by side.
- * The Approvals Runs of one pull request (`owner/repo#n/approvals/...`) share one key: two evaluations of a pull
- * request never run at the same time, on any node of the pool, so neither writes a Check over the newer result.
- */
-export function stepKey(aggregate: string, run: string): string {
-	return /#\d+\/approvals\//.test(run) ? `${aggregate}:approvals` : `${aggregate}:${run}`;
-}
 
 export const RunStepsLive = Layer.unwrap(
 	Effect.gen(function* () {
