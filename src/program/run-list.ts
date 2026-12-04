@@ -1,13 +1,15 @@
 // The Run list: one row for each Run of an Instance, for the dashboard. It folds the events of the aggregates that hold
 // Runs into one view per Instance, so the dashboard reads one key and not every aggregate. The Runs of the step engine
 // feed it from the pull request aggregate. A Run kind that moves to a saga feeds it from the events of its own aggregate:
-// add that aggregate to `from`, add its events to `keyOf` and `evolve`, and bump `version`.
+// add that aggregate to `from`, add its events to `keyOf` and `evolve`, and bump `version`. The Repo aggregate feeds the
+// Repo config checks and the Merge queue stamps.
 import * as Domain from "@alchemy.run/domain";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import { ApprovalsQueue, PolicyChangeRun } from "../approvals/approvals-state.ts";
+import { ApprovalsQueue } from "../approvals/approvals-state.ts";
 import { instanceOfKey } from "./instance-id.ts";
 import { PullRequest } from "./pull-request.ts";
+import { Repo, type RepoRunOutcome } from "./repo.ts";
 
 /** The status of a Run as the dashboard shows it (`RunStatus` of `src/runs/views.ts`). */
 const RunListStatus = Schema.Literals(["running", "waiting", "completed", "stopped", "failed"]);
@@ -50,10 +52,29 @@ function runOfId(id: string): string {
 	return instance === undefined ? id : id.slice(instance.length + 1);
 }
 
+/** The `owner/repo` of a Repo aggregate id. */
+const repoOf = (id: string) => id.slice((instanceOfKey(id)?.length ?? -1) + 1);
+
+/** The status of a Run of the Repo that ended. */
+const endedStatus = (outcome: RepoRunOutcome) => (outcome === "done" ? ("completed" as const) : ("failed" as const));
+
+/** A row of a Run of the Repo that starts. */
+function repoRunRow(kind: string, source: { readonly id: string }, event: { readonly headSha: string; readonly at: number }, pullRequest?: number): RunRow {
+	return {
+		kind,
+		owner: source.id,
+		status: "running",
+		repo: repoOf(source.id),
+		...(pullRequest !== undefined && { pullRequest }),
+		headSha: event.headSha,
+		startedAt: event.at,
+	};
+}
+
 /** The Runs of each Instance, keyed by the Instance id. */
 export class RunList extends Domain.View("RunList", {
-	from: [PullRequest, ApprovalsQueue, PolicyChangeRun],
 	version: 2,
+	from: [PullRequest, Repo, ApprovalsQueue],
 	key: Schema.String,
 	keyOf: {
 		RunStarted: instanceOf,
@@ -61,6 +82,10 @@ export class RunList extends Domain.View("RunList", {
 		RunWoke: instanceOf,
 		RunSignalled: instanceOf,
 		RunEnded: instanceOf,
+		ConfigCheckRequested: instanceOf,
+		ConfigCheckEnded: instanceOf,
+		StampRequested: instanceOf,
+		StampEnded: instanceOf,
 		EvaluationBegan: instanceOf,
 		ApprovalsEvaluated: instanceOf,
 		PolicyChangeStarted: instanceOf,
@@ -87,6 +112,12 @@ export class RunList extends Domain.View("RunList", {
 		RunSignalled: (state, event) => (event.woke ? changed(state, event.run, { status: "running" }) : state),
 		RunEnded: (state, event) =>
 			changed(state, event.run, { status: event.outcome === "done" ? "completed" : event.outcome, ...(event.at !== undefined && { endedAt: event.at }) }),
+		ConfigCheckRequested: (state, event, { source }) => ({
+			runs: { ...state.runs, [event.run]: repoRunRow("openship.repo-config-check", source, event, event.pullRequest) },
+		}),
+		ConfigCheckEnded: (state, event) => changed(state, event.run, { status: endedStatus(event.outcome), endedAt: event.at }),
+		StampRequested: (state, event, { source }) => ({ runs: { ...state.runs, [event.run]: repoRunRow("openship.merge-queue-stamp", source, event) } }),
+		StampEnded: (state, event) => changed(state, event.run, { status: endedStatus(event.outcome), endedAt: event.at }),
 		// An Approvals evaluation (`owner/repo#n/approvals/<sha>/<request ID>`) on the queue of its pull request.
 		EvaluationBegan: (state, { request }, { source, at }) => {
 			const pr = /^(.+)#(\d+)$/.exec(runOfId(source.id));
@@ -106,12 +137,12 @@ export class RunList extends Domain.View("RunList", {
 		},
 		ApprovalsEvaluated: (state, { request, outcome }, { at }) =>
 			changed(state, request.run, { status: outcome === "done" ? "completed" : "failed", endedAt: DateTime.toEpochMillis(at) }),
-		PolicyChangeStarted: (state, { repo }, { source, at }) => ({
+		PolicyChangeStarted: (state, event, { source }) => ({
 			runs: {
 				...state.runs,
-				[runOfId(source.id)]: { kind: "openship.policy-change", owner: source.id, status: "running" as const, repo, startedAt: DateTime.toEpochMillis(at) },
+				[event.run]: { kind: "openship.policy-change", owner: source.id, status: "running" as const, repo: repoOf(source.id), startedAt: event.at },
 			},
 		}),
-		PolicyChangeEnded: (state, _event, { source, at }) => changed(state, runOfId(source.id), { status: "completed", endedAt: DateTime.toEpochMillis(at) }),
+		PolicyChangeEnded: (state, event) => changed(state, event.run, { status: "completed", endedAt: event.at }),
 	},
 }) {}

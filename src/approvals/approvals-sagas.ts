@@ -29,18 +29,15 @@ import {
 	ApprovalsRequestEntry as RequestEntry,
 	type ApprovalsState,
 	BeginEvaluation,
-	EndPolicyChange,
 	EvaluationBegan,
 	EvaluationOutcome,
 	FinishEvaluation,
 	INITIAL_APPROVALS,
-	PolicyChangeRun,
-	PolicyChangeStarted,
 	PullRequestApprovals,
 	RecordApprovalsFact,
 	RequestApprovals,
-	StartPolicyChange,
 } from "./approvals-state.ts";
+import { EndPolicyChange, PolicyChangeStarted, Repo, StartPolicyChange } from "../program/repo.ts";
 import { type ApprovalsFacts, pullRequestKey } from "./records.ts";
 
 /** What a Policy change Run works on (`PolicyChangeListing` of `policy-change.ts`). */
@@ -135,15 +132,16 @@ export const EvaluateApprovalsLive = EvaluateApprovals.toLayer(
 			});
 			yield* Activity.make({
 				name: "finish",
-				execute: queues
-					.send(new FinishEvaluation({ pullRequest, requestId: request.requestId, outcome }), { commandId: `${key}/finish` })
-					.pipe(Effect.asVoid, Effect.orDie),
+				// A stop of the host suspends this step too, so a boot sends the end of the evaluation again.
+				execute: untilStopped(
+					queues.send(new FinishEvaluation({ pullRequest, requestId: request.requestId, outcome }), { commandId: `${key}/finish` }).pipe(Effect.asVoid, Effect.orDie),
+				),
 			});
 		});
 	}),
 );
 
-/** One Policy change Run. Its key is the id of its `PolicyChangeRun` aggregate. */
+/** One Policy change Run. Its key is the Instance id and the Run name (`owner/repo/policy-change/<delivery ID>`). */
 export class PolicyChange extends Domain.Saga("PolicyChange", {
 	key: Schema.String,
 	input: { repo: Schema.String },
@@ -153,7 +151,7 @@ export const PolicyChangeLive = PolicyChange.toLayer(
 	Effect.gen(function* () {
 		const work = yield* ApprovalsWork;
 		const queues = yield* ApprovalsQueue;
-		const runs = yield* PolicyChangeRun;
+		const repos = yield* Repo;
 		return Effect.fn(function* ({ key, repo }) {
 			const instance = (instanceOfKey(key) ?? "") as InstanceId;
 			const run = key.slice(instance.length + 1);
@@ -192,7 +190,9 @@ export const PolicyChangeLive = PolicyChange.toLayer(
 			}
 			yield* Activity.make({
 				name: "end",
-				execute: runs.send(new EndPolicyChange({ run: key }), { commandId: `${key}/end` }).pipe(Effect.asVoid, Effect.orDie),
+				execute: untilStopped(
+					repos.send(new EndPolicyChange({ repo: objectKey(instance, repo), run }), { commandId: `${key}/end` }).pipe(Effect.asVoid, Effect.orDie),
+				),
 			});
 		});
 	}),
@@ -235,12 +235,15 @@ export const ApprovalsEvaluationsLive = ApprovalsEvaluations.toLayer(
 );
 
 /** Starts the `PolicyChange` saga of each Policy change Run that starts. */
-export class PolicyChangeStart extends Domain.Policy("PolicyChangeStart", { from: PolicyChangeRun, on: [PolicyChangeStarted] }) {}
+export class PolicyChangeStart extends Domain.Policy("PolicyChangeStart", { from: Repo, on: [PolicyChangeStarted] }) {}
 
 export const PolicyChangeStartLive = PolicyChangeStart.toLayer(
 	Effect.gen(function* () {
 		const changes = yield* PolicyChange;
-		return ({ source, event }) => Effect.asVoid(changes.start(source.id, { repo: event.repo })).pipe(Effect.orDie);
+		return ({ source, event }) => {
+			const instance = (instanceOfKey(source.id) ?? "") as InstanceId;
+			return Effect.asVoid(changes.start(objectKey(instance, event.run), { repo: source.id.slice(instance.length + 1) })).pipe(Effect.orDie);
+		};
 	}),
 );
 
@@ -257,11 +260,11 @@ type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Prom
 export function approvalsRequests(options: {
 	readonly instance: InstanceId;
 	readonly queues: Context.Service.Shape<typeof ApprovalsQueue>;
-	readonly runs: Context.Service.Shape<typeof PolicyChangeRun>;
+	readonly repos: Context.Service.Shape<typeof Repo>;
 	readonly run: RunPromise;
 	readonly now: () => number;
 }): ApprovalsRequests {
-	const { instance, queues, runs, run, now } = options;
+	const { instance, queues, repos, run, now } = options;
 	return {
 		async request(request: ApprovalsRequest) {
 			const pr = pullRequestKey(request);
@@ -280,8 +283,8 @@ export function approvalsRequests(options: {
 		},
 		async policyChanged(request) {
 			const repo = `${request.repo.owner}/${request.repo.name}`;
-			const key = objectKey(instance, `${repo}/policy-change/${request.deliveryId}`);
-			await run(runs.send(new StartPolicyChange({ run: key, repo }), { commandId: `start/${request.deliveryId}` }));
+			const command = new StartPolicyChange({ repo: objectKey(instance, repo), run: `${repo}/policy-change/${request.deliveryId}` });
+			await run(repos.send(command, { commandId: `policy-change/${request.deliveryId}` }));
 		},
 	};
 }

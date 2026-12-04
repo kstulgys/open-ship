@@ -1,5 +1,6 @@
 // The Runs of an Instance as the dashboard reads them on the Instance program: the list of Runs, the records, and the
-// live view of one Run. The list comes from the `RunList` view of the Instance. The live view reads the history and the
+// live view of one Run. The list comes from the `RunList` view of the Instance, and so does the live view of a saga Run
+// with no agent. The live view reads the history and the
 // status of each agent session of the Run again and again, because the live events of a session stay in the object
 // that hosts it: a reader outside it sees only `status` and `history`.
 import type { RuntimeContext } from "alchemy/RuntimeContext";
@@ -190,12 +191,12 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 	};
 
 	/**
-	 * The live view of a saga Run with no agent session, such as an Approvals evaluation or a Policy change Run: its row
-	 * of the Run list, read again until it ends. `undefined` for no Run of that name.
+	 * The live view of a saga Run with no agent, such as a Merge queue stamp: its row of the `RunList` view, read again
+	 * until the Run ends. `undefined` when the view has no Run of that name.
 	 */
 	async function watchRow(name: string, listener: (view: RunView) => void): Promise<RunWatch | undefined> {
-		const rowOfName = async () => (await scan()).find((found) => found.name === name)?.row;
-		const first = await rowOfName();
+		const rowOf = async () => (await run(Effect.map(options.runList.get(instance), Option.getOrUndefined)))?.runs[name];
+		const first = await rowOf();
 		if (first === undefined) return undefined;
 		let stopped = false;
 		let stop!: () => void;
@@ -203,7 +204,7 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 			stop = resolve;
 		});
 		let last = "";
-		const send = (row: RunRow) => {
+		const send = (row: RunRow): boolean => {
 			const view: RunView = { run: summarize(name, row), agents: [] };
 			const text = JSON.stringify(view);
 			if (text !== last && !stopped) {
@@ -214,10 +215,10 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		};
 		let active = send(first);
 		(async () => {
-			while (!stopped && active) {
-				await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+			while (!stopped) {
+				await new Promise((resolve) => setTimeout(resolve, active ? POLL_MS : IDLE_POLL_MS));
 				if (stopped) break;
-				const row = await rowOfName().catch(() => undefined);
+				const row = await rowOf().catch(() => undefined);
 				if (row !== undefined) active = send(row);
 			}
 		})();

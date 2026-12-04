@@ -1,7 +1,7 @@
 // The Review, Approvals and the Steward on the Instance program. A pull request event or a Command reaches the
-// Dispatcher, which starts a Run on the pull request aggregate: a Review, an Approvals evaluation, a Classifier run, a
-// Repo config check or a Steward session. A Policy change Run and a Merge queue stamp start on the aggregate of their
-// Repo. The RunSteps policy carries each Run out, with the agent sessions for the Review, the Classifiers and the
+// Dispatcher, which starts a Run on the pull request aggregate: a Review, an Approvals evaluation, a Classifier run or a
+// Steward session. A Policy change Run starts on the aggregate of its Repo. The Repo aggregate holds the Repo config
+// checks and the Merge queue stamps, which a policy and a saga carry out (`repo-runs.ts`). The RunSteps policy carries each Run out, with the agent sessions for the Review, the Classifiers and the
 // Steward. A Steward round reaches its Sandbox through the `AI.Sandboxes` Layer of the Sandbox backend of its Instance.
 // The Instance aggregate keeps the Spend and the Personal sign-ins, and the Spend limits of the Instance config apply.
 import { join } from "node:path";
@@ -18,14 +18,14 @@ import { createDispatcher, type Dispatcher } from "../dispatcher/dispatcher.ts";
 import type { Clock, DurableRuntime, Json, Workflow } from "../runs/workflow.ts";
 import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "../forge/forge.ts";
 import { createGitHubForge } from "../forge/github.ts";
-import { type InstanceConfig, repoConfigCheckOptions, repoConfigOptions } from "../instance-config/instance-config.ts";
+import { type InstanceConfig, repoConfigOptions } from "../instance-config/instance-config.ts";
 import { createInstanceModels, INSTANCE_PAYS, type InstanceModels, type PaidBy } from "../models/models.ts";
 import { PersonalSignInRecords } from "../models/personal-sign-ins.ts";
 import { repoConfigLoader } from "../repo-config/repo-config.ts";
 import { createReviewEngine, type ReviewEngine } from "../review/review.ts";
 import { createReviewStart, type ReviewStart } from "../review/start.ts";
 import { createApprovalsEngine } from "../approvals/approvals.ts";
-import { ApprovalsQueue, PolicyChangeRun, PullRequestApprovals } from "../approvals/approvals-state.ts";
+import { ApprovalsQueue, PullRequestApprovals } from "../approvals/approvals-state.ts";
 import {
 	ApprovalsEngines,
 	ApprovalsEvaluations,
@@ -39,7 +39,6 @@ import {
 	PolicyChangeStart,
 } from "../approvals/approvals-sagas.ts";
 import { createClassifierEngine } from "../approvals/classifiers.ts";
-import { createRepoConfigCheck } from "../repo-config/config-check.ts";
 import { executionEnv } from "./coding-tools.ts";
 import { type HostTool } from "../runs/workflow.ts";
 import { backendDefinition } from "../sandbox/backends.ts";
@@ -61,6 +60,9 @@ import { AgentStopped, PullRequest, RefusePayment, runOwnerOf } from "./pull-req
 import { GitHubForgeLive } from "./forge-live.ts";
 import { LegacyRecords, legacyRecordsLive } from "./legacy-records.ts";
 import { RunList } from "./run-list.ts";
+import { Repo } from "./repo.ts";
+import { MergeQueueStamps, RepoConfigCheck, repoRunHandlers, RepoRunStarts, repoRunStartsLive, StampMergeGroup } from "./repo-runs.ts";
+import { repoRunSettingsLive } from "./repo-runs-live.ts";
 import { HostStops, NeverStops } from "./saga-runs.ts";
 import { type AgentAsked, agentAskedKey, type ConversationUsage, HostToolRunner, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
 import { RequestClaims } from "./request-claims.ts";
@@ -98,7 +100,7 @@ export const githubProgramOptions = (log: (message: string, error?: unknown) => 
 
 /**
  * One Instance as the program runs it: its config, Forge, models, Spend, its engines (Review, Approvals, Classifiers,
- * Repo config check) and the Run host that they start Runs on.
+ * Steward) and the Run host that they start Runs on.
  */
 export interface InstanceRuntime {
 	readonly config: InstanceConfig;
@@ -109,7 +111,6 @@ export interface InstanceRuntime {
 	readonly review: ReviewEngine;
 	readonly reviewStart: ReviewStart;
 	readonly approvals: ApprovalsEngine;
-	readonly configCheck: RepoConfigCheck;
 	readonly steward: StewardEngine;
 	/** The Sandbox backend of the Instance, with the Sandbox lifecycle around its driver. */
 	readonly sandboxes: SandboxBackend;
@@ -129,7 +130,6 @@ export class InstanceRuntimes extends Context.Service<
 
 type PullRequests = Context.Service.Shape<typeof PullRequest>;
 type ApprovalsEngine = ReturnType<typeof createApprovalsEngine>;
-type RepoConfigCheck = ReturnType<typeof createRepoConfigCheck>;
 type Instances = Context.Service.Shape<typeof InstanceAggregate>;
 
 /** The aggregates of the Domain model, and a way to run their commands. */
@@ -143,7 +143,7 @@ interface DomainClients {
 	readonly approvals: {
 		readonly queues: Context.Service.Shape<typeof ApprovalsQueue>;
 		readonly facts: Context.Service.Shape<typeof PullRequestApprovals>;
-		readonly runs: Context.Service.Shape<typeof PolicyChangeRun>;
+		readonly repos: Context.Service.Shape<typeof Repo>;
 	};
 	/** The readers of the old record keys of the Run kinds that moved to new state (`recordOf`). */
 	readonly legacy: Context.Service.Shape<typeof LegacyRecords>;
@@ -178,7 +178,7 @@ const bindDomain = Layer.effectDiscard(
 		const pushes = yield* StewardPushes;
 		const runList = yield* RunList;
 		const legacy = yield* LegacyRecords;
-		const approvals = { queues: yield* ApprovalsQueue, facts: yield* PullRequestApprovals, runs: yield* PolicyChangeRun };
+		const approvals = { queues: yield* ApprovalsQueue, facts: yield* PullRequestApprovals, repos: yield* Repo };
 		const context = yield* Effect.context<never>();
 		late.bind({ prs, instances, claims, pushes, runList, legacy, approvals, run: (effect) => Effect.runPromiseWith(context)(effect as Effect.Effect<never, unknown>) });
 	}),
@@ -390,9 +390,8 @@ const host = runHost({
 				},
 				reviewStart,
 			});
-			const configCheck = createRepoConfigCheck(forge, repoConfigCheckOptions(config.sandbox));
 			const workflows = new Map(
-				[...review.workflows, ...approvals.workflows, ...classifiers.workflows, ...configCheck.workflows, ...steward.workflows].map((w) => [
+				[...review.workflows, ...classifiers.workflows, ...steward.workflows].map((w) => [
 					w.name,
 					w as Workflow<any, any>,
 				]),
@@ -406,7 +405,6 @@ const host = runHost({
 				review,
 				reviewStart,
 				approvals,
-				configCheck,
 				steward,
 				sandboxes,
 				host,
@@ -632,10 +630,10 @@ const runInstancesLive = Layer.effect(
  * list of the Runs of each Instance.
  */
 export class OpenShip extends Domain.Model("OpenShip", {
-	aggregates: [PullRequest, InstanceAggregate, RequestClaims, StewardPushes, ApprovalsQueue, PullRequestApprovals, PolicyChangeRun],
+	aggregates: [PullRequest, InstanceAggregate, RequestClaims, StewardPushes, Repo, ApprovalsQueue, PullRequestApprovals],
 	views: [RunList],
-	policies: [RunSteps, ApprovalsEvaluations, PolicyChangeStart],
-	sagas: [EvaluateApprovals, PolicyChange],
+	policies: [RunSteps, RepoConfigCheck, MergeQueueStamps, ApprovalsEvaluations, PolicyChangeStart],
+	sagas: [StampMergeGroup, EvaluateApprovals, PolicyChange],
 }) {}
 
 /** The record that holds the `@open-ship review always` subscription of a pull request: the login of the commenter. */
@@ -654,11 +652,12 @@ const reviewDeliveries = Layer.effect(
 	Deliveries,
 	Effect.gen(function* () {
 		const runtimes = yield* InstanceRuntimes;
+		const repoRuns = yield* RepoRunStarts;
 		const dispatchers = new Map<InstanceId, Dispatcher>();
 		const dispatcherOf = (instance: InstanceId, runtime: InstanceRuntime): Dispatcher => {
 			const found = dispatchers.get(instance);
 			if (found) return found;
-			const { config, forge, reviewStart, approvals, configCheck, steward, host, log } = runtime;
+			const { config, forge, reviewStart, approvals, steward, host, log } = runtime;
 			const repoConfigOf = repoConfigLoader(forge, config.repoDefaults, repoConfigOptions(config.sandbox));
 			const dispatcher = createDispatcher({
 				repos: config.repos,
@@ -670,9 +669,9 @@ const reviewDeliveries = Layer.effect(
 				spend: runtime.spend.guard,
 				log: (message) => log(message),
 				targets: {
-					checkRepoConfig: (request) => configCheck.start(host, request),
+					checkRepoConfig: (request) => repoRuns.checkRepoConfig(instance, request),
 					evaluateApprovals: (request) => approvals.start(request),
-					stampMergeGroup: (request) => approvals.stampMergeGroup(host, request),
+					stampMergeGroup: (request) => repoRuns.stampMergeGroup(instance, request),
 					policyChanged: (request) => approvals.policyChanged(request),
 					setReviewSubscription: (pr, payer) => host.writeRecord(subscriptionKey(pr), payer ?? false),
 					startSteward: (request, spendStopped) => steward.request(host, request, spendStopped),
@@ -745,11 +744,11 @@ export function reviewProgram(
 	// Only the Steward tools see the `AI.Sandboxes` Layer: a harness that sees one opens a Sandbox of its own for each call.
 	const tools = stewardToolsLive.pipe(Layer.provide(roundSandboxesLive.pipe(Layer.provideMerge(roundSpecsLive))));
 	const agents = Layer.mergeAll(ReviewAgentsLive, StewardAgentsLive).pipe(Layer.provide(processes), Layer.provideMerge(tools));
-	const domain = OpenShip.layer(Layer.mergeAll(RunStepsLive, approvalsHandlers));
-	const program = Layer.mergeAll(reviewDeliveries, runRecordsLive, bindDomain, dashboardsLive, approvalsLegacyReader).pipe(
+	const domain = OpenShip.layer(Layer.mergeAll(RunStepsLive, repoRunHandlers, approvalsHandlers));
+	const program = Layer.mergeAll(reviewDeliveries.pipe(Layer.provide(repoRunStartsLive)), runRecordsLive, bindDomain, dashboardsLive, approvalsLegacyReader).pipe(
 		Layer.provideMerge(domain),
 		// The Forge External System and the stops of the host are for the sagas.
-		Layer.provide(Layer.mergeAll(agents, runInstancesLive, GitHubForgeLive, approvalsWorkLive, options.stops ?? NeverStops)),
+		Layer.provide(Layer.mergeAll(agents, runInstancesLive, GitHubForgeLive, repoRunSettingsLive, approvalsWorkLive, options.stops ?? NeverStops)),
 		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive)),
 		Layer.provideMerge(instanceRuntimesLive),
 		Layer.provideMerge(setupEndsLive),

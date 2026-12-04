@@ -14,8 +14,8 @@
 // The parts of an evaluation live in their own modules: the Governing Policies (`governing-policies.ts`), the Command
 // records (`commands.ts`), Withheld (`withheld.ts`), Reuse after a push (`reuse.ts`), the Classifier calls
 // (`classifier-calls.ts`), the people facts (`facts.ts`), the writes (`outcome.ts`), the wakes after a result
-// (`wakes.ts`) and the Merge queue stamp (`merge-queue.ts`).
-import type { DurableRuntime, Json, StartRunResult } from "../runs/workflow.ts";
+// (`wakes.ts`). The Merge queue stamp (`merge-queue.ts`) runs as a saga of the Repo (src/program/repo-runs.ts).
+import type { Json } from "../runs/workflow.ts";
 import { diffFiles } from "../forge/diff.ts";
 import type { Forge, PullRequest, PullRequestRef, RepoRef, SubmittedReview } from "../forge/forge.ts";
 import type { ReviewStart } from "../review/start.ts";
@@ -38,7 +38,6 @@ import {
 	unusablePolicyResult,
 } from "./evaluate.ts";
 import { gatherFacts } from "./facts.ts";
-import { createMergeQueueStamp, type MergeGroupRequest } from "./merge-queue.ts";
 import { createPolicyChange, type PolicyChangeListing, type PolicyChangeRequest } from "./policy-change.ts";
 import { createApprovalsOutput, type KeptApprovals } from "./outcome.ts";
 import { createGoverningPolicies, type GoverningPolicies } from "./governing-policies.ts";
@@ -114,7 +113,6 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	const output = createApprovalsOutput(forge);
 	const start = (request: ApprovalsRequest) => options.requests.request(request);
 	const withheld = createWithheld(forge, start);
-	const stamp = createMergeQueueStamp(forge, governingPolicies, { on: options.on });
 	const now = options.now ?? Date.now;
 	const log = options.log ?? (() => {});
 
@@ -310,7 +308,6 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	}
 
 	return {
-		workflows: [stamp.workflow],
 		/**
 		 * Evaluate the Policy again after a Review of a head commit ended, when a Rule of the usable Governing Policies
 		 * reads the Review. No Policy, Policies that Open Ship cannot read with the diff, and Policies that cannot be used
@@ -326,10 +323,6 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 			start({ repo: pr.repo, number: pr.number, headSha, deliveryId: `${runName}/done` }),
 		/** Evaluate each open pull request of a Repo again after a push changed the Policy. A redelivered push starts nothing. */
 		policyChanged: (request: PolicyChangeRequest): Promise<void> => options.requests.policyChanged(request),
-		/** Post the Merge queue stamp on a merge group commit. A redelivered event starts nothing. */
-		stampMergeGroup(runtime: DurableRuntime, request: MergeGroupRequest): Promise<StartRunResult> {
-			return stamp.start(runtime, request);
-		},
 		/** Request an evaluation of the Policy for a head commit of a pull request. */
 		start,
 		/** Run the evaluation of one request of the queue of a pull request (the `EvaluateApprovals` saga calls it). */

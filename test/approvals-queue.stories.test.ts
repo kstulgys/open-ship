@@ -21,16 +21,13 @@ import {
 	ApprovalsRequested,
 	type ApprovalsRequestEntry,
 	EvaluationBegan,
-	PolicyChangeEnded,
-	PolicyChangeRun,
-	PolicyChangeStarted,
 	RequestApprovals,
-	StartPolicyChange,
 } from "../src/approvals/approvals-state.ts";
+import { PolicyChangeEnded, PolicyChangeStarted, Repo, StartPolicyChange } from "../src/program/repo.ts";
 import { NeverStops } from "../src/program/saga-runs.ts";
 
 class ApprovalsStories extends Domain.Model("ApprovalsStories", {
-	aggregates: [ApprovalsQueue, PolicyChangeRun],
+	aggregates: [ApprovalsQueue, Repo],
 	policies: [ApprovalsEvaluations, PolicyChangeStart],
 	sagas: [EvaluateApprovals, PolicyChange],
 }) {}
@@ -95,7 +92,7 @@ describe("The Approvals queue of a pull request", () => {
 describe("A Policy change Run", () => {
 	const RUN = "acme/app/policy-change/push-1";
 	const KEY = `self-hosted/${RUN}`;
-	const change = PolicyChangeRun.ref(KEY);
+	const change = Repo.ref("self-hosted/acme/app");
 	const entry = (number: number, step: "wait" | "evaluate"): ApprovalsRequestEntry => ({
 		requestId: `${RUN}/${step}`,
 		run: `acme/app#${number}/approvals/head${number}/${RUN}/${step}`,
@@ -106,8 +103,8 @@ describe("A Policy change Run", () => {
 	it("sets every Check to wait, then evaluates the pull requests one at a time", () =>
 		run(
 			Story.clock(START),
-			Story.when(new StartPolicyChange({ run: KEY, repo: "acme/app" })),
-			Story.then(change, new PolicyChangeStarted({ repo: "acme/app" })),
+			Story.when(new StartPolicyChange({ repo: "self-hosted/acme/app", run: RUN })),
+			Story.then(change, new PolicyChangeStarted({ run: RUN, at: START })),
 			Story.call(ApprovalsWork.listPolicyChange, { instance: "self-hosted", repo: "acme/app" }),
 			Story.succeed(ApprovalsWork.listPolicyChange, {
 				listing: { branch: "main", rooted: true, pulls: [{ number: 1, headSha: "head1" }, { number: 2, headSha: "head2" }] },
@@ -138,26 +135,26 @@ describe("A Policy change Run", () => {
 			Story.call(ApprovalsWork.evaluate, { pullRequest: "acme/app#2", request: entry(2, "evaluate") }),
 			Story.succeed(ApprovalsWork.evaluate, { outcome: "failed" }),
 			Story.then(queue2, new ApprovalsEvaluated({ request: entry(2, "evaluate"), outcome: "failed" })),
-			Story.then(change, new PolicyChangeEnded({})),
+			Story.then(change, new PolicyChangeEnded({ run: RUN, at: START })),
 			Story.saga(PolicyChange, KEY, { _tag: "Completed", result: undefined }),
 		));
 
 	it("starts nothing for a push that comes again", () =>
 		run(
 			Story.clock(START),
-			Story.given(change, new PolicyChangeStarted({ repo: "acme/app" })),
-			Story.when(new StartPolicyChange({ run: KEY, repo: "acme/app" })),
+			Story.given(change, new PolicyChangeStarted({ run: RUN, at: START })),
+			Story.when(new StartPolicyChange({ repo: "self-hosted/acme/app", run: RUN })),
 			Story.then(change),
 		));
 
 	it("writes nothing with Approvals off, and ends", () =>
 		run(
 			Story.clock(START),
-			Story.when(new StartPolicyChange({ run: KEY, repo: "acme/app" })),
-			Story.then(change, new PolicyChangeStarted({ repo: "acme/app" })),
+			Story.when(new StartPolicyChange({ repo: "self-hosted/acme/app", run: RUN })),
+			Story.then(change, new PolicyChangeStarted({ run: RUN, at: START })),
 			Story.call(ApprovalsWork.listPolicyChange, { repo: "acme/app" }),
 			Story.succeed(ApprovalsWork.listPolicyChange, { listing: null }),
-			Story.then(change, new PolicyChangeEnded({})),
+			Story.then(change, new PolicyChangeEnded({ run: RUN, at: START })),
 			Story.saga(PolicyChange, KEY, { _tag: "Completed", result: undefined }),
 		));
 });
