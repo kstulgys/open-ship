@@ -296,7 +296,7 @@ interface AgentTold {
  * reached a Spend limit, the provider rejected the Personal sign-in that pays, or the provider refused a call with 402.
  * The session told the Run the 402 with `RefusePayment` and the other stops with `AgentStopped`.
  */
-async function stopOnAnswer(paidBy: PaidBy, models: InstanceModels, told: AgentTold): Promise<void> {
+export async function stopOnAnswer(paidBy: PaidBy, models: InstanceModels, told: AgentTold): Promise<void> {
 	// The Spend check of the session could not read the Forge: the Run stops, and the next event starts it again.
 	if (told.stop?.reason === "forge") throw forgeErrorOfStop(told.stop);
 	if (told.stop?.reason === "spend") throw new SpendLimitReached(told.stop.stop);
@@ -324,7 +324,7 @@ function outcomeOf(result: StepResult<Json>): StepOutcome {
  * Forge, the Run ends and the next event starts it again. A limit that can lift later (a monthly Spend limit, a 402)
  * pauses a workflow that can pause, such as a Steward session; it stops any other Run.
  */
-async function runStep(
+export async function runStep(
 	workflow: Workflow<Json, Json>,
 	input: Json,
 	state: Json,

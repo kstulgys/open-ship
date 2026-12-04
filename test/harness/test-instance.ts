@@ -36,6 +36,7 @@ import type { SignInStore } from "../../src/models/sign-in-store.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
 import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeRuns, resumeSagas } from "./program-hosts.ts";
 import { deliveryPending, resumeDeliveries } from "./delivery-hosts.ts";
+import { resumeStewardSessions } from "../../src/program/steward-work.ts";
 import { TestClock } from "./test-clock.ts";
 import type { SandboxDriver } from "../../src/sandbox/sandbox-parts.ts";
 import { configuredSandboxBackends, driverSandboxBackends } from "../../src/program/sandboxes.ts";
@@ -333,6 +334,7 @@ export class TestInstance {
 		if (kept.booted) {
 			await server.run(resumeRuns(kept.domain));
 			await server.run(resumeSagas(kept));
+			await server.run(resumeStewardSessions(kept.domain.control.commits.filter((c) => c.aggregate === "StewardSession").map((c) => c.id)));
 			await server.run(resumeDeliveries(kept.domain));
 		}
 		kept.booted = true;
