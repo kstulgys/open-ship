@@ -17,7 +17,7 @@ import * as Schema from "effect/Schema";
 import { type DurableRuntime, type Json, type AgentRequest, type RunContext, type SignalRunResult, type StartRunResult, type StepResult, type Workflow } from "../runs/workflow.ts";
 import { ModelPaymentRefused, notPaidStop, PersonalSignInRejected, RunStopError, type RunStop, SpendLimitReached, spendStop } from "../runs/stops.ts";
 import { type InstanceModels, INSTANCE_PAYS, type PaidBy } from "../models/models.ts";
-import type { SpendGuard, SpendStop } from "../spend/spend.ts";
+import type { SpendGuard } from "../spend/spend.ts";
 import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
 import { type InstanceId, instanceOfKey } from "./instance-id.ts";
 import {
@@ -37,7 +37,9 @@ import {
 	WriteRecord,
 } from "./pull-request.ts";
 import { ClaimRequest, RequestClaims, requestClaimsId } from "./request-claims.ts";
-import { type AgentAsk, agentAskedKey, type ForgeFailure, forgeErrorOf, type LiveAgent, liveAgentKey, ReviewAgents } from "./review-agents.ts";
+import { type AgentStop, forgeErrorOfStop } from "./agent-stop.ts";
+import { LegacyRecords } from "./legacy-records.ts";
+import { type AgentAsk, agentAskedKey, type LiveAgent, liveAgentKey, ReviewAgents } from "./review-agents.ts";
 import { roundKey, StewardAgents } from "./steward-agent.ts";
 
 /** How many times a step runs before its transient error fails the Run, and the wait before each retry. */
@@ -62,6 +64,7 @@ export class RunInstances extends Context.Service<
 
 type PullRequests = Context.Service.Shape<typeof PullRequest>;
 type Claims = Context.Service.Shape<typeof RequestClaims>;
+type Legacy = Context.Service.Shape<typeof LegacyRecords>;
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
 
 /** The aggregate of a record key or a Run name: its pull request, or its Repo for a Run of a whole Repo. */
@@ -71,7 +74,13 @@ function pullRequestIdOf(instance: InstanceId, key: string): string {
 	return id;
 }
 
-async function readRecord(prs: PullRequests, run: RunPromise, instance: InstanceId, key: string): Promise<Json> {
+/**
+ * The record of `key` (`recordOf`): the reader of a Run kind that moved to new state answers its old keys; the records
+ * of the aggregate that the key belongs to answer the rest. A key with no record reads `null`.
+ */
+export async function readRecord(prs: PullRequests, run: RunPromise, instance: InstanceId, key: string, legacy: Legacy): Promise<Json> {
+	const reader = legacy.readerOf(key);
+	if (reader !== undefined) return structuredClone(await run(reader.read(instance, key)));
 	const state = await run(prs.get(pullRequestIdOf(instance, key)));
 	return (structuredClone(state.records[key]) as Json | undefined) ?? null;
 }
@@ -80,13 +89,13 @@ async function writeRecord(prs: PullRequests, run: RunPromise, instance: Instanc
 	await run(prs.send(new WriteRecord({ pullRequest: pullRequestIdOf(instance, key), key, value })));
 }
 
-/** The records of the Runs of an Instance, on the aggregate that each key belongs to. */
-export function runRecords(prs: PullRequests, run: RunPromise, instance: InstanceId) {
+/** The records of the Runs of an Instance, on the aggregate that each key belongs to. `read` is `recordOf`. */
+export function runRecords(prs: PullRequests, run: RunPromise, instance: InstanceId, legacy: Legacy) {
 	return {
-		read: (key: string) => readRecord(prs, run, instance, key),
+		read: (key: string) => readRecord(prs, run, instance, key, legacy),
 		write: (key: string, value: Json) => writeRecord(prs, run, instance, key, value),
 		async update(key: string, change: (value: Json) => Json): Promise<Json> {
-			const value = change(await readRecord(prs, run, instance, key));
+			const value = change(await readRecord(prs, run, instance, key, legacy));
 			await writeRecord(prs, run, instance, key, value);
 			return value;
 		},
@@ -102,17 +111,14 @@ export function runHost(options: {
 	readonly prs: PullRequests;
 	readonly models: InstanceModels;
 	readonly run: RunPromise;
+	/** The readers of the old record keys of the Run kinds that moved to new state. */
+	readonly legacy: Legacy;
 	/** The request claims of the Instance. Without them, `claimRequest` throws. */
 	readonly claims?: Claims;
 	/** The Instance clock: the start time of each Run. */
 	readonly now?: () => number;
-	/**
-	 * Notes the aggregate that a Run starts on (a pull request, or a Repo), so the dashboard can list the Runs of the
-	 * Instance. It runs before the Run starts, so no Run is left out of the list.
-	 */
-	readonly track?: (owner: string) => Promise<void>;
 }): DurableRuntime {
-	const { instance, prs, models, run, claims } = options;
+	const { instance, prs, models, run, claims, legacy } = options;
 	return {
 		async startRun(workflow, request) {
 			const roles = workflow.spend?.roles(request.input) ?? [];
@@ -125,8 +131,7 @@ export function runHost(options: {
 				if (blocked !== undefined) return blocked;
 				if (await request.spendStopped()) return "spend-stopped";
 			}
-			await options.track?.(pullRequest);
-			const start = new StartRun({
+const start = new StartRun({
 				pullRequest,
 				name: request.name,
 				requestId: request.requestId,
@@ -148,7 +153,7 @@ export function runHost(options: {
 				),
 			);
 		},
-		readRecord: (key) => readRecord(prs, run, instance, key),
+		readRecord: (key) => readRecord(prs, run, instance, key, legacy),
 		writeRecord: (key, value) => writeRecord(prs, run, instance, key, value),
 		async signalRun(name, requestId, event) {
 			const pullRequest = pullRequestIdOf(instance, name);
@@ -180,18 +185,19 @@ function runContext(options: {
 	readonly agents: Context.Service.Shape<typeof ReviewAgents>;
 	readonly steward: Context.Service.Shape<typeof StewardAgents>;
 	readonly run: RunPromise;
+	readonly legacy: Legacy;
 	readonly now: () => number;
 	/** The events in the inbox of the Run when the step started. */
 	readonly inbox: readonly Json[];
 	/** How many events of the inbox the step took: `events()` takes all of them. */
 	readonly taken: { count: number };
 }): RunContext {
-	const { instance, runName, prs, agents, steward, run } = options;
+	const { instance, runName, prs, agents, steward, run, legacy } = options;
 	const errors = new Map<string, string | undefined>();
-	/** Whether the session of agent `key` sent `RefusePayment` during this step. */
-	const paymentRefused = async (key: string) => {
-		const state = await run(prs.get(pullRequestIdOf(instance, runName)));
-		return state.runs[runName]?.refused?.includes(key) ?? false;
+	/** What the session of agent `key` told the Run: whether it sent `RefusePayment` during this step, and the stop it sent with `AgentStopped`. */
+	const toldOf = async (key: string): Promise<AgentTold> => {
+		const found = (await run(prs.get(pullRequestIdOf(instance, runName)))).runs[runName];
+		return { refused: found?.refused?.includes(key) ?? false, stop: found?.stops?.[key] };
 	};
 	/** What the agent of `key` is asked, as `AgentRequest` gives it. */
 	const ask = (request: AgentRequest<unknown>): AgentAsk => ({
@@ -240,8 +246,11 @@ function runContext(options: {
 			} else {
 				answer = await run(agents.run(instance, runName, key, ask(request)));
 			}
-			errors.set(key, answer.error);
-			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer, () => paymentRefused(key));
+			if (answer.value === undefined) {
+				const told = await toldOf(key);
+				errors.set(key, told.stop?.reason === "model-error" ? told.stop.error : undefined);
+				await stopOnAnswer(options.paidBy, options.models, told);
+			}
 			return answer.value as never;
 		},
 		async agentWithin(key, request, budget) {
@@ -249,7 +258,7 @@ function runContext(options: {
 			// from the first call, so the start stays the same after a restart.
 			await announce(key, request);
 			const asked = `${runName}/${key}`;
-			const kept = (await readRecord(prs, run, instance, agentAskedKey(asked))) as { startedAt?: number } | null;
+			const kept = (await readRecord(prs, run, instance, agentAskedKey(asked), legacy)) as { startedAt?: number } | null;
 			const startedAt = kept?.startedAt ?? options.now();
 			if (kept?.startedAt === undefined) {
 				await writeRecord(prs, run, instance, agentAskedKey(asked), { role: request.role, costUsd: budget.costUsd, instructions: request.instructions, ...(request.maxTurns !== undefined && { maxTurns: request.maxTurns }), startedAt });
@@ -260,16 +269,20 @@ function runContext(options: {
 					deadline: { at: startedAt + budget.timeMs, now: options.now },
 				}),
 			);
-			errors.set(key, answer.error);
-			if (answer.over !== undefined) return { value: undefined, stopped: answer.over, costUsd: answer.costUsd ?? 0 };
-			if (answer.value === undefined) await stopOnAnswer(options.paidBy, options.models, answer, () => paymentRefused(key));
+			if (answer.over !== undefined) return { value: undefined, stopped: answer.over, costUsd: 0 };
+			if (answer.value === undefined) {
+				const told = await toldOf(key);
+				errors.set(key, told.stop?.reason === "model-error" ? told.stop.error : undefined);
+				if (told.stop?.reason === "budget") return { value: undefined, stopped: "cost", costUsd: told.stop.costUsd };
+				await stopOnAnswer(options.paidBy, options.models, told);
+			}
 			return { value: answer.value as never, costUsd: 0 };
 		},
 		releaseWorkspace: (sandboxId) => steward.release(sandboxId),
-		readRecord: (key) => readRecord(prs, run, instance, key),
+		readRecord: (key) => readRecord(prs, run, instance, key, legacy),
 		writeRecord: (key, value) => writeRecord(prs, run, instance, key, value),
 		async updateRecord(key, change) {
-			const value = change(await readRecord(prs, run, instance, key));
+			const value = change(await readRecord(prs, run, instance, key, legacy));
 			await writeRecord(prs, run, instance, key, value);
 			return value;
 		},
@@ -282,26 +295,27 @@ function runContext(options: {
 	};
 }
 
+/** What the session of an agent told its Run on the aggregate: a 402 (`RefusePayment`), and why it stopped (`AgentStopped`). */
+interface AgentTold {
+	readonly refused: boolean;
+	readonly stop: AgentStop | undefined;
+}
+
 /**
  * Stop the Run when an agent ended with no output for one of these reasons: a response
  * reached a Spend limit, the provider rejected the Personal sign-in that pays, or the provider refused a call with 402.
- * `paymentRefused` reads the 402 from the aggregate of the Run, where the session sent `RefusePayment`.
+ * The session told the Run the 402 with `RefusePayment` and the other stops with `AgentStopped`.
  */
-async function stopOnAnswer(
-	paidBy: PaidBy,
-	models: InstanceModels,
-	answer: { readonly error: string | undefined; readonly stopped?: SpendStop; readonly forge?: ForgeFailure },
-	paymentRefused: () => Promise<boolean>,
-): Promise<void> {
+async function stopOnAnswer(paidBy: PaidBy, models: InstanceModels, told: AgentTold): Promise<void> {
 	// The Spend check of the session could not read the Forge: the Run stops, and the next event starts it again.
-	if (answer.forge) throw forgeErrorOf(answer.forge);
-	if (answer.stopped) throw new SpendLimitReached(answer.stopped);
+	if (told.stop?.reason === "forge") throw forgeErrorOfStop(told.stop);
+	if (told.stop?.reason === "spend") throw new SpendLimitReached(told.stop.stop);
 	// A model call that a rejected refresh failed sets the Member's state to needs-reconnect: the Run ends.
 	if (paidBy.type === "personal") {
 		const signIn = await models.personalSignIns?.read(paidBy.login).catch(() => undefined);
 		if (signIn?.state === "needs-reconnect") throw new PersonalSignInRejected(paidBy);
 	}
-	if (await paymentRefused()) throw new ModelPaymentRefused();
+	if (told.refused) throw new ModelPaymentRefused();
 }
 
 /** What a step gave: the next step and its state, or the end of the Run. `stopped`: a Spend limit or a refused payment ended it. */
@@ -419,6 +433,7 @@ export const RunStepsLive = Layer.unwrap(
 		const instances = yield* RunInstances;
 		const agents = yield* ReviewAgents;
 		const steward = yield* StewardAgents;
+		const legacy = yield* LegacyRecords;
 		return ({ source, event }) =>
 			Effect.gen(function* () {
 				const instance = instanceOfKey(source.id);
@@ -467,6 +482,7 @@ export const RunStepsLive = Layer.unwrap(
 					agents,
 					steward,
 					run: (effect) => Effect.runPromiseWith(context)(effect),
+					legacy,
 					now: host.now,
 					inbox: (found.inbox ?? []) as readonly Json[],
 					taken,

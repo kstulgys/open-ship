@@ -17,20 +17,8 @@ import * as Schema from "effect/Schema";
 import type { Json } from "../runs/workflow.ts";
 import { CODING_TOOLS } from "./coding-tools.ts";
 import { errorText } from "../shared/errors.ts";
-import type { SpendStop } from "../spend/spend.ts";
 import { type InstanceId, objectKey } from "./instance-id.ts";
-import {
-	type AgentAnswer,
-	type AgentTranscript,
-	FORGE_ERROR,
-	type ForgeFailure,
-	harness,
-	MODEL_ERROR,
-	RunModels,
-	readTranscript,
-	SPEND_STOP,
-	sessionKey,
-} from "./review-agents.ts";
+import { type AgentAnswer, type AgentTranscript, harness, outputOf, RunModels, readTranscript, sessionKey } from "./review-agents.ts";
 
 /** What a Steward session acts as: its round. Stored with the session, so a session that resumes finds its Sandbox. */
 export interface RoundAs {
@@ -287,25 +275,7 @@ export const StewardAgentsLive = Layer.effect(
 					const session = client.get(name);
 					// The same request ID after a restart: a session that answered gives the answer it stored.
 					yield* session.prompt(ask.prompt, { requestId: "start" });
-					let value: unknown;
-					let error: string | undefined;
-					let stopped: SpendStop | undefined;
-					let forge: ForgeFailure | undefined;
-					let after: number | undefined;
-					do {
-						const page = yield* session.history({ take: 100, ...(after !== undefined && { after }) });
-						for (const { item } of page.items) {
-							if (item.type !== "assistant") continue;
-							const output = item.toolCalls.find((call) => call.name === "finish_steward");
-							if (output) value = output.input;
-							if (item.text.startsWith(MODEL_ERROR)) error = item.text.slice(MODEL_ERROR.length);
-							if (item.text.startsWith(SPEND_STOP)) stopped = JSON.parse(item.text.slice(SPEND_STOP.length)) as SpendStop;
-							if (item.text.startsWith(FORGE_ERROR)) forge = JSON.parse(item.text.slice(FORGE_ERROR.length)) as ForgeFailure;
-						}
-						after = page.next;
-					} while (after !== undefined);
-					if (value !== undefined) return { value, error: undefined };
-					return { value, error, ...(stopped !== undefined && { stopped }), ...(forge !== undefined && { forge }) };
+					return { value: yield* outputOf(session, "finish_steward") };
 				}),
 		};
 	}),

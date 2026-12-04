@@ -3,6 +3,7 @@
 // `owner/repo#number`, so two Instances on one Instance stack never share one.
 import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
+import { AgentStop } from "./agent-stop.ts";
 import { type InstanceId, objectKey } from "./instance-id.ts";
 
 /** A JSON value: the input and the state of a Run, and the value of a record. */
@@ -62,6 +63,8 @@ const Run = Schema.Struct({
 	 * `RefusePayment`. The next step starts with none.
 	 */
 	refused: Schema.optional(Schema.Array(Schema.String)),
+	/** Why each agent of the Run that ended with no output stopped, by agent key: its session sent `AgentStopped`. */
+	stops: Schema.optional(Schema.Record(Schema.String, AgentStop)),
 	/** When the Run started and ended, in epoch milliseconds on the Instance clock. A Run that an earlier version stored has neither. */
 	startedAt: Schema.optional(Schema.Number),
 	endedAt: Schema.optional(Schema.Number),
@@ -128,6 +131,9 @@ export class RecordWritten extends Domain.Event("RecordWritten", { key: Schema.S
 
 /** The model provider refused a call of the session of agent `agent` with HTTP 402: the account that pays is at its limit. */
 export class PaymentRefused extends Domain.Event("PaymentRefused", { run: Schema.String, agent: Schema.String }) {}
+
+/** The session of agent `agent` stopped with no output, for the reason in `stop`. */
+export class AgentStopRecorded extends Domain.Event("AgentStopRecorded", { run: Schema.String, agent: Schema.String, stop: AgentStop }) {}
 
 /** The request ID started a Run before: GitHub delivered the webhook again. */
 export class DuplicateRequest extends Domain.Rejection("DuplicateRequest") {}
@@ -212,6 +218,16 @@ export class RefusePayment extends Domain.Command("RefusePayment", {
 	events: [PaymentRefused],
 }) {}
 
+/**
+ * An agent session stopped with no output: a Spend limit, its cost budget, a failed model call, or a Forge it could not
+ * read. The model of the session sends it with its own key (the Run name and the agent key) before it ends the session.
+ * The Run reads the stop here when the session ends with no output. For a Run that does not run, it records nothing.
+ */
+export class AgentStopped extends Domain.Command("AgentStopped", {
+	input: { pullRequest: PullRequestId, run: Schema.String, agent: Schema.String, stop: AgentStop },
+	events: [AgentStopRecorded],
+}) {}
+
 export class WriteRecord extends Domain.Command("WriteRecord", {
 	input: { pullRequest: PullRequestId, key: Schema.String, value: Json },
 	events: [RecordWritten],
@@ -269,7 +285,7 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 	id: PullRequestId,
 	state: PullRequestState,
 	initial: INITIAL_STATE,
-	commands: [StartRun, RecordStep, WakeRun, EndRun, WriteRecord, SignalRun, RefusePayment],
+	commands: [StartRun, RecordStep, WakeRun, EndRun, WriteRecord, SignalRun, RefusePayment, AgentStopped],
 	keyOf: (command) => command.pullRequest,
 	decide: {
 		StartRun: (state, command) => {
@@ -317,6 +333,8 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 			current(state, run, steps) ? [new RunEnded({ run, outcome, ...(at !== undefined && { at }) })] : new StaleStep(),
 		WriteRecord: (_state, { key, value }) => [new RecordWritten({ key, value })],
 		RefusePayment: (state, { run, agent }) => (state.runs[run]?.status === "running" ? [new PaymentRefused({ run, agent })] : []),
+		AgentStopped: (state, { run, agent, stop }) =>
+			state.runs[run]?.status === "running" && state.runs[run]?.stops?.[agent] === undefined ? [new AgentStopRecorded({ run, agent, stop })] : [],
 	},
 	evolve: {
 		RunStarted: (state, event) => {
@@ -369,6 +387,11 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 			return { ...state, runs: { ...state.runs, [event.run]: { ...run, status: event.outcome, ...(event.at !== undefined && { endedAt: event.at }) } } };
 		},
 		RecordWritten: (state, event) => ({ ...state, records: { ...state.records, [event.key]: event.value } }),
+		AgentStopRecorded: (state, event) => {
+			const run = state.runs[event.run];
+			if (!run) return state;
+			return { ...state, runs: { ...state.runs, [event.run]: { ...run, stops: { ...run.stops, [event.agent]: event.stop } } } };
+		},
 		PaymentRefused: (state, event) => {
 			const run = state.runs[event.run];
 			if (!run || run.refused?.includes(event.agent)) return state;

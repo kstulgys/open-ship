@@ -34,7 +34,7 @@ import { instanceDeviceId, personalSignInsCommand, type SignInCommand, subscript
 import { InstanceAggregate, instanceAggregateId } from "../../src/program/instance-aggregate.ts";
 import type { SignInStore } from "../../src/models/sign-in-store.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
-import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeRuns } from "./program-hosts.ts";
+import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeRuns, resumeSagas } from "./program-hosts.ts";
 import { TestClock } from "./test-clock.ts";
 import type { SandboxDriver } from "../../src/sandbox/sandbox-parts.ts";
 import { configuredSandboxBackends, driverSandboxBackends } from "../../src/program/sandboxes.ts";
@@ -307,7 +307,7 @@ export class TestInstance {
 		});
 		const kept = this.#kept;
 		const server = await serveProgram({
-			program: reviewProgram(kept.piStorage, this.#sandboxProgramOptions()).pipe(
+			program: reviewProgram(kept.piStorage, { ...this.#sandboxProgramOptions(), stops: kept.sagas.boot() }).pipe(
 				Layer.provideMerge(
 					Layer.mergeAll(
 						selfHostConfigSource({ configPath: this.configPath, env: this.env, log: (message) => this.logs.push(message) }),
@@ -327,7 +327,10 @@ export class TestInstance {
 				}).pipe(Effect.orDie),
 			) as never;
 		await server.run(EffectTestClock.setTime(this.clock.now()));
-		if (kept.booted) await server.run(resumeRuns(kept.domain));
+		if (kept.booted) {
+			await server.run(resumeRuns(kept.domain));
+			await server.run(resumeSagas(kept));
+		}
 		kept.booted = true;
 		const unfollow = this.clock.follow((ms) => void server.run(EffectTestClock.adjust(ms)).then(() => server.run(kept.domain.control.drain)));
 		// An Instance in setup has no runtime, and no Spend.
@@ -546,6 +549,8 @@ export class TestInstance {
 		this.#login = undefined;
 		this.#instanceState = undefined;
 		this.#subscriptionSignIns = undefined;
+		// A saga activity in flight keeps no result, as at a crash; the next boot runs it again.
+		if (instance) this.#kept.sagas.stop();
 		await instance?.close();
 	}
 
@@ -768,5 +773,6 @@ function refOf(pr: FakePullRequest): { repo: { owner: string; name: string }; nu
 	const [owner, name] = pr.repo.split("/") as [string, string];
 	return { repo: { owner, name }, number: pr.number };
 }
+
 
 

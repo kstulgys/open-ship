@@ -22,6 +22,7 @@ import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import { isPaymentRefusal, modelErrorText, paymentRefusalText } from "../models/models.ts";
 import { ForgeAccessError } from "../shared/errors.ts";
 import type { SpendStop } from "../spend/spend.ts";
+import { type AgentStop, stopText } from "./agent-stop.ts";
 import { SEVERITIES } from "../review/findings.ts";
 import { CLASSIFICATION_DESCRIPTION, POSTING_TOOL_DESCRIPTIONS } from "../approvals/classifiers.ts";
 import { FOLLOW_UP_INSTRUCTIONS, type LensName, lensInstructions, VERIFIER_INSTRUCTIONS } from "../review/lenses.ts";
@@ -74,6 +75,11 @@ export interface SessionModels {
 	 */
 	refusePayment(): Promise<void>;
 	/**
+	 * Tell the Run that this session stops with no output, and why: send `AgentStopped` with the session key to the
+	 * aggregate of the Run. The session then gets `stopText(stop)` in place of a model answer, and ends.
+	 */
+	stop(stop: AgentStop): Promise<void>;
+	/**
 	 * What the Run asked of this agent, for a process that runs on the Model role that the Run names (a Classifier): the
 	 * Model role, and the cost budget of the conversation in US dollars.
 	 */
@@ -103,43 +109,6 @@ export class RunModels extends Context.Service<
 
 /** The output tools: a session that calls one has done its work. */
 const OUTPUT_TOOLS = new Set(["submit_findings", "submit_verdict", "submit_follow_up", "submit_classification", "finish_steward"]);
-
-/**
- * The start of the answer that a session gets in place of a model answer when the conversation passed the cost budget
- * of its agent. The cost of the conversation follows as JSON. The session ends there.
- */
-export const BUDGET_STOP = "Open Ship agent budget reached: ";
-
-/**
- * The start of the answer that a session gets in place of a model answer when the model call fails. The Run reads the
- * error from it. Pi does not try the call again.
- */
-export const MODEL_ERROR = "Open Ship model error: ";
-
-/**
- * The start of the answer that a session gets in place of its next model call when a response before reached a Spend
- * limit of its Run. The Spend stop follows as JSON. The session ends there, and the Run stops.
- */
-export const SPEND_STOP = "Open Ship Spend limit reached: ";
-
-/**
- * The answer of a session whose Spend check could not read the Forge, such as a Repo config through a token broker
- * that fails: the Run stops at a `ForgeAccessError`, and the next event starts it
- * again. JSON of `ForgeFailure` follows it.
- */
-export const FORGE_ERROR = "Open Ship Forge error: ";
-
-/** A `ForgeAccessError` as it crosses from a session to its Run. */
-export interface ForgeFailure {
-	readonly message: string;
-	readonly detail: string;
-}
-
-/** The `ForgeAccessError` of a failure that a session reported. */
-export function forgeErrorOf(failure: ForgeFailure): ForgeAccessError {
-	const head = failure.message.endsWith(`: ${failure.detail}`) ? failure.message.slice(0, -(failure.detail.length + 2)) : failure.message;
-	return new ForgeAccessError(head, failure.detail);
-}
 
 /** How many times a model call with a passing error (a 5xx, a rate limit) is made in all, and the waits between. */
 const MODEL_ATTEMPTS = 4;
@@ -250,7 +219,9 @@ function addUsage(a: ConversationUsage | undefined, b: ConversationUsage): Conve
  * answers without a model call, so the session ends after its output tool.
  *
  * After each response, it records the Spend of the conversation and asks whether the Run reached a Spend limit. When it
- * did, the next call answers `SPEND_STOP` without a model call, so the session ends before its next model call. A call that fails with a passing error is made again, and a 402 is never made again.
+ * did, the next call sends `AgentStopped` to the Run and answers without a model call, so the session ends before its
+ * next model call. The cost budget, a failed model call and a Forge that the Spend check cannot read stop the session
+ * the same way. A call that fails with a passing error is made again, and a 402 is never made again.
  */
 export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<LanguageModel.LanguageModel, never, RunModels> =>
 	Layer.effect(
@@ -263,14 +234,17 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 			let usage: Map<string, ConversationUsage> | undefined;
 			let reached: SpendStop | undefined;
 			let spent: number | undefined;
+			/** Tell the Run why the session stops, and end the session with the text of the stop. */
+			const stopWith = (models: SessionModels, stop: AgentStop) => Effect.as(Effect.promise(() => models.stop(stop)), textParts(stopText(stop)));
 			const call = (options: LanguageModel.ProviderOptions) =>
 				Effect.gen(function* () {
 					if (endsWithOutput(options.prompt)) return textParts("Done.");
-					if (key === undefined || instanceOfKey(key) === undefined) return textParts(`${MODEL_ERROR}No model: the session belongs to no Instance`);
+					// A session that belongs to no Instance has no Run to tell.
+					if (key === undefined || instanceOfKey(key) === undefined) return textParts("No model: the session belongs to no Instance.");
 					session ??= yield* runModels.of(key).pipe(Effect.orDie);
 					const models = session;
-					if (reached !== undefined) return textParts(`${SPEND_STOP}${JSON.stringify(reached)}`);
-					if (spent !== undefined) return textParts(`${BUDGET_STOP}${JSON.stringify({ cost: spent })}`);
+					if (reached !== undefined) return yield* stopWith(models, { reason: "spend", stop: reached });
+					if (spent !== undefined) return yield* stopWith(models, { reason: "budget", costUsd: spent });
 					// At its turn limit, the agent ends with no output, as the Pi harness ends a run at its `maxTurns`.
 					const maxTurns = models.asked.maxTurns;
 					if (maxTurns !== undefined && turnsSinceInput(options.prompt) >= maxTurns) return textParts(`The agent took its limit of ${maxTurns} turns.`);
@@ -280,7 +254,7 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 						| { readonly answer: AssistantMessage }
 						| { readonly error: string }
 						| { readonly spent: number }
-						| { readonly forge: ForgeFailure }
+						| { readonly forge: { readonly message: string; readonly detail: string } }
 						| { readonly retry: true };
 					const answer = yield* Effect.gen(function* () {
 						let mapped: { readonly provider: string; readonly modelId: string };
@@ -313,7 +287,7 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 									try {
 										reached = await models.reached();
 									} catch (error) {
-										if (error instanceof ForgeAccessError) return { forge: { message: error.message, detail: error.detail } satisfies ForgeFailure };
+										if (error instanceof ForgeAccessError) return { forge: { message: error.message, detail: error.detail } };
 										throw error;
 									}
 									return { answer };
@@ -339,10 +313,10 @@ export const roleLanguageModel = (fixed: ModelRoleName | "asked"): Layer.Layer<L
 					});
 					if ("spent" in answer) {
 						spent = answer.spent;
-						return textParts(`${BUDGET_STOP}${JSON.stringify({ cost: spent })}`);
+						return yield* stopWith(models, { reason: "budget", costUsd: spent });
 					}
-					if ("forge" in answer) return textParts(`${FORGE_ERROR}${JSON.stringify(answer.forge)}`);
-					if ("error" in answer) return textParts(`${MODEL_ERROR}${answer.error}`);
+					if ("forge" in answer) return yield* stopWith(models, { reason: "forge", ...answer.forge });
+					if ("error" in answer) return yield* stopWith(models, { reason: "model-error", error: answer.error });
 					return answerParts(answer.answer);
 				});
 			return yield* LanguageModel.make({
@@ -679,17 +653,10 @@ export interface AgentAsk {
 
 /** The output of an agent, or why it has none. */
 export interface AgentAnswer {
+	/** The input of the output tool call; `undefined` when the agent ended with no output. Its Run then reads why in its `stops`. */
 	readonly value: unknown;
-	/** The model error, when the agent ended with no output because a model call failed. */
-	readonly error: string | undefined;
-	/** The Spend limit that ended the agent before its next model call, when it ended with no output. */
-	readonly stopped?: SpendStop;
-	/** The budget of the agent that stopped it: its time or its cost. */
-	readonly over?: "time" | "cost";
-	/** The cost of the conversation when its cost budget stopped it, in US dollars. */
-	readonly costUsd?: number;
-	/** The Forge failure that ended the agent with no output. */
-	readonly forge?: ForgeFailure;
+	/** `time`: the time budget of the agent passed before it answered. */
+	readonly over?: "time";
 }
 
 /** What the live view of a Run shows of one agent session: whether it works now, and its transcript items after a point. */
@@ -735,6 +702,23 @@ export const readTranscript = (
 			cursor = page.next;
 		}
 		return { working: state.status === "working", items };
+	});
+
+/** The input of the last call of the output tool `output` in the history of a session; `undefined` when it made none. */
+export const outputOf = (session: { readonly history: AI.Session["history"] }, output: string): Effect.Effect<unknown, unknown, RuntimeContext> =>
+	Effect.gen(function* () {
+		let value: unknown;
+		let after: number | undefined;
+		do {
+			const page = yield* session.history({ take: 100, ...(after !== undefined && { after }) });
+			for (const { item } of page.items) {
+				if (item.type !== "assistant") continue;
+				const call = item.toolCalls.find((c) => c.name === output);
+				if (call) value = call.input;
+			}
+			after = page.next;
+		} while (after !== undefined);
+		return value;
 	});
 
 /** Runs the agents of Review Runs: one session for each agent key of a Run. */
@@ -806,32 +790,12 @@ export const ReviewAgentsLive = Layer.effect(
 						if (late) {
 							// The model may never answer: the interrupt does not wait for it.
 							yield* Effect.forkDetach(Effect.ignore(session.interrupt));
-							return { value: undefined, error: undefined, over: "time" as const };
+							return { value: undefined, over: "time" as const };
 						}
 					}
-					let value: unknown;
-					let error: string | undefined;
-					let stopped: SpendStop | undefined;
-					let spent: number | undefined;
-					let forge: ForgeFailure | undefined;
-					let after: number | undefined;
-					do {
-						const page = yield* session.history({ take: 100, ...(after !== undefined && { after }) });
-						for (const { item } of page.items) {
-							if (item.type !== "assistant") continue;
-							const output = item.toolCalls.find((call) => call.name === ask.output.name);
-							if (output) value = output.input;
-							if (item.text.startsWith(MODEL_ERROR)) error = item.text.slice(MODEL_ERROR.length);
-							if (item.text.startsWith(SPEND_STOP)) stopped = JSON.parse(item.text.slice(SPEND_STOP.length)) as SpendStop;
-							if (item.text.startsWith(BUDGET_STOP)) spent = (JSON.parse(item.text.slice(BUDGET_STOP.length)) as { cost: number }).cost;
-							if (item.text.startsWith(FORGE_ERROR)) forge = JSON.parse(item.text.slice(FORGE_ERROR.length)) as ForgeFailure;
-						}
-						after = page.next;
-					} while (after !== undefined);
-					if (spent !== undefined) return { value: undefined, error: undefined, over: "cost" as const, costUsd: spent };
-					if (value !== undefined) return { value, error: undefined };
-					return { value, error, ...(stopped !== undefined && { stopped }), ...(forge !== undefined && { forge }) };
+					return { value: yield* outputOf(session, ask.output.name) };
 				}),
 		};
 	}),
 );
+
