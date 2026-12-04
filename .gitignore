@@ -5,3 +5,8 @@ data/
 *.sqlite-*
 .scratch/
 .alchemy/
+
+# The Operator files of an Instance stack in a clone
+.env
+/open-ship.yml
+/rivet.env

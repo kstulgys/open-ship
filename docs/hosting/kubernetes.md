@@ -1,49 +1,16 @@
-# Kubernetes
+# Kubernetes, AWS and GCP
 
-Run one Pod with a persistent volume: a StatefulSet with `replicas: 1`. A StatefulSet stops the old Pod before it starts the new one, so two Instances never write to the volume at the same time. Put the Instance config in a ConfigMap and the keys in a Secret. Create the GitHub App with `setup` on your computer (see [On your computer: `setup`](../configure.md#on-your-computer-setup)). Use the prebuilt image `ghcr.io/kstulgys/open-ship:<version>` (see [Prebuilt image](../hosting.md#prebuilt-image)), or an image that you build and push to your own registry.
+Alchemy runs a Rivet control plane and its pool on more clouds than this repository tests. Each one is one change in `src/stack/cluster.ts`: a new host name in `HOSTS` of `src/stack/host.ts`, with a control plane in `controlPlanes` and a pool in `pools`. The server of the Instance stays on Docker, Fly or Hetzner (see `alchemy.run.ts`). This repository does not test these changes.
 
-```yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: open-ship
-spec:
-  replicas: 1 # One replica only. See "Run one replica only".
-  serviceName: open-ship
-  selector:
-    matchLabels: { app: open-ship }
-  template:
-    metadata:
-      labels: { app: open-ship }
-    spec:
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
-        fsGroup: 1000
-      containers:
-        - name: open-ship
-          image: ghcr.io/kstulgys/open-ship:<version> # or <registry>/open-ship:<tag> from your own build
-          ports: [{ containerPort: 3000 }]
-          env:
-            - { name: OPEN_SHIP_CONFIG, value: /config/open-ship.yml }
-          envFrom:
-            - secretRef: { name: open-ship } # ANTHROPIC_API_KEY, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET
-          securityContext:
-            readOnlyRootFilesystem: true
-            allowPrivilegeEscalation: false
-          volumeMounts:
-            - { name: data, mountPath: /data }
-            - { name: config, mountPath: /config, readOnly: true }
-      volumes:
-        - name: config
-          configMap: { name: open-ship } # key: open-ship.yml
-  volumeClaimTemplates:
-    - metadata:
-        name: data
-      spec:
-        accessModes: [ReadWriteOnce]
-        resources:
-          requests: { storage: 1Gi }
+| Cloud | Control plane | Pool |
+|---|---|---|
+| Kubernetes | `RivetKubernetes.StatefulSetControlPlane` | `RivetKubernetes.DeploymentPool` |
+| AWS | `RivetAWS.EcsControlPlane` or `RivetAWS.Ec2ControlPlane` | `RivetAWS.EcsPool` or `RivetAWS.Ec2Pool` |
+| GCP | `RivetGCP.ComputeEngineControlPlane` | `RivetGCP.ComputeEnginePool` or `RivetGCP.CloudRunPool` |
+| Railway (nodes only) | Rivet Cloud (see [Rivet Cloud](rivet-cloud.md#nodes-on-railway)) | `RivetRailway.ServicePool` |
+
+Import each one from `@alchemy.run/rivet/<Cloud>`, such as `@alchemy.run/rivet/Kubernetes`. Give the control plane `image: ENGINE_IMAGE`, as the other hosts do, so that its engine has the version of `rivetkit`. Then deploy with the new host:
+
+```sh
+OPEN_SHIP_HOST=<new host> bun alchemy deploy --stage prod
 ```
-
-Add a Service for port 3000 and an Ingress with TLS at the public URL.

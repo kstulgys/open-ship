@@ -22,7 +22,7 @@ A subscription can pay in one of two ways:
 
 ## Spend limits
 
-Open Ship records the Spend of each model call in `<data_dir>/spend.sqlite`: the tokens and the estimated cost in US dollars, against the Run, the Agent, the Repo and the calendar month (UTC). The cost comes from the price list of the model in pi-ai. A call on a Subscription sign-in records tokens and no cost, so it never counts toward a Spend limit. A call on a Personal sign-in also records tokens and no cost, and the login of the Payer. The Spend limits do not stop a Run that a Personal sign-in pays for, unless one of its Model roles has no model for the provider of that sign-in: with `fallback: instance`, that role's calls use the Instance Credential, so the Spend limits apply to the Run.
+Open Ship records the Spend of each model call in the Instance, in the control plane of the Instance stack: the tokens and the estimated cost in US dollars, against the Run, the Agent, the Repo and the calendar month (UTC). The cost comes from the price list of the model in pi-ai. A call on a Subscription sign-in records tokens and no cost, so it never counts toward a Spend limit. A call on a Personal sign-in also records tokens and no cost, and the login of the Payer. The Spend limits do not stop a Run that a Personal sign-in pays for, unless one of its Model roles has no model for the provider of that sign-in: with `fallback: instance`, that role's calls use the Instance Credential, so the Spend limits apply to the Run.
 
 Two kinds of limit apply, both in US dollars:
 

@@ -6,15 +6,14 @@ Bun 1.4.5 or later runs the TypeScript source directly. Node is not supported (s
 bun install
 bun run test
 bun run typecheck
-bun src/cli.ts serve --config open-ship.yml
-bash test/image/smoke.sh open-ship    # needs Docker, curl and an image built as open-ship
+bash test/stack/smoke.sh   # deploys the Instance stack on Docker, checks it, and destroys it (needs Docker, curl and openssl)
 ```
 
 CI runs on your machine, not on GitHub Actions. Run it before you push:
 
 ```sh
-bun run ci                  # bun install, the railway.json check, typecheck, tests, then the compose.yaml check, the image build and the image smoke test (needs Docker and curl)
-SKIP_IMAGE=1 bun run ci     # with no Docker: install, railway.json check, typecheck and tests only (needs only Bun)
+bun run ci                  # bun install, typecheck, tests, then the deploy smoke test of the Instance stack on Docker (needs Docker, curl and openssl)
+SKIP_IMAGE=1 bun run ci     # with no Docker: install, typecheck and tests only (needs only Bun)
 ```
 
 With Docker, the tests also run the Steward in the Docker Sandbox, a Sandbox environment in Docker, and a round through a remote Docker host (`tcp://` with TLS, which also needs openssl, and `ssh://`, which also needs sshd). Without Docker, these tests are skipped.

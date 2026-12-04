@@ -3,12 +3,14 @@
 > [!WARNING]
 > Anthropic's consumer terms limit how Claude Pro/Max sign-ins can be used in third-party and automated tools. Other providers have similar rules for their consumer plans. Open Ship is an automated service on a server, so a Subscription sign-in can break those terms, and the provider can then limit or close your account. When that risk matters to you, use an API key.
 
-1. Set `OPEN_SHIP_SIGN_IN_KEY` to a long random secret, for example the output of `openssl rand -base64 32`. This key encrypts the sign-ins on the data volume. Keep it with your other secrets. To use a different variable, set `sign_in_key_env` in the Instance config.
-2. Run the login command with the same Instance config and environment as `serve`. With Docker Compose, run `docker compose run --rm open-ship login <provider>`. In a running container, run `docker exec -it <container> bun /app/src/cli.ts login <provider>`.
+1. Set `OPEN_SHIP_SIGN_IN_KEY` to a long random secret, for example the output of `openssl rand -base64 32`. This key encrypts the sign-ins in the data folder. Keep it with your other secrets. To use a different variable, set `sign_in_key_env` in the Instance config.
+2. Run the login command with the same Instance config and environment as the Instance.
 
    ```sh
    open-ship login anthropic --config open-ship.yml
    ```
+
+   In release 0.4.0, a Subscription sign-in does not work on an Instance stack: `login` stores the sign-in in the data folder of the computer where it runs, and the nodes of the stack cannot read it. On an Instance stack, use an API key, or [Personal sign-ins](personal-sign-ins.md).
 
    | Provider | Subscription | On a server without a browser |
    |---|---|---|
