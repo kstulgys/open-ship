@@ -1,35 +1,49 @@
-# Back up and restore the data volume
+# Back up and restore an Instance stack
 
-The data volume holds all state of the Instance: the Runs, the Spend ledger, the GitHub App keys that `setup` wrote, the encrypted Subscription sign-ins, the encrypted Personal sign-ins, the signing key of dashboard sessions, the device ID that some sign-in flows send and, until setup ends, the Setup token. A copy of the volume moves the Instance to a new host. On the new host, the Runs that were in progress when the Instance stopped continue from where they stopped.
+The control plane of the Instance stack holds all state of the Instance: the Runs, the Spend, the Personal sign-ins and the sign-in keys of the dashboard. Its storage depends on the host. The deploy also keeps the state of the stack on your computer: the folder `.alchemy/`, which needs `ALCHEMY_STATE_PASSPHRASE` to read its secrets. On each host, back up these four with the storage:
 
-Stop the Instance before you copy the volume. A copy of a running SQLite file can be inconsistent. On the new host, mount the copy at any path and set `data_dir` to it. A Run keeps the paths of its files relative to the data folder, so a Review in progress continues.
+- `.alchemy/` in the clone,
+- `.env` and `open-ship.yml`,
+- `ALCHEMY_STATE_PASSPHRASE`, in a secret manager,
+- the sign-in key in `OPEN_SHIP_SIGN_IN_KEY`, when the Instance has Personal sign-ins. A restored Instance with another key cannot open them.
 
-With a Docker volume (the local CI script `scripts/ci.sh` runs these steps in `test/image/smoke.sh`):
+Without `.alchemy/`, a deploy does not know the resources of the stack, and it makes new ones.
 
-```sh
-# Back up
-docker stop open-ship
-docker run --rm -v open-ship-data:/data:ro -v "$PWD":/backup alpine tar czf /backup/open-ship-data.tgz -C /data .
+## On Docker
 
-# Restore on the new host
-docker volume create open-ship-data
-docker run --rm -v open-ship-data:/data -v "$PWD":/backup:ro alpine tar xzpf /backup/open-ship-data.tgz -C /data
-docker run -d --name open-ship -p 3000:3000 --env-file .env -v open-ship-data:/data open-ship
-```
-
-With Docker Compose and the `./data` folder:
+The engine keeps its data in the Docker volume of the resource `RivetData`, mounted at `/var/lib/rivet`. Stop the engine while you copy the volume, because a copy of a volume that the engine writes can be inconsistent. Run these commands on the machine, in the clone:
 
 ```sh
-# Back up
-docker compose stop
-sudo tar czf open-ship-data.tgz -C data .
-docker compose start
+engine=$(docker service ls -q --filter label=alchemy::stage=prod --filter label=alchemy::id=RivetEngine)
+volume=$(docker volume ls -q --filter label=alchemy::stage=prod --filter label=alchemy::id=RivetData)
 
-# Restore on the new host, in a clone of this repository
-mkdir data && sudo tar xzpf open-ship-data.tgz -C data && sudo chown -R 1000:1000 data
-docker compose up -d
+# Back up
+docker service scale "$engine=0"
+docker run --rm -v "$volume":/data:ro -v "$PWD":/backup alpine tar czf /backup/rivet-data.tgz -C /data .
+docker service scale "$engine=1"
+tar czf stack-state.tgz .alchemy .env open-ship.yml
 ```
 
-On Fly, use volume snapshots (`fly volumes snapshots create <volume id>`, then `fly volumes create open_ship_data --snapshot-id <snapshot id>`). On Railway, use the volume backups of the service. On Kubernetes, scale the StatefulSet to 0, then copy the volume or take a VolumeSnapshot.
+To restore on the same machine, stop the engine, put the copy back, and start it:
 
-Start the restored Instance only after the old one has stopped for good, and move the public URL to the new host. Two Instances that run at the same time on copies of the volume both answer each webhook.
+```sh
+docker service scale "$engine=0"
+docker run --rm -v "$volume":/data -v "$PWD":/backup:ro alpine sh -c 'rm -rf /data/* && tar xzpf /backup/rivet-data.tgz -C /data'
+docker service scale "$engine=1"
+```
+
+The Runs that were in progress continue from where they stopped. The server of the stack keeps no state that a restore needs.
+
+Release 0.4.0 has no tested way to move a Docker stack to a new machine: the maintainers have not restored `.alchemy/` on a machine where its resources do not exist. Keep the old machine until a later release gives the steps.
+
+## On Fly
+
+Each engine Machine has a Fly volume, and the engine keeps its object data in a Tigris bucket of the stack. Fly takes a daily snapshot of each volume and keeps it for 5 days. To restore, make a volume from a snapshot in the Fly dashboard, and attach it in place of the old one. Keep `.alchemy/` and the passphrase: the deploy needs them to update the stack.
+
+## On Hetzner
+
+The engine keeps its data on a Hetzner Volume. Take a snapshot of the Volume, or turn on backups for its server, in the Hetzner console. Keep `.alchemy/` and the passphrase: the deploy needs them to update the stack.
+
+## On Rivet Cloud
+
+Rivet runs the storage of the control plane and its backups. Keep `.alchemy/` and the passphrase: the deploy needs them to update the server on Fly and the pool.

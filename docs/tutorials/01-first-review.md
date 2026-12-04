@@ -1,103 +1,129 @@
 # 01: A first Review on a pull request
 
-This tutorial takes you from an empty Fly account to a Review on a pull request in `acme/app`. You deploy the prebuilt image to one Fly Machine with `flyctl`. You create the GitHub App in the organization `acme` from the setup page of the Instance. Then you install the app on `acme/app`, and open a pull request. Fly runs the Instance, so you need no server and no Docker on your computer. The later tutorials continue on this Instance.
+This tutorial takes you from an empty Fly account to a Review on a pull request in `acme/app`. You deploy the Instance stack to Fly with `bun alchemy deploy` from a clone of this repository. Fly runs the control plane, the nodes and the server, so you need no server and no Docker on your computer. You create the GitHub App in the organization `acme` with `setup` on your computer. Then you install the app on `acme/app`, and open a pull request. The later tutorials continue on this Instance.
 
 ## Before you start
 
-- A Fly account with a card on file. Fly deploys a public image only for an account with a card.
-- `flyctl` on your computer, signed in with `fly auth login`.
-- An Anthropic API key. It pays for the model calls of the Instance (see [Credentials and Spend](../credentials.md) for other providers and for Subscription sign-ins).
+- A Fly account with a card on file, and a Fly organization token. Make the token in the Fly dashboard under **Tokens**, or with `fly tokens create org`.
+- Bun 1.4.5 or later and git on your computer.
+- An Anthropic API key. It pays for the model calls of the Instance (see [Credentials and Spend](../credentials.md) for other providers).
 - Owner access to the organization `acme` on GitHub, so that you can create a GitHub App in it. The dashboard and Personal sign-ins in [tutorial 06](06-spend-and-payers.md) need the app in the organization.
 - The Repo `acme/app`, with write access.
 
 This tutorial sets up no Sandbox. The Steward is off in the Default Repo config, so no Steward round runs before [tutorial 03](03-steward.md) turns it on.
 
-[Fly](../hosting/fly.md) gives the `fly.toml` and the image version that these steps deploy. To host the Instance on [Railway](../hosting/railway.md), [Docker Compose](../hosting/compose.md) or [Kubernetes](../hosting/kubernetes.md), follow that page in place of steps 1 to 5. Then continue at step 6 with the public URL of that host. To run the Instance on a computer of your own, such as a Mac mini, follow [tutorial 08](08-home-server.md) in place of this tutorial. To run it on a Linux VPS, follow [tutorial 09](09-vps.md). To try it on a Linux laptop, follow [tutorial 10](10-laptop.md).
+[Fly](../hosting/fly.md) gives the details of each step. To host the Instance on [Hetzner](../hosting/hetzner.md) or [Rivet Cloud](../hosting/rivet-cloud.md), follow that page in place of steps 2 to 6. To run the Instance on a computer of your own, such as a Mac mini, follow [tutorial 08](08-home-server.md) in place of this tutorial. To run it on a Linux VPS, follow [tutorial 09](09-vps.md). To try it on a Linux laptop, follow [tutorial 10](10-laptop.md).
 
 ## Steps
 
-1. Make a folder for the Instance on your computer. Add the `fly.toml` from step 1 of [Fly](../hosting/fly.md) to it, and keep its `image` line. In `app`, put a name for the Fly app, such as `acme-open-ship`. Each Fly app has a name that no other Fly app has. This tutorial writes the name as `<app>`, and the domain of the Instance is `<app>.fly.dev`. Run each `fly` command of this tutorial in this folder. Create the Fly app:
+1. Clone this repository at the release tag, and install its dependencies. Run each command of this tutorial in the clone:
 
    ```sh
-   fly apps create <app>
+   git clone https://github.com/kstulgys/open-ship.git
+   cd open-ship
+   git checkout v0.4.0
+   bun install
    ```
 
-   **Done when:** `fly apps create` prints `New app created: <app>`.
+   **Done when:** `bun install` ends with no error, and `git describe --tags` prints `v0.4.0`.
 
-2. Create the volume for `/data`, in the region of `primary_region` in `fly.toml`, such as `ams`:
+2. Write `.env` in the clone, with the host, the Fly token, a new passphrase for the state of the stack, and the Anthropic API key. Keep a copy of the passphrase in a secret manager:
 
    ```sh
-   fly volumes create open_ship_data --size 1 --region ams --yes
+   echo "OPEN_SHIP_HOST=fly" >> .env
+   echo "FLY_API_TOKEN=<token>" >> .env
+   echo "ALCHEMY_STATE_PASSPHRASE=$(openssl rand -base64 32)" >> .env
+   echo "ANTHROPIC_API_KEY=<key>" >> .env
    ```
 
-   **Done when:** `fly volumes list` shows `open_ship_data`.
+   **Done when:** `.env` has the four lines. `git status` does not list `.env`, because git ignores it.
 
-3. Write `open-ship.yml` in the same folder, as step 3 of [Fly](../hosting/fly.md) gives it. It has no `github` block, so the Instance starts in Setup state. It has no `sandbox` block. Set `repos` to the Repo of this tutorial, and keep the other lines:
+3. Write `open-ship.yml` in the clone. It has no `github` block, so the Instance waits for a GitHub App. It has no `sandbox` block. `repo_defaults` gives each Repo with no `.open-ship/config.yml` a Review when a pull request opens (see [Default Repo config](../review.md#default-repo-config)):
 
    ```yaml
-   # open-ship.yml (part): set repos, keep the other lines
+   # open-ship.yml
+   credentials:
+     anthropic:
+       type: api_key
+       env: ANTHROPIC_API_KEY
+   model_roles:
+     lens:
+       provider: anthropic
+       model: claude-haiku-4-5
+       credential: anthropic
    repos:
      - acme/app
+   repo_defaults:
+     review:
+       trigger: once
    ```
 
-   Set the model API key and the Instance config as Fly secrets. `OPEN_SHIP_CONFIG_YAML=-` reads the value from standard input. `--stage` keeps each secret for the first Machine and starts no deploy:
+   **Done when:** `git status` does not list `open-ship.yml`, because git ignores it.
+
+4. Deploy the Instance stack once, to get the URL of the server. The deploy prints the plan and asks you to approve it:
 
    ```sh
-   fly secrets set ANTHROPIC_API_KEY=<key> --stage
-   fly secrets set OPEN_SHIP_CONFIG_YAML=- --stage < open-ship.yml
+   bun alchemy deploy --stage prod
    ```
 
-   **Done when:** `fly secrets list` shows `ANTHROPIC_API_KEY` and `OPEN_SHIP_CONFIG_YAML`.
+   The deploy ends with the outputs of the stack. `url` is the URL of the server, such as `https://<app>.fly.dev`. This tutorial writes that domain as `<app>.fly.dev`.
 
-4. Deploy one Machine. `--ha=false` makes no spare Machine (see [Run one replica only](../hosting.md#run-one-replica-only)):
+   **Done when:** the deploy ends with `Done:`, and `curl https://<app>.fly.dev/healthz` answers `{"status":"setup"}`. The Instance waits for a GitHub App.
+
+5. Create the GitHub App with `setup` on your computer. Give it the URL of the server, and the organization `acme`:
 
    ```sh
-   fly deploy --ha=false
+   bun src/cli.ts setup --url https://<app>.fly.dev --org acme
    ```
 
-   **Done when:** `fly logs --no-tail` shows `No GitHub App is set, so Open Ship waits for setup.` When the log says that `/data` is not writable, do [When `/data` is not writable](../hosting/fly.md#when-data-is-not-writable), and deploy again.
+   Open the local page that `setup` prints, `http://localhost:3000`. Select **Continue to GitHub**. GitHub can first ask you to confirm access with the page **Confirm access**. GitHub then shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App for acme**. GitHub sends you back to the local page.
 
-5. Call the health check on the Fly domain of the Instance:
+   **Done when:** `setup` prints the link that installs the app, `data/github-app/` in the clone has `private-key.pem`, `webhook-secret` and `client-secret`, and `open-ship.yml` has a `github` block with `app_id`.
+
+6. Give the keys of the app to the deploy, and deploy again. Add the keys to `.env`:
 
    ```sh
-   curl https://<app>.fly.dev/healthz
+   printf 'GITHUB_APP_PRIVATE_KEY="%s"\n' "$(cat data/github-app/private-key.pem)" >> .env
+   printf 'GITHUB_WEBHOOK_SECRET=%s\n' "$(cat data/github-app/webhook-secret)" >> .env
+   printf 'GITHUB_CLIENT_SECRET=%s\n' "$(cat data/github-app/client-secret)" >> .env
    ```
 
-   **Done when:** the answer is `{"status":"setup"}`. The Instance is in Setup state: it answers only the setup page and the health check.
+   In `open-ship.yml`, keep `app_id` as `setup` wrote it, and replace the lines `private_key_file` and `webhook_secret_file` with the variables. The nodes read the keys only from the variables (see [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack)):
 
-6. Find the setup URL in `fly logs --no-tail`, such as `http://0.0.0.0:3000/setup?token=<token>`. Open it with the Fly domain in place of `http://0.0.0.0:3000`: `https://<app>.fly.dev/setup?token=<token>`. The token in the URL is the Setup token. Under **Change the settings**, type `acme` in **Organization**, and select **Use these settings**.
+   ```yaml
+   # open-ship.yml (part): keep app_id, replace the two *_file lines
+   github:
+     app_id: 123456
+     private_key_env: GITHUB_APP_PRIVATE_KEY
+     webhook_secret_env: GITHUB_WEBHOOK_SECRET
+   ```
 
-   **Done when:** the page **Create the Open Ship GitHub App** says that GitHub sends webhooks to `https://<app>.fly.dev/webhooks/github`, and the app belongs to the organization `acme`.
-
-7. Select **Continue to GitHub**. GitHub can first ask you to confirm access with the page **Confirm access**: confirm with a passkey or with another method that the page gives. GitHub then shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App for acme**. GitHub sends you back to the Instance.
-
-   **Done when:** the page **GitHub App created** says `Restart (redeploy) the Instance: it then reads the app from that folder`, and `fly logs --no-tail` shows `Created the GitHub App <name> (app ID <id>) in /data/github-app. Restart (redeploy) the Instance: it then reads the app from that folder.` `<name>` is the name of the GitHub App, such as `open-ship-acme`.
-
-8. Restart the Machine. Do not change `OPEN_SHIP_CONFIG_YAML`. The Instance wrote the app ID and the app keys to `/data/github-app/` on the volume, and at start it reads the GitHub App from there.
+   Check the config, then deploy:
 
    ```sh
-   fly apps restart <app>
+   bun src/cli.ts check-config --skip-sandbox
+   bun alchemy deploy --stage prod
    ```
 
-   **Done when:** `fly logs --no-tail` shows `Open Ship listening on`, and `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`.
+   **Done when:** `check-config` prints `Credential anthropic (api_key) on anthropic/claude-haiku-4-5: working`, the deploy ends with `Done:`, and `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`.
 
-9. On the page **GitHub App created**, select **install the app**. Install it on the organization `acme`, and select the Repo `acme/app`. Open Ship serves only the Repos that `repos` lists.
+7. Open the link that `setup` printed, and install the app on the organization `acme`. Select the Repo `acme/app`. Open Ship serves only the Repos that `repos` lists.
 
    **Done when:** the settings of `acme/app` on GitHub list the app under **GitHub Apps**.
 
-10. In `acme/app`, push a branch with a small code change, and open a pull request that is not a draft. `repo_defaults` in `open-ship.yml` gives each Repo with no `.open-ship/config.yml` a Review when a pull request opens (see [Default Repo config](../review.md#default-repo-config)).
+8. In `acme/app`, push a branch with a small code change, and open a pull request that is not a draft.
 
-    **Done when:** the pull request has the `Open Ship Review` Check. Its title goes from `Review queued` to `Review in progress`, and then to the result: `No findings`, or the count of Findings, such as `2 findings: 1 Important, 1 Nit`. Each Finding on a line of the diff is a review comment on that line.
+   **Done when:** the pull request has the `Open Ship Review` Check. Its title goes from `Review queued` to `Review in progress`, and then to the result: `No findings`, or the count of Findings, such as `2 findings: 1 Important, 1 Nit`. Each Finding on a line of the diff is a review comment on that line.
 
 ## What you have now
 
-An Instance runs on one Fly Machine at `https://<app>.fly.dev`, with the GitHub App `open-ship-acme` in the organization `acme`. Each new pull request in `acme/app` gets one Review, and the Review posts the `Open Ship Review` Check and its Findings. The Instance config is `open-ship.yml` in your folder. The later tutorials change it as [Change the Instance config](../hosting/fly.md#change-the-instance-config) tells: edit `open-ship.yml`, then run `fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml`.
+An Instance stack runs on Fly, with the server at `https://<app>.fly.dev` and the GitHub App `open-ship-acme` in the organization `acme`. Each new pull request in `acme/app` gets one Review, and the Review posts the `Open Ship Review` Check and its Findings. The Instance config is `open-ship.yml` in the clone, and the secrets are in `.env`. The later tutorials change them as [Change the Instance config](../hosting.md#change-the-instance-config) tells: edit `open-ship.yml` or `.env`, run `bun src/cli.ts check-config --skip-sandbox`, then run `bun alchemy deploy --stage prod`. Keep the folder `.alchemy/` of the clone and the passphrase: each later deploy needs them (see [Back up and restore an Instance stack](../hosting/backup.md)).
 
 ## Next
 
-- [Fly](../hosting/fly.md): the image version, how to deploy a newer one, and the Steward on Fly.
-- Other hosts: [Railway](../hosting/railway.md), [VPS with Docker Compose](../hosting/compose.md), [Kubernetes](../hosting/kubernetes.md) and a [Home server](../hosting/home-server.md).
-- [Configure an Instance](../configure.md): the setup page, `check-config`, and how to turn an Agent off.
+- [Fly](../hosting/fly.md): the Steward on Fly, and how to remove the stack.
+- Other hosts: [Docker on one machine](../hosting/docker.md), [Hetzner](../hosting/hetzner.md), [Rivet Cloud](../hosting/rivet-cloud.md), and [Kubernetes, AWS and GCP](../hosting/kubernetes.md).
+- [Configure an Instance](../configure.md): `setup`, `check-config`, and how to turn an Agent off.
 - [Review](../review.md): when a Review starts, the Review Commands, and Review instructions.
-- [Steward](../steward.md): turn on the Steward in a Repo. On Fly, its Sandboxes run off the Instance host (see [The Steward on Fly](../hosting/fly.md#the-steward-on-fly)).
+- [Steward](../steward.md): turn on the Steward in a Repo. On Fly, its Sandboxes run off the nodes (see [The Steward on Fly](../hosting/fly.md#the-steward-on-fly)).
 - [02: A Review tuned for your team](02-tune-review.md): the next tutorial.

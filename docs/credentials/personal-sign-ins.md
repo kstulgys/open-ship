@@ -91,15 +91,15 @@ When a model call fails, the Review Check and the Steward comment name the error
 
 ## List and remove Personal sign-ins
 
-Use these commands in a shell on the Instance host. They need the sign-in key variable.
+On an Instance stack, run these commands in the clone, with the `RIVET_*` values of the stack (see [Reach the Instance stack from your computer](../hosting.md#reach-the-instance-stack-from-your-computer)) and the sign-in key variable in `.env`:
 
 ```sh
-open-ship personal-sign-ins list --config open-ship.yml
-open-ship personal-sign-ins remove <login> --config open-ship.yml
+bun src/cli.ts personal-sign-ins list --config open-ship.yml
+bun src/cli.ts personal-sign-ins remove <login> --config open-ship.yml
 ```
 
 `list` prints one line for each Member who has a Personal sign-in: the login, the provider, the time of connection (ISO 8601, UTC) and the state (`working` or `needs-reconnect`). It prints no token.
 
 `remove` deletes the Personal sign-in of a Member, for example when a person leaves the team. A running Instance sees the change at once: the next Run of that Member pays as for a Member with no Personal sign-in. `remove` exits with code 1 when the Member has no Personal sign-in.
 
-Both commands also work when the Instance config has no `personal_sign_ins`, so you can remove the files after you turn Personal sign-ins off. With Docker Compose, run `docker compose run --rm open-ship personal-sign-ins list`.
+Both commands also work when the Instance config has no `personal_sign_ins`, so you can remove the sign-ins after you turn Personal sign-ins off.
