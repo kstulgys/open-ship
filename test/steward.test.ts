@@ -1,9 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { InMemorySandboxes } from "./harness/in-memory-sandboxes.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { connectPersonalSignIn, DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
+import { connectPersonalSignIn, DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
-import { TestInstance, WEBHOOK_SECRET } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions, WEBHOOK_SECRET } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM =
@@ -28,7 +36,10 @@ async function stewardSettled(instance: TestInstance, pr: FakePullRequest): Prom
 	await new Promise((resolve) => setTimeout(resolve, 300));
 }
 
-describe("Steward fixes a failing check", () => {
+describe.each(RUNTIMES)("Steward fixes a failing check (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -36,7 +47,7 @@ describe("Steward fixes a failing check", () => {
 	});
 
 	it("ends a scripted fix in the local Sandbox as one new commit on the head branch", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		const pr = await failingPullRequest(instance, 31);
 		instance.steward.replyWithToolCall("bash", { command: "cat src/sum.ts" });
 		instance.steward.replyWithToolCall("edit", {
@@ -59,7 +70,7 @@ describe("Steward fixes a failing check", () => {
 	});
 
 	it("posts a comment after the push that names the commit and gives the exact revert command", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		const pr = await failingPullRequest(instance, 32);
 		instance.steward.replyWithToolCall("edit", {
 			path: "src/sum.ts",
@@ -81,7 +92,7 @@ describe("Steward fixes a failing check", () => {
 	});
 
 	it("says so in a comment, with no Sandbox and no model call, when no check fails", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		const pr = await instance.forge.addGitPullRequest(
 			{ repo: "acme/app", number: 33 },
 			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
@@ -96,7 +107,10 @@ describe("Steward fixes a failing check", () => {
 });
 
 
-describe("Steward refuses pull requests that outside text could steer", () => {
+describe.each(RUNTIMES)("Steward refuses pull requests that outside text could steer (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -111,7 +125,7 @@ describe("Steward refuses pull requests that outside text could steer", () => {
 
 	for (const c of cases) {
 		it(`posts a tip comment and starts no Steward session for ${c.name}`, async () => {
-			instance = await TestInstance.start();
+			instance = await startOn();
 			instance.forge.setPermission("acme/app", "newcomer", "read");
 			const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 21, ...c.pr });
 			instance.forge.addCheckFailure("acme/app", pr.headSha, { name: "test", log: "1 test failed" });
@@ -129,7 +143,7 @@ describe("Steward refuses pull requests that outside text could steer", () => {
 	}
 
 	it("posts the tip once when GitHub delivers the same comment twice", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 22, fork: true });
 		await instance.sendComment(pr, "@open-ship steward", { author: "maintainer", deliveryId: "same-delivery" });
 		await instance.sendComment(pr, "@open-ship steward", { author: "maintainer", deliveryId: "same-delivery" });
@@ -137,7 +151,7 @@ describe("Steward refuses pull requests that outside text could steer", () => {
 	});
 
 	it("ignores a Steward Command from a user without write access", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		instance.forge.setPermission("acme/app", "drive-by", "read");
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 23, fork: true });
 		await instance.sendComment(pr, "@open-ship steward", { author: "drive-by" });
@@ -146,7 +160,10 @@ describe("Steward refuses pull requests that outside text could steer", () => {
 	});
 });
 
-describe("The Instance refuses every push the Steward must not make", () => {
+describe.each(RUNTIMES)("The Instance refuses every push the Steward must not make (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -154,7 +171,7 @@ describe("The Instance refuses every push the Steward must not make", () => {
 	});
 
 	it("refuses other branches, force-pushes, tags, approvals and merges that the Steward tries through its tools", async () => {
-		instance = await TestInstance.start();
+		instance = await startOn();
 		const pr = await failingPullRequest(instance, 41);
 		const seen: ToolResultSeen[] = [];
 		const after = (name: string, args: Record<string, string | boolean>) =>
@@ -196,7 +213,10 @@ describe("The Instance refuses every push the Steward must not make", () => {
 	});
 });
 
-describe("The Sandbox holds no Forge token", () => {
+describe.each(RUNTIMES)("The Sandbox holds no Forge token (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	const saved = { ...process.env };
 	afterEach(async () => {
@@ -215,7 +235,7 @@ describe("The Sandbox holds no Forge token", () => {
 			GH_TOKEN: "ghs_canaryInstallationToken0000",
 		};
 		Object.assign(process.env, secrets);
-		instance = await TestInstance.start({ env: secrets });
+		instance = await startOn({ env: secrets });
 		const pr = await failingPullRequest(instance, 51);
 		const seen: ToolResultSeen[] = [];
 		const values = Object.values(secrets);
@@ -242,7 +262,10 @@ describe("The Sandbox holds no Forge token", () => {
 	});
 });
 
-describe("The Sandbox holds no Personal sign-in", () => {
+describe.each(RUNTIMES)("The Sandbox holds no Personal sign-in (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -251,7 +274,7 @@ describe("The Sandbox holds no Personal sign-in", () => {
 
 	it("has no token or pasted code of a Personal sign-in in any environment variable or file that the Steward can reach", async () => {
 		const code = "canary-personal-3c1e";
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => {
 				withDashboard(c);
 				c.personal_sign_ins = {};
@@ -259,8 +282,7 @@ describe("The Sandbox holds no Personal sign-in", () => {
 			},
 			env: { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" },
 		});
-		instance.forge.addOrgMember("acme", "alice");
-		await connectPersonalSignIn((await signIn(instance, "alice")).browser, "scripted-sub", code);
+		await instance.connectPersonalSignIn("alice", "scripted-sub", code);
 		const pr = await failingPullRequest(instance, 52);
 		const seen: ToolResultSeen[] = [];
 		instance.steward.replyWithToolCall("bash", { command: "env" });
@@ -285,7 +307,10 @@ describe("The Sandbox holds no Personal sign-in", () => {
 const dockerAvailable = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const DOCKER_IMAGE = process.env.OPEN_SHIP_TEST_DOCKER_IMAGE ?? "node:22-bookworm";
 
-describe("Steward in the Docker Sandbox", () => {
+describe.each(RUNTIMES)("Steward in the Docker Sandbox (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	const savedTmpdir = process.env.TMPDIR;
 	afterEach(async () => {
@@ -300,7 +325,7 @@ describe("Steward in the Docker Sandbox", () => {
 	it.skipIf(!dockerAvailable)(
 		`runs the same fix flow in a container (${dockerAvailable ? `image ${DOCKER_IMAGE}` : "skipped: Docker is not available"})`,
 		async () => {
-			instance = await TestInstance.start({ config: (c) => (c.sandbox = { backend: "docker", image: DOCKER_IMAGE }) });
+			instance = await startOn({ config: (c) => (c.sandbox = { backend: "docker", image: DOCKER_IMAGE }) });
 			const pr = await failingPullRequest(instance, 61);
 			// The image runs with a read-only root file system: the Instance writes only to its data folder, never to
 			// the OS temp folder.
@@ -329,4 +354,42 @@ describe("Steward in the Docker Sandbox", () => {
 		},
 		180_000,
 	);
+});describe("Steward on the in-memory Sandbox platform of the test harness (alchemy)", () => {
+	let platform: InMemorySandboxes;
+	let instance: TestInstance | undefined;
+	beforeEach(async () => {
+		platform = await InMemorySandboxes.create();
+	});
+	afterEach(async () => {
+		await instance?.close();
+		instance = undefined;
+		await platform.dispose();
+	});
+
+	it("does the round in a Sandbox of the platform, whatever backend the Instance config names, and destroys it at the end", async () => {
+		instance = await TestInstance.start({ runtime: "alchemy", sandboxes: platform });
+		const ops: string[] = [];
+		platform.failWhen = (call) => {
+			ops.push(call.op);
+			return false;
+		};
+		const pr = await failingPullRequest(instance, 61);
+		const live: string[][] = [];
+		instance.steward.replyWithToolCall("edit", {
+			path: "src/sum.ts",
+			edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }],
+		});
+		instance.steward.replyWithToolCallAfter(() => live.push(platform.live()), "push", { message: "Start the sum at 0" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed the start value." });
+
+		await instance.sendComment(pr, "@open-ship steward");
+		await stewardSettled(instance, pr);
+
+		expect(live).toEqual([[expect.stringMatching(/^steward-/)]]);
+		expect(ops).toEqual(expect.arrayContaining(["start", "exec", "destroy"]));
+		expect(platform.live()).toEqual([]);
+		expect(await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha)).toHaveLength(1);
+	});
 });
+
+

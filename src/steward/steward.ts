@@ -93,6 +93,17 @@ export interface StewardRequest {
 
 export type StewardRequestResult = StartRunResult | "refused";
 
+/** A push that the Steward asks the Instance to allow: the branch, force and tag come from the model, when it gave them. */
+export interface PushRequest {
+	readonly pr: PullRequestRef;
+	readonly branch: string;
+	readonly headRef: string;
+	readonly force: boolean;
+	readonly tag: string | null;
+	readonly oldSha: string;
+	readonly newSha: string;
+}
+
 /** Why a Steward session ends before its time. */
 export type StewardStop = "command" | "label" | "closed";
 
@@ -370,6 +381,11 @@ export function createStewardEngine(options: {
 	 * Instance config.
 	 */
 	readonly repoConfigOf: RepoConfigLoader;
+	/**
+	 * Ask the Instance to allow a push before it goes to the Forge. It throws with the refusal when the push breaks a push
+	 * rule. The Instance program checks the rules in the Domain model; without it, the checks of the push tool apply alone.
+	 */
+	readonly authorizePush?: (push: PushRequest) => Promise<void>;
 }): StewardEngine {
 	const { forge, sandboxes, triggerPhrase } = options;
 	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
@@ -481,7 +497,11 @@ export function createStewardEngine(options: {
 			let pushed: { newSha: string; commits: number } | undefined;
 			try {
 				const environment = resolveWorkspaceEnvironment(options.sandbox, call.environment);
-				pushed = await pushSandbox(scope, environment, args.message?.trim() || "Fix failing checks", args.note?.trim() || undefined);
+				pushed = await pushSandbox(scope, environment, args.message?.trim() || "Fix failing checks", args.note?.trim() || undefined, {
+					branch: args.branch ?? scope.headRef,
+					force: Boolean(args.force),
+					tag: args.tag ?? null,
+				});
 			} catch (error) {
 				if (error instanceof PushRejected) throw new Error(`The Forge refused the push: ${error.message}`);
 				throw error;
@@ -501,7 +521,8 @@ export function createStewardEngine(options: {
 		environment: SandboxEnvironment,
 		message: string,
 		note?: string,
-	): Promise<{ newSha: string; commits: number } | undefined> {
+		asked: Pick<PushRequest, "branch" | "force" | "tag"> = { branch: scope.headRef, force: false, tag: null },
+		): Promise<{ newSha: string; commits: number } | undefined> {
 		const repo = { owner: scope.owner, name: scope.repo };
 		const pr = { repo, number: scope.number };
 		const imported = await workspaces.forSandbox(scope.sandboxId, environment).checkedImport({
@@ -515,6 +536,7 @@ export function createStewardEngine(options: {
 
 		// A call that a restart cut off may have pushed already.
 		if ((await forge.getPullRequest(pr)).headSha !== newSha) {
+			await options.authorizePush?.({ pr, ...asked, headRef: scope.headRef, oldSha: scope.headSha, newSha });
 			await forge.pushCommits(repo, { branch: scope.headRef, bundle, oldSha: scope.headSha, newSha });
 		}
 		const marker = `<!-- ${MARKER}: ${scope.runName} push ${newSha} -->`;

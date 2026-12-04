@@ -35,7 +35,7 @@ export class ObjectName extends Context.Service<ObjectName, { readonly name: str
 const RivetObjectState = Context.Service<{ readonly id: { readonly name: string } }>("Rivet.DurableObjectState");
 
 /** The key of the session whose object builds this Layer, or `undefined` outside a session object. */
-const sessionKey = Effect.gen(function* () {
+export const sessionKey = Effect.gen(function* () {
 	const own = yield* Effect.serviceOption(ObjectName);
 	if (Option.isSome(own)) return own.value.name;
 	const rivet = yield* Effect.serviceOption(RivetObjectState);
@@ -94,7 +94,7 @@ export class RunModels extends Context.Service<
 >()("open-ship/RunModels") {}
 
 /** The output tools: a session that calls one has done its work. */
-const OUTPUT_TOOLS = new Set(["submit_findings", "submit_verdict", "submit_follow_up", "submit_classification"]);
+const OUTPUT_TOOLS = new Set(["submit_findings", "submit_verdict", "submit_follow_up", "submit_classification", "finish_steward"]);
 
 /**
  * The start of the answer that a session gets in place of a model answer when the conversation passed the cost budget
@@ -512,7 +512,7 @@ const followUpLayer = (tag: typeof FollowUp | typeof DeepFollowUp): ProcessLayer
 	tag.toLayer({ description: "Decide what happened to one Finding of an earlier Review." })(...prose(FOLLOW_UP_INSTRUCTIONS, SubmitFollowUp));
 
 /** The Pi harness of one Model role: its sessions run on the model of the role, and keep their state in `storage`. */
-function harness<Self>(model: AI.ModelClass<Self, string>, role: ModelRoleName | "asked", storage: Layer.Layer<Pi.Storage>) {
+export function harness<Self>(model: AI.ModelClass<Self, string>, role: ModelRoleName | "asked", storage: Layer.Layer<Pi.Storage>) {
 	return Layer.mergeAll(Pi.HarnessLive, AI.DefaultModel(model)).pipe(
 		Layer.provideMerge(Layer.mergeAll(storage, model.layer(roleLanguageModel(role)))),
 	);

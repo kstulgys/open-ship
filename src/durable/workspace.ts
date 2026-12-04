@@ -134,6 +134,11 @@ export function workspaceEnvs(resolve: (sandboxId: string, environment: Json) =>
 	};
 }
 
+/** The ExecutionEnv of the coding tools in a Sandbox, with the fixed environment of the Sandbox. `close` ends its connection. */
+export function executionEnv(target: ExecTarget): { env: ExecutionEnv; close(): void } {
+	return build(target);
+}
+
 function build(target: ExecTarget): { env: ExecutionEnv; close(): void } {
 	if (target.kind === "host") {
 		return { env: fixedEnvironment(new NodeExecutionEnv({ cwd: target.cwd }), target.env), close() {} };

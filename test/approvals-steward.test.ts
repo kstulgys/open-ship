@@ -50,8 +50,7 @@ describe.each(RUNTIMES)("The Steward and the Approvals Check (%s)", (runtime) =>
 		return { t, pr };
 	}
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("wakes a running Steward session when the Check waits on an open Important Finding", async () => {
+	it("wakes a running Steward session when the Check waits on an open Important Finding", async () => {
 		const { t, pr } = await waitingSession(1);
 		t.forge.setPolicy(REPO, {
 			version: 1,
@@ -90,8 +89,7 @@ describe.each(RUNTIMES)("The Steward and the Approvals Check (%s)", (runtime) =>
 		expect(t.forge.pushes).toHaveLength(1);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("does not wake the Steward session when the Check waits only on people", async () => {
+	it("does not wake the Steward session when the Check waits only on people", async () => {
 		const { t, pr } = await waitingSession(2);
 		t.forge.setPolicy(REPO, {
 			version: 1,
@@ -106,8 +104,7 @@ describe.each(RUNTIMES)("The Steward and the Approvals Check (%s)", (runtime) =>
 		expect(t.steward.calls).toBe(0);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("does not wake the Steward session when the Review passes", async () => {
+	it("does not wake the Steward session when the Review passes", async () => {
 		const { t, pr } = await waitingSession(3);
 		t.forge.setPolicy(REPO, {
 			version: 1,
@@ -154,8 +151,7 @@ describe.each(RUNTIMES)("The Steward and the Approvals Check (%s)", (runtime) =>
 		};
 	}
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("wakes a running Steward session once per head commit when a custom Classifier blocks the Check", async () => {
+	it("wakes a running Steward session once per head commit when a custom Classifier blocks the Check", async () => {
 		const { t, pr } = await waitingSession(4);
 		t.forge.setClassifier(REPO, "has_tests", HAS_TESTS);
 		t.forge.setPolicy(REPO, blockWithoutTests("enforce"));
@@ -182,8 +178,7 @@ describe.each(RUNTIMES)("The Steward and the Approvals Check (%s)", (runtime) =>
 		expect(t.steward.calls).toBe(calls);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("does not wake the Steward session for a custom Classifier in observe mode", async () => {
+	it("does not wake the Steward session for a custom Classifier in observe mode", async () => {
 		const { t, pr } = await waitingSession(5);
 		t.forge.setClassifier(REPO, "has_tests", HAS_TESTS);
 		t.forge.setPolicy(REPO, blockWithoutTests("observe"));
@@ -218,8 +213,7 @@ describe.each(RUNTIMES)("The Steward and the Approvals Check (%s)", (runtime) =>
 		],
 	};
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("does not wake the Steward session for a Classifier answer that already asks for the fewest Seats", async () => {
+	it("does not wake the Steward session for a Classifier answer that already asks for the fewest Seats", async () => {
 		const { t, pr } = await waitingSession(6);
 		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
 		t.forge.setPolicy(REPO, SEATS_BY_RISK);
@@ -232,8 +226,7 @@ describe.each(RUNTIMES)("The Steward and the Approvals Check (%s)", (runtime) =>
 		expect(t.steward.calls).toBe(0);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("wakes the Steward session for a Classifier answer when another answer asks for fewer Seats", async () => {
+	it("wakes the Steward session for a Classifier answer when another answer asks for fewer Seats", async () => {
 		const { t, pr } = await waitingSession(7);
 		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
 		t.forge.setPolicy(REPO, SEATS_BY_RISK);
@@ -253,8 +246,7 @@ describe.each(RUNTIMES)("The Steward and the Approvals Check (%s)", (runtime) =>
 		expect(t.forge.pushes).toHaveLength(0);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("wakes the Steward session for a Classifier answer when another answer reads a Classifier this evaluation never read", async () => {
+	it("wakes the Steward session for a Classifier answer when another answer reads a Classifier this evaluation never read", async () => {
 		const { t, pr } = await waitingSession(8);
 		t.forge.setClassifier(REPO, "change_risk", CHANGE_RISK);
 		// As in tutorial 05: `high` matches the first override, so the evaluation never reads `open-ship/code_review`.

@@ -77,8 +77,7 @@ describe.each(RUNTIMES)("Reactions on Commands (%s)", (runtime) => {
 		});
 	}
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("puts confused on `@open-ship steward` that a Steward Spend limit stops", async () => {
+	it("puts confused on `@open-ship steward` that a Steward Spend limit stops", async () => {
 		const t = await start({ ...MANUAL_REVIEW_AND_STEWARD, spend_limits: { steward_per_pull_request: 0 } });
 		const pr = t.forge.addPullRequest({ repo: REPO, number: 20 });
 
@@ -89,8 +88,7 @@ describe.each(RUNTIMES)("Reactions on Commands (%s)", (runtime) => {
 		expect(t.forge.comments(REPO, 20).map((c) => c.body)).toEqual([expect.stringContaining("did not start the Steward")]);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("puts eyes on `@open-ship steward` when a Steward session runs already", async () => {
+	it("puts eyes on `@open-ship steward` when a Steward session runs already", async () => {
 		const t = await start(MANUAL_REVIEW_AND_STEWARD);
 		const pr = await t.forge.addGitPullRequest(
 			{ repo: REPO, number: 21 },
@@ -106,8 +104,7 @@ describe.each(RUNTIMES)("Reactions on Commands (%s)", (runtime) => {
 		expect(t.forge.reactions(REPO, second.commentId)).toEqual(["eyes"]);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("keeps eyes on `@open-ship steward` when GitHub redelivers its webhook, and starts no second session", async () => {
+	it("keeps eyes on `@open-ship steward` when GitHub redelivers its webhook, and starts no second session", async () => {
 		const t = await start(MANUAL_REVIEW_AND_STEWARD);
 		const pr = await t.forge.addGitPullRequest(
 			{ repo: REPO, number: 22 },

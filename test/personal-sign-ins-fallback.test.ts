@@ -428,8 +428,7 @@ describe.each(RUNTIMES)("fallback: none for the Runs that the opener pays for, a
 		expect(signInComments(open, 14)).toEqual([]);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("does not start a Steward session of a Member with no sign-in: one comment with the link, and no round", async () => {
+	it("does not start a Steward session of a Member with no sign-in: one comment with the link, and no round", async () => {
 		const open = await start("none", { review: { trigger: "manual" }, steward: { mode: "manual" } });
 		const pr = await open.forge.addGitPullRequest(
 			{ repo: "acme/app", number: 15, author: "carol" },
@@ -677,8 +676,7 @@ describe.each(RUNTIMES)("fallback: payer, the payer line and the Spend (%s)", (r
 		expect((await bob.json<MySpend>("/spend?month=2026-11")).mine.total.totalTokens).toBe(0);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("is in the Steward comment of a session that a Member with no sign-in starts", async () => {
+	it("is in the Steward comment of a session that a Member with no sign-in starts", async () => {
 		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, noSpend);
 		await open.connectPersonalSignIn("alice", "scripted-sub");
 		const pr = await open.forge.addGitPullRequest({ repo: "acme/app", number: 41 }, { base: { "src/sum.ts": BASE }, head: { "src/sum.ts": BROKEN } });
@@ -900,8 +898,7 @@ describe.each(RUNTIMES)("fallback: payer when the Fallback Payer has no sign-in,
 		outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
 	};
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("does not start a Steward session of a Member with no sign-in: one comment that names the Fallback Payer, and no round", async () => {
+	it("does not start a Steward session of a Member with no sign-in: one comment that names the Fallback Payer, and no round", async () => {
 		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, everyRole);
 		const pr = await open.forge.addGitPullRequest(
 			{ repo: "acme/app", number: 65, author: "carol" },

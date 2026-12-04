@@ -247,8 +247,7 @@ describe.each(RUNTIMES)("The payer line of the Steward and the Classifiers (%s)"
 	const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 	const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("is in the Steward comments that say the session waits and what it pushed", async () => {
+	it("is in the Steward comments that say the session waits and what it pushed", async () => {
 		const open = (instance = await startOn());
 		const pr = await open.forge.addGitPullRequest(
 			{ repo: "acme/app", number: 10 },
@@ -299,17 +298,17 @@ describe.each(RUNTIMES)("Spend limits and the payer line of other Runs on a Pers
 	const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 	const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("starts the Steward session of a Member at a Steward Spend limit and names the Member in its comment", async () => {
+	it("starts the Steward session of a Member at a Steward Spend limit and names the Member in its comment", async () => {
 		const open = await start((c) => {
 			withDashboard(c);
 			c.personal_sign_ins = {};
 			c.model_roles.steward.personal = { "scripted-sub": "scripted" };
 		});
 		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "manual" }, spend_limits: { steward: 0 } });
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		open.forge.addOrgMember("acme", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub", "alice");
 		const pr = await open.forge.addGitPullRequest(
-			{ repo: "acme/app", number: 12 },
+		{ repo: "acme/app", number: 12 },
 			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
 		);
 

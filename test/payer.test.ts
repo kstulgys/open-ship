@@ -244,8 +244,7 @@ describe.each(RUNTIMES)("The Payer of a Steward session is the person who starte
 	beforeEach(() => {
 		currentRuntime = runtime;
 	});
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("a session started with the label uses that Member's sign-in in every round, after another Member's instruction and after a restart", async () => {
+	it("a session started with the label uses that Member's sign-in in every round, after another Member's instruction and after a restart", async () => {
 		const open = await start();
 		await connect(open, "alice");
 		await connect(open, "bob");
@@ -273,8 +272,7 @@ describe.each(RUNTIMES)("The Payer of a Steward session is the person who starte
 		expect(open.steward.calls).toBe(0);
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("a session started with @open-ship steward has the commenter as Payer", async () => {
+	it("a session started with @open-ship steward has the commenter as Payer", async () => {
 		const open = await start();
 		await connect(open, "alice");
 		await connect(open, "bob");

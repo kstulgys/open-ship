@@ -1,8 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
-import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
@@ -28,7 +35,10 @@ function withEnvironments(environments: Record<string, unknown>, extra: Record<s
 	return (c) => (c.sandbox = { backend: "local", allow_unsafe_local: true, environments, ...extra });
 }
 
-describe("Sandbox environments", () => {
+describe.each(RUNTIMES)("Sandbox environments (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -36,7 +46,7 @@ describe("Sandbox environments", () => {
 	});
 
 	it("gives a command in a round each variable that the selected environment names, and no other", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: withEnvironments({ ci: { env: ["NPM_TOKEN"] } }),
 			env: { NPM_TOKEN: "canary-npm-token-1", OTHER_TOKEN: "canary-other-token-2" },
 		});
@@ -55,7 +65,7 @@ describe("Sandbox environments", () => {
 	});
 
 	it("runs the setup script of the default environment before the model's first command, and keeps the files it adds out of the push", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: withEnvironments(
 				{ ci: { env: ["NPM_TOKEN"], setup: 'printf "setup saw %s" "$NPM_TOKEN" > "$HOME/setup.txt"\nmkdir -p node_modules && echo x > node_modules/x.js\n' } },
 				{ default_environment: "ci" },
@@ -83,7 +93,7 @@ describe("Sandbox environments", () => {
 	});
 
 	it("ends the round with a comment that shows the end of the output when the setup script fails", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: withEnvironments(
 				{ ci: { setup: 'for i in $(seq 1 2000); do echo "noise line $i"; done\necho "npm ERR! 404 canary-missing-package" >&2\nexit 7\n' } },
 				{ default_environment: "ci" },
@@ -105,7 +115,7 @@ describe("Sandbox environments", () => {
 	});
 
 	it("posts an error comment and runs no model when the Repo config selects an environment that the Instance config lacks", async () => {
-		instance = await TestInstance.start({ config: withEnvironments({ ci: {} }) });
+		instance = await startOn({ config: withEnvironments({ ci: {} }) });
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual", environment: "nope" } });
 		const pr = await failingPullRequest(instance, 4);
 
@@ -120,7 +130,10 @@ describe("Sandbox environments", () => {
 	});
 });
 
-describe("A Repo config that selects a Sandbox environment", () => {
+describe.each(RUNTIMES)("A Repo config that selects a Sandbox environment (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -130,7 +143,7 @@ describe("A Repo config that selects a Sandbox environment", () => {
 	const DIFF = "diff --git a/.open-ship/config.yml b/.open-ship/config.yml\n";
 
 	it("gets an error in the Repo config check comment when the Instance config has no environment of that name", async () => {
-		instance = await TestInstance.start({ config: withEnvironments({ ci: {} }) });
+		instance = await startOn({ config: withEnvironments({ ci: {} }) });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 5, diff: DIFF });
 		instance.forge.setFile("acme/app", pr.headSha, ".open-ship/config.yml", "steward:\n  mode: manual\n  environment: cii\n");
 		await instance.sendPullRequest("opened", pr);
@@ -144,7 +157,7 @@ describe("A Repo config that selects a Sandbox environment", () => {
 	});
 
 	it("gets no comment when the environment exists", async () => {
-		instance = await TestInstance.start({ config: withEnvironments({ ci: {} }) });
+		instance = await startOn({ config: withEnvironments({ ci: {} }) });
 		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 6, diff: DIFF });
 		instance.forge.setFile("acme/app", pr.headSha, ".open-ship/config.yml", "steward:\n  mode: manual\n  environment: ci\n");
 		await instance.sendPullRequest("opened", pr);
@@ -154,7 +167,10 @@ describe("A Repo config that selects a Sandbox environment", () => {
 	});
 });
 
-describe("Sandbox environments in the Instance config", () => {
+describe.each(RUNTIMES)("Sandbox environments in the Instance config (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -171,16 +187,16 @@ describe("Sandbox environments in the Instance config", () => {
 			config: withEnvironments({ ci: { env: ["NPM_TOKEN", name] } }),
 			env: { NPM_TOKEN: "t", OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" },
 		};
-		await expect(TestInstance.start(options)).rejects.toThrow(
+		await expect(startOn(options)).rejects.toThrow(
 			`sandbox.environments.ci.env[1]: ${name} holds ${what}; an Instance secret never enters a Sandbox`,
 		);
-		instance = await TestInstance.start({ ...options, boot: false });
+		instance = await startOn({ ...options, boot: false });
 		await expect(instance.checkConfigOutput()).rejects.toThrow(`sandbox.environments.ci.env[1]: ${name} holds ${what}`);
 	});
 
 	it("refuses an environment that names the dashboard client secret", async () => {
 		await expect(
-			TestInstance.start({
+			startOn({
 				config: (c) => {
 					c.dashboard = { organization: "acme", client_id: "Iv1.x", client_secret_env: "DASHBOARD_SECRET" };
 					c.sandbox = { backend: "local", allow_unsafe_local: true, environments: { ci: { env: ["DASHBOARD_SECRET"] } } };
@@ -192,7 +208,7 @@ describe("Sandbox environments in the Instance config", () => {
 
 	it("refuses an environment that names the dashboard proxy secret", async () => {
 		await expect(
-			TestInstance.start({
+			startOn({
 				config: (c) => {
 					c.dashboard = { sign_in: "proxy", proxy_secret_env: "OPEN_SHIP_PROXY_SECRET" };
 					c.sandbox = { backend: "local", allow_unsafe_local: true, environments: { ci: { env: ["OPEN_SHIP_PROXY_SECRET"] } } };
@@ -203,7 +219,7 @@ describe("Sandbox environments in the Instance config", () => {
 	});
 
 	it("refuses an unknown default environment, a variable that is not set and a network other than on or off", async () => {
-		const error = await TestInstance.start({
+		const error = await startOn({
 			config: withEnvironments({ ci: { env: ["NOT_SET_ANYWHERE"], network: "sometimes" } }, { default_environment: "cii" }),
 		}).catch((e: unknown) => e as Error);
 
@@ -217,7 +233,7 @@ describe("Sandbox environments in the Instance config", () => {
 	});
 
 	it("boots with only the old sandbox.image, memory and cpus keys, as the environment default", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: true, image: "acme/builder:1", memory: "2g", cpus: 1 }),
 		});
 		const output = await instance.checkConfigOutput();
@@ -227,13 +243,13 @@ describe("Sandbox environments in the Instance config", () => {
 	});
 
 	it("warns at boot that the local backend keeps the network of an environment with network: off", async () => {
-		instance = await TestInstance.start({ config: withEnvironments({ ci: { network: "off" } }) });
+		instance = await startOn({ config: withEnvironments({ ci: { network: "off" } }) });
 
 		expect(instance.logs.join("\n")).toContain("The local backend cannot turn the network off (Sandbox environment ci)");
 	});
 
 	it("check-config lists each environment with the names of its variables, never their values", async () => {
-		instance = await TestInstance.start({
+		instance = await startOn({
 			boot: false,
 			config: withEnvironments(
 				{ ci: { image: "acme/ci:2", env: ["NPM_TOKEN"], setup: "npm ci", network: "off" } },
@@ -252,7 +268,10 @@ describe("Sandbox environments in the Instance config", () => {
 const dockerAvailable = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const DOCKER_IMAGE = process.env.OPEN_SHIP_TEST_DOCKER_IMAGE ?? "node:22-bookworm";
 
-describe("Sandbox environments in the Docker Sandbox", () => {
+describe.each(RUNTIMES)("Sandbox environments in the Docker Sandbox (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -264,7 +283,7 @@ describe("Sandbox environments in the Docker Sandbox", () => {
 	it.skipIf(!dockerAvailable)(
 		"uses the image of the environment and has no network when the environment turns it off",
 		async () => {
-			instance = await TestInstance.start({
+			instance = await startOn({
 				config: (c) =>
 					(c.sandbox = {
 						backend: "docker",

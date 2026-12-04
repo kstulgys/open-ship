@@ -130,8 +130,7 @@ describe.each(RUNTIMES)("A Steward session whose model provider answers 402 (%s)
 		instance = undefined;
 	});
 
-	// The Steward is not on the Instance program yet: ticket 06 moves it.
-	it.skipIf(runtime === "alchemy")("is Paused, makes no retry, and works again at the next event when the provider answers", async () => {
+	it("is Paused, makes no retry, and works again at the next event when the provider answers", async () => {
 		instance = await startOn();
 		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" } });
 		const i = instance;

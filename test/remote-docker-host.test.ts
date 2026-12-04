@@ -5,10 +5,17 @@ import { connect, type Socket } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:tls";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
-import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+import { type Runtime, RUNTIMES, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
+
+/** The runtime of the test that runs now: each `describe.each(RUNTIMES)` sets it. */
+let currentRuntime: Runtime = "old";
+const startOn = (options: TestInstanceOptions = {}) => TestInstance.start({ ...options, runtime: currentRuntime });
+beforeEach(() => {
+	currentRuntime = "old";
+});
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
@@ -35,7 +42,10 @@ async function fakeCertDir(folder: string): Promise<string> {
 	return dir;
 }
 
-describe("Remote Docker host settings", () => {
+describe.each(RUNTIMES)("Remote Docker host settings (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	let folder: string | undefined;
 	afterEach(async () => {
@@ -48,23 +58,23 @@ describe("Remote Docker host settings", () => {
 	it("is refused by serve and check-config for a tcp:// docker_host without docker_cert_dir", async () => {
 		const options: TestInstanceOptions = { config: dockerHost({ docker_host: "tcp://docker.example.com:2376" }) };
 		const message = "sandbox.docker_cert_dir: is required with a tcp:// docker_host; the Instance reaches a remote Docker daemon only over TLS";
-		await expect(TestInstance.start(options)).rejects.toThrow(message);
-		instance = await TestInstance.start({ ...options, boot: false });
+		await expect(startOn(options)).rejects.toThrow(message);
+		instance = await startOn({ ...options, boot: false });
 		await expect(instance.checkConfigOutput()).rejects.toThrow(message);
 	});
 
 	it("refuses a docker_host that is not an ssh://, tcp:// or unix:// URL, and keys that do not fit the URL", async () => {
 		folder = await mkdtemp(join(tmpdir(), "open-ship-docker-host-"));
 		const certDir = await fakeCertDir(folder);
-		const bad = await TestInstance.start({ config: dockerHost({ docker_host: "http://docker.example.com" }) }).catch((e: unknown) => e as Error);
+		const bad = await startOn({ config: dockerHost({ docker_host: "http://docker.example.com" }) }).catch((e: unknown) => e as Error);
 		expect((bad as Error).message).toContain("sandbox.docker_host: must be an ssh://, tcp:// or unix:// URL");
 
-		const mixed = await TestInstance.start({
+		const mixed = await startOn({
 			config: dockerHost({ docker_host: "ssh://deploy@docker.example.com", docker_cert_dir: certDir }),
 		}).catch((e: unknown) => e as Error);
 		expect((mixed as Error).message).toContain("sandbox.docker_cert_dir: applies only to a tcp:// docker_host");
 
-		const local = await TestInstance.start({
+		const local = await startOn({
 			config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: true, docker_host: "ssh://deploy@docker.example.com" }),
 		}).catch((e: unknown) => e as Error);
 		expect((local as Error).message).toContain("sandbox.docker_host: applies only to the docker backend");
@@ -72,12 +82,12 @@ describe("Remote Docker host settings", () => {
 
 	it("refuses a docker_cert_dir without the TLS client files and an SSH key file that cannot be read", async () => {
 		folder = await mkdtemp(join(tmpdir(), "open-ship-docker-host-"));
-		const tcp = await TestInstance.start({
+		const tcp = await startOn({
 			config: dockerHost({ docker_host: "tcp://docker.example.com:2376", docker_cert_dir: folder }),
 		}).catch((e: unknown) => e as Error);
 		expect((tcp as Error).message).toContain("sandbox.docker_cert_dir: needs ca.pem, cert.pem and key.pem");
 
-		const ssh = await TestInstance.start({
+		const ssh = await startOn({
 			config: dockerHost({ docker_host: "ssh://deploy@docker.example.com", docker_ssh_key_file: join(folder, "no-such-key") }),
 		}).catch((e: unknown) => e as Error);
 		expect((ssh as Error).message).toContain("sandbox.docker_ssh_key_file: cannot read the file");
@@ -95,14 +105,17 @@ describe("Remote Docker host settings", () => {
 				env: { [name]: "anything" },
 			};
 			const message = `sandbox.environments.ci.env[0]: ${name} holds the Docker daemon settings of the Instance; an Instance secret never enters a Sandbox`;
-			await expect(TestInstance.start(options)).rejects.toThrow(message);
-			instance = await TestInstance.start({ ...options, boot: false });
+			await expect(startOn(options)).rejects.toThrow(message);
+			instance = await startOn({ ...options, boot: false });
 			await expect(instance.checkConfigOutput()).rejects.toThrow(message);
 		},
 	);
 });
 
-describe("check-config backend check", () => {
+describe.each(RUNTIMES)("check-config backend check (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	afterEach(async () => {
 		await instance?.close();
@@ -110,7 +123,7 @@ describe("check-config backend check", () => {
 	});
 
 	it("starts one Sandbox of the default Sandbox environment, runs git --version in it and prints working", async () => {
-		instance = await TestInstance.start({ boot: false });
+		instance = await startOn({ boot: false });
 
 		const output = await instance.checkConfigOutput();
 
@@ -119,7 +132,7 @@ describe("check-config backend check", () => {
 	});
 
 	it("prints failing with the error and exits 1 when the Docker daemon cannot be reached", async () => {
-		instance = await TestInstance.start({ boot: false, config: dockerHost({ docker_host: "unix:///nonexistent/open-ship-docker.sock" }) });
+		instance = await startOn({ boot: false, config: dockerHost({ docker_host: "unix:///nonexistent/open-ship-docker.sock" }) });
 
 		const output = await instance.checkConfigOutput();
 
@@ -128,7 +141,7 @@ describe("check-config backend check", () => {
 	});
 
 	it("leaves the backend check out with --skip-sandbox", async () => {
-		instance = await TestInstance.start({ boot: false, config: dockerHost({ docker_host: "unix:///nonexistent/open-ship-docker.sock" }) });
+		instance = await startOn({ boot: false, config: dockerHost({ docker_host: "unix:///nonexistent/open-ship-docker.sock" }) });
 
 		const output = await instance.checkConfigOutput({ skipSandbox: true });
 
@@ -216,7 +229,10 @@ async function tlsDockerProxy(folder: string): Promise<{ url: string; certDir: s
 	};
 }
 
-describe("Steward on a remote Docker host", () => {
+describe.each(RUNTIMES)("Steward on a remote Docker host (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	let proxy: Awaited<ReturnType<typeof tlsDockerProxy>> | undefined;
 	let folder: string | undefined;
@@ -240,7 +256,7 @@ describe("Steward on a remote Docker host", () => {
 			folder = await mkdtemp(join(tmpdir(), "open-ship-remote-docker-"));
 			proxy = await tlsDockerProxy(folder);
 			restore = hideLocalDaemon();
-			instance = await TestInstance.start({
+			instance = await startOn({
 				config: dockerHost({ docker_host: proxy.url, docker_cert_dir: proxy.certDir, image: DOCKER_IMAGE }),
 			});
 			const check = await instance.checkConfigOutput();
@@ -324,7 +340,10 @@ async function localSshd(folder: string): Promise<{ url: string; keyFile: string
 	};
 }
 
-describe("Steward on a remote Docker host over ssh", () => {
+describe.each(RUNTIMES)("Steward on a remote Docker host over ssh (%s)", (runtime) => {
+	beforeEach(() => {
+		currentRuntime = runtime;
+	});
 	let instance: TestInstance | undefined;
 	let sshd: Awaited<ReturnType<typeof localSshd>> | undefined;
 	let folder: string | undefined;
@@ -348,7 +367,7 @@ describe("Steward on a remote Docker host over ssh", () => {
 			folder = await mkdtemp(join(tmpdir(), "open-ship-ssh-docker-"));
 			sshd = await localSshd(folder);
 			restore = hideLocalDaemon();
-			instance = await TestInstance.start({
+			instance = await startOn({
 				config: dockerHost({ docker_host: sshd.url, docker_ssh_key_file: sshd.keyFile, image: DOCKER_IMAGE }),
 			});
 			const check = await instance.checkConfigOutput();

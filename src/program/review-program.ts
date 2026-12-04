@@ -1,12 +1,13 @@
-// The Review and Approvals on the Instance program. A pull request event or a Command reaches the Dispatcher, which
-// starts a Run on the pull request aggregate: a Review, an Approvals evaluation, a Classifier run or a Repo config
-// check. A Policy change Run and a Merge queue stamp start on the aggregate of their Repo. The RunSteps policy carries
-// each Run out, with the agent sessions for the Review and the Classifiers. The Instance aggregate keeps the Spend and
-// the Personal sign-ins, and the Spend limits apply as in the old runtime. The Steward is not on the Instance program
-// yet: its Dispatcher targets start nothing here.
+// The Review, Approvals and the Steward on the Instance program. A pull request event or a Command reaches the
+// Dispatcher, which starts a Run on the pull request aggregate: a Review, an Approvals evaluation, a Classifier run, a
+// Repo config check or a Steward session. A Policy change Run and a Merge queue stamp start on the aggregate of their
+// Repo. The RunSteps policy carries each Run out, with the agent sessions for the Review, the Classifiers and the
+// Steward. A Steward round reaches its Sandbox through the `AI.Sandboxes` Layer of the Sandbox backend of its Instance.
+// The Instance aggregate keeps the Spend and the Personal sign-ins, and the Spend limits apply as in the old runtime.
 import { join } from "node:path";
 import * as AI from "@alchemy.run/ai";
 import * as Domain from "@alchemy.run/domain";
+import { Sandboxes } from "@alchemy.run/ai/Sandbox";
 import type * as Pi from "@alchemy.run/pi";
 import type { Provider } from "@earendil-works/pi-ai";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
@@ -26,7 +27,11 @@ import { createReviewStart, type ReviewStart } from "../review/start.ts";
 import { createApprovalsEngine } from "../approvals/approvals.ts";
 import { createClassifierEngine } from "../approvals/classifiers.ts";
 import { createRepoConfigCheck } from "../repo-config/config-check.ts";
-import type { HostTool } from "../durable/workspace.ts";
+import { executionEnv, type HostTool } from "../durable/workspace.ts";
+import { backendDefinition } from "../sandbox/backends.ts";
+import { resolveWorkspaceEnvironment } from "../sandbox/environment.ts";
+import type { SandboxBackend } from "../sandbox/sandbox.ts";
+import { createStewardEngine, type StewardEngine } from "../steward/steward.ts";
 import { errorText, ForgeAccessError } from "../shared/errors.ts";
 import { InstanceConfigSource } from "./config-source.ts";
 import { Deliveries } from "./deliveries.ts";
@@ -35,7 +40,11 @@ import { type InstanceId, instanceOfKey } from "./instance-id.ts";
 import { type InstanceSpend, instanceSpend, signInRecords } from "./instance-store.ts";
 import { PullRequest, runOwnerOf } from "./pull-request.ts";
 import { type AgentAsked, agentAskedKey, HostToolRunner, ReviewAgentsLive, RunModels, reviewProcesses } from "./review-agents.ts";
-import { RunInstances, runHost, RunSteps, RunStepsLive } from "./runs.ts";
+import { RequestClaims } from "./request-claims.ts";
+import { RunInstances, runHost, runRecords, RunSteps, RunStepsLive } from "./runs.ts";
+import { configuredSandboxBackends, EXEC_TARGET, type OpenShipSandboxHandle, RoundSpecs, roundSandboxesLive, roundSpecsLive, SandboxBackends } from "./sandboxes.ts";
+import { type RoundAs, roundKey, StewardAgentsLive, stewardProcess, StewardTools } from "./steward-agent.ts";
+import { AuthorizePush, StewardPushes, stewardPushesId } from "./steward-pushes.ts";
 
 /** What the Instance program takes from where it runs: the Forge of an Instance, extra model providers, and its log. */
 export class ProgramOptions extends Context.Service<
@@ -74,6 +83,9 @@ interface InstanceRuntime {
 	readonly reviewStart: ReviewStart;
 	readonly approvals: ApprovalsEngine;
 	readonly configCheck: RepoConfigCheck;
+	readonly steward: StewardEngine;
+	/** The Sandbox backend of the Instance, with the Sandbox lifecycle around its driver. */
+	readonly sandboxes: SandboxBackend;
 	readonly host: DurableRuntime;
 	/** The host tools that agents of this Instance may call, by name. */
 	readonly hostTools: ReadonlyMap<string, HostTool>;
@@ -97,6 +109,8 @@ type Instances = Context.Service.Shape<typeof InstanceAggregate>;
 interface DomainClients {
 	readonly prs: PullRequests;
 	readonly instances: Instances;
+	readonly claims: Context.Service.Shape<typeof RequestClaims>;
+	readonly pushes: Context.Service.Shape<typeof StewardPushes>;
 	readonly run: <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
 }
 
@@ -124,8 +138,10 @@ const bindDomain = Layer.effectDiscard(
 		const late = yield* LateDomain;
 		const prs = yield* PullRequest;
 		const instances = yield* InstanceAggregate;
+		const claims = yield* RequestClaims;
+		const pushes = yield* StewardPushes;
 		const context = yield* Effect.context<never>();
-		late.bind({ prs, instances, run: (effect) => Effect.runPromiseWith(context)(effect as Effect.Effect<never, unknown>) });
+		late.bind({ prs, instances, claims, pushes, run: (effect) => Effect.runPromiseWith(context)(effect as Effect.Effect<never, unknown>) });
 	}),
 );
 
@@ -135,9 +151,10 @@ const instanceRuntimesLive = Layer.effect(
 		const source = yield* InstanceConfigSource;
 		const options = yield* ProgramOptions;
 		const late = yield* LateDomain;
+		const sandboxBackends = yield* SandboxBackends;
 		const built = new Map<InstanceId, Promise<InstanceRuntime>>();
 		const build = async (instance: InstanceId, config: InstanceConfig): Promise<InstanceRuntime> => {
-			const { prs, instances, run } = await late.clients;
+			const { prs, instances, run, claims, pushes } = await late.clients;
 			const models = await createInstanceModels(config, {
 				...(options.extraProviders && { extraProviders: options.extraProviders }),
 				personalSignIns: (secret) => new PersonalSignInRecords(signInRecords({ instance, instances, run }), secret),
@@ -156,7 +173,7 @@ const instanceRuntimesLive = Layer.effect(
 					return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 				},
 			});
-			const host = runHost({ instance, prs, models, run });
+			const host = runHost({ instance, prs, models, run, claims });
 			// The engines call each other through these callbacks, as in `startInstance` of the old runtime.
 			const review = createReviewEngine(forge, {
 				checkoutDir: join(config.dataDir, "checkouts"),
@@ -166,8 +183,33 @@ const instanceRuntimesLive = Layer.effect(
 				// Instance config turns Approvals off.
 				onDone: async (pr, headSha, runName) => (config.agents.approvals ? approvals.afterReview(host, pr, headSha, runName) : undefined),
 				onReviewed: (runName, repo, level) => spend.recordReview(runName, repo, level),
-				// The Steward is not on the Instance program yet (ticket 06): no session runs to wake.
-				onImportantFindings: async () => undefined,
+				onImportantFindings: (pr, requestId) => steward.signal(host, pr, requestId, { type: "look" }),
+			});
+			const sandboxes = sandboxBackends.of(instance, config);
+			for (const warning of backendDefinition(config.sandbox.backend).warnings(config.sandbox, config.dataDir)) options.log(warning);
+			const steward = createStewardEngine({
+				forge,
+				sandboxes,
+				dataDir: config.dataDir,
+				triggerPhrase: config.triggerPhrase,
+				roles: new Set(config.modelRoles.keys()),
+				log: options.log,
+				sandbox: config.sandbox,
+				repoConfigOf,
+				// The push rules of ADR 0003 are rules of the StewardPushes aggregate: the Instance pushes only what it allows.
+				async authorizePush(push) {
+					const pullRequest = stewardPushesId(instance, repoFullName(push.pr.repo), push.pr.number);
+					const { pr: _, ...request } = push;
+					await run(
+						pushes.send(new AuthorizePush({ pullRequest, ...request })).pipe(
+							Effect.catchTags({
+								OtherBranch: () => Effect.fail(new Error(`Refused: the Steward pushes only to the pull request head branch \`${push.headRef}\`.`)),
+								ForcePush: () => Effect.fail(new Error("Refused: the Steward never force-pushes. Add new commits on top of the head branch.")),
+								TagPush: () => Effect.fail(new Error("Refused: the Steward never pushes tags.")),
+							}),
+						),
+					);
+				},
 			});
 			const reviewStart = createReviewStart({
 				forge,
@@ -196,8 +238,7 @@ const instanceRuntimesLive = Layer.effect(
 				on: config.agents.approvals,
 				defaultPolicy: config.defaultPolicy,
 				evaluate: (request) => approvals.start(host, request),
-				// The Steward is not on the Instance program yet (ticket 06): no session runs to wake.
-				wakeSteward: async () => undefined,
+				wakeSteward: (pr, requestId, event) => steward.signal(host, pr, requestId, event),
 				// A custom Classifier runs on the Approvals Spend limit; at the limit it has no result.
 				async startClassifier(request) {
 					const loaded = await repoConfigOf(request.pr.repo, request.baseRef);
@@ -210,7 +251,10 @@ const instanceRuntimesLive = Layer.effect(
 			});
 			const configCheck = createRepoConfigCheck(forge, repoConfigCheckOptions(config.sandbox));
 			const workflows = new Map(
-				[...review.workflows, ...approvals.workflows, ...classifiers.workflows, ...configCheck.workflows].map((w) => [w.name, w as Workflow<any, any>]),
+				[...review.workflows, ...approvals.workflows, ...classifiers.workflows, ...configCheck.workflows, ...steward.workflows].map((w) => [
+					w.name,
+					w as Workflow<any, any>,
+				]),
 			);
 			return {
 				config,
@@ -222,6 +266,8 @@ const instanceRuntimesLive = Layer.effect(
 				reviewStart,
 				approvals,
 				configCheck,
+				steward,
+				sandboxes,
 				host,
 				hostTools: new Map(classifiers.tools.map((tool) => [tool.name, tool])),
 				workflows,
@@ -314,6 +360,71 @@ const runModelsLive = Layer.effect(
 	}),
 );
 
+/**
+ * The Steward tools of the Instance program. The coding tools open the round's Sandbox through `AI.Sandboxes`, after
+ * they put the round's spec (the Instance's backend and the Sandbox environment with its values of now) under the
+ * Sandbox key. The host tools are the Steward engine's own, with their scope in a record of the Run.
+ */
+const stewardToolsLive = Layer.effect(
+	StewardTools,
+	Effect.gen(function* () {
+		const runtimes = yield* InstanceRuntimes;
+		const late = yield* LateDomain;
+		const specs = yield* RoundSpecs;
+		const sandboxes = yield* Sandboxes;
+		const envs = new Map<string, ReturnType<typeof executionEnv>>();
+		return {
+			round: (sessionKey) =>
+				Effect.promise(async () => {
+					const instance = instanceOfKey(sessionKey);
+					if (instance === undefined) return undefined;
+					const { prs, run } = await late.clients;
+					const agent = sessionKey.slice(instance.length + 1);
+					const kept = await runRecords(prs, run, instance).read(roundKey(agent)).catch(() => null);
+					return (kept ?? undefined) as RoundAs | undefined;
+				}),
+			env: (round) =>
+				Effect.gen(function* () {
+					const cached = envs.get(round.sandboxId);
+					if (cached) return cached.env;
+					const runtime = yield* runtimes.of(round.instance);
+					// The values of now. An environment that the Instance config no longer has gives no Sandbox.
+					const environment = yield* Effect.try(() => resolveWorkspaceEnvironment(runtime.config.sandbox, round.environment));
+					specs.put(round.sandboxId, { backend: runtime.sandboxes, environment });
+					const handle = (yield* sandboxes.open(round.sandboxId)) as OpenShipSandboxHandle;
+					const made = executionEnv(handle[EXEC_TARGET]);
+					envs.set(round.sandboxId, made);
+					return made.env;
+				}),
+			host: (round, name, args) =>
+				Effect.gen(function* () {
+					const runtime = yield* runtimes.of(round.instance).pipe(Effect.mapError((error) => new Error(errorText(error))));
+					const tool = runtime.steward.tools.find((t) => t.name === name);
+					if (tool === undefined) return yield* Effect.fail(new Error(`No Steward tool ${name}`));
+					return yield* Effect.tryPromise({
+						try: async () => {
+							const { prs, run } = await late.clients;
+							const records = runRecords(prs, run, round.instance);
+							const scope = (await records.read(round.scopeKey)) ?? round.scope;
+							return tool.execute(args as never, {
+								scope,
+								environment: round.environment,
+								update: (next) => records.write(round.scopeKey, next),
+								readRecord: records.read,
+								updateRecord: records.update,
+							});
+						},
+						catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+					});
+				}),
+			release(sandboxId) {
+				envs.get(sandboxId)?.close();
+				envs.delete(sandboxId);
+			},
+		};
+	}),
+);
+
 /** Runs the host tools of each Instance for its agent sessions, with the records of the Instance's aggregates. */
 const hostToolRunnerLive = Layer.effect(
 	HostToolRunner,
@@ -355,7 +466,10 @@ const runInstancesLive = Layer.effect(
 );
 
 /** The Domain model of the Instance program: the pull request aggregate, and the policy that carries out its Runs. */
-export class OpenShip extends Domain.Model("OpenShip", { aggregates: [PullRequest, InstanceAggregate], policies: [RunSteps] }) {}
+export class OpenShip extends Domain.Model("OpenShip", {
+	aggregates: [PullRequest, InstanceAggregate, RequestClaims, StewardPushes],
+	policies: [RunSteps],
+}) {}
 
 /** The record that holds the `@open-ship review always` subscription of a pull request: the login of the commenter. */
 function subscriptionKey(pr: PullRequestRef): string {
@@ -377,7 +491,7 @@ const reviewDeliveries = Layer.effect(
 		const dispatcherOf = (instance: InstanceId, runtime: InstanceRuntime): Dispatcher => {
 			const found = dispatchers.get(instance);
 			if (found) return found;
-			const { config, forge, reviewStart, approvals, configCheck, host, log } = runtime;
+			const { config, forge, reviewStart, approvals, configCheck, steward, host, log } = runtime;
 			const repoConfigOf = repoConfigLoader(forge, config.repoDefaults, repoConfigOptions(config.sandbox));
 			const dispatcher = createDispatcher({
 				repos: config.repos,
@@ -386,6 +500,7 @@ const reviewDeliveries = Layer.effect(
 				triggerPhrase: config.triggerPhrase,
 				forge,
 				reviewStart,
+				spend: runtime.spend.guard,
 				log: (message) => log(message),
 				targets: {
 					checkRepoConfig: (request) => configCheck.start(host, request),
@@ -393,8 +508,9 @@ const reviewDeliveries = Layer.effect(
 					stampMergeGroup: (request) => approvals.stampMergeGroup(host, request),
 					policyChanged: (request) => approvals.policyChanged(host, request),
 					setReviewSubscription: (pr, payer) => host.writeRecord(subscriptionKey(pr), payer ?? false),
-					startSteward: async () => "refused",
-					signalSteward: async () => "no-run",
+					startSteward: (request, spendStopped) => steward.request(host, request, spendStopped),
+					signalSteward: (pr, deliveryId, event) => steward.signal(host, pr, deliveryId, event),
+					stewardBaseMoved: (repo, branch, deliveryId) => steward.baseMoved(host, repo, branch, deliveryId),
 				},
 			});
 			dispatchers.set(instance, dispatcher);
@@ -447,11 +563,15 @@ const startInstances = Layer.effectDiscard(
 );
 
 /**
- * The Review on the Instance program, with Pi storage from `storage`. It needs the hosts: a Domain platform, an object
- * host for the agent sessions, and the runtime context, as the in-memory hosts of the tests or Rivet give them.
+ * The Instance program, with Pi storage from `storage`. It needs the hosts: a Domain platform, an object host for the
+ * agent sessions, and the runtime context, as the in-memory hosts of the tests or Rivet give them. `sandboxes`: the
+ * Sandbox backend of each Instance; the default is the backend that its Instance config names.
  */
-export function reviewProgram(storage: Layer.Layer<Pi.Storage>) {
-	const agents = ReviewAgentsLive.pipe(Layer.provide(AI.layerObjects(reviewProcesses(storage))));
+export function reviewProgram(storage: Layer.Layer<Pi.Storage>, options: { readonly sandboxes?: Layer.Layer<SandboxBackends> } = {}) {
+	const processes = AI.layerObjects(Layer.mergeAll(reviewProcesses(storage), stewardProcess(storage)));
+	// Only the Steward tools see the `AI.Sandboxes` Layer: a harness that sees one opens a Sandbox of its own for each call.
+	const tools = stewardToolsLive.pipe(Layer.provide(roundSandboxesLive.pipe(Layer.provideMerge(roundSpecsLive))));
+	const agents = Layer.mergeAll(ReviewAgentsLive, StewardAgentsLive).pipe(Layer.provide(processes), Layer.provideMerge(tools));
 	const domain = OpenShip.layer(RunStepsLive);
 	const program = Layer.mergeAll(reviewDeliveries, runRecordsLive, bindDomain).pipe(
 		Layer.provideMerge(domain),
@@ -459,6 +579,7 @@ export function reviewProgram(storage: Layer.Layer<Pi.Storage>) {
 		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive)),
 		Layer.provideMerge(instanceRuntimesLive),
 		Layer.provideMerge(lateDomainLive),
+		Layer.provide(options.sandboxes ?? configuredSandboxBackends),
 	);
 	return startInstances.pipe(Layer.provideMerge(program));
 }
