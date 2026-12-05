@@ -1,0 +1,220 @@
+// The Instance stack (alchemy.run.ts): the resources that each host declares, the protected stages, and the secrets that
+// the stack copies to the server. The tests evaluate the stack with test/stack/declared.ts, as a plan starts, so they
+// need no cloud token and no Docker. test/stack/smoke.sh deploys the docker host for real.
+import { spawn } from "node:child_process";
+import { readdir, readFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { isProtectedStage, secretNames } from "../stack/host.ts";
+
+const REPO = resolve(import.meta.dirname, "..");
+/** The image of the fly and hetzner hosts when OPEN_SHIP_IMAGE is not set: the release image of this version. */
+const RELEASE_IMAGE = `ghcr.io/kstulgys/open-ship:${JSON.parse(await readFile(join(REPO, "package.json"), "utf8")).version}`;
+
+/** Secret values of the deploy environment. None of them may appear in the declared resources. */
+const SECRETS = {
+	ANTHROPIC_API_KEY: "plan-model-key-7f3a",
+	GITHUB_APP_PRIVATE_KEY: "-----BEGIN RSA PRIVATE KEY-----\nplan-app-key-91c2\n-----END RSA PRIVATE KEY-----\n",
+	GITHUB_WEBHOOK_SECRET: "plan-webhook-secret-44d0",
+	OPEN_SHIP_SIGN_IN_KEY: "plan-sign-in-key-e815",
+};
+
+interface Declared {
+	type: string;
+	id: string;
+	removalPolicy: string;
+	props: Record<string, unknown>;
+}
+
+let folder: string;
+beforeAll(async () => {
+	folder = await mkdtemp(join(tmpdir(), "open-ship-stack-"));
+});
+afterAll(async () => {
+	await rm(folder, { recursive: true, force: true });
+});
+
+/** The resources that the stack declares for `stage` with the deploy environment `env`. */
+function declare(stage: string, env: Record<string, string>): Promise<{ resources: Declared[]; text: string }> {
+	const inherited = Object.fromEntries(
+		Object.entries(process.env).filter(([key]) => !/^(OPEN_SHIP_|ALCHEMY_|FLY_|HCLOUD_)/.test(key) && !(key in SECRETS)),
+	);
+	return new Promise((done, failed) => {
+		// The folder of the run has no .env, so only this environment counts.
+		const child = spawn("bun", [join(REPO, "test/stack/declared.ts"), stage], {
+			cwd: folder,
+			env: {
+				...inherited,
+				ALCHEMY_DIR: join(folder, ".alchemy"),
+				ALCHEMY_STATE_PASSPHRASE: "instance-stack-test-passphrase",
+				OPEN_SHIP_CONFIG: join(REPO, "open-ship.example.yml"),
+				...SECRETS,
+				...env,
+			},
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let out = "";
+		let err = "";
+		child.stdout.on("data", (chunk) => (out += chunk));
+		child.stderr.on("data", (chunk) => (err += chunk));
+		child.on("close", (code) => {
+			if (code !== 0) return failed(new Error(`declared.ts exited with ${code}: ${err}${out}`));
+			const text = out.trim().split("\n").at(-1)!;
+			done({ resources: JSON.parse(text), text: out + err });
+		});
+	});
+}
+
+const types = (resources: Declared[]) => resources.map((resource) => resource.type).sort();
+const one = (resources: Declared[], type: string) => {
+	const found = resources.filter((resource) => resource.type === type);
+	expect(found, type).toHaveLength(1);
+	return found[0]!;
+};
+
+function expectNoSecretValue(text: string) {
+	for (const [name, value] of Object.entries(SECRETS)) {
+		expect(text.includes(value), `the value of ${name}`).toBe(false);
+		expect(text.includes("plan-app-key-91c2"), "a line of the GitHub App key").toBe(false);
+	}
+}
+
+describe("The fly host", () => {
+	it("plans one Machine with one volume on the data folder, and each secret as a secret of the App", async () => {
+		const { resources, text } = await declare("plan", { OPEN_SHIP_HOST: "fly", FLY_API_TOKEN: "fake-fly-token" });
+
+		expect(types(resources)).toEqual([
+			"Fly.App",
+			"Fly.IpAssignment",
+			"Fly.IpAssignment",
+			"Fly.Machine",
+			"Fly.Secret",
+			"Fly.Secret",
+			"Fly.Secret",
+			"Fly.Secret",
+		]);
+		const machine = one(resources, "Fly.Machine");
+		expect(machine.props).toMatchObject({ count: 1, mounts: [{ path: "/data", sizeGb: 1 }], image: RELEASE_IMAGE });
+		expect(Object.keys(machine.props.env as object).sort()).toEqual(["OPEN_SHIP_CONFIG", "OPEN_SHIP_CONFIG_YAML"]);
+		const secrets = resources.filter((resource) => resource.type === "Fly.Secret").map((resource) => resource.props);
+		expect(secrets.map((secret) => secret.name).sort()).toEqual(Object.keys(SECRETS).sort());
+		expect(secrets.every((secret) => JSON.stringify(secret.value) === '{"redacted":true}')).toBe(true);
+		expectNoSecretValue(text);
+	});
+
+	it("takes the region and the image from the deploy environment", async () => {
+		const { resources } = await declare("plan", { OPEN_SHIP_HOST: "fly", FLY_API_TOKEN: "fake", OPEN_SHIP_REGION: "ams", OPEN_SHIP_IMAGE: "ghcr.io/acme/open-ship:dev" });
+
+		expect(one(resources, "Fly.Machine").props).toMatchObject({ region: "ams", image: "ghcr.io/acme/open-ship:dev" });
+	});
+});
+
+describe("The hetzner host", () => {
+	it("plans one server and one volume, with no secret in the user data and each secret Redacted", async () => {
+		const { resources, text } = await declare("plan", { OPEN_SHIP_HOST: "hetzner", HCLOUD_TOKEN: "fake-hcloud-token" });
+
+		expect(types(resources)).toEqual(["Hetzner.Server", "Hetzner.Volume", "OpenShip.HostedContainer"]);
+		const server = one(resources, "Hetzner.Server");
+		expect(server.props).toMatchObject({ image: "ubuntu-24.04", location: "nbg1" });
+		expect(server.props.userData).toContain("install -y docker.io");
+		expect(one(resources, "Hetzner.Volume").props).toMatchObject({ format: "ext4", server: { resource: "InstanceServerHost" } });
+		const container = one(resources, "OpenShip.HostedContainer").props;
+		expect(container).toMatchObject({ image: RELEASE_IMAGE, port: 3000, internalPort: 3000 });
+		const environment = container.environment as Record<string, unknown>;
+		for (const name of Object.keys(SECRETS)) expect(environment[name], name).toEqual({ redacted: true });
+		expectNoSecretValue(text);
+	});
+});
+
+describe("The docker host", () => {
+	it("plans the image of the repo's Dockerfile, one container and one volume on the data folder", async () => {
+		const { resources, text } = await declare("plan", { OPEN_SHIP_HOST: "docker", OPEN_SHIP_PORT: "3080" });
+
+		expect(types(resources)).toEqual(["Docker.Container", "Docker.Image", "Docker.Volume"]);
+		expect(one(resources, "Docker.Image").props).toMatchObject({ build: { context: REPO } });
+		expect(one(resources, "Docker.Container").props).toMatchObject({
+			ports: [{ external: 3080, internal: 3000 }],
+			volumes: [{ containerPath: "/data" }],
+			start: true,
+		});
+		expectNoSecretValue(text);
+	});
+});
+
+describe("Protected stages", () => {
+	it("protects prod and production when OPEN_SHIP_PROTECTED_STAGES is not set", () => {
+		expect(["prod", "production", "dev", "smoke"].filter((stage) => isProtectedStage(stage, undefined))).toEqual(["prod", "production"]);
+	});
+
+	it("protects the stages that OPEN_SHIP_PROTECTED_STAGES lists, and only those", () => {
+		expect(["prod", "live", "acme"].filter((stage) => isProtectedStage(stage, "live, acme"))).toEqual(["live", "acme"]);
+		expect(isProtectedStage("prod", "none")).toBe(false);
+	});
+
+	// A deploy or destroy that would delete a resource with the policy "protect" fails before it changes anything. On Fly
+	// the Machine holds the volume, and a delete of the App deletes its volumes, so both are protected.
+	it.each([
+		["docker", ["Docker.Volume"]],
+		["fly", ["Fly.App", "Fly.Machine"]],
+		["hetzner", ["Hetzner.Volume"]],
+	])("protect the resources that hold the data folder on the %s host, and only on a protected stage", async (host, holders) => {
+		const env = { OPEN_SHIP_HOST: host, FLY_API_TOKEN: "fake", HCLOUD_TOKEN: "fake" };
+		const protectedStage = await declare("prod", env);
+		const otherStage = await declare("smoke", env);
+
+		const policies = (resources: Declared[]) => resources.filter((resource) => resource.removalPolicy === "protect").map((resource) => resource.type).sort();
+		expect(policies(protectedStage.resources)).toEqual(holders);
+		expect(policies(otherStage.resources)).toEqual([]);
+	});
+});
+
+describe("Secrets of the Instance config", () => {
+	// The server opens the GitHub App of the setup page and the Subscription sign-ins with the sign-in key.
+	it("names each variable of the example Instance config, the default sign-in key, and the default variables of the Sandbox backends", async () => {
+		const yaml = await readFile(join(REPO, "open-ship.example.yml"), "utf8");
+		expect(secretNames(yaml)).toEqual([
+			"ANTHROPIC_API_KEY",
+			"E2B_API_KEY",
+			"GITHUB_APP_PRIVATE_KEY",
+			"GITHUB_WEBHOOK_SECRET",
+			"OPEN_SHIP_SIGN_IN_KEY",
+			"REMOTE_SANDBOX_TOKEN",
+			"SPRITES_TOKEN",
+		]);
+	});
+
+	it("names the variables of credentials, sign-in keys, Sandbox tokens and Sandbox secrets", () => {
+		const yaml = [
+			"credentials:",
+			"  openai: { type: api_key, env: OPENAI_KEY }",
+			"sign_in_key_env: SIGN_IN_KEY",
+			"dashboard:",
+			"  proxy_secret_env: PROXY_SECRET",
+			"sandbox:",
+			"  sprites: { token_env: MY_SPRITES }",
+			"  repo_secrets: [NPM_TOKEN]",
+			"  environments:",
+			"    default: { secrets: [PYPI_TOKEN] }",
+		].join("\n");
+		expect(secretNames(yaml)).toEqual(expect.arrayContaining(["OPENAI_KEY", "SIGN_IN_KEY", "PROXY_SECRET", "MY_SPRITES", "NPM_TOKEN", "PYPI_TOKEN"]));
+		expect(secretNames(yaml)).not.toContain("OPEN_SHIP_SIGN_IN_KEY");
+	});
+});
+
+describe("The program", () => {
+	// Alchemy and Effect deploy the Instance; the process that serves it runs without them.
+	it("imports no Alchemy or Effect module, and has neither as a dependency", async () => {
+		const files = (await readdir(join(REPO, "src"), { recursive: true })).filter((path) => path.endsWith(".ts"));
+		const importers: string[] = [];
+		for (const path of files) {
+			const source = await readFile(join(REPO, "src", path), "utf8");
+			if (/from\s+["'](alchemy|@alchemy\.run\/[^"']+|effect|@effect\/[^"']+)(\/[^"']*)?["']/.test(source)) importers.push(path);
+		}
+		const pkg = JSON.parse(await readFile(join(REPO, "package.json"), "utf8")) as { dependencies: Record<string, string> };
+
+		expect(files.length).toBeGreaterThan(50);
+		expect(importers).toEqual([]);
+		expect(Object.keys(pkg.dependencies).filter((name) => /^(alchemy|@alchemy\.run\/|effect|@effect\/)/.test(name))).toEqual([]);
+	});
+});

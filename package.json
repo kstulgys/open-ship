@@ -31,8 +31,15 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
+    "@alchemy.run/docker": "2.0.0-beta.88",
+    "@alchemy.run/fly": "2.0.0-beta.88",
+    "@alchemy.run/hetzner": "2.0.0-beta.88",
+    "@effect/platform-bun": "4.2.0",
+    "@effect/platform-node": "4.2.0",
     "@types/bun": "1.4.5",
     "@types/ws": "8.18.2",
+    "alchemy": "2.0.0-beta.88",
+    "effect": "4.2.0",
     "typescript": "7.0.2",
     "vitest": "5.1.2",
     "ws": "8.23.0"

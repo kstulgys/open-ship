@@ -9,3 +9,6 @@ test
 *.sqlite
 *.sqlite-*
 .env
+.alchemy
+stack
+alchemy.run.ts

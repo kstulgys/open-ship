@@ -25,6 +25,8 @@
     "src",
     "test",
     "scripts",
-    "vitest.config.ts"
+    "vitest.config.ts",
+    "stack",
+    "alchemy.run.ts"
   ]
 }
