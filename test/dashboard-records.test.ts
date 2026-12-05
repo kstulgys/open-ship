@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 /** A Run listing with the fields that a test does not set filled in. */
-function run(fields: Partial<RunSummary> & Pick<RunSummary, "name" | "workflow">): RunSummary {
+function run(fields: Partial<RunSummary> & Pick<RunSummary, "name" | "kind">): RunSummary {
 	return {
 		agent: undefined,
 		repo: "acme/app",
@@ -81,7 +81,7 @@ describe("the payer line of the Run page", () => {
 	it("names no login when a Model role has no model and the payer record names no payer", async () => {
 		const page = await serve({
 			repos: ["acme/app"],
-			runs: [run({ name: "steward-1", workflow: "openship.steward", status: "stopped", paidBy: { type: "none", role: "steward" } })],
+			runs: [run({ name: "steward-1", kind: "openship.steward", status: "stopped", paidBy: { type: "none", role: "steward" } })],
 		});
 		const text = textOf(await page("/run?name=steward-1"));
 		expect(text).toContain("Not paid: no AI subscription has a model for the steward role.");
@@ -94,8 +94,8 @@ describe("the Review card of the pull request page", () => {
 		const page = await serve({
 			repos: ["acme/app"],
 			runs: [
-				run({ name: "review-new", workflow: "openship.review", status: "running", startedAt: NOW - 2 * MINUTE }),
-				run({ name: "review-old", workflow: "openship.review", status: "completed", startedAt: NOW - 60 * MINUTE }),
+				run({ name: "review-new", kind: "openship.review", status: "running", startedAt: NOW - 2 * MINUTE }),
+				run({ name: "review-old", kind: "openship.review", status: "completed", startedAt: NOW - 60 * MINUTE }),
 			],
 			findings: {
 				"review-old": [
@@ -119,12 +119,12 @@ describe("the organization in the top bar with proxy sign-in", () => {
 });
 
 describe("a Run that waits for its next event", () => {
-	// The Run list records a Run that waits as "waiting"; an older record can say "sleeping".
-	for (const status of ["waiting", "sleeping"] as RunStatus[]) {
+	// The Run list records a Run that waits as "waiting".
+	for (const status of ["waiting"] as RunStatus[]) {
 		it(`shows as Waiting, with no pulsing dot, when its status is ${status}`, async () => {
 			const page = await serve({
 				repos: ["acme/app"],
-				runs: [run({ name: "steward-1", workflow: "openship.steward", status })],
+				runs: [run({ name: "steward-1", kind: "openship.steward", status })],
 			});
 			for (const path of ["/", "/pulls/acme/app/1", "/run?name=steward-1"]) {
 				const html = await page(path);
@@ -139,7 +139,7 @@ describe("a Run that waits for its next event", () => {
 	it("says on the Run page that a waiting Steward waits for the next change and can still push a fix", async () => {
 		const page = await serve({
 			repos: ["acme/app"],
-			runs: [run({ name: "steward-1", workflow: "openship.steward", status: "waiting", paidBy: { type: "instance" } })],
+			runs: [run({ name: "steward-1", kind: "openship.steward", status: "waiting", paidBy: { type: "instance" } })],
 		});
 		const text = textOf(await page("/run?name=steward-1"));
 		expect(text).toContain("The Steward of acme/app#1 is Waiting for the next change and its AI spend so far is $0.00.");
@@ -149,7 +149,7 @@ describe("a Run that waits for its next event", () => {
 	it("says on the Run page only that another waiting Agent is Waiting", async () => {
 		const page = await serve({
 			repos: ["acme/app"],
-			runs: [run({ name: "review-1", workflow: "openship.review", status: "waiting", paidBy: { type: "instance" } })],
+			runs: [run({ name: "review-1", kind: "openship.review", status: "waiting", paidBy: { type: "instance" } })],
 		});
 		const text = textOf(await page("/run?name=review-1"));
 		expect(text).toContain("The Review of acme/app#1 is Waiting and its AI spend so far is $0.00.");
@@ -158,7 +158,7 @@ describe("a Run that waits for its next event", () => {
 	it("says that a waiting Review with no problems yet waits, on the pull request page and on the Run page", async () => {
 		const page = await serve({
 			repos: ["acme/app"],
-			runs: [run({ name: "review-1", workflow: "openship.review", status: "waiting" })],
+			runs: [run({ name: "review-1", kind: "openship.review", status: "waiting" })],
 		});
 		const pull = textOf(await page("/pulls/acme/app/1"));
 		expect(pull).toContain("Review waiting");

@@ -61,8 +61,8 @@ describe("Pull requests page", () => {
 		await hold.reached;
 
 		const { browser } = await signIn(open, "alice");
-		const runs = (await browser.json("/")).runs as { workflow: string }[];
-		expect(runs.map((r) => r.workflow)).toEqual(["openship.review", "openship.steward", "openship.review"]);
+		const runs = (await browser.json("/")).runs as { kind: string }[];
+		expect(runs.map((r) => r.kind)).toEqual(["openship.review", "openship.steward", "openship.review"]);
 		const page = await browser.page("/");
 		expect(count(page.body, 'href="/pulls/acme/app/1"')).toBe(1);
 		const text = textOf(page.body);
@@ -87,9 +87,9 @@ describe("Pull requests page", () => {
 		await open.settle();
 
 		const { browser } = await signIn(open, "alice");
-		const runs = (await browser.json("/")).runs as { name: string; workflow: string; status: string }[];
-		expect(runs.map((r) => r.workflow)).toContain("openship.repo-config-check");
-		const policyChange = runs.find((r) => r.workflow === "openship.policy-change")!;
+		const runs = (await browser.json("/")).runs as { name: string; kind: string; status: string }[];
+		expect(runs.map((r) => r.kind)).toContain("openship.repo-config-check");
+		const policyChange = runs.find((r) => r.kind === "openship.policy-change")!;
 		const page = await browser.page("/");
 		const text = textOf(page.body);
 		expect(text).toContain("#2 on GitHub (opens in a new tab) Review: Done Approvals: Done");

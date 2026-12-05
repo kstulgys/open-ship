@@ -69,7 +69,7 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		const agent = row.agent as SpendAgent | undefined;
 		return {
 			name,
-			workflow: row.kind,
+			kind: row.kind,
 			agent,
 			repo: row.repo ?? (typeof owner === "string" && typeof repo === "string" ? `${owner}/${repo}` : undefined),
 			pullRequest: row.pullRequest ?? (typeof number === "number" ? number : undefined),

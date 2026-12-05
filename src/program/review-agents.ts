@@ -96,11 +96,6 @@ export interface AgentAsked {
 	readonly maxTurns?: number;
 }
 
-/** The record in which a Run keeps what it asked of the agent `<Run name>/<agent key>`. */
-export function agentAskedKey(agent: string): string {
-	return `${agent}/agent`;
-}
-
 /** The models of the session `<Instance id>/<Run name>/<agent key>`, for its Run. */
 export class RunModels extends Context.Service<
 	RunModels,
@@ -676,11 +671,6 @@ export interface LiveAgent {
 	readonly role: ModelRoleName;
 	/** Set for a Review agent or a Classifier: what the Run asked of it. */
 	readonly ask?: Pick<AgentAsk, "role" | "output" | "checkout" | "tools">;
-}
-
-/** The record key of the `LiveAgent` record of the agent `<run>/<key>`. */
-export function liveAgentKey(agent: string): string {
-	return `${agent}/live`;
 }
 
 /**

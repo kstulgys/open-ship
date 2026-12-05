@@ -73,7 +73,7 @@ export function payerSentence(paidBy: PaidBy, providers: readonly ProviderName[]
 
 /** What a waiting Run waits for, after its status badge: a Steward session waits for the next change on its pull request. */
 function waitClause(run: RunRow): string {
-	return run.workflow === "openship.steward" && isWaiting(run.status) ? " for the next change" : "";
+	return run.kind === "openship.steward" && isWaiting(run.status) ? " for the next change" : "";
 }
 
 function headerHtml(run: RunRow, providers: readonly ProviderName[]): string {
@@ -131,9 +131,9 @@ export function renderRun(
 ): string {
 	const { run } = data;
 	const details =
-		run.workflow === "openship.review"
+		run.kind === "openship.review"
 			? findingsCard(run, data.findings)
-			: run.workflow === "openship.steward"
+			: run.kind === "openship.steward"
 				? stewardFixesCard({ repo: run.repo, pushes: data.pushes, canStillPush: isUnfinished(run.status) }) + setupScriptsCard(data.setupScripts)
 				: "";
 	const title = run.repo !== undefined && run.pullRequest !== undefined ? `${agentName(run)} of ${run.repo}#${run.pullRequest}` : agentName(run);

@@ -62,7 +62,7 @@ export class PersonalSignInRejected extends RunStopError {
 }
 
 /**
- * A model response of a subagent reached a Spend limit of its Run, so the subagent was stopped before its next model
+ * A model response of an agent reached a Spend limit of its Run, so the agent was stopped before its next model
  * call. The Run ends with the Spend limit comment.
  */
 export class SpendLimitReached extends RunStopError {
@@ -76,7 +76,7 @@ export class SpendLimitReached extends RunStopError {
 	}
 }
 
-/** A model provider refused a model call of a subagent with HTTP 402. The Run stops or pauses, as at a monthly Spend limit. */
+/** A model provider refused a model call of an agent with HTTP 402. The Run stops or pauses, as at a monthly Spend limit. */
 export class ModelPaymentRefused extends RunStopError {
 	constructor() {
 		super("The model payment limit is reached");

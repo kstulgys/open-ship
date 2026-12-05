@@ -75,16 +75,16 @@ export interface AgentRequest<T> {
 	readonly tools?: readonly HostTool[];
 }
 
-/** The time and the cost that one subagent may spend. */
+/** The time and the cost that one agent may spend. */
 export interface AgentBudget {
 	readonly timeMs: number;
 	readonly costUsd: number;
 }
 
 export interface BudgetedResult<T> {
-	/** `undefined` when the subagent ended without an output, or a limit stopped it. */
+	/** `undefined` when the agent ended without an output, or a limit stopped it. */
 	readonly value: T | undefined;
 	readonly stopped?: "time" | "cost";
-	/** The estimated cost of the subagent in US dollars. */
+	/** The estimated cost of the agent in US dollars. */
 	readonly costUsd: number;
 }
