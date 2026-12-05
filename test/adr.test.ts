@@ -1,7 +1,7 @@
 // The ADRs in docs/adr/ record each decision once. A later ADR that changes an earlier one is linked from the earlier
 // one, so a reader of the earlier ADR finds the change. This test checks those links and the glossary terms that ADRs
 // 0008 and 0011 add or change. It checks one rule of words: "Control plane" keeps its glossary meaning in the README,
-// the docs and the messages of the CLI. It does not check other prose.
+// the docs, src/ and scripts/. It does not check other prose.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -24,6 +24,13 @@ function adrText(number: string): string {
 function markdownFiles(folder: string): string[] {
 	return readdirSync(folder, { recursive: true, encoding: "utf8" })
 		.filter((name) => name.endsWith(".md"))
+		.map((name) => join(folder, name));
+}
+
+/** The TypeScript and shell files under `folder`, at any depth. */
+function sourceFiles(folder: string): string[] {
+	return readdirSync(folder, { recursive: true, encoding: "utf8" })
+		.filter((name) => /\.(ts|sh)$/.test(name))
 		.map((name) => join(folder, name));
 }
 
@@ -96,8 +103,8 @@ describe("the glossary", () => {
 		expect(glossary).toMatch(entry);
 	});
 
-	it("keeps Control plane for the service of many teams: the README, the docs and the CLI name the Rivet part of a stack the Rivet engine", () => {
-		const pages = [join(ROOT, "README.md"), join(ROOT, "CHANGELOG.md"), join(ROOT, "src", "cli.ts"), ...markdownFiles(join(ROOT, "docs"))];
+	it("keeps Control plane for the service of many teams: the README, the docs and the code name the Rivet part of a stack the Rivet engine", () => {
+		const pages = [join(ROOT, "README.md"), join(ROOT, "CHANGELOG.md"), ...markdownFiles(join(ROOT, "docs")), ...sourceFiles(join(ROOT, "src")), ...sourceFiles(join(ROOT, "scripts"))];
 		const misuses = pages.flatMap((path) =>
 			readFileSync(path, "utf8")
 				.split("\n")
