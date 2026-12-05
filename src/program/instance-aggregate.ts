@@ -77,8 +77,6 @@ export const InstanceState = Schema.Struct({
 	reviews: Schema.Array(ReviewRowSchema),
 	/** The Personal sign-ins, by lower-case login. */
 	signIns: Schema.Record(Schema.String, SignInRecordSchema),
-	/** The aggregates that Runs started on (pull requests and Repos), in the order of their first Run. Not read since the `RunList` view. */
-	runOwners: Schema.optional(Schema.Array(Schema.String)),
 	/** The stable ID that some sign-in flows send for the Instance, made at the first sign-in. */
 	deviceId: Schema.optional(Schema.String),
 	/** The key, as hex, that signs the dashboard session cookies, made at the first start of the dashboard. */
@@ -94,7 +92,6 @@ export const INITIAL_INSTANCE_STATE: InstanceState = { spend: {}, reviews: [], s
 
 export class SpendRecorded extends Domain.Event("SpendRecorded", { row: SpendRowSchema }) {}
 export class ReviewRecorded extends Domain.Event("ReviewRecorded", { review: ReviewRowSchema }) {}
-export class RunOwnerTracked extends Domain.Event("RunOwnerTracked", { owner: Schema.String }) {}
 export class DeviceIdSet extends Domain.Event("DeviceIdSet", { deviceId: Schema.String }) {}
 export class SessionKeySet extends Domain.Event("SessionKeySet", { sessionKey: Schema.String }) {}
 export class GitHubAppSet extends Domain.Event("GitHubAppSet", { app: GitHubAppSchema }) {}
@@ -150,15 +147,6 @@ export class WriteSubscriptionSignIns extends Domain.Command("WriteSubscriptionS
 	rejects: [StaleSignIn],
 }) {}
 
-/**
- * Note an aggregate that a Run starts on. Noting it again changes nothing. No code sends it since the `RunList` view
- * lists the Runs (ticket 20); it stays so that the events that a stack stored still decode.
- */
-export class TrackRunOwner extends Domain.Command("TrackRunOwner", {
-	input: { instance: Schema.String, owner: Schema.String },
-	events: [RunOwnerTracked],
-}) {}
-
 /** Keep `candidate` as the device ID of the Instance unless it has one; reply with the device ID that it keeps. */
 export class ClaimDeviceId extends Domain.Command("ClaimDeviceId", {
 	input: { instance: Schema.String, candidate: Schema.String },
@@ -177,7 +165,7 @@ export class InstanceAggregate extends Domain.Aggregate("Instance", {
 	id: Schema.String,
 	state: InstanceState,
 	initial: INITIAL_INSTANCE_STATE,
-	commands: [RecordSpend, RecordReview, WriteSignIn, TrackRunOwner, ClaimDeviceId, ClaimSessionKey, SetGitHubApp, WriteSubscriptionSignIns],
+	commands: [RecordSpend, RecordReview, WriteSignIn, ClaimDeviceId, ClaimSessionKey, SetGitHubApp, WriteSubscriptionSignIns],
 	keyOf: (command) => command.instance,
 	decide: {
 		RecordSpend: (state, { row }) => {
@@ -189,7 +177,6 @@ export class InstanceAggregate extends Domain.Aggregate("Instance", {
 			(state.signIns[login]?.revision ?? 0) === revision
 				? [new SignInWritten({ login, revision: revision + 1, ...(sealed !== undefined && { sealed }) })]
 				: new StaleSignIn(),
-		TrackRunOwner: (state, { owner }) => ((state.runOwners ?? []).includes(owner) ? [] : [new RunOwnerTracked({ owner })]),
 		ClaimDeviceId: (state, { candidate }) => (state.deviceId === undefined ? [new DeviceIdSet({ deviceId: candidate })] : []),
 		ClaimSessionKey: (state, { candidate }) => (state.sessionKey === undefined ? [new SessionKeySet({ sessionKey: candidate })] : []),
 		SetGitHubApp: (state, { app }) => (state.githubApp === undefined ? [new GitHubAppSet({ app })] : new GitHubAppExists()),
@@ -208,7 +195,6 @@ export class InstanceAggregate extends Domain.Aggregate("Instance", {
 			...state,
 			signIns: { ...state.signIns, [login]: { revision, ...(sealed !== undefined && { sealed }) } },
 		}),
-		RunOwnerTracked: (state, { owner }) => ({ ...state, runOwners: [...(state.runOwners ?? []), owner] }),
 		DeviceIdSet: (state, { deviceId }) => ({ ...state, deviceId }),
 		SessionKeySet: (state, { sessionKey }) => ({ ...state, sessionKey }),
 		GitHubAppSet: (state, { app }) => ({ ...state, githubApp: app }),

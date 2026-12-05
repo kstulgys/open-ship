@@ -7,8 +7,8 @@
 // last activity ends the Run on its aggregate and on the pull request.
 //
 // The facts of the Review live in typed state: the Review Run aggregate (`review-run.ts`) and the review slice of the
-// pull request aggregate (`review-slice.ts`). The legacy reader answers the old record keys of the Review from them,
-// so the Approvals, the Steward and the dashboard read them as before.
+// pull request aggregate (`review-slice.ts`). `reviewRecords` reads them for the Review result module, so the
+// Approvals, the Steward and the dashboard read what a Review recorded.
 import type { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -20,18 +20,19 @@ import * as Schema from "effect/Schema";
 import * as Domain from "@alchemy.run/domain";
 import { Activity } from "effect/workflow";
 import { forgeOf } from "../forge/forge.external.ts";
-import type { Forge as ForgeApi, PullRequestRef } from "../forge/forge.ts";
+import { type Forge as ForgeApi, type PullRequestRef, repoFullName } from "../forge/forge.ts";
 import type { InstanceModels, PaidBy } from "../models/models.ts";
 import type { AgentResult, Finding, LastReview, ReviewAgentAsk, ReviewFacts, ReviewInput, ReviewRunOf, ReviewStarter, ReviewState, ReviewSteps } from "../review/review.ts";
 import { initialReviewState } from "../review/review.ts";
 import type { LensName } from "../review/lenses.ts";
+import type { ReviewRecords } from "../review/result.ts";
 import { ModelPaymentRefused, notPaidStop, PersonalSignInRejected, type RunStop, spendStop } from "../runs/stops.ts";
-import type { Json, StartRunResult } from "../runs/workflow.ts";
+import type { Json } from "../shared/json.ts";
+import type { StartRunResult } from "../runs/start.ts";
 import type { SpendAccount, SpendGuard } from "../spend/spend.ts";
 import { errorText, ForgeAccessError, isTransientError } from "../shared/errors.ts";
 import { forgeErrorOfStop } from "./agent-stop.ts";
 import { type InstanceId, instanceOfKey, objectKey } from "./instance-id.ts";
-import { legacyReader } from "./legacy-records.ts";
 import { PullRequest, handledBefore, pullRequestOf } from "./pull-request.ts";
 import { ReviewAgents, type LiveAgent } from "./review-agents.ts";
 import {
@@ -510,43 +511,32 @@ export function setReviewSubscription(prs: PullRequests, run: RunPromise, instan
 	return run(prs.send(new SetReviewSubscription({ pullRequest, payer }))).then(() => {});
 }
 
-/** The old record keys of the Review: `<pull request>/<what>`, and `<Run name or Check>/<what>`. */
-const PULL_REQUEST_KEY = /^([^/#\s]+\/[^/#\s]+#\d+)\/(review-subscription|last-review|disproved\/(.+))$/;
-const RUN_KEY = /^(([^/#\s]+\/[^/#\s]+#\d+)\/review\/([^/]+)(?:\/\d+)?)\/(findings|resolved|level|answered-at|newest)$/;
+/** The pull request (`owner/repo#n`) that a Run name or a Check external ID starts with. */
+const PULL_REQUEST_OF_NAME = /^([^/#\s]+\/[^/#\s]+#\d+)\//;
 
 /**
- * The legacy reader of the Review: it answers the old record keys of the Review (the Findings and the resolved
- * threads of each Run, the level and the answer time of each Review Check, the newest Run of a head commit, the last
- * Review, the disproved threads and the Review subscription) from the typed state.
+ * What the Review Runs of an Instance recorded, for the Review result module (`ReviewRecords`): the Findings of each
+ * Run from its `ReviewRun` aggregate, and the rest from the review slice of its pull request.
  */
-export const reviewRecordsReader = legacyReader(
-	Effect.gen(function* () {
-		const prs = yield* PullRequest;
-		const runs = yield* ReviewRun;
-		return {
-			name: "review",
-			answers: (key: string) => PULL_REQUEST_KEY.test(key) || RUN_KEY.test(key),
-			read: (instance: InstanceId, key: string) =>
-				Effect.gen(function* () {
-					const own = PULL_REQUEST_KEY.exec(key);
-					if (own) {
-						const review = (yield* prs.get(objectKey(instance, own[1]!))).review;
-						if (own[2] === "review-subscription") return review?.subscription ?? null;
-						if (own[2] === "last-review") return (review?.last ?? null) as Json;
-						const comments = review?.disproved[own[3]!];
-						return comments === undefined ? null : { comments };
-					}
-					const [, name, pullRequest, headSha, what] = RUN_KEY.exec(key)!;
-					if (what === "findings") return findingsOfState(yield* runs.get(reviewRunId(instance, name!))) as unknown as Json;
-					const review = (yield* prs.get(objectKey(instance, pullRequest!))).review;
-					if (what === "resolved") return (review?.resolved[name!] as Json | undefined) ?? null;
-					if (what === "newest") return review?.newest[headSha!] ?? null;
-					const check = review?.checks[name!];
-					return (what === "level" ? check?.level : check?.answeredAt) ?? null;
-				}),
-		};
-	}),
-);
+export function reviewRecords(
+	clients: { readonly prs: PullRequests; readonly reviewRuns: ReviewRuns_ },
+	run: RunPromise,
+	instance: InstanceId,
+): ReviewRecords {
+	const sliceOf = async (name: string) => {
+		const pullRequest = PULL_REQUEST_OF_NAME.exec(name)?.[1];
+		return pullRequest === undefined ? undefined : (await run(clients.prs.get(objectKey(instance, pullRequest)))).review;
+	};
+	return {
+		async check(externalId) {
+			const check = (await sliceOf(externalId))?.checks[externalId];
+			return { level: check?.level ?? null, answeredAt: check?.answeredAt ?? null };
+		},
+		newest: async (pr, headSha) => (await sliceOf(`${repoFullName(pr.repo)}#${pr.number}/`))?.newest[headSha] ?? null,
+		findings: async (runName) => findingsOfState(await run(clients.reviewRuns.get(reviewRunId(instance, runName)))) as unknown as Json,
+		resolved: async (runName) => (await sliceOf(runName))?.resolved[runName] ?? [],
+	};
+}
 
 /** The Review Run of an agent session key (`<Run name>/<agent key>` after the Instance id), when it is one. */
 const REVIEW_SESSION = /^([^/#\s]+\/[^/#\s]+#\d+\/review\/[^/]+(?:\/\d+)?)\/((?:lens|verify|follow-up)\/.+)$/;

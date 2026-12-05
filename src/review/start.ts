@@ -4,7 +4,7 @@
 // Review subscription on a push and for a Policy, and applies the Automatic Review rules. It picks the Payer and the
 // Review level, checks the Spend with the expected cost of one Review, skips a Review that the Spend left cannot pay
 // for, posts the Spend notice at a limit and posts the draft and fork tips.
-import type { StartRunResult } from "../runs/workflow.ts";
+import type { StartRunResult } from "../runs/start.ts";
 import { type Forge, openerOf, type PullRequestRef, repoFullName } from "../forge/forge.ts";
 import { postCommentOnce } from "../forge/marked-comment.ts";
 import { type PullRequestEvent, type PullRequestInfo, pullRequestInfo } from "../forge/webhooks.ts";
@@ -151,7 +151,7 @@ export function createReviewStart(options: {
 		const ref: PullRequestRef = { repo, number: info.number };
 		const account: SpendAccount = { agent: "review", repo: repoFullName(repo), pullRequest: info.number, baseRef: info.baseRef };
 		const reviewLevel = request.level ?? options.reviewLevel;
-		// The Durable runtime calls this check only when the Instance Credential may pay for the Review.
+		// The Review saga calls this check only when the Instance Credential may pay for the Review.
 		const spendStopped = async (): Promise<boolean> => {
 			const stop = await options.spend?.check(account, limits, { reviewLevel });
 			if (!stop) return false;

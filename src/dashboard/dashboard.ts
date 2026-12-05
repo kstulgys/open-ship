@@ -10,14 +10,15 @@
 // The dashboard answers web requests (`Request` in, `Response` out), so the Instance program serves it from its HTTP
 // API.
 import { randomBytes } from "node:crypto";
-import { type Clock, type Json, SYSTEM_CLOCK } from "../runs/workflow.ts";
+import { type Clock, SYSTEM_CLOCK } from "../shared/clock.ts";
+import type { Json } from "../shared/json.ts";
 import { type RunSummary, type RunView, type RunWatch } from "../runs/views.ts";
 import type { Forge, ForgeSignIn } from "../forge/forge.ts";
 import { connectsRepo, type DashboardSettings, type PersonalFallback, personalFallback } from "../instance-config/instance-config.ts";
 import type { PersonalSignIns } from "../models/models.ts";
 import { SEVERITIES, type Severity } from "../review/findings.ts";
-import { readFindingsRecord, readReviewRunResult } from "../review/result.ts";
-import { readSetupScripts } from "../steward/setup-record.ts";
+import { readReviewRunResult, type ReviewRecords } from "../review/result.ts";
+import type { SetupScriptRun } from "../steward/setup-record.ts";
 import { monthOf, SPEND_AGENTS, type SpendFilter, type SpendTotal } from "../spend/spend.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { ConnectFlows } from "./connect-flows.ts";
@@ -42,11 +43,14 @@ import { checkProxyCsrf, PROXY_SIGN_IN_HEADER, proxyCsrfToken, readProxySignIn }
 import { cookie, readCookies, SESSION_COOKIE, SESSION_SECONDS, SessionKeys, type SessionUser, STATE_COOKIE } from "./session.ts";
 import { assetResponse } from "./assets.ts";
 
-/** What the dashboard reads from the Durable runtime. */
+/** What the dashboard reads of the Runs of the Instance. */
 export interface DashboardRuns {
 	listRuns(): Promise<RunSummary[]>;
 	watchRun(name: string, listener: (view: RunView) => void): Promise<RunWatch | undefined>;
-	readRecord(key: string): Promise<Json>;
+	/** What each Review Run recorded: its Findings and the threads that it resolved. */
+	readonly reviews: Pick<ReviewRecords, "findings" | "resolved">;
+	/** The setup scripts of the rounds of a Steward session, by its Run name, in round order. */
+	setupScripts(runName: string): Promise<readonly SetupScriptRun[]>;
 }
 
 /** The Spend as the dashboard reads it: the Instance aggregate as it is now. */
@@ -193,7 +197,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	}
 
 	async function findingsOf(run: RunSummary): Promise<Json> {
-		return run.workflow === "openship.review" ? await readFindingsRecord((key) => runs.readRecord(key), run.name) : null;
+		return run.workflow === "openship.review" ? await runs.reviews.findings(run.name) : null;
 	}
 
 	/** The Review numbers of one Repo, from its Review Runs. The average cost counts only the Reviews with a cost. */
@@ -203,7 +207,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		let cost = 0;
 		let costed = 0;
 		for (const run of reviews) {
-			const result = await readReviewRunResult((key) => runs.readRecord(key), run.name);
+			const result = await readReviewRunResult(runs.reviews, run.name);
 			for (const finding of result.findings ?? []) findings[finding.severity] += 1;
 			resolved += result.resolvedThreads;
 			const spent = spend.run(run.name).cost;
@@ -341,7 +345,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 				run.workflow === "openship.steward" && run.repo && run.pullRequest !== undefined
 					? (await pushesOf(run.repo, run.pullRequest)).filter((p) => p.run === run.name)
 					: [];
-			const setupScripts = run.workflow === "openship.steward" ? await readSetupScripts((key) => runs.readRecord(key), run.name) : [];
+			const setupScripts = run.workflow === "openship.steward" ? await runs.setupScripts(run.name) : [];
 			const data = { run: withSpend(spend, run), findings, pushes, setupScripts };
 			return send(200, data, () => renderRun(page, data, personal?.signIns.providers));
 		}

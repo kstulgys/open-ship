@@ -69,6 +69,11 @@ export class OpenAICompatibleServer {
 		return { reached: new Promise<void>((resolve) => (this.#held = resolve)) };
 	}
 
+	/** Drop the tool calls that no request took yet. */
+	clearReplies(): void {
+		this.#toolCalls.length = 0;
+	}
+
 	/** The next request answers with a call of this tool. */
 	replyWithToolCall(name: string, args: unknown): void {
 		this.#toolCalls.push({ name, arguments: args });

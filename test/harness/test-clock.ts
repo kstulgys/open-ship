@@ -1,4 +1,4 @@
-import type { Clock } from "../../src/runs/workflow.ts";
+import type { Clock } from "../../src/shared/clock.ts";
 
 /**
  * A clock that tests can move forward. It runs with the system clock, plus every `advance`. A timer fires after its

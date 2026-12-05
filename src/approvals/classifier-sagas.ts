@@ -9,8 +9,8 @@
 // its result is an `error` that says why. A step that still fails after its retries gives `error` too. Without access
 // to the Forge, the run ends with no result, and the next event evaluates again.
 //
-// This module also gives the engine its `ClassifierRunStore`, gives the session model what the run asked of it, and
-// answers the old record keys of the Classifier runs (`recordOf`).
+// This module also gives the engine its `ClassifierRunStore`, which an Approvals evaluation reads too, and gives the
+// session model what the run asked of it.
 import * as Domain from "@alchemy.run/domain";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Context from "effect/Context";
@@ -20,14 +20,13 @@ import * as Schema from "effect/Schema";
 import { Activity } from "effect/workflow";
 import type { ModelRoleName } from "../instance-config/instance-config.ts";
 import type { InstanceModels, PaidBy } from "../models/models.ts";
-import type { AgentStop } from "../program/agent-stop.ts";
+import { type AgentStop, stopOnAnswer } from "../program/agent-stop.ts";
 import { type InstanceId, instanceOfKey, objectKey } from "../program/instance-id.ts";
-import { legacyReader } from "../program/legacy-records.ts";
 import type { AgentAsked, ReviewAgents } from "../program/review-agents.ts";
-import { stopOnAnswer } from "../program/runs.ts";
 import { untilStopped } from "../program/saga-runs.ts";
 import { notPaidStop, type RunStop, RunStopError, SpendLimitReached } from "../runs/stops.ts";
-import type { Json, StartRunResult } from "../runs/workflow.ts";
+import type { Json } from "../shared/json.ts";
+import type { StartRunResult } from "../runs/start.ts";
 import { errorText, ForgeAccessError, isTransientError } from "../shared/errors.ts";
 import type { SpendAccount, SpendGuard } from "../spend/spend.ts";
 import { ApprovalsQueue, RequestApprovals } from "./approvals-state.ts";
@@ -309,6 +308,7 @@ export function classifierRunStore(options: {
 		async stage(runName, staged) {
 			await run(runs.send(new StageClassifierPosts({ run: idOf(runName), staged: json(staged) as Staged })));
 		},
+		result: async (runName) => ((await run(runs.get(idOf(runName)))).result as ClassifierResult | null) ?? null,
 		findings: async (key) => ((await run(findings.get(idOf(key)))).findings as ClassifierFindingState[] | null) ?? null,
 		async recordFindings(key, list) {
 			await run(findings.send(new RecordClassifierFindings({ list: idOf(key), findings: json(list) as ClassifierFindingState[] })));
@@ -408,25 +408,4 @@ export async function classifierRunModel(runs: Runs, run: RunPromise, instance: 
 		stop: (stop: AgentStop) => run(runs.send(new StopClassifierAgent({ run: id, stop }))).then(() => undefined),
 	};
 }
-
-/** The old record keys of the Classifier runs: the result of a run, and the Findings of a Classifier call. */
-const RESULT_KEY = /^([^/#\s]+\/[^/#\s]+#\d+\/classifier\/.+)\/result$/;
-const FINDINGS_KEY = /^[^/#\s]+\/[^/#\s]+#\d+\/classifier-findings\//;
-
-/** Answers the old record keys of the Classifier runs (`recordOf`) from their aggregates. */
-export const classifierLegacyReader = legacyReader(
-	Effect.gen(function* () {
-		const runs = yield* ClassifierRun;
-		const findings = yield* ClassifierFindings;
-		return {
-			name: "classifier",
-			answers: (key: string) => RESULT_KEY.test(key) || FINDINGS_KEY.test(key),
-			read: (instance: InstanceId, key: string) => {
-				const result = RESULT_KEY.exec(key);
-				if (result) return Effect.map(runs.get(objectKey(instance, result[1]!)), (state) => structuredClone(state.result ?? null) as Json);
-				return Effect.map(findings.get(objectKey(instance, key)), (state) => structuredClone(state.findings ?? null) as Json);
-			},
-		};
-	}),
-);
 

@@ -6,8 +6,8 @@
 // `RecheckStewardMergeable` while the Forge computes whether the pull request conflicts. A monthly Spend limit or an
 // HTTP 402 pauses a session: the step gives `wait` with the work marked paused, and the next event starts a `look`.
 //
-// This module also gives the Steward engine its `StewardSessions` port, and gives the session models, the tools, the
-// dashboard and the legacy record reads what the aggregate holds.
+// This module also gives the Steward engine its `StewardSessions` port, and gives the session models, the tools and the
+// dashboard what the aggregate holds.
 import * as Domain from "@alchemy.run/domain";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
 import type * as Context from "effect/Context";
@@ -16,20 +16,24 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type * as Types from "effect/Types";
 import { Activity } from "effect/workflow";
 import { type PullRequestRef, repoFullName } from "../forge/forge.ts";
 import { mappedRole, type ModelRoleName } from "../instance-config/instance-config.ts";
 import { type InstanceModels, type PaidBy } from "../models/models.ts";
-import type { Json, RunContext, Workflow } from "../runs/workflow.ts";
+import type { Json } from "../shared/json.ts";
+import { Forge, forgeOf } from "../forge/forge.external.ts";
+import { notPaidStop, RunStopError, type RunStop, spendStop } from "../runs/stops.ts";
+import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
+import type { SpendGuard } from "../spend/spend.ts";
 import { phaseOf, type StepOutcome, type StewardWork as Work } from "../steward/session-state.ts";
-import type { StewardSessions } from "../steward/steward.ts";
+import type { StewardInput, StewardPhase, StewardRun, StewardSessions, StewardStepResult, StewardSteps } from "../steward/steward.ts";
 import { stewardRunName } from "../steward/steward.ts";
-import type { AgentStop } from "./agent-stop.ts";
+import type { SetupScriptRun } from "../steward/setup-record.ts";
+import { type AgentStop, stopOnAnswer } from "./agent-stop.ts";
 import { type InstanceId, instanceOfKey } from "./instance-id.ts";
-import { legacyReader } from "./legacy-records.ts";
 import { pullRequestOf } from "./pull-request.ts";
 import type { RunList } from "./run-list.ts";
-import { runStep, stopOnAnswer } from "./runs.ts";
 import { HostStops, untilStopped } from "./saga-runs.ts";
 import { type RoundAs, StewardAgents } from "./steward-agent.ts";
 import {
@@ -54,7 +58,7 @@ import {
 	stewardSessionId,
 } from "./steward-session.ts";
 // A cycle with review-program.ts: the Instance runtimes are read only when a step runs.
-import { InstanceRuntimes, LateDomain } from "./review-program.ts";
+import { InstanceRuntimes } from "./review-program.ts";
 
 type Sessions = Context.Service.Shape<typeof StewardSession>;
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
@@ -146,13 +150,15 @@ const StewardWorkLive = StewardWork.toLayer(
 
 /**
  * The saga of one step: one activity that runs the step, if the session still waits for it, and records its outcome.
- * A stop of the host suspends the activity; a boot runs it again, and the step code is safe to run again.
+ * The step reaches the Forge through the Forge External System. A stop of the host suspends the activity; a boot runs
+ * it again, and the step code is safe to run again.
  */
 const stepHandler = Effect.gen(function* () {
 	const sessions = yield* StewardSession;
 	const runtimes = yield* InstanceRuntimes;
 	const agents = yield* StewardAgents;
 	const stops = yield* HostStops;
+	const ops = yield* Forge;
 	return ({ key, session, number, step }: { readonly key: string; readonly session: string; readonly number: number; readonly step: number }) =>
 		Activity.make({
 			name: "step",
@@ -164,50 +170,125 @@ const stepHandler = Effect.gen(function* () {
 					const instance = instanceOfKey(session);
 					if (phase === undefined || instance === undefined) return;
 					const runtime = yield* runtimes.of(instance);
+					const forge = yield* forgeOf(instance, runtime.forge).pipe(Effect.provideService(Forge, ops));
 					const context = yield* Effect.context<RuntimeContext>();
 					const run: RunPromise = (effect) => Effect.runPromiseWith(context)(effect);
-					const outcome = yield* Effect.promise(() => runPhase({ instance, id: session, state, phase, runtime, sessions, agents, run }));
+					const steps = runtime.steward.withForge(forge).session;
+					const outcome = yield* Effect.promise(() => runPhase({ instance, id: session, state, phase, steps, runtime, sessions, agents, run }));
 					yield* sessions.send(recordStep(session, number, step, outcome, runtime.now()), { commandId: `${key}/record` });
 				}).pipe(Effect.orDie),
 			).pipe(Effect.provideService(HostStops, stops)),
 		});
 });
 
-/** The step code of the Steward engine for one step, as the Run host of the step engine runs it. */
+type Runtime = Effect.Success<ReturnType<Context.Service.Shape<typeof InstanceRuntimes>["of"]>>;
+
+/** Run the step `phase` of a session with the step code of the Steward engine. */
 async function runPhase(options: {
 	readonly instance: InstanceId;
 	readonly id: string;
 	readonly state: StewardSessionState;
-	readonly phase: "start" | "look" | "fix" | "update" | "end";
-	readonly runtime: Effect.Success<ReturnType<Context.Service.Shape<typeof InstanceRuntimes>["of"]>>;
+	readonly phase: StewardPhase;
+	readonly steps: StewardSteps;
+	readonly runtime: Runtime;
 	readonly sessions: Sessions;
 	readonly agents: Context.Service.Shape<typeof StewardAgents>;
 	readonly run: RunPromise;
 }): Promise<StepOutcome> {
-	const { state, runtime } = options;
-	const workflow = runtime.steward.workflows[0] as unknown as Workflow<Json, Json>;
-	const host = { log: runtime.log, models: runtime.models, spend: runtime.spend.guard, mySignInUrl: runtime.mySignInUrl };
-	const context = stepContext(options);
-	const input = state.input as unknown as Json;
-	let outcome = await runStep(workflow, input, state.work as unknown as Json, options.phase, context, host);
+	const { state, runtime, steps } = options;
+	const context = stepRun(options);
+	const input = state.input as StewardInput;
+	const step = (phase: StewardPhase, work: Work) => runStewardStep(steps, input, work, phase, context, runtime);
+	let outcome = await step(options.phase, state.work);
 	// The first step of a session starts it, then looks at once.
-	if (options.phase === "start" && "next" in outcome && outcome.next === "look") outcome = await runStep(workflow, input, outcome.state, "look", context, host);
-	if ("end" in outcome) return { end: outcome.end };
-	const next = outcome.next;
-	if (next !== "look" && next !== "fix" && next !== "update" && next !== "wait" && next !== "end") throw new Error(`The Steward has no step ${next}`);
-	return { next, work: outcome.state as unknown as Work };
+	if (options.phase === "start" && "next" in outcome && outcome.next === "look") outcome = await step("look", outcome.work);
+	// A person who ends the session (a stop Command or a removed label) stops it: the Run list says so.
+	if (options.phase === "end" && "end" in outcome && outcome.end === "done" && (state.work.end?.reason === "command" || state.work.end?.reason === "label")) {
+		return { end: "stopped" };
+	}
+	return outcome;
 }
 
-/** The Run context of a step: its round runs as a session of the Steward process, and the aggregate keeps the round. */
-function stepContext(options: {
+/** How many times a step runs before its transient error ends the session, and the wait before each retry. */
+const STEP_ATTEMPTS = 3;
+const STEP_RETRY_DELAYS_MS = [1_000, 5_000];
+
+/**
+ * Run one step of a session: a transient error runs it again, up to `STEP_ATTEMPTS` times in all. When it still fails,
+ * `fail` completes what the session owns on the Forge, and the session ends as failed. Without access to the Forge,
+ * the session ends, and the next request starts a new one. A limit that can lift later (a monthly Spend limit, a 402)
+ * pauses the session; any other stop ends it.
+ */
+export async function runStewardStep(
+	steps: StewardSteps,
+	input: StewardInput,
+	work: Work,
+	phase: StewardPhase,
+	run: StewardRun,
+	host: { readonly log: (message: string, error?: unknown) => void; readonly models: InstanceModels; readonly spend: { readonly guard: SpendGuard }; readonly mySignInUrl: string },
+): Promise<StepOutcome> {
+	const { log } = host;
+	const state = work as Types.DeepMutable<Work>;
+	const outcomeOf = (result: StewardStepResult): StepOutcome => {
+		if ("done" in result) return { end: "done" };
+		const next = result.next;
+		if (next !== "look" && next !== "fix" && next !== "update" && next !== "wait" && next !== "end") throw new Error(`The Steward has no step ${next}`);
+		return { next, work: result.state };
+	};
+	const stopRun = async (stop: RunStop): Promise<StepOutcome> => {
+		// `stop` and `pause` write to the Forge: an error there fails the session, as a failed step does.
+		try {
+			if (stop.pausable) return outcomeOf(await steps.pause(input, state, run, stop));
+			await steps.stop(input, state, run, stop);
+		} catch (error) {
+			log(`Run ${run.runName}: the stop at the step ${phase} failed`, error);
+			return { end: "failed" };
+		}
+		return { end: "stopped" };
+	};
+	// A session that nothing pays for does only its first step, then ends.
+	if (phase !== "start" && run.paidBy.type === "none") return stopRun(notPaidStop(run.paidBy, host.mySignInUrl));
+	// The Spend limits count only what the Instance pays: they apply when a model call can go to the Instance Credential.
+	const limited = !steps.free.includes(phase) && host.models.instanceMayPay(run.paidBy, steps.roles);
+	for (let attempt = 1; ; attempt++) {
+		try {
+			// The Spend check can read the Repo config. When the Forge fails, the check fails as the step does.
+			const limit = limited ? await host.spend.guard.check(steps.account(input)) : undefined;
+			if (limit) return stopRun(spendStop(limit));
+			return outcomeOf(await steps.steps[phase](input, state, run));
+		} catch (error) {
+			// A Spend limit, a 402 or a rejected Personal sign-in stops the session: the step does not run again.
+			if (error instanceof RunStopError) return stopRun(error.runStop(host.mySignInUrl));
+			if (error instanceof ForgeAccessError) {
+				log(`${error.message}. The Run stopped; the next event starts it again.`);
+				return { end: "failed" };
+			}
+			if (attempt < STEP_ATTEMPTS && isTransientError(error)) {
+				log(`Run ${run.runName}: the step ${phase} failed, and runs again`, error);
+				await new Promise((resolve) => setTimeout(resolve, STEP_RETRY_DELAYS_MS[attempt - 1]));
+				continue;
+			}
+			log(`Run ${run.runName}: the step ${phase} failed`, error);
+			try {
+				await steps.fail(input, state, run, error);
+			} catch (failure) {
+				log(`Run ${run.runName}: the fail handler of the Steward failed`, failure);
+			}
+			return { end: "failed" };
+		}
+	}
+}
+
+/** A step as the Steward engine sees it: its round runs as a session of the Steward process, and the aggregate keeps the round. */
+function stepRun(options: {
 	readonly instance: InstanceId;
 	readonly id: string;
 	readonly state: StewardSessionState;
-	readonly runtime: Effect.Success<ReturnType<Context.Service.Shape<typeof InstanceRuntimes>["of"]>>;
+	readonly runtime: Runtime;
 	readonly sessions: Sessions;
 	readonly agents: Context.Service.Shape<typeof StewardAgents>;
 	readonly run: RunPromise;
-}): RunContext {
+}): StewardRun {
 	const { instance, id, state, runtime, sessions, agents, run } = options;
 	const runName = state.run;
 	const paidBy = state.paidBy as PaidBy;
@@ -247,17 +328,8 @@ function stepContext(options: {
 			}
 			return answer.value as never;
 		},
-		agentWithin: () => Promise.reject(new Error("A Steward step has no agent with a budget")),
 		releaseWorkspace: (sandboxId) => agents.release(sandboxId),
-		readRecord: (key) => runtime.host.readRecord(key),
-		writeRecord: (key, value) => runtime.host.writeRecord(key, value),
-		async updateRecord(key, change) {
-			const value = change(await runtime.host.readRecord(key));
-			await runtime.host.writeRecord(key, value);
-			return value;
-		},
 		now: runtime.now,
-		events: async () => [],
 		agentError: async (key) => errors.get(key),
 	};
 }
@@ -424,22 +496,10 @@ export async function stewardToolScope(sessions: Sessions, run: RunPromise, roun
 	};
 }
 
-/** The setup scripts of a session answer the old record key `<Run name>/setup-scripts` (`recordOf`). */
-export const stewardLegacyReader = legacyReader(
-	Effect.gen(function* () {
-		const late = yield* LateDomain;
-		return {
-			name: "steward",
-			answers: (key: string) => /#\d+\/steward(?:\/\d+)?\/setup-scripts$/.test(key),
-			read: (instance: InstanceId, key: string) =>
-				Effect.promise(async () => {
-					const { stewardSessions, run } = await late.clients;
-					const runName = key.slice(0, -"/setup-scripts".length);
-					const id = pullRequestOf(instance, runName);
-					if (id === undefined) return [];
-					const state = await run(stewardSessions.get(id));
-					return (state.run === runName ? state.setupScripts : []) as unknown as Json;
-				}),
-		};
-	}),
-);
+/** The setup scripts of the rounds of the Steward session `runName`, for the Run page; none for a session that is not the last one. */
+export async function stewardSetupScripts(sessions: Sessions, run: RunPromise, instance: InstanceId, runName: string): Promise<readonly SetupScriptRun[]> {
+	const id = pullRequestOf(instance, runName);
+	if (id === undefined) return [];
+	const state = await run(sessions.get(id));
+	return state.run === runName ? (state.setupScripts as readonly SetupScriptRun[]) : [];
+}

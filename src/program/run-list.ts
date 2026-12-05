@@ -1,15 +1,15 @@
 // The Run list: one row for each Run of an Instance, for the dashboard. It folds the events of the aggregates that hold
-// Runs into one view per Instance, so the dashboard reads one key and not every aggregate. The Runs of the step engine
-// feed it from the pull request aggregate. A Run kind that moves to a saga feeds it from the events of its own aggregate:
-// add that aggregate to `from`, add its events to `keyOf` and `evolve`, and bump `version`. The Repo aggregate feeds the
-// Repo config checks and the Merge queue stamps. The ClassifierRun aggregate feeds the Classifier runs.
+// Runs into one view per Instance, so the dashboard reads one key and not every aggregate. Each Run kind feeds it from
+// the events of its own aggregate: the Repo aggregate feeds the Repo config checks, the Merge queue stamps and the
+// Policy change Runs; the ApprovalsQueue the Approvals evaluations; the ClassifierRun, ReviewRun and StewardSession
+// aggregates their Runs. A new Run kind adds its aggregate to `from`, its events to `keyOf` and `evolve`, and bumps
+// `version`.
 import * as Domain from "@alchemy.run/domain";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { ApprovalsQueue } from "../approvals/approvals-state.ts";
 import { ClassifierRun } from "../approvals/classifier-run.ts";
 import { instanceOfKey } from "./instance-id.ts";
-import { PullRequest } from "./pull-request.ts";
 import { Repo, type RepoRunOutcome } from "./repo.ts";
 import { StewardSession } from "./steward-session.ts";
 import { REVIEW_KIND, ReviewRun } from "./review-run.ts";
@@ -18,9 +18,8 @@ import { REVIEW_KIND, ReviewRun } from "./review-run.ts";
 const RunListStatus = Schema.Literals(["running", "waiting", "completed", "stopped", "failed"]);
 
 /**
- * One Run. `kind`: the Run kind, as the workflow name of the step engine (`openship.review`). `owner`: the aggregate
- * that holds the Run. A Run of the step engine keeps its `input`, and the dashboard reads its account from the
- * workflow. A saga Run names its account in `repo`, `pullRequest`, `headSha` and `agent`.
+ * One Run. `kind`: the Run kind, as the dashboard and its URLs name it (`openship.review`). `owner`: the aggregate
+ * that holds the Run. A Run names its account in `repo`, `pullRequest`, `headSha` and `agent`.
  */
 export const RunRow = Schema.Struct({
 	kind: Schema.String,
@@ -76,15 +75,10 @@ function repoRunRow(kind: string, source: { readonly id: string }, event: { read
 
 /** The Runs of each Instance, keyed by the Instance id. */
 export class RunList extends Domain.View("RunList", {
-	version: 5,
-	from: [PullRequest, Repo, StewardSession, ApprovalsQueue, ClassifierRun, ReviewRun],
+	version: 6,
+	from: [Repo, StewardSession, ApprovalsQueue, ClassifierRun, ReviewRun],
 	key: Schema.String,
 	keyOf: {
-		RunStarted: instanceOf,
-		StepRecorded: instanceOf,
-		RunWoke: instanceOf,
-		RunSignalled: instanceOf,
-		RunEnded: instanceOf,
 		ConfigCheckRequested: instanceOf,
 		ConfigCheckEnded: instanceOf,
 		StampRequested: instanceOf,
@@ -105,24 +99,6 @@ export class RunList extends Domain.View("RunList", {
 	state: RunListState,
 	initial: { runs: {} },
 	evolve: {
-		RunStarted: (state, event, { source }) => ({
-			runs: {
-				...state.runs,
-				[event.run]: {
-					kind: event.workflow,
-					owner: source.id,
-					status: "running" as const,
-					input: event.input,
-					paidBy: event.paidBy,
-					...(event.at !== undefined && { startedAt: event.at }),
-				},
-			},
-		}),
-		StepRecorded: (state, event) => changed(state, event.run, { status: event.sleep === undefined ? "running" : "waiting" }),
-		RunWoke: (state, event) => changed(state, event.run, { status: "running" }),
-		RunSignalled: (state, event) => (event.woke ? changed(state, event.run, { status: "running" }) : state),
-		RunEnded: (state, event) =>
-			changed(state, event.run, { status: event.outcome === "done" ? "completed" : event.outcome, ...(event.at !== undefined && { endedAt: event.at }) }),
 		ConfigCheckRequested: (state, event, { source }) => ({
 			runs: { ...state.runs, [event.run]: repoRunRow("openship.repo-config-check", source, event, event.pullRequest) },
 		}),

@@ -27,7 +27,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as TestClock from "effect/testing/TestClock";
 import { ControlPlane } from "../../src/program/control-plane.ts";
 import { instanceOfKey } from "../../src/program/instance-id.ts";
-import { PullRequest, WakeRun } from "../../src/program/pull-request.ts";
 import { ObjectName } from "../../src/program/review-agents.ts";
 import { type CutRun, HostStops } from "../../src/program/saga-runs.ts";
 
@@ -88,31 +87,6 @@ export class KeptState {
 			}),
 		});
 	}
-}
-
-/**
- * Wake each Run that was carrying out a step when the Instance stopped. A durable host delivers again the event whose
- * policy run a stop cut off; the in-memory platform does not, so the harness sends the command that the Run would
- * have got. A Run that sleeps gets its scheduled wake again.
- */
-export function resumeRuns(domain: InMemoryDomain) {
-	return Effect.gen(function* () {
-		const prs = yield* PullRequest;
-		const ids = new Set(domain.control.commits.filter((c) => c.aggregate === "PullRequest").map((c) => c.id));
-		for (const id of ids) {
-			const { runs } = yield* prs.get(id);
-			for (const [run, found] of Object.entries(runs)) {
-				if (found.status !== "running") continue;
-				const wake = new WakeRun({ pullRequest: id, run, steps: found.steps });
-				if (found.sleep === undefined) yield* prs.send(wake);
-				// A stop can come after the step that sleeps and before the policy armed its wake. Arm it again, with the
-				// command id that `RunSteps` gives, so a wake that is armed stays one wake.
-				else if (found.sleep.until !== undefined) {
-					yield* prs.schedule(wake, { at: DateTime.makeUnsafe(found.sleep.until), commandId: `wake/${run}/${found.steps}` });
-				}
-			}
-		}
-	}).pipe(Effect.orDie);
 }
 
 /**

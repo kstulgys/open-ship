@@ -14,7 +14,7 @@ import { type SandboxHandle, Sandboxes } from "@alchemy.run/ai/Sandbox";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type { Clock } from "../runs/workflow.ts";
+import type { Clock } from "../shared/clock.ts";
 import type { InstanceConfig, SandboxEnvironment } from "../instance-config/instance-config.ts";
 import { sandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { createSandboxBackend, type ExecTarget, type Sandbox, type SandboxBackend } from "../sandbox/sandbox.ts";

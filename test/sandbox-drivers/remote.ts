@@ -5,7 +5,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Clock } from "../../src/runs/workflow.ts";
+import type { Clock } from "../../src/shared/clock.ts";
 import { createSandboxBackend } from "../../src/sandbox/sandbox.ts";
 import { FakeRemoteSandboxes } from "../harness/fake-remote-sandboxes.ts";
 import { type DriverCase, sandboxSettings } from "./driver-case.ts";

@@ -47,7 +47,7 @@ describe("The Steward sessions of a pull request", () => {
 		const runs = (await browser.json("/")).runs as { name: string; workflow: string; status: string }[];
 		const steward = runs.filter((r) => r.workflow === "openship.steward").map((r) => [r.name, r.status]);
 		expect(steward.sort()).toEqual([
-			["acme/app#131/steward", "completed"],
+			["acme/app#131/steward", "stopped"],
 			["acme/app#131/steward/2", "waiting"],
 		]);
 		expect(open.steward.calls).toBe(0);

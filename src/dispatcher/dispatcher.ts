@@ -28,7 +28,7 @@ import {
 	type ReviewCommentEvent,
 	type ReviewEvent,
 } from "../forge/webhooks.ts";
-import type { SignalRunResult } from "../runs/workflow.ts";
+import type { SignalRunResult } from "../runs/start.ts";
 import { type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
 import { createAgentGate } from "./agent-gate.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
@@ -50,7 +50,7 @@ export interface DispatchTargets {
 	setReviewSubscription(pr: PullRequestRef, payer: string | null): Promise<void>;
 	/**
 	 * Start a Steward session on a pull request: a person with write access asked, or the Repo config's Steward mode.
-	 * The Durable runtime calls `spendStopped` only when the Instance Credential may pay for it.
+	 * The Steward session calls `spendStopped` only when the Instance Credential may pay for it.
 	 */
 	startSteward(request: StewardRequest, spendStopped: SpendStopped): Promise<StewardRequestResult>;
 	/** Send an event to the Steward session of a pull request, when one runs; `no-run` when none runs. */

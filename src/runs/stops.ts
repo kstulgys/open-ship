@@ -1,6 +1,6 @@
 // Why a Run ends before its next step: a Spend limit, a Run that nothing pays for, a Personal sign-in that the
-// provider rejected, or a model call that the provider refused with HTTP 402. The Run host stops the Run with the
-// workflow's `stop`, or pauses it with `pause` when the limit can lift later.
+// provider rejected, or a model call that the provider refused with HTTP 402. The saga or the session of the Run
+// stops the Run, or pauses it when the limit can lift later.
 import type { PaidBy } from "../models/models.ts";
 import type { SpendStop } from "../spend/spend.ts";
 

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import * as Pi from "@alchemy.run/pi";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as EffectTestClock from "effect/testing/TestClock";
 import { stringify } from "yaml";
 import { instanceConfigSource, loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
@@ -14,7 +15,7 @@ import type { SubmittedReviewState } from "../../src/forge/forge.ts";
 import {
 	type PullRequestFinding,
 	readPullRequestFindings,
-	type ReadRecord,
+	type ReviewRecords,
 	readRecordedFindings,
 	readReviewOfHead,
 	readReviewRunResult,
@@ -25,16 +26,17 @@ import {
 import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakePush, type FakeReviewComment } from "./fake-forge.ts";
 import { selfHostConfigSource } from "../../src/program/config-source.ts";
 import { SELF_HOSTED } from "../../src/program/instance-id.ts";
-import { InstanceRuntimes, ProgramOptions, RunRecords, reviewProgram } from "../../src/program/review-program.ts";
+import { InstanceRuntimes, ProgramOptions, reviewProgram } from "../../src/program/review-program.ts";
 import type { InstanceSpend } from "../../src/program/instance-store.ts";
 import type { PersonalSignIns } from "../../src/models/models.ts";
 import { serveProgram } from "../../src/program/serve.ts";
 import { importDataFolder } from "../../src/program/import-0-3.ts";
 import { instanceDeviceId, personalSignInsCommand, type SignInCommand, subscriptionSignInsOf } from "../../src/program/sign-in-commands.ts";
 import { InstanceAggregate, instanceAggregateId } from "../../src/program/instance-aggregate.ts";
+import { RunList } from "../../src/program/run-list.ts";
 import type { SignInStore } from "../../src/models/sign-in-store.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
-import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeRuns, resumeSagas } from "./program-hosts.ts";
+import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeSagas } from "./program-hosts.ts";
 import { deliveryPending, resumeDeliveries } from "./delivery-hosts.ts";
 import { resumeStewardSessions } from "../../src/program/steward-work.ts";
 import { TestClock } from "./test-clock.ts";
@@ -155,8 +157,10 @@ export class TestInstance {
 	/** The control plane of the Instance program. */
 	readonly #controlPlane = new InMemoryControlPlane();
 	#instance: Instance | undefined;
-	/** Reads the Durable records of the running Instance. */
-	#readRecord: ReadRecord | undefined;
+	/** Reads what the Review Runs of the running Instance recorded. */
+	#reviews: ReviewRecords | undefined;
+	/** The names of the Runs that the Run list of the running Instance shows as running. */
+	#runningRuns: (() => Promise<readonly string[]>) | undefined;
 	/** The Personal sign-ins of the running Instance program; `undefined` when the config turns them off. */
 	#programSignIns: PersonalSignIns | undefined;
 	/** Runs `import-0.3` against the running Instance program. */
@@ -324,16 +328,9 @@ export class TestInstance {
 			host: "127.0.0.1",
 			port: 0,
 		});
-		this.#readRecord = (key) =>
-			server.run(
-				Effect.gen(function* () {
-					return yield* (yield* RunRecords).read(SELF_HOSTED, key);
-				}).pipe(Effect.orDie),
-			) as never;
 		await server.run(EffectTestClock.setTime(this.clock.now()));
 		kept.sagas.resumeLate(() => void server.run(resumeSagas(kept)));
 		if (kept.booted) {
-			await server.run(resumeRuns(kept.domain));
 			await server.run(resumeSagas(kept));
 			await server.run(resumeStewardSessions(kept.domain.control.commits.filter((c) => c.aggregate === "StewardSession").map((c) => c.id)));
 			await server.run(resumeDeliveries(kept.domain));
@@ -349,6 +346,15 @@ export class TestInstance {
 			)
 			.catch(() => undefined);
 		this.#programSignIns = runtime?.models.personalSignIns;
+		this.#reviews = runtime?.reviews;
+		this.#runningRuns = async () => {
+			const list = await server.run(
+				Effect.gen(function* () {
+					return Option.getOrUndefined(yield* (yield* RunList).get(SELF_HOSTED));
+				}).pipe(Effect.orDie),
+			);
+			return Object.entries(list?.runs ?? {}).flatMap(([name, row]) => (row.status === "running" ? [name] : []));
+		};
 		const spend: InstanceSpend | undefined = runtime?.spend;
 		// The Spend as the Instance aggregate holds it now, also after a restart.
 		await spend?.read();
@@ -459,7 +465,7 @@ export class TestInstance {
 		return check.externalId;
 	}
 
-	/** The Review of the head commit of `pr`, as the Review result module reads it from the Forge and the Durable records. */
+	/** The Review of the head commit of `pr`, as the Review result module reads it from the Forge and the Review Runs. */
 	async reviewOfHead(pr: FakePullRequest): Promise<ReviewOfHead> {
 		return readReviewOfHead(this.forge, this.#records(), refOf(pr), pr.headSha);
 	}
@@ -469,19 +475,19 @@ export class TestInstance {
 		return readPullRequestFindings(this.forge, refOf(pr), pr.headSha);
 	}
 
-	/** The recorded Findings of the head commit of `pr`, as the Review result module reads them from the Durable records. */
+	/** The recorded Findings of the head commit of `pr`, as the Review result module reads them from the Review Runs. */
 	async recordedFindingsOf(pr: FakePullRequest): Promise<RecordedFinding[]> {
 		return readRecordedFindings(this.#records(), refOf(pr), pr.headSha);
 	}
 
-	/** The recorded result of the Review Run `runName`, as the Review result module reads it from the Durable records. */
+	/** The recorded result of the Review Run `runName`, as the Review result module reads it from the Review Runs. */
 	async reviewRunResult(runName: string): Promise<ReviewRunResult> {
 		return readReviewRunResult(this.#records(), runName);
 	}
 
-	#records(): ReadRecord {
-		if (!this.#readRecord) throw new Error("The Instance is stopped or waits for setup");
-		return this.#readRecord;
+	#records(): ReviewRecords {
+		if (!this.#reviews) throw new Error("The Instance is stopped or waits for setup");
+		return this.#reviews;
 	}
 
 	/** Run `check-config`: one small test call per Credential. */
@@ -550,7 +556,8 @@ export class TestInstance {
 	async stop(): Promise<void> {
 		const instance = this.#instance;
 		this.#instance = undefined;
-		this.#readRecord = undefined;
+		this.#reviews = undefined;
+		this.#runningRuns = undefined;
 		this.#programSignIns = undefined;
 		this.#importData = undefined;
 		this.#signInCommand = undefined;
@@ -765,15 +772,29 @@ export class TestInstance {
 	}
 
 	/**
-	 * Wait until every delivery sent before this call has been handled: a maintainer requests a Review on a new
-	 * pull request in `repo`, and the call returns when that Review has completed. The Review uses the Lens and
-	 * verifier fallback replies when nothing is queued.
+	 * Wait until every delivery sent before this call has been handled, and every Run that ran before this call has
+	 * ended or waits for its next event. A maintainer requests a Review on a new pull request in `repo`, and the call
+	 * waits until that Review has completed. The Review uses the Lens and verifier fallback replies when nothing is
+	 * queued. The sagas of the Runs run side by side, so the sentinel Review can end before an earlier Run: the call
+	 * then also waits until the Run list shows none of the earlier Runs as running.
 	 */
-	async settle(repo = "acme/app"): Promise<void> {
+	async settle(repo = "acme/app", timeoutMs = 10_000): Promise<void> {
+		const before = (await this.#runningRuns?.()) ?? [];
 		const pr = this.forge.addPullRequest({ repo, number: 9000 + ++sentinels });
 		this.forge.setPermission(repo, "sentinel-maintainer", "write");
 		await this.sendComment(pr, "@open-ship review", { author: "sentinel-maintainer" });
 		await this.reviewCompleted(pr);
+		// A Run that a delivery before this call started can show in the Run list only after the first read.
+		const sentinel = `${repo}#${pr.number}/`;
+		const earlier = new Set([...before, ...((await this.#runningRuns?.()) ?? [])].filter((name) => !name.startsWith(sentinel)));
+		const deadline = Date.now() + timeoutMs;
+		for (;;) {
+			const running = new Set((await this.#runningRuns?.()) ?? []);
+			const left = [...earlier].filter((name) => running.has(name));
+			if (left.length === 0) return;
+			if (Date.now() > deadline) throw new Error(`settle timed out: these Runs still run: ${left.join(", ")}`);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
 	}
 
 	/**

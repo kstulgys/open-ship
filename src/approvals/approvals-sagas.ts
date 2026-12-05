@@ -17,9 +17,8 @@ import * as Schema from "effect/Schema";
 import { Activity, DurableDeferred } from "effect/workflow";
 import type { PullRequestRef, RepoRef } from "../forge/forge.ts";
 import { type InstanceId, instanceOfKey, objectKey } from "../program/instance-id.ts";
-import { legacyReader } from "../program/legacy-records.ts";
 import { untilStopped } from "../program/saga-runs.ts";
-import type { Json } from "../runs/workflow.ts";
+import type { Json } from "../shared/json.ts";
 import type { ApprovalsRequest, ApprovalsRequests } from "./approvals.ts";
 import {
 	ApprovalsEvaluated,
@@ -303,51 +302,3 @@ export function approvalsFacts(options: {
 		},
 	};
 }
-
-/** The old record keys of the facts of Approvals: `owner/repo#n/<name>`, and `owner/repo#n/<name>/<sha>`. */
-const OLD_KEY = /^([^/#\s]+\/[^/#\s]+#\d+)\/(?:(comment-approvals|vouched|finding-resolutions|withheld|evaluated)|(classifier-reruns|previous|held|classifier-runs)\/([^/]+))$/;
-
-/** The value that the old record `key` would hold, from the facts of Approvals of its pull request. */
-export function oldRecord(state: ApprovalsState, key: string): Json {
-	const match = OLD_KEY.exec(key);
-	if (!match) return null;
-	const [, , name, perCommit, sha = ""] = match;
-	const value = (() => {
-		switch (name ?? perCommit) {
-			case "comment-approvals":
-				return Object.keys(state.commentApprovals).length > 0 ? state.commentApprovals : null;
-			case "vouched":
-				return state.vouched.length > 0 ? state.vouched : null;
-			case "finding-resolutions":
-				return Object.keys(state.resolutions).length > 0 ? state.resolutions : null;
-			case "withheld":
-				return state.withheld;
-			case "evaluated":
-				return state.evaluated;
-			case "classifier-reruns":
-				return state.reruns[sha] ?? null;
-			case "previous":
-				return state.previous[sha] ?? null;
-			case "held":
-				return state.held[sha] ?? null;
-			case "classifier-runs":
-				return state.classifierRuns[sha] ?? null;
-			default:
-				return null;
-		}
-	})();
-	return structuredClone(value ?? null) as Json;
-}
-
-/** Answers the old record keys of the facts of Approvals (`recordOf`) from the `PullRequestApprovals` aggregate. */
-export const approvalsLegacyReader = legacyReader(
-	Effect.gen(function* () {
-		const facts = yield* PullRequestApprovals;
-		return {
-			name: "approvals",
-			answers: (key: string) => OLD_KEY.test(key),
-			read: (instance: InstanceId, key: string) =>
-				Effect.map(facts.get(objectKey(instance, OLD_KEY.exec(key)![1]!)), (state) => oldRecord(state ?? INITIAL_APPROVALS, key)),
-		};
-	}),
-);

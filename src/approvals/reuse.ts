@@ -2,7 +2,7 @@
 // Approvals evaluated, and the built-in Diff Classifier `open-ship/diff` says how the push changed the diff. Each
 // evaluation records its head commit, and what counted on it, for the next push.
 import { createHash } from "node:crypto";
-import type { Json } from "../runs/workflow.ts";
+import type { Json } from "../shared/json.ts";
 import type { ClassifierDefinition, LoadedClassifier } from "./classifiers.ts";
 import { callName, type ClassifierValue, DIFF, diffAnswer, type DiffValue, REPO_CLASSIFIER_PREFIX, callText } from "./conditions.ts";
 import type { CheckResult, EarlierHead, Person } from "./evaluate.ts";

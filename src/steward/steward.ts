@@ -14,8 +14,10 @@
 import { createHash } from "node:crypto";
 import type * as Types from "effect/Types";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
-import { defineAgentOutput, defineHostTool, defineWorkflow, type DurableRuntime, type HostToolCall, type Json, type RunContext, type SignalRunResult, type StartRunResult } from "../runs/workflow.ts";
-import { stopVerb } from "../runs/stops.ts";
+import { type AgentRequest, defineAgentOutput, defineHostTool, type HostToolCall } from "../runs/agents.ts";
+import type { Json } from "../shared/json.ts";
+import type { SignalRunResult, StartRunResult } from "../runs/start.ts";
+import { type RunStop, stopVerb } from "../runs/stops.ts";
 import {
 	canWrite,
 	type CheckFailure,
@@ -29,8 +31,9 @@ import {
 	shortSha,
 } from "../forge/forge.ts";
 import { followUpReplies } from "../review/continuity.ts";
-import { type PullRequestFinding, readPullRequestFindings, readRecordedFindings, type RecordedFinding } from "../review/result.ts";
-import { payerLine } from "../models/models.ts";
+import { type PullRequestFinding, readPullRequestFindings, readRecordedFindings, type RecordedFinding, type ReviewRecords } from "../review/result.ts";
+import { type PaidBy, payerLine } from "../models/models.ts";
+import type { SpendAccount } from "../spend/spend.ts";
 import { errorText } from "../shared/errors.ts";
 import { postCommentOnce } from "../forge/marked-comment.ts";
 import type { SandboxBackend } from "../sandbox/sandbox.ts";
@@ -50,7 +53,6 @@ import {
 	type EndReason,
 	type Failure,
 	type FindingWork as KeptFinding,
-	INITIAL_WORK,
 	type ReviewCommentWork,
 	type StewardEvent,
 	type StewardStop,
@@ -142,8 +144,63 @@ export interface StewardSessions {
 	recordSetupScript(pr: PullRequestRef, session: string, entry: SetupScriptRun): Promise<void>;
 }
 
+/**
+ * One step of a Steward session as the `StewardWork` sagas run it: the session, its Payer, its round agent and the
+ * Instance clock.
+ */
+export interface StewardRun {
+	/** The Run name of the session. */
+	readonly runName: string;
+	/** What pays for the model calls of the session, as decided when it started. */
+	readonly paidBy: PaidBy;
+	/**
+	 * Run the round agent until it calls its output tool, and return the value; `undefined` when it ended without one. A
+	 * Spend limit, a 402 or a rejected Personal sign-in throws a `RunStopError`.
+	 */
+	agent<T>(key: string, request: AgentRequest<T>): Promise<T | undefined>;
+	/** Why the agent of `key` ended with no output: the model error, with no secret in it; `undefined` when none is known. */
+	agentError(key: string): Promise<string | undefined>;
+	/** Drop the connection to a Sandbox that the step is about to remove. */
+	releaseWorkspace(sandboxId: string): void;
+	/** The Instance clock, in epoch milliseconds. */
+	now(): number;
+}
+
+/** What a step of a session does next: run the step `next` with `state`, or end the session. */
+export type StewardStepResult = { readonly next: string; readonly state: StewardWork } | { readonly done: true };
+
+/** The steps of a session, by the names that the status of the `StewardSession` aggregate gives (`phaseOf`). */
+export type StewardPhase = "start" | "look" | "update" | "fix" | "end";
+
+type StewardStep = (input: StewardInput, state: StewardState, run: StewardRun) => Promise<StewardStepResult>;
+
+/**
+ * The step code of a Steward session. Before a step that is not `free`, the saga checks the Spend: at a limit that can
+ * lift later it runs `pause`, at any other stop it runs `stop` and the session ends. A step that fails after its
+ * attempts runs `fail`, and the session ends. `stop`, `pause` and `fail` may run again after a restart, so their
+ * Forge writes look before they write.
+ */
+export interface StewardSteps {
+	/** The Agent, Repo and pull request that the model calls of a session spend on. */
+	account(input: StewardInput): SpendAccount;
+	/** The Model roles that a session calls. They decide what pays. */
+	readonly roles: readonly ModelRoleName[];
+	/** The steps that make no model call, so a Spend limit does not stop them. */
+	readonly free: readonly StewardPhase[];
+	readonly steps: Readonly<Record<StewardPhase, StewardStep>>;
+	/** Clean up and tell the pull request why the session stopped. */
+	stop(input: StewardInput, state: StewardState, run: StewardRun, stop: RunStop): Promise<void>;
+	/** A limit that can lift later (`RunStop.pausable`) stopped the step: the session waits, with the work that it holds. */
+	pause(input: StewardInput, state: StewardState, run: StewardRun, stop: RunStop): Promise<StewardStepResult>;
+	/** Complete what the session owns on the Forge after a step that failed, and say why the session ended. */
+	fail(input: StewardInput, state: StewardState, run: StewardRun, error: unknown): Promise<void>;
+}
+
 export interface StewardEngine {
-	readonly workflows: readonly ReturnType<typeof defineWorkflow<any, any>>[];
+	/** The step code of a session. */
+	readonly session: StewardSteps;
+	/** The same engine on another Forge: a saga step gives the Forge External System. */
+	withForge(forge: Forge): StewardEngine;
 	readonly outputs: readonly ReturnType<typeof defineAgentOutput<any>>[];
 	readonly tools: readonly ReturnType<typeof defineHostTool<any>>[];
 	/**
@@ -151,11 +208,11 @@ export interface StewardEngine {
 	 * When a session runs already, it looks at the pull request again.
 	 */
 	/** Start a session, or wake the running one. `spendStopped`: the Spend check before a start. */
-	request(runtime: DurableRuntime, request: StewardRequest, spendStopped?: () => Promise<boolean>): Promise<StewardRequestResult>;
+	request(request: StewardRequest, spendStopped?: () => Promise<boolean>): Promise<StewardRequestResult>;
 	/** Send an event to the session of a pull request; `no-run` when no session runs. */
-	signal(runtime: DurableRuntime, pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<SignalRunResult>;
+	signal(pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<SignalRunResult>;
 	/** A branch moved: each session whose pull request has this base branch looks for a merge conflict. */
-	baseMoved(runtime: DurableRuntime, repo: RepoRef, branch: string, deliveryId: string): Promise<void>;
+	baseMoved(repo: RepoRef, branch: string, deliveryId: string): Promise<void>;
 }
 
 /** Each comment the Steward posts ends with a marker, so a Run that resumes edits nothing twice. */
@@ -303,6 +360,8 @@ export function createStewardEngine(options: {
 	readonly authorizePush?: (push: PushRequest) => Promise<void>;
 	/** The Steward sessions of the Instance. */
 	readonly sessions: StewardSessions;
+	/** What the Review Runs recorded: a session reads the Findings that a Review recorded before its Check completed. */
+	readonly reviews: ReviewRecords;
 }): StewardEngine {
 	const { forge, sandboxes, triggerPhrase, sessions } = options;
 	const log = options.log ?? ((message: string, error?: unknown) => console.error(message, error));
@@ -320,7 +379,7 @@ export function createStewardEngine(options: {
 	 * config: it works after a restart also when the Repo config on the base branch cannot be read. The host mirror is
 	 * removed also when the destroy fails.
 	 */
-	async function disposeWorkspace(run: RunContext, sandboxId: string): Promise<void> {
+	async function disposeWorkspace(run: StewardRun, sandboxId: string): Promise<void> {
 		run.releaseWorkspace(sandboxId);
 		await workspaces.remove(sandboxId);
 	}
@@ -329,7 +388,7 @@ export function createStewardEngine(options: {
 	 * Remove the Sandbox and the host mirror of a round at an end of the session or after an error. An error of the
 	 * destroy is logged and not thrown, so it does not hide the first error, and the end goes on.
 	 */
-	async function disposeAtEnd(run: RunContext, sandboxId: string): Promise<void> {
+	async function disposeAtEnd(run: StewardRun, sandboxId: string): Promise<void> {
 		try {
 			await disposeWorkspace(run, sandboxId);
 		} catch (error) {
@@ -341,7 +400,7 @@ export function createStewardEngine(options: {
 	 * Run `body`, then remove the Sandbox and the host mirror of `sandboxId`. When `body` throws, its error is the one
 	 * that the step throws: an error of the destroy is only logged.
 	 */
-	async function withWorkspace<T>(run: RunContext, sandboxId: string, body: () => Promise<T>): Promise<T> {
+	async function withWorkspace<T>(run: StewardRun, sandboxId: string, body: () => Promise<T>): Promise<T> {
 		let result: T;
 		try {
 			result = await body();
@@ -523,51 +582,45 @@ export function createStewardEngine(options: {
 		},
 	});
 
-	const session = defineWorkflow<StewardInput, StewardState>({
-		name: "openship.steward",
-		version: 2,
-		start: "start",
-		initial: () => INITIAL_WORK as StewardState,
-		spend: {
-			account: (input) => ({
-				agent: "steward",
-				repo: `${input.owner}/${input.repo}`,
-				pullRequest: input.number,
-				...(input.baseRef !== undefined && { baseRef: input.baseRef }),
-			}),
-			roles: () => [role],
-			// Only a round makes model calls.
-			free: ["start", "look", "update", "end"],
-			async stop(input, state, run, stop) {
-				await clearLabels(input);
-				await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
-				await disposeAtEnd(run, sandboxIdOf(`${run.runName} round ${state.round}`));
-				await releaseHead(input, state);
-			},
-			/**
-			 * A monthly Spend limit or an HTTP 402 stopped a round or the start of one: the session is Paused. It keeps its watching label
-			 * and the work it holds, says once why it waits, and sleeps until an event wakes it.
-			 */
-			async pause(input, state, run, stop) {
-				await disposeAtEnd(run, sandboxIdOf(`${run.runName} round ${state.round}`));
-				await setLabel(input, STEWARD_WORKING_LABEL, false);
-				let next = state;
-				if (!state.paused) {
-					const pauses = (state.pauses ?? 0) + 1;
-					await postOnce(
-						run,
-						input,
-						`pause ${pauses}`,
-						`**Open Ship Steward** paused: ${stop.message}\n\nThe session did not end. A push, a comment, a Command or a failing check wakes it. When Spend allows, it works on what it holds; when not, it sleeps again with no new comment. \`${triggerPhrase} stop\` ends the session, and it ends after 7 days with no activity.`,
-					);
-					next = { ...state, paused: true, pauses };
-				}
-				// A new round number: a round that the limit stopped keeps its model call under the old one.
-				return {
-					next: "wait",
-					state: { ...next, round: state.round + 1, head: null, recheckAt: null, mergeChecks: 0, idleUntil: run.now() + STEWARD_IDLE_MS },
-				};
-			},
+	const session: StewardSteps = {
+		account: (input) => ({
+			agent: "steward",
+			repo: `${input.owner}/${input.repo}`,
+			pullRequest: input.number,
+			...(input.baseRef !== undefined && { baseRef: input.baseRef }),
+		}),
+		roles: [role],
+		// Only a round makes model calls.
+		free: ["start", "look", "update", "end"],
+		async stop(input, state, run, stop) {
+			await clearLabels(input);
+			await postOnce(run, input, "end spend", `**Open Ship Steward** ${stopVerb(stop)}: ${stop.message}`);
+			await disposeAtEnd(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+			await releaseHead(input, state);
+		},
+		/**
+		 * A monthly Spend limit or an HTTP 402 stopped a round or the start of one: the session is Paused. It keeps its watching label
+		 * and the work it holds, says once why it waits, and sleeps until an event wakes it.
+		 */
+		async pause(input, state, run, stop) {
+			await disposeAtEnd(run, sandboxIdOf(`${run.runName} round ${state.round}`));
+			await setLabel(input, STEWARD_WORKING_LABEL, false);
+			let next = state;
+			if (!state.paused) {
+				const pauses = (state.pauses ?? 0) + 1;
+				await postOnce(
+					run,
+					input,
+					`pause ${pauses}`,
+					`**Open Ship Steward** paused: ${stop.message}\n\nThe session did not end. A push, a comment, a Command or a failing check wakes it. When Spend allows, it works on what it holds; when not, it sleeps again with no new comment. \`${triggerPhrase} stop\` ends the session, and it ends after 7 days with no activity.`,
+				);
+				next = { ...state, paused: true, pauses };
+			}
+			// A new round number: a round that the limit stopped keeps its model call under the old one.
+			return {
+				next: "wait",
+				state: { ...next, round: state.round + 1, head: null, recheckAt: null, mergeChecks: 0, idleUntil: run.now() + STEWARD_IDLE_MS },
+			};
 		},
 		async fail(input, state, run, error) {
 			await clearLabels(input);
@@ -629,7 +682,7 @@ export function createStewardEngine(options: {
 				const comments = state.reviewComments ?? [];
 				const threaded = threadFindings(await readPullRequestFindings(forge, prOf(input), pull.headSha));
 				// The recorded Findings, not the Check: the Review wakes the Steward before its Check completes.
-				const inBody = bodyFindings(await readRecordedFindings((key) => run.readRecord(key), prOf(input), pull.headSha));
+				const inBody = bodyFindings(await readRecordedFindings(options.reviews, prOf(input), pull.headSha));
 				const findings = [...threaded, ...inBody].filter((f) => !state.attempted.includes(findingKey(f.threadId)));
 				// An answer for an earlier head commit is out of date: the Approvals Check of the new one sends its own.
 				const classifiers = (state.classifiers ?? []).filter((c) => c.headSha === pull.headSha && !state.attempted.includes(classifierKey(c)));
@@ -807,7 +860,7 @@ export function createStewardEngine(options: {
 				return { done: true };
 			},
 		},
-	});
+	};
 
 	/**
 	 * The session has ended: free the disk space that the exports of the head branch keep on the host. Only disk space
@@ -843,7 +896,7 @@ export function createStewardEngine(options: {
 		await setLabel(input, STEWARD_LABEL, false);
 	}
 
-	async function postOnce(run: RunContext, input: StewardInput, key: string, body: string): Promise<void> {
+	async function postOnce(run: StewardRun, input: StewardInput, key: string, body: string): Promise<void> {
 		const pr = prOf(input);
 		const marker = `<!-- ${MARKER}: ${run.runName} ${key} -->`;
 		if ((await forge.listComments(pr)).some((c) => c.body.includes(marker))) return;
@@ -867,7 +920,7 @@ export function createStewardEngine(options: {
 	 */
 	async function startRound(
 		input: StewardInput,
-		run: RunContext,
+		run: StewardRun,
 		pull: PullRequest,
 		state: StewardState,
 	): Promise<{ next: "fix" | "look"; state: StewardState }> {
@@ -899,10 +952,11 @@ export function createStewardEngine(options: {
 	}
 
 	return {
-		workflows: [session],
+		session,
+		withForge: (other) => createStewardEngine({ ...options, forge: other }),
 		outputs: [StewardDone],
 		tools: [push, reply, rerun],
-		async request(runtime, request, spendStopped) {
+		async request(request, spendStopped) {
 			const pull = await forge.getPullRequest(request.pr);
 			if (!pull.open) return "refused";
 			const refusal = await refusalOf(forge, request.pr, pull);
@@ -923,7 +977,7 @@ export function createStewardEngine(options: {
 				...(spendStopped && { spendStopped }),
 			});
 		},
-		async signal(runtime, pr, deliveryId, event) {
+		async signal(pr, deliveryId, event) {
 			const result = await sessions.signal(pr, deliveryId, event);
 			// An instruction reaches only a running session; without one, the person learns that nothing took it.
 			// A reply in a bot's thread is a review comment for the person, so it gets no such comment.
@@ -937,7 +991,7 @@ export function createStewardEngine(options: {
 			}
 			return result;
 		},
-		async baseMoved(_runtime, repo, branch, deliveryId) {
+		async baseMoved(repo, branch, deliveryId) {
 			for (const number of await sessions.onBase(repo, branch)) {
 				await sessions.signal({ repo, number }, `${deliveryId}/${number}`, { type: "look" });
 			}
