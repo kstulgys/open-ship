@@ -33,7 +33,7 @@ sandbox:
 
 ## E2B
 
-The `e2b` backend runs each round of a Steward session in an [E2B](https://e2b.dev) Sandbox. It needs no Docker daemon, so it works on Railway, Fly and Kubernetes (see [ADR 0006](../adr/0006-sandboxes-off-the-instance-host.md)). Make an E2B API key in your E2B account and put it in the Instance environment:
+The `e2b` backend runs each round of a Steward session in an [E2B](https://e2b.dev) Sandbox. It needs no Docker daemon, so it works on Fly, Hetzner and Kubernetes (see [ADR 0006](../adr/0006-sandboxes-off-the-instance-host.md)). Make an E2B API key in your E2B account and put it in the Instance environment:
 
 ```yaml
 sandbox:

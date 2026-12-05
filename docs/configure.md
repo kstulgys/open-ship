@@ -4,7 +4,7 @@
 
 There are two ways to create the GitHub App. Both send the same manifest to GitHub, so the app gets the same permissions and events:
 
-- The setup page of the deployed Instance. Use it when you cannot run Docker on your computer, for example on Fly or Railway.
+- The setup page of the deployed Instance. Use it when you cannot run Bun or Docker on your computer.
 - The `setup` command on your computer or on the Instance host.
 
 A Control plane that runs Instances for many teams can hold the GitHub App in place of the Instance. The Instance then gets its installation tokens from a token broker and holds no App private key. See [GitHub tokens from a token broker](hosting/token-broker.md).
@@ -18,7 +18,7 @@ When the Instance config does not exist, or sets no `github.app_id`, and the dat
 3. Open the setup URL. Without the token, or with a wrong one, the page answers 403. The page takes the public URL from the address in your browser. To change it, or to create the app in an organization, use **Change the settings**.
 4. Select **Continue to GitHub**, check the app name, and select **Create GitHub App**. GitHub sends you back to `<public URL>/setup/callback`. The Instance refuses a callback with a state value that does not come from the Setup token, and then writes nothing.
 5. The Instance writes the keys to `<data_dir>/github-app/` as `setup` does. When the Instance config is a file that the Instance can write, it sets the `github` keys in that file as `setup` does. When the file does not exist, it creates it from the example, with `data_dir` set to the data folder of setup state (`./data` next to the config file by default). When the Instance config comes from `OPEN_SHIP_CONFIG_YAML` or from a file that the Instance cannot write, the Instance does not change the config. Then it deletes the Setup token file.
-6. Restart the Instance, and install the app on your Repos from the link on the page. On Fly, restart with `fly apps restart <app>`. On Railway, a restart is a redeploy of the service.
+6. Restart the Instance, and install the app on your Repos from the link on the page. On an Instance stack, see [The GitHub App on an Instance stack](hosting.md#the-github-app-on-an-instance-stack). With Docker Compose, run `docker compose restart`.
 
 At start, when the Instance config sets no `github.app_id`, the Instance looks in `<data_dir>/github-app/`. When `app.json` and the two key files are there, the Instance uses that GitHub App: `app_id` from `app.json`, and `private_key_file` and `webhook_secret_file` from that folder. A `github` key that the config sets, such as `base_url`, stays. With a `dashboard` block, the client ID and the client secret also come from that folder, when the block does not set them. `check-config` reads the config in the same way, and prints `GitHub App <id> from <data_dir>/github-app, where setup wrote it`.
 

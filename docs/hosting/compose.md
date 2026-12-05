@@ -1,11 +1,11 @@
 # VPS with Docker Compose
 
-This page runs the prebuilt image (see [Prebuilt image](../hosting.md#prebuilt-image)) under Docker Compose on a Linux VPS. The example host is Ubuntu 24.04 LTS at any provider, on amd64 or arm64. The image has a build for each. You need no copy of this repository, and you build nothing on the VPS. The volume `open-ship-data` keeps the data at `/data`. The Instance config is a file next to the compose file. The container reads this file but cannot change it. Caddy runs in the same compose file. It gets an HTTPS certificate for a domain that points at the VPS. The setup page of the Instance creates the GitHub App.
+This page runs the prebuilt image (see [Prebuilt image](../hosting.md#prebuilt-image)) under Docker Compose on a Linux VPS, with no Instance stack. To deploy an Instance stack on a VPS, follow [tutorial 09](../tutorials/09-vps.md). The example host is Ubuntu 24.04 LTS at any provider, on amd64 or arm64. The image has a build for each. You need no copy of this repository, and you build nothing on the VPS. The volume `open-ship-data` keeps the data at `/data`. The Instance config is a file next to the compose file. The container reads this file but cannot change it. Caddy runs in the same compose file. It gets an HTTPS certificate for a domain that points at the VPS. The setup page of the Instance creates the GitHub App.
 
 You need:
 
 - A VPS with Ubuntu 24.04 LTS and a public IP address. You need SSH access as a user that can run `sudo`.
-- A domain or a subdomain that you can point at the VPS. The example is `open-ship.example.com`. With no domain, leave out step 3, the `caddy` service and the `Caddyfile`. Then give the Instance a public URL with Tailscale Funnel, as step 5 of [tutorial 08](../tutorials/08-home-server.md) does.
+- A domain or a subdomain that you can point at the VPS. The example is `open-ship.example.com`. With no domain, leave out step 3, the `caddy` service and the `Caddyfile`. Then give the Instance a public URL with Tailscale Funnel, as [A public URL](docker.md#a-public-url) tells.
 - A model API key.
 
 1. Install Docker Engine and the Compose plugin, as [Install Docker Engine on Ubuntu](https://docs.docker.com/engine/install/ubuntu/) tells. Docker Engine starts at boot.
@@ -37,7 +37,7 @@ You need:
    # compose.yaml
    services:
      open-ship:
-       image: ghcr.io/kstulgys/open-ship:0.3.14
+       image: ghcr.io/kstulgys/open-ship:0.5.0
        restart: unless-stopped
        ports:
          - "127.0.0.1:3000:3000"
@@ -67,10 +67,10 @@ You need:
      caddy-data:
    ```
 
-   - The `open-ship` service is the same as on the [Home server page](home-server.md). `image` is a version tag, so a restart does not change the version. To deploy a newer version, see [Deploy a newer version](#deploy-a-newer-version).
+   - `image` is a version tag, so a restart does not change the version. To deploy a newer version, see [Deploy a newer version](#deploy-a-newer-version).
    - `restart: unless-stopped` starts the container again after a crash and when the VPS boots.
    - `replicas: 1` keeps one container (see [Run one replica only](../hosting.md#run-one-replica-only)).
-   - The volume `open-ship-data` keeps the SQLite storage, the Setup token and the GitHub App keys at `/data`. Docker makes it owned by the `bun` user of the image, so you need no `chown`. The `name` line keeps the name `open-ship-data`. The backup commands of the Home server page use this name.
+   - The volume `open-ship-data` keeps the SQLite storage, the Setup token and the GitHub App keys at `/data`. Docker makes it owned by the `bun` user of the image, so you need no `chown`. The `name` line keeps the name `open-ship-data`. The backup commands of [With Docker Compose](backup.md#with-docker-compose) use this name.
    - `:ro` mounts the Instance config read-only, and `OPEN_SHIP_CONFIG` gives its path in the container.
    - Port 3000 opens only on `127.0.0.1`. Only Caddy and the commands on the VPS reach it.
    - The `caddy` service publishes ports 80 and 443. It gets the certificate and renews it before it expires. The volume `caddy-data` keeps the certificates. Thus a new Caddy container does not ask Let's Encrypt for a new certificate. Let's Encrypt limits how many certificates it gives for one name in a week.
@@ -186,13 +186,70 @@ Caddy makes the whole Instance public at `https://open-ship.example.com`. The na
 
 From the internet, only ports 80 and 443 of Caddy and port 22 of SSH answer. Port 3000 opens only on `127.0.0.1` of the VPS.
 
-## The Steward on a VPS
+## The Steward with Docker Compose
 
-The VPS has a Docker daemon, so the Steward can run its Sandboxes there with the `docker` Sandbox backend. You need no account with a hosted Sandbox service. Follow [The Steward on a home server](home-server.md#the-steward-on-a-home-server) with its Linux values. The group ID of the socket is then the ID of the `docker` group of the VPS, such as `999`. The compose part of that section goes into the `open-ship` service of step 4 in the same way.
+The VPS has a Docker daemon, so the Steward can run its Sandboxes there with the `docker` Sandbox backend. You need no account with a hosted Sandbox service. The Instance starts one Sandbox for each Steward round through the Docker socket. For this, the `open-ship` container needs the socket and the group that owns it.
+
+> [!WARNING]
+> RISK: the Docker socket gives root on the host to anything that can write to it. Only the Instance process uses it. The model commands run inside the Sandbox containers and never see it (see [Docker socket](../steward/sandbox.md#docker-socket)).
+
+1. Find the ID of the group that owns the socket in a container. This command prints it:
+
+   ```sh
+   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock alpine stat -c %g /var/run/docker.sock
+   ```
+
+   On Ubuntu, expect the ID of the `docker` group of the VPS, such as `999`. Add the ID to `.env`:
+
+   ```sh
+   DOCKER_GID=<group ID>
+   ```
+
+   **Done when:** `.env` has the line `DOCKER_GID=<group ID>`, with the ID that the command printed.
+
+2. Add the socket and the group to the `open-ship` service in `compose.yaml`:
+
+   ```yaml
+   # compose.yaml (part): add the socket line and group_add, keep the other lines
+   services:
+     open-ship:
+       volumes:
+         - open-ship-data:/data
+         - ./open-ship.yml:/config/open-ship.yml:ro
+         - /var/run/docker.sock:/var/run/docker.sock
+       group_add:
+         - "${DOCKER_GID:?set DOCKER_GID in .env}"
+   ```
+
+   **Done when:** `docker compose config --quiet` prints nothing. When `.env` has no `DOCKER_GID`, the error ends with `required variable DOCKER_GID is missing a value: set DOCKER_GID in .env`.
+
+3. Add the `sandbox` lines to `open-ship.yml`:
+
+   ```yaml
+   # open-ship.yml (part): add the sandbox lines, keep the other lines
+   sandbox:
+     backend: docker
+   ```
+
+   Then make a new container, as in [Change the Instance config](#change-the-instance-config):
+
+   ```sh
+   docker compose up -d --force-recreate open-ship
+   ```
+
+   **Done when:** `check-config` starts one Sandbox and runs git in it:
+
+   ```sh
+   docker compose exec open-ship bun /app/src/cli.ts check-config
+   ```
+
+   The last line is `Sandbox backend docker, environment default: working, git version <version>`. The first run pulls `node:22-bookworm`, the image of the default Sandbox environment, so it can take some minutes. When the line says `failing` and `permission denied`, the group in `DOCKER_GID` cannot write to the socket. Do step 1 again, then make a new container.
+
+[Tutorial 03](../tutorials/03-steward.md) then turns on the Steward in a Repo. A Sandbox environment on the `docker` backend names an `image` (see [Sandbox environments](../steward/sandbox.md#sandbox-environments)).
 
 ## Back up and move the Instance
 
-The volume `open-ship-data` has the same name as on a home server. Back it up and move it with the commands of [Back up and move the Instance](home-server.md#back-up-and-move-the-instance). Run them in the folder of the Instance. Also copy `Caddyfile` to the new VPS. Point the DNS records at the new VPS before Caddy starts there.
+The volume `open-ship-data` holds all state of the Instance. Back it up and move it with the commands of [With Docker Compose](backup.md#with-docker-compose). Run them in the folder of the Instance. Also copy `Caddyfile` to the new VPS. Point the DNS records at the new VPS before Caddy starts there.
 
 ## Build the image from source
 

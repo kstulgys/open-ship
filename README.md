@@ -10,28 +10,22 @@ It has three Agents:
 
 ## Deploy
 
-An Instance is one Docker image (`ghcr.io/kstulgys/open-ship`) with one data volume at `/data`. It runs on any host that has Docker and a persistent disk. Run exactly one replica: two containers handle each webhook twice.
+An Instance is one Bun process with one data folder. You deploy it as an Instance stack from a clone of this repository with one command, `bun alchemy deploy`: one container and one volume on Docker, one Fly Machine and one volume on Fly, or one Hetzner server and one volume on Hetzner. A deploy restarts the process, and a Run that the restart stops continues after it.
 
-Start with [tutorial 01](docs/tutorials/01-first-review.md). It deploys the prebuilt image to one Fly Machine with `flyctl`, and ends on a Review of a pull request. It needs a Fly account, an Anthropic API key and a GitHub organization.
+Start with [tutorial 01](docs/tutorials/01-first-review.md). It deploys the Instance stack to Fly, and ends on a Review of a pull request. It needs Bun, a Fly account, an Anthropic API key and a GitHub organization.
 
-To run the Instance on a computer that you already have, such as a Mac mini, follow [tutorial 08](docs/tutorials/08-home-server.md). It runs the prebuilt image with Docker Compose, and Tailscale Funnel gives the Instance a public URL. It needs Docker, a Tailscale account, an Anthropic API key and a GitHub organization.
+To run the Instance on a computer that you already have, such as a Mac mini, follow [tutorial 08](docs/tutorials/08-home-server.md). It runs the stack on Docker on that computer, and Tailscale Funnel gives the Instance a public URL. It needs Docker, Bun, a Tailscale account, an Anthropic API key and a GitHub organization.
 
-To run the Instance on a Linux VPS, follow [tutorial 09](docs/tutorials/09-vps.md). It runs the prebuilt image with Docker Compose, and Caddy gets an HTTPS certificate for your domain. It needs an Ubuntu VPS, a domain, an Anthropic API key and a GitHub organization.
+To run the Instance on a Linux VPS, such as a Hetzner Cloud server, follow [tutorial 09](docs/tutorials/09-vps.md). It runs the stack on Docker on the VPS, and Caddy gets an HTTPS certificate for your domain. It needs an Ubuntu VPS, a domain, an Anthropic API key and a GitHub organization.
 
-To try the Instance on a Linux laptop, follow [tutorial 10](docs/tutorials/10-laptop.md). It runs the same compose file as tutorial 08, and the Instance works while the laptop is awake. It needs Docker Engine, a Tailscale account, an Anthropic API key and a GitHub organization.
+To try the Instance on a Linux laptop, follow [tutorial 10](docs/tutorials/10-laptop.md). It runs the stack on Docker on the laptop, and the Instance works while the laptop is awake. It needs Docker Engine, Bun, a Tailscale account, an Anthropic API key and a GitHub organization.
 
-The Railway template is another way:
-
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/open-ship)
-
-Before you deploy, set your Repos in `repos` of `OPEN_SHIP_CONFIG_YAML`. After the deploy, open the setup URL from the deploy log to create the GitHub App, and then redeploy the service. [Railway](docs/hosting/railway.md) gives each step.
-
-For Kubernetes and the other hosts, see [Host an Instance](docs/hosting.md).
+The prebuilt image `ghcr.io/kstulgys/open-ship` runs with Docker Compose or Kubernetes, with no Instance stack. For these hosts, and for backup and restore, see [Host an Instance](docs/hosting.md).
 
 ## Docs
 
 - [Tutorials](docs/tutorials.md): step by step from a goal to a result, starting with a first Review on a pull request.
-- [Host an Instance](docs/hosting.md): what an Instance needs, the prebuilt image, each platform, backup and restore.
+- [Host an Instance](docs/hosting.md): what an Instance needs, the Instance stack, the prebuilt image, each platform, backup and restore.
 - [Configure an Instance](docs/configure.md): create the GitHub App, check the Instance config, turn an Agent off.
 - [Credentials and Spend](docs/credentials.md): API keys, Subscription sign-ins, Personal sign-ins, Spend limits.
 - [Review](docs/review.md): the Repo config, Review instructions, earlier Findings.

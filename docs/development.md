@@ -13,8 +13,8 @@ bash test/image/smoke.sh open-ship    # needs Docker, curl and an image built as
 CI runs on your machine, not on GitHub Actions. Run it before you push:
 
 ```sh
-bun run ci                  # bun install, the railway.json check, typecheck, tests, then the compose.yaml check, the image build and the image smoke test (needs Docker and curl)
-SKIP_IMAGE=1 bun run ci     # with no Docker: install, railway.json check, typecheck and tests only (needs only Bun)
+bun run ci                  # bun install, typecheck, tests, then the compose.yaml check, the image build, the image smoke test and the deploy smoke test of the Instance stack (needs Docker, curl and openssl)
+SKIP_IMAGE=1 bun run ci     # with no Docker: install, typecheck and tests only (needs only Bun)
 ```
 
 With Docker, the tests also run the Steward in the Docker Sandbox, a Sandbox environment in Docker, and a round through a remote Docker host (`tcp://` with TLS, which also needs openssl, and `ssh://`, which also needs sshd). Without Docker, these tests are skipped.

@@ -13,6 +13,7 @@ import { commandOfAlias, parseCommand, reviewCommandMode } from "../src/dispatch
 import { type InstanceConfig, InstanceConfigError, parseInstanceConfig, type SavedGitHubApp } from "../src/instance-config/instance-config.ts";
 import { createInstanceModels } from "../src/models/models.ts";
 import { parseRepoConfig } from "../src/repo-config/repo-config.ts";
+import { HOSTS, type HostName } from "../stack/host.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const TUTORIALS = join(ROOT, "docs", "tutorials");
@@ -324,11 +325,9 @@ describe("The tutorials", () => {
 		expect(checkLinks(readme, README)).toEqual([]);
 	});
 
-	it("name tutorial 01 first in the Deploy section of the README, which keeps the Railway button", () => {
-		const deploy = /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
-		const links = [...deploy.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]);
+	it("name tutorial 01 first in the Deploy section of the README", () => {
+		const links = [...readmeDeploy().matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]);
 		expect(links[0], "the first link of the Deploy section").toBe("docs/tutorials/01-first-review.md");
-		expect(links).toContain("https://railway.com/deploy/open-ship");
 	});
 
 	// The pages build on each other, so one reader walks them in order: a Nested Policy inherits from a root Policy that an
@@ -339,54 +338,6 @@ describe("The tutorials", () => {
 	);
 	it.each(pages.map((page, i) => [page, i] as const))("%s: each snippet, Command and link works", async (_page, i) => {
 		expect((await problems)[i]).toEqual([]);
-	});
-});
-
-/** The keys of each table of a TOML snippet, as raw text with the quotes of a string taken off. It reads `fly.toml` and no more. */
-function tomlTables(text: string): Map<string, Map<string, string>> {
-	const tables = new Map<string, Map<string, string>>([["", new Map()]]);
-	let current = tables.get("")!;
-	for (const line of text.split("\n")) {
-		const header = /^\s*(\[\[?[^\]]+\]\]?)\s*(?:#.*)?$/.exec(line);
-		if (header) {
-			current = new Map();
-			tables.set(header[1]!, current);
-			continue;
-		}
-		const pair = /^\s*([\w.-]+)\s*=\s*(.*?)\s*(?:#.*)?$/.exec(line);
-		if (pair) current.set(pair[1]!, pair[2]!.replace(/^"(.*)"$/, "$1"));
-	}
-	return tables;
-}
-
-// The Fly page is the one place that names the image tag for Fly, as the Railway page is for the template. Its fly.toml
-// must keep one Machine that never stops, with the volume at /data.
-describe("The Fly page", () => {
-	const flyToml = snippets(readFileSync(join(ROOT, "docs", "hosting", "fly.md"), "utf8")).find((s) => s.lang === "toml" && s.text.includes("[build]"));
-	const tables = tomlTables(flyToml?.text ?? "");
-	const value = (table: string, key: string) => tables.get(table)?.get(key);
-
-	it("gives a fly.toml that deploys a version tag of the prebuilt image", () => {
-		expect(flyToml, "a toml snippet with [build]").toBeDefined();
-		expect(value("[build]", "image")).toMatch(/^ghcr\.io\/kstulgys\/open-ship:\d+\.\d+\.\d+$/);
-	});
-
-	it("mounts the volume at /data, sends to port 3000 and keeps one Machine running", () => {
-		expect(value("[[mounts]]", "destination")).toBe("/data");
-		expect(value("[http_service]", "internal_port")).toBe("3000");
-		expect(value("[http_service]", "auto_stop_machines")).toBe("off");
-		expect(value("[http_service]", "min_machines_running")).toBe("1");
-	});
-
-	it("links to the Sprites section for the Steward", () => {
-		expect(readFileSync(join(ROOT, "docs", "hosting", "fly.md"), "utf8")).toContain("](../steward/remote-sandboxes.md#sprites)");
-	});
-
-	it("names the image tag that the Railway page names for the template", () => {
-		const railway = readFileSync(join(ROOT, "docs", "hosting", "railway.md"), "utf8");
-		const railwayImage = /The template uses the image `(ghcr\.io\/kstulgys\/open-ship:[^`]+)`/.exec(railway)?.[1];
-		expect(railwayImage, "the image on the Railway page").toBeDefined();
-		expect(value("[build]", "image")).toBe(railwayImage);
 	});
 });
 
@@ -402,26 +353,102 @@ function instanceConfigs(markdown: string): Record<string, unknown>[] {
 		.map((s) => parse(s.text) as Record<string, unknown>);
 }
 
-// Tutorial 01 runs on Fly. The Fly page is the one place for the fly.toml and the image tag, so the tutorial links to it
-// and copies neither. Its Instance config has no Sandbox, because the Steward is off until tutorial 03.
-describe("Tutorial 01", () => {
-	const tutorial = readFileSync(join(TUTORIALS, "01-first-review.md"), "utf8");
+/** Each Markdown file under a folder, as a path. */
+function markdownFiles(folder: string): string[] {
+	return readdirSync(folder, { recursive: true, encoding: "utf8" })
+		.filter((name) => name.endsWith(".md"))
+		.map((name) => join(folder, name));
+}
 
-	it("links to the Fly page, and copies no fly.toml and no image tag", () => {
-		expect(tutorial).toContain("](../hosting/fly.md");
-		expect(snippets(tutorial).filter((s) => s.lang === "toml")).toEqual([]);
-		expect(tutorial).not.toContain("ghcr.io/kstulgys/open-ship:");
+/** The version in package.json: the version of the release tag and of the release image. */
+const VERSION = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string }).version;
+/** The image that scripts/release.sh pushes for the version in package.json. */
+const RELEASE_IMAGE = `ghcr.io/kstulgys/open-ship:${VERSION}`;
+
+/**
+ * What 0.4 had and 0.5.0 does not: the Rivet engine and the pool of nodes, the RIVET_* values, the import from 0.3, the
+ * swarm services of the Docker host, and the Railway template, which is unpublished. 0.5.0 runs one process on SQLite
+ * (ADR 0012), so only the ADRs and the release notes name them.
+ */
+const GONE = [/\bRivet\b/, /\bRIVET_/, /\bpool\b/i, /\bimport-0\.3\b/, /\bswarm\b/i, /\bOPEN_SHIP_(?:NODES|RIVET_PORT)\b/, /\brailway\b/i];
+
+describe("The README and the docs", () => {
+	// The ADRs and the release notes record what was true at their time.
+	const history = (path: string) => path.includes(join("docs", "adr")) || path.includes(join("docs", "releases"));
+	const pages = [README, ...markdownFiles(join(ROOT, "docs"))].filter((path) => !history(path));
+
+	it("name no Rivet engine, pool, import-0.3 or Railway", () => {
+		const found: string[] = [];
+		for (const page of pages) {
+			readFileSync(page, "utf8")
+				.split("\n")
+				.forEach((line, i) => {
+					if (GONE.some((pattern) => pattern.test(line))) found.push(`${relative(ROOT, page)}:${i + 1}: ${line.trim()}`);
+				});
+		}
+		expect(found).toEqual([]);
 	});
 
-	it("links to the Railway, Compose and Kubernetes pages as other hosts", () => {
-		for (const page of ["railway.md", "compose.md", "kubernetes.md"]) expect(tutorial).toContain(`](../hosting/${page}`);
+	it("give links that lead to files and headings that exist", () => {
+		const problems = pages.flatMap((page) => checkLinks(readFileSync(page, "utf8"), page).map((p) => `${relative(ROOT, page)}: ${p}`));
+		expect(problems).toEqual([]);
+	});
+});
+
+const HOSTING = join(ROOT, "docs", "hosting");
+const OVERVIEW = join(ROOT, "docs", "hosting.md");
+
+/** The page of each host of the Instance stack, under docs/hosting/. */
+const HOST_PAGES = { docker: "docker.md", fly: "fly.md", hetzner: "hetzner.md" } satisfies Record<HostName, string>;
+
+/** The Platforms section of the hosting overview. */
+function platforms(): string {
+	return /^## Platforms\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(readFileSync(OVERVIEW, "utf8"))?.[1] ?? "";
+}
+
+/** The variables that the header of alchemy.run.ts lists: each one that a deploy reads. */
+function deployVariables(): string[] {
+	const header = readFileSync(join(ROOT, "alchemy.run.ts"), "utf8").split("\nimport ", 1)[0]!;
+	return [...new Set([...header.matchAll(/\b(OPEN_SHIP_[A-Z_]+|ALCHEMY_[A-Z_]+|FLY_API_TOKEN|HCLOUD_TOKEN)\b/g)].map((m) => m[1]!))];
+}
+
+describe("The hosting pages", () => {
+	it.each(HOSTS.map((host) => [host, HOST_PAGES[host]] as const))("give the host %s a page, listed under Platforms of the overview", (host, page) => {
+		const path = join(HOSTING, page);
+		expect(existsSync(path), page).toBe(true);
+		const text = readFileSync(path, "utf8");
+		expect(text).toContain(`OPEN_SHIP_HOST=${host}`);
+		expect(text).toContain("bun alchemy deploy --stage prod");
+		expect(platforms()).toContain(`](hosting/${page})`);
 	});
 
-	it("gives an Instance config with no Sandbox and asks for no E2B key", () => {
-		const configs = instanceConfigs(tutorial);
-		expect(configs.length).toBeGreaterThan(0);
-		for (const config of configs) expect(Object.keys(config)).not.toContain("sandbox");
-		expect(tutorial).not.toContain("E2B_API_KEY");
+	it("name each variable of the deploy that alchemy.run.ts reads", () => {
+		const variables = deployVariables();
+		expect(variables).toContain("OPEN_SHIP_HOST");
+		const overview = readFileSync(OVERVIEW, "utf8");
+		expect(variables.filter((name) => !overview.includes("`" + name + "`"))).toEqual([]);
+	});
+
+	it("give the Compose and Kubernetes pages the release image of the version in package.json", () => {
+		expect(openShipService(composeFiles(readFileSync(join(HOSTING, "compose.md"), "utf8"))[0]).image).toBe(RELEASE_IMAGE);
+		expect(readFileSync(join(HOSTING, "kubernetes.md"), "utf8")).toContain(`image: ${RELEASE_IMAGE}`);
+		for (const page of ["compose.md", "kubernetes.md"]) expect(platforms()).toContain(`](hosting/${page})`);
+	});
+
+	it("give the backup of the data folder on each host, with Compose and on Kubernetes", () => {
+		const backup = readFileSync(join(HOSTING, "backup.md"), "utf8");
+		for (const anchor of ["on-docker", "on-fly", "on-hetzner", "with-docker-compose", "on-kubernetes"]) expect(anchors(backup)).toContain(anchor);
+		expect(readFileSync(OVERVIEW, "utf8")).toContain("](hosting/backup.md)");
+	});
+
+	it("say that the Docker host mounts the Docker socket, and warn about it", () => {
+		const docker = readFileSync(join(HOSTING, "docker.md"), "utf8");
+		expect(docker).toContain("/var/run/docker.sock");
+		expect(docker).toContain("](../steward/sandbox.md#docker-socket)");
+	});
+
+	it.each(["fly.md", "hetzner.md"])("say on %s that the Steward needs a Sandbox off the host", (page) => {
+		expect(readFileSync(join(HOSTING, page), "utf8")).toContain("](../steward/remote-sandboxes.md");
 	});
 });
 
@@ -430,12 +457,6 @@ function composeFiles(markdown: string): Record<string, unknown>[] {
 	return snippets(markdown)
 		.filter((s) => s.lang === "yaml" && s.text.split("\n", 1)[0]!.trim() === "# compose.yaml")
 		.map((s) => parse(s.text) as Record<string, unknown>);
-}
-
-/** A page that links to the home-server or VPS page copies neither its whole compose file nor its image tag. */
-function expectNoComposeFileOrImageTag(markdown: string): void {
-	expect(composeFiles(markdown)).toEqual([]);
-	expect(markdown).not.toContain("ghcr.io/kstulgys/open-ship:");
 }
 
 /** The `open-ship` service of a parsed compose file, or an empty mapping. */
@@ -454,97 +475,11 @@ function stringList(value: unknown): string[] {
 	return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
-/** The Platforms section of the hosting overview, and its line that starts with "After each release". */
-function hostingOverview(): { platforms: string; release: string } {
-	const overview = readFileSync(join(ROOT, "docs", "hosting.md"), "utf8");
-	return {
-		platforms: /^## Platforms\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(overview)?.[1] ?? "",
-		release: /^After each release[^\n]*$/m.exec(overview)?.[0] ?? "",
-	};
-}
+const VPS_PAGE = join(HOSTING, "compose.md");
 
-const HOME_SERVER = join(ROOT, "docs", "hosting", "home-server.md");
-const VPS_PAGE = join(ROOT, "docs", "hosting", "compose.md");
-const FLY_IMAGE = /^\s*image = "([^"]+)"/m.exec(readFileSync(join(ROOT, "docs", "hosting", "fly.md"), "utf8"))?.[1];
-
-// The home-server page is the one place that names the image tag for a home server, as the Fly page is for Fly. Its
-// compose file keeps one replica, keeps /data in a named volume, and mounts the Instance config read-only.
-describe("The home-server page", () => {
-	const page = existsSync(HOME_SERVER) ? readFileSync(HOME_SERVER, "utf8") : "";
-	const files = composeFiles(page);
-	const service = openShipService(files[0]);
-	const volumes = stringList(service.volumes);
-	const environment = isMapping(service.environment) ? service.environment : {};
-
-	it("gives one compose file that runs a version tag of the prebuilt image, the tag of the Fly page", () => {
-		expect(files).toHaveLength(1);
-		expect(service.image).toMatch(/^ghcr\.io\/kstulgys\/open-ship:\d+\.\d+\.\d+$/);
-		expect(FLY_IMAGE, "the image on the Fly page").toBeDefined();
-		expect(service.image).toBe(FLY_IMAGE);
-	});
-
-	it("runs one replica that restarts by itself, with /data in the named volume open-ship-data", () => {
-		expect(isMapping(service.deploy) && service.deploy.replicas).toBe(1);
-		expect(service.restart).toBe("unless-stopped");
-		expect(volumes).toContain("open-ship-data:/data");
-		expect(topLevelVolumes(files[0])).toEqual(["open-ship-data"]);
-	});
-
-	it("mounts the Instance config read-only at the path that OPEN_SHIP_CONFIG names", () => {
-		const config = environment.OPEN_SHIP_CONFIG;
-		expect(typeof config).toBe("string");
-		expect(volumes.some((v) => v.endsWith(`:${config}:ro`))).toBe(true);
-	});
-
-	it("gives links that lead to files that exist", () => {
-		expect(checkLinks(page, HOME_SERVER)).toEqual([]);
-	});
-
-	it("is listed under Platforms of the hosting overview, and the release steps name it", () => {
-		const { platforms, release } = hostingOverview();
-		expect(platforms).toContain("](hosting/home-server.md)");
-		expect(release).toContain("four places");
-		expect(release).toContain("](hosting/home-server.md)");
-	});
-});
-
-// The Steward section of the home-server page runs the docker Sandbox backend through the Docker socket of the same
-// computer. Its compose part goes into the compose file of the page, and its Done-when line is the check-config line of
-// the backend, in the form that the backend contract tests read from the code.
-describe("The Steward section of the home-server page", () => {
-	const page = existsSync(HOME_SERVER) ? readFileSync(HOME_SERVER, "utf8") : "";
-	const section = /^## The Steward on a home server\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(page)?.[1] ?? "";
-	const parts = snippets(section)
-		.filter((s) => s.lang === "yaml" && /^# compose\.yaml \(part\)/.test(s.text.split("\n", 1)[0]!.trim()))
-		.map((s) => parse(s.text) as Record<string, unknown>);
-
-	it("adds the Docker socket and the group that owns it to the compose file of the page", () => {
-		expect(parts).toHaveLength(1);
-		const service = openShipService(overlay(composeFiles(page)[0] ?? {}, parts[0]!));
-		expect(service.volumes).toEqual(["open-ship-data:/data", "./open-ship.yml:/config/open-ship.yml:ro", "/var/run/docker.sock:/var/run/docker.sock"]);
-		expect(service.group_add).toEqual(["${DOCKER_GID:?set DOCKER_GID in .env}"]);
-		expect(service.image, "the part keeps the other lines").toBe(FLY_IMAGE);
-	});
-
-	it("sets the docker backend in Instance config snippets that parse", async () => {
-		const state: ReaderState = {};
-		const yaml = snippets(page).filter(isInstanceSnippet);
-		expect(yaml.length).toBeGreaterThan(0);
-		const problems: string[] = [];
-		for (const s of yaml) problems.push(...(await checkYaml(s, state)));
-		expect(problems).toEqual([]);
-		expect(isMapping(state.instance?.sandbox) && state.instance.sandbox.backend).toBe("docker");
-	});
-
-	it("ends on the check-config line of the docker backend, and links to the Docker socket warning", () => {
-		expect(section).toContain("`Sandbox backend docker, environment default: working, git version <version>`");
-		expect(section).toContain("](../steward/sandbox.md#docker-socket)");
-	});
-});
-
-// The VPS page is the one place that names the image tag for a VPS, as the home-server page is for a home server. Its
-// compose file runs the open-ship service of the home-server page, with port 3000 open only on 127.0.0.1, because the
-// ports that Docker publishes skip the ufw firewall of the VPS.
+// The VPS page runs the release image under Docker Compose, for an Operator who does not use the Instance stack. Its
+// compose file keeps one replica, keeps /data in a named volume, and opens port 3000 only on 127.0.0.1, because the ports
+// that Docker publishes skip the ufw firewall of the VPS.
 describe("The VPS page", () => {
 	const page = existsSync(VPS_PAGE) ? readFileSync(VPS_PAGE, "utf8") : "";
 	const files = composeFiles(page);
@@ -552,10 +487,9 @@ describe("The VPS page", () => {
 	const volumes = stringList(service.volumes);
 	const environment = isMapping(service.environment) ? service.environment : {};
 
-	it("gives one compose file that runs a version tag of the prebuilt image, the tag of the Fly page", () => {
+	it("gives one compose file that runs the release image", () => {
 		expect(files).toHaveLength(1);
-		expect(FLY_IMAGE, "the image on the Fly page").toBeDefined();
-		expect(service.image).toBe(FLY_IMAGE);
+		expect(service.image).toBe(RELEASE_IMAGE);
 	});
 
 	it("runs one replica that restarts by itself, with /data in the named volume open-ship-data", () => {
@@ -603,188 +537,110 @@ describe("The VPS page", () => {
 		for (const config of instanceConfigs(page)) expect(Object.keys(config)).not.toContain("github");
 	});
 
-	it("gives links that lead to files and headings that exist", () => {
+	// Docker makes an empty folder when the bind-mount source is missing, and `docker compose config` does not find this
+	// fault. So the page checks that open-ship.yml is a file before the start.
+	it("checks that open-ship.yml is a file", () => {
+		expect(page).toContain("`ls -l open-ship.yml` prints one line that starts with `-`");
+	});
+
+	it("adds the Docker socket and the group that owns it in its Steward section", () => {
+		const section = /^## The Steward with Docker Compose\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(page)?.[1] ?? "";
+		const parts = snippets(section)
+			.filter((s) => s.lang === "yaml" && /^# compose\.yaml \(part\)/.test(s.text.split("\n", 1)[0]!.trim()))
+			.map((s) => parse(s.text) as Record<string, unknown>);
+		expect(parts).toHaveLength(1);
+		const withSocket = openShipService(overlay(files[0] ?? {}, parts[0]!));
+		expect(withSocket.volumes).toEqual(["open-ship-data:/data", "./open-ship.yml:/config/open-ship.yml:ro", "/var/run/docker.sock:/var/run/docker.sock"]);
+		expect(withSocket.group_add).toEqual(["${DOCKER_GID:?set DOCKER_GID in .env}"]);
+		expect(withSocket.image, "the part keeps the other lines").toBe(RELEASE_IMAGE);
+		expect(section).toContain("`Sandbox backend docker, environment default: working, git version <version>`");
+		expect(section).toContain("](../steward/sandbox.md#docker-socket)");
+	});
+
+	it("gives links that lead to files and headings that exist, and links to the backup with Docker Compose", () => {
 		expect(checkLinks(page, VPS_PAGE)).toEqual([]);
-	});
-
-	it("links to the home-server page for the Steward and for backups", () => {
-		expect(page).toContain("](home-server.md#the-steward-on-a-home-server)");
-		expect(page).toContain("](home-server.md#back-up-and-move-the-instance)");
-	});
-
-	it("is listed under Platforms of the hosting overview with Caddy, and the release steps name it", () => {
-		const { platforms, release } = hostingOverview();
-		const line = platforms.split("\n").find((l) => l.includes("](hosting/compose.md)"));
-		expect(line).toContain("Caddy");
-		expect(release).toContain("](hosting/compose.md)");
-	});
-
-	it("is the target of the reverse proxy link of the home-server page, at the step with the Caddyfile", () => {
-		const home = readFileSync(HOME_SERVER, "utf8");
-		const step = /step (\d+) of \[VPS with Docker Compose\]\(compose\.md\)/.exec(home)?.[1];
-		expect(step, "the home-server page names a step of the VPS page").toBeDefined();
-		const text = new RegExp(`^${step}\\. [\\s\\S]*?(?=^\\d+\\. |^## )`, "m").exec(page)?.[0] ?? "";
-		expect(text).toContain("# Caddyfile");
+		expect(page).toContain("](backup.md#with-docker-compose)");
 	});
 });
 
-// A laptop runs the Instance only while it is awake. The section "On a laptop" of the home-server page says what that
-// changes, and sends the reader to the backup and move steps of the same page. It copies no compose file and no image tag,
-// and it keeps the sleep settings of the laptop.
-describe("The section On a laptop of the home-server page", () => {
-	const page = existsSync(HOME_SERVER) ? readFileSync(HOME_SERVER, "utf8") : "";
-	const section = /^## On a laptop\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(page)?.[1] ?? "";
+/** The Deploy section of the README. */
+function readmeDeploy(): string {
+	return /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
+}
 
-	it("is on the page", () => {
-		expect(anchors(page)).toContain("on-a-laptop");
-		expect(section.trim()).not.toBe("");
+/** The tutorials that deploy an Instance, and the host that each one uses. Tutorial 09 runs the docker host on a VPS. */
+const DEPLOY_TUTORIALS = [
+	["01-first-review.md", "fly"],
+	["08-home-server.md", "docker"],
+	["09-vps.md", "docker"],
+	["10-laptop.md", "docker"],
+] as const satisfies readonly (readonly [string, HostName])[];
+
+describe.each(DEPLOY_TUTORIALS)("Tutorial %s", (page, host) => {
+	const tutorial = readFileSync(join(TUTORIALS, page), "utf8");
+
+	it("deploys the Instance stack on its host from the release tag, and links to the page of the host", () => {
+		expect(tutorial).toContain(`OPEN_SHIP_HOST=${host}`);
+		expect(tutorial).toContain(`git checkout v${VERSION}`);
+		expect(tutorial).toContain("`git describe --tags` prints `v" + VERSION + "`");
+		expect(tutorial).toContain("bun alchemy deploy --stage prod");
+		expect(tutorial).toContain(`](../hosting/${HOST_PAGES[host]}`);
 	});
 
-	it("links to the backup and move section of the same page", () => {
-		expect(section).toContain("](#back-up-and-move-the-instance)");
+	it("runs no Compose file, no fly secrets and no image tag", () => {
+		expect(composeFiles(tutorial)).toEqual([]);
+		expect(tutorial).not.toMatch(/docker compose|fly secrets|fly deploy|ghcr\.io\/kstulgys\/open-ship:/);
 	});
 
-	it("copies no compose file, no image tag and no sleep mask", () => {
-		expectNoComposeFileOrImageTag(section);
-		expect(section).not.toContain("systemctl mask");
-	});
-});
-
-// Tutorial 08 runs on a home server. The home-server page is the one place for the compose file and the image tag, so
-// the tutorial links to it and copies neither.
-describe("Tutorial 08", () => {
-	const path = join(TUTORIALS, "08-home-server.md");
-	const tutorial = existsSync(path) ? readFileSync(path, "utf8") : "";
-
-	it("links to the home-server page, and copies no compose file and no image tag", () => {
-		expect(tutorial).toContain("](../hosting/home-server.md");
-		expectNoComposeFileOrImageTag(tutorial);
-	});
-
-	it("gives an Instance config with no Sandbox", () => {
+	it("gives an Instance config with no Sandbox, which takes the GitHub App keys from the environment", () => {
 		const configs = instanceConfigs(tutorial);
 		expect(configs.length).toBeGreaterThan(0);
 		for (const config of configs) expect(Object.keys(config)).not.toContain("sandbox");
+		const github = configs.map((c) => c.github).find(isMapping);
+		expect(github).toMatchObject({ private_key_env: "GITHUB_APP_PRIVATE_KEY", webhook_secret_env: "GITHUB_WEBHOOK_SECRET" });
 	});
 
-	it("is linked from the hub page, the Deploy section of the README and tutorial 01", () => {
-		expect(readFileSync(HUB, "utf8")).toContain("](tutorials/08-home-server.md)");
-		const deploy = /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
-		expect(deploy).toContain("](docs/tutorials/08-home-server.md)");
-		const first = readFileSync(join(TUTORIALS, "01-first-review.md"), "utf8");
-		expect(first).toContain("](08-home-server.md)");
-		expect(first).toContain("](../hosting/home-server.md)");
+	it("ends on the Open Ship Review Check of a pull request", () => {
+		expect(tutorial).toContain("the pull request has the `Open Ship Review` Check");
 	});
 
-	it("is pointed at by tutorial 03 for the docker Sandbox backend on a home server", () => {
-		expect(readFileSync(join(TUTORIALS, "03-steward.md"), "utf8")).toContain("](../hosting/home-server.md#the-steward-on-a-home-server)");
+	it("is linked from the hub page and the Deploy section of the README", () => {
+		expect(readFileSync(HUB, "utf8")).toContain(`](tutorials/${page})`);
+		expect(readmeDeploy()).toContain(`](docs/tutorials/${page})`);
 	});
 });
 
-// Tutorial 09 runs on a Linux VPS. The VPS page is the one place for the compose file and the image tag, so the
-// tutorial links to it and copies neither.
-describe("Tutorial 09", () => {
-	const path = join(TUTORIALS, "09-vps.md");
-	const tutorial = existsSync(path) ? readFileSync(path, "utf8") : "";
-
-	it("links to the VPS page, and copies no compose file and no image tag", () => {
-		expect(tutorial).toContain("](../hosting/compose.md");
-		expectNoComposeFileOrImageTag(tutorial);
-	});
-
-	it("gives an Instance config with no Sandbox", () => {
-		const configs = instanceConfigs(tutorial);
-		expect(configs.length).toBeGreaterThan(0);
-		for (const config of configs) expect(Object.keys(config)).not.toContain("sandbox");
-	});
-
-	it("links to steps 1, 2, 3 and 6 of the VPS page, and copies no ufw command", () => {
-		for (const step of [1, 2, 3, 6]) expect(tutorial).toContain(`step ${step} of [VPS with Docker Compose](../hosting/compose.md)`);
-		expect(tutorial).not.toContain("sudo ufw allow");
-	});
-
-	it("links to the Tailscale Funnel step of tutorial 08 for a VPS with no domain", () => {
-		expect(tutorial).toContain("step 5 of [tutorial 08](08-home-server.md)");
-	});
-
-	it("links to the list of tutorial 08 for tutorials 02 to 07, and does not copy it", () => {
-		expect(tutorial).toContain("](08-home-server.md#tutorials-02-to-07-on-a-home-server)");
-		expect(tutorial).not.toContain("fly secrets set OPEN_SHIP_CONFIG_YAML");
-	});
-
-	it("is linked from the hub page, the Deploy section of the README and tutorial 01", () => {
-		expect(readFileSync(HUB, "utf8")).toContain("](tutorials/09-vps.md)");
-		const deploy = /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
-		expect(deploy).toContain("](docs/tutorials/09-vps.md)");
-		expect(readFileSync(join(TUTORIALS, "01-first-review.md"), "utf8")).toContain("](09-vps.md)");
+describe.each(["09-vps.md", "10-laptop.md"])("Tutorial %s", (page) => {
+	it("links to the list of tutorial 08 for tutorials 02 to 07", () => {
+		expect(readFileSync(join(TUTORIALS, page), "utf8")).toContain("](08-home-server.md#tutorials-02-to-07-on-a-home-server)");
 	});
 });
 
-// Tutorial 10 runs on a Linux laptop that keeps its sleep settings. The home-server page is the one place for the compose
-// file and the image tag, and its section "On a laptop" says what sleep, a taken port and a move change. So the tutorial
-// links to both and copies neither, and it masks no sleep target.
 describe("Tutorial 10", () => {
-	const path = join(TUTORIALS, "10-laptop.md");
-	const tutorial = existsSync(path) ? readFileSync(path, "utf8") : "";
+	const tutorial = readFileSync(join(TUTORIALS, "10-laptop.md"), "utf8");
 
-	it("links to the home-server page and its section On a laptop, and copies no compose file, no image tag and no sleep mask", () => {
-		expect(tutorial).toContain("](../hosting/home-server.md)");
-		expect(tutorial).toContain("](../hosting/home-server.md#on-a-laptop)");
-		expectNoComposeFileOrImageTag(tutorial);
+	it("links to the laptop section of the Docker page, and masks no sleep target", () => {
+		expect(tutorial).toContain("](../hosting/docker.md#on-a-laptop)");
 		expect(tutorial).not.toContain("systemctl mask");
-	});
-
-	it("gives an Instance config, and no YAML block of the tutorial has a `sandbox` key", () => {
-		expect(instanceConfigs(tutorial).length).toBeGreaterThan(0);
-		const withSandbox = snippets(tutorial).filter((s) => s.lang === "yaml" && /^\s*sandbox:/m.test(s.text));
-		expect(withSandbox.map((s) => s.line)).toEqual([]);
 	});
 
 	it("runs docker with no sudo after the docker group step", () => {
 		expect(tutorial).toContain("`docker run --rm hello-world`");
 		expect(tutorial).not.toContain("sudo docker");
 	});
-
-	it("links to the list of tutorial 08 for tutorials 02 to 07, and does not copy it", () => {
-		expect(tutorial).toContain("](08-home-server.md#tutorials-02-to-07-on-a-home-server)");
-		expect(tutorial).not.toContain("fly secrets set OPEN_SHIP_CONFIG_YAML");
-	});
-
-	it("is linked from the hub page, the Deploy section of the README, tutorial 01 and tutorial 08", () => {
-		expect(readFileSync(HUB, "utf8")).toContain("](tutorials/10-laptop.md)");
-		const deploy = /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
-		expect(deploy).toContain("](docs/tutorials/10-laptop.md)");
-		expect(readFileSync(join(TUTORIALS, "01-first-review.md"), "utf8")).toContain("](10-laptop.md)");
-		expect(readFileSync(join(TUTORIALS, "08-home-server.md"), "utf8")).toContain("](10-laptop.md)");
-	});
 });
 
 // Tutorial 03 continues on the Fly Instance of tutorial 01. The Steward runs its Sandboxes on Sprites, with a token of the
-// same Fly account, so the tutorial needs no E2B key and no Railway step.
-// Docker makes an empty folder when the bind-mount source is missing, and
-// `docker compose config` does not find this fault. So each page that mounts
-// open-ship.yml checks that it is a file before the start.
-describe.each([
-	["docs/hosting/home-server.md"],
-	["docs/hosting/compose.md"],
-	["docs/tutorials/08-home-server.md"],
-	["docs/tutorials/09-vps.md"],
-	["docs/tutorials/10-laptop.md"],
-])("The Instance config step of %s", (page) => {
-	it("checks that open-ship.yml is a file", () => {
-		expect(readFileSync(join(ROOT, page), "utf8")).toContain("`ls -l open-ship.yml` prints one line that starts with `-`");
-	});
-});
-
+// same Fly account, so the tutorial needs no E2B key.
 describe("Tutorial 03", () => {
 	const tutorial = readFileSync(join(TUTORIALS, "03-steward.md"), "utf8");
 	const sandboxes = instanceConfigs(tutorial)
 		.map((c) => c.sandbox)
 		.filter(isMapping);
 
-	it("turns on the sprites backend with fly secrets set, and names no E2B and no Railway", () => {
-		expect(tutorial).toContain("fly secrets set SPRITES_TOKEN=");
-		expect(tutorial).toContain("fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml");
+	it("turns on the sprites backend with SPRITES_TOKEN in .env and a deploy, and names no E2B and no Railway", () => {
+		expect(tutorial).toContain('echo "SPRITES_TOKEN=<token>" >> .env');
+		expect(tutorial).toContain("bun alchemy deploy --stage prod");
 		expect(sandboxes.length).toBeGreaterThan(0);
 		for (const sandbox of sandboxes) expect(sandbox.backend).toBe("sprites");
 		expect(tutorial).not.toMatch(/E2B|Railway|railway\.app/);
@@ -810,13 +666,43 @@ describe("Tutorial 03", () => {
 	});
 });
 
-// A config change on Fly is one edit of open-ship.yml and one fly secrets set, in each tutorial that changes it.
-describe.each(["05-custom-classifier.md", "06-spend-and-payers.md"])("Tutorial %s", (page) => {
+// A config change on an Instance stack is one edit of open-ship.yml, a check-config and one deploy, in each tutorial that
+// changes it.
+describe.each(["03-steward.md", "05-custom-classifier.md", "06-spend-and-payers.md"])("Tutorial %s", (page) => {
 	const tutorial = readFileSync(join(TUTORIALS, page), "utf8");
 
-	it("changes the Instance config with fly secrets set, and names no Railway service URL", () => {
-		expect(tutorial).toContain("fly secrets set OPEN_SHIP_CONFIG_YAML=- < open-ship.yml");
-		expect(tutorial).not.toContain(".up.railway.app");
+	it("changes the Instance config with a deploy of the Instance stack", () => {
+		expect(tutorial).toContain("bun alchemy deploy --stage prod");
+		expect(tutorial).toContain("](../hosting.md#change-the-instance-config)");
+		expect(tutorial).not.toMatch(/fly secrets|fly logs|fly ssh/);
+	});
+});
+
+const RELEASES = join(ROOT, "docs", "releases");
+const ADR_0012 = "../adr/0012-the-instance-runs-as-one-process-on-sqlite-again-and-alchemy-only-deploys-it.md";
+
+describe("The release notes", () => {
+	const path = join(RELEASES, `${VERSION}.md`);
+	const notes = existsSync(path) ? readFileSync(path, "utf8") : "";
+
+	it("exist for the version in package.json, and the CHANGELOG links them", () => {
+		expect(existsSync(path), `docs/releases/${VERSION}.md`).toBe(true);
+		const changelog = readFileSync(join(ROOT, "CHANGELOG.md"), "utf8");
+		expect(changelog).toContain(`## ${VERSION}`);
+		expect(changelog).toContain(`](docs/releases/${VERSION}.md)`);
+		expect(checkLinks(changelog, join(ROOT, "CHANGELOG.md"))).toEqual([]);
+	});
+
+	it("tell an Operator of 0.3 and an Operator of 0.4 how to upgrade, and give the reason", () => {
+		expect(anchors(notes)).toContain("upgrade-from-03");
+		expect(anchors(notes)).toContain("upgrade-from-040-or-041");
+		expect(notes).toContain(`](${ADR_0012})`);
+		expect(checkLinks(notes, path)).toEqual([]);
+	});
+
+	it.each(["0.4.0", "0.4.1"])("of %s start with a line that points to the release of 0.5.0", (version) => {
+		const first = readFileSync(join(RELEASES, `${version}.md`), "utf8").split("\n", 1)[0]!;
+		expect(first).toContain("](https://github.com/kstulgys/open-ship/releases/tag/v0.5.0)");
 	});
 });
 
@@ -873,10 +759,10 @@ describe("The tutorial check", () => {
 	});
 
 	it("refuses a relative link to a file or a heading that does not exist", async () => {
-		expect(await check("See [Railway](../hosting/railway.md#railway).")).toEqual([]);
+		expect(await check("See [Fly](../hosting/fly.md#fly).")).toEqual([]);
 		expect(await check("See [Fly](../hosting/flyio.md).")).toEqual(["link ../hosting/flyio.md: no file docs/hosting/flyio.md"]);
-		expect(await check("See [Railway](../hosting/railway.md#no-such-step).")).toEqual([
-			"link ../hosting/railway.md#no-such-step: docs/hosting/railway.md has no heading #no-such-step",
+		expect(await check("See [Fly](../hosting/fly.md#no-such-step).")).toEqual([
+			"link ../hosting/fly.md#no-such-step: docs/hosting/fly.md has no heading #no-such-step",
 		]);
 	});
 });
