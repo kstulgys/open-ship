@@ -5,6 +5,8 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { candidateOf, classificationMessage, verdictMessage } from "./harness/scripted-models.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
+
+
 // What pays when the Payer has no working Personal sign-in (`personal_sign_ins.fallback`), and what happens when the
 // provider rejects a Personal sign-in. TestInstance.settle() is not used here: under `fallback: none` its Review
 // does not start.
@@ -129,7 +131,7 @@ describe("fallback: none", () => {
 
 	it("starts the Command Review of a Member with a working sign-in", async () => {
 		const open = await start("none");
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		await commandReview(open, 3, "alice");
 
@@ -167,7 +169,7 @@ describe("fallback: none with no Instance Credential", () => {
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		open.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const paid = await commandReview(open, 4, "alice");
 
@@ -206,7 +208,7 @@ describe("fallback: none and a role with no model for the Payer's provider", () 
 		const open = instance;
 		open.forge.addOrgMember("acme", "alice");
 		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const pr = await commandReview(open, 18, "alice");
 
@@ -263,9 +265,8 @@ describe("fallback: instance (the default)", () => {
 describe("A Personal sign-in that the provider rejects", () => {
 	it("ends the Run, posts one comment that names the Member, and My AI subscription shows Needs reconnect", async () => {
 		const open = await start(undefined);
-		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.refreshError = "invalid_grant: refresh token revoked";
 
 		const pr = await commandReview(open, 6, "alice");
@@ -279,15 +280,15 @@ describe("A Personal sign-in that the provider rejects", () => {
 		const check = reviewCheck(open, pr);
 		expect(check).toMatchObject({ status: "completed", conclusion: "neutral" });
 		expect(check.output.title).toBe("Stopped: Personal sign-in rejected");
+		const alice = await member(open, "alice");
 		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
 		expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
 	});
 
 	it("makes the next Run of that Member use the fallback, until the Member connects again", async () => {
 		const open = await start(undefined);
-		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.refreshError = "invalid_grant: refresh token revoked";
 		await commandReview(open, 7, "alice");
 		const refreshes = open.subscription.refreshes;
@@ -300,8 +301,7 @@ describe("A Personal sign-in that the provider rejects", () => {
 
 		open.subscription.refreshError = undefined;
 		open.subscription.signInLifetimeMs = 3_600_000;
-		const { done } = await connectPersonalSignIn(alice, "scripted-sub", "alice-again");
-		expect(done.signIn).toMatchObject({ state: "working" });
+		await open.connectPersonalSignIn("alice", "scripted-sub", "alice-again");
 		await commandReview(open, 9, "alice");
 
 		expect(open.lens.calls).toBe(1);
@@ -310,9 +310,8 @@ describe("A Personal sign-in that the provider rejects", () => {
 
 	it("does not start the next Run of that Member with fallback: none", async () => {
 		const open = await start("none");
-		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.refreshError = "invalid_grant: refresh token revoked";
 		await commandReview(open, 10, "alice");
 
@@ -327,16 +326,15 @@ describe("A Personal sign-in that the provider rejects", () => {
 describe("A refresh that fails for a passing reason", () => {
 	it("leaves the state working: an HTTP 400 with no OAuth error code is no rejection", async () => {
 		const open = await start(undefined);
-		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.refreshError = "Token refresh failed (400): temporarily_unavailable";
 
 		await commandReview(open, 19, "alice");
 
 		expect(open.subscription.accessTokens).toEqual([]);
 		expect(signInComments(open, 19)).toEqual([]);
-		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ state: "working" });
+		expect((await (await member(open, "alice")).json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ state: "working" });
 	});
 });
 
@@ -372,7 +370,7 @@ async function commentLike(open: TestInstance, number: number, pattern: RegExp):
 describe("fallback: none for the Runs that the opener pays for, and for the Steward", () => {
 	it("does not start the automatic Review of a Member with no sign-in, and starts it on the opener's sign-in", async () => {
 		const open = await start("none", { review: { trigger: "once" } });
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const unpaid = open.forge.addPullRequest({ repo: "acme/app", number: 13, author: "bob" });
 		await open.sendPullRequest("opened", unpaid);
@@ -463,7 +461,7 @@ async function startPayer(repoConfig: Record<string, unknown> = { review: { trig
 describe("fallback: payer", () => {
 	it("runs the Command Review of a Member with no sign-in on the Fallback Payer's sign-in, and the payer line says so", async () => {
 		const open = await startPayer();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const pr = await commandReview(open, 30, "bob");
 
@@ -476,7 +474,7 @@ describe("fallback: payer", () => {
 
 	it("runs a Run with no Payer, such as the automatic Review of a pull request that a bot opened, on the Fallback Payer's sign-in", async () => {
 		const open = await startPayer({ review: { trigger: "once" } });
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const pr = await botPullRequest(open, 31);
 
@@ -490,8 +488,8 @@ describe("fallback: payer", () => {
 			fallbackPayer(c);
 			c.model_roles.lens.personal = { "scripted-sub": "scripted-pro", "scripted-sub-b": "scripted" };
 		});
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
-		await connectPersonalSignIn(await member(open, "bob"), "scripted-sub-b", "bob");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
+		await open.connectPersonalSignIn("bob", "scripted-sub-b");
 
 		const pr = await commandReview(open, 32, "bob");
 
@@ -503,8 +501,8 @@ describe("fallback: payer", () => {
 
 	it("runs the Command Review of a Member with a working sign-in on that Member's own sign-in", async () => {
 		const open = await startPayer();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
-		await connectPersonalSignIn(await member(open, "bob"), "scripted-sub", "bob");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
+		await open.connectPersonalSignIn("bob", "scripted-sub");
 
 		const pr = await commandReview(open, 33, "bob");
 
@@ -516,7 +514,7 @@ describe("fallback: payer", () => {
 
 	it("keeps the Fallback Payer across a restart: the calls after the restart use the same sign-in", async () => {
 		const open = await startPayer();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 34 });
 		const held = open.subscription.hold();
 		await open.sendComment(pr, "@open-ship review", { author: "bob" });
@@ -628,7 +626,7 @@ describe("fallback: payer, the payer line and the Spend", () => {
 
 	it("is in the Steward comment of a session that a Member with no sign-in starts", async () => {
 		const open = await startPayer({ review: { trigger: "manual" }, steward: { mode: "manual" } }, noSpend);
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		const pr = await open.forge.addGitPullRequest({ repo: "acme/app", number: 41 }, { base: { "src/sum.ts": BASE }, head: { "src/sum.ts": BROKEN } });
 
 		await open.sendComment(pr, "@open-ship steward", { author: "bob" });
@@ -652,7 +650,7 @@ describe("fallback: payer, the payer line and the Spend", () => {
 			prompt: "Rate how risky this change is to ship.",
 			outputs: { risk: { type: "ordinal", values: ["low", "medium", "high"] } },
 		});
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.reply(classificationMessage({ risk: "low" }));
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 42, author: "renovate[bot]", authorType: "Bot" });
 
@@ -757,7 +755,7 @@ describe("fallback: payer when the Fallback Payer's sign-in has no model for a r
 			fallbackPayer(c);
 			c.model_roles.lens.personal = { "scripted-sub": "scripted-pro", "scripted-sub-b": "scripted" };
 		});
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub-b", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub-b");
 
 		const pr = await commandReview(open, 61, "bob");
 
@@ -778,9 +776,8 @@ describe("fallback: payer when the Fallback Payer's sign-in has no model for a r
 describe("fallback: payer when the provider rejects the Fallback Payer's sign-in", () => {
 	it("ends the Run with one comment that names the Fallback Payer, and later Runs that need the Fallback Payer do not start until they connect again", async () => {
 		const open = await startPayer();
-		const alice = await member(open, "alice");
 		open.subscription.signInLifetimeMs = -1_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.refreshError = "invalid_grant: refresh token revoked";
 
 		const rejected = await commandReview(open, 62, "bob");
@@ -791,6 +788,7 @@ describe("fallback: payer when the provider rejects the Fallback Payer's sign-in
 		expect(comments[0]).toContain("scripted-sub rejected the Personal sign-in of @alice, so this Run ended. @alice, connect your subscription again on My AI subscription");
 		expect(comments[0]).not.toContain("@bob");
 		expect(reviewCheck(open, rejected)).toMatchObject({ conclusion: "neutral", output: { title: "Stopped: Personal sign-in rejected" } });
+		const alice = await member(open, "alice");
 		expect((await alice.json<MySignIn>("/me/sign-in")).signIn).toMatchObject({ provider: "scripted-sub", state: "needs-reconnect" });
 		expect((await alice.page("/me/sign-in")).body).toContain("Needs reconnect");
 		const refreshes = open.subscription.refreshes;
@@ -804,7 +802,7 @@ describe("fallback: payer when the provider rejects the Fallback Payer's sign-in
 
 		open.subscription.refreshError = undefined;
 		open.subscription.signInLifetimeMs = 3_600_000;
-		await connectPersonalSignIn(alice, "scripted-sub", "alice-again");
+		await open.connectPersonalSignIn("alice", "scripted-sub", "alice-again");
 		const paid = await commandReview(open, 64, "bob");
 
 		expect(new Set(open.subscription.accessTokens)).toEqual(new Set(["access-alice-again"]));

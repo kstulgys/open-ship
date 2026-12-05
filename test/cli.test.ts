@@ -28,6 +28,14 @@ const SERVE_ENV = {
 	ANTHROPIC_API_KEY: "sk-test",
 };
 
+/** An Instance stack that `serve` reaches only for a Run: nothing listens there, and no case starts a Run. */
+const STACK_ENV = {
+	RIVET_ENDPOINT: "http://127.0.0.1:9",
+	RIVET_TOKEN: "rivet-test-token",
+	RIVET_NAMESPACE: "open-ship",
+	RIVET_POOL: "default",
+};
+
 describe("open-ship serve", () => {
 	let folder: string | undefined;
 	let child: ChildProcess | undefined;
@@ -46,8 +54,8 @@ describe("open-ship serve", () => {
 		return path;
 	}
 
-	function serve(configPath: string, env: Record<string, string>) {
-		child = spawn(process.execPath, [CLI, "serve", "--config", configPath], { env, stdio: ["ignore", "pipe", "pipe"] });
+	function serve(configPath: string, env: Record<string, string>, stack: Record<string, string> = STACK_ENV) {
+		child = spawn(process.execPath, [CLI, "serve", "--config", configPath], { env: { ...env, ...stack }, stdio: ["ignore", "pipe", "pipe"] });
 		let stdout = "";
 		let stderr = "";
 		child.stdout!.on("data", (d) => (stdout += d));
@@ -81,6 +89,16 @@ describe("open-ship serve", () => {
 		expect(run.output().stderr).toContain("credentials.anthropic.env: the environment variable ANTHROPIC_API_KEY is not set");
 	});
 
+	it("stops with exit code 1 and names the variables of the Instance stack when RIVET_ENDPOINT is not set", async () => {
+		const configPath = await writeConfig();
+
+		const run = serve(configPath, SERVE_ENV, {});
+		const code = await run.exited;
+
+		expect(code).toBe(1);
+		expect(run.output().stderr).toContain("serve needs the Instance stack: set RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL");
+	});
+
 	it("warns at start that the local Sandbox can read the data folder and the GitHub App key", async () => {
 		const configPath = await writeConfig({ backend: "local", allow_unsafe_local: true });
 
@@ -103,6 +121,7 @@ describe("open-ship serve", () => {
 		expect(run.output().stderr).toContain("WARNING: sandbox.backend is local");
 		expect(run.output().stderr).toContain("can read the data folder");
 		expect(run.output().stderr).toContain("GitHub App private key");
+		expect(run.output().stderr).toContain("WARNING: The local backend does not run on an Instance stack.");
 	});
 
 	it("serves webhooks with a valid Instance config and stops on SIGTERM", async () => {
@@ -273,15 +292,16 @@ describe("open-ship login", () => {
 		expect(run.stderr).toContain("Unknown provider: no-such-provider");
 	});
 
-	it("runs the Claude Pro/Max flow in the terminal: a choice, then the sign-in URL", async () => {
+	// test/rivet-import.test.ts runs the sign-in flow on an Instance stack.
+	it("names the variables of the Instance stack when RIVET_ENDPOINT is not set, and starts no sign-in", async () => {
 		const configPath = await writeConfig();
 
 		const run = await runCli(["login", "anthropic", "--config", configPath], { ...SERVE_ENV, OPEN_SHIP_SIGN_IN_KEY: "k" }, "copy_code\n");
 
-		expect(run.stdout).toMatch(/1\) /);
-		expect(run.stdout).toMatch(/Open this URL in a browser:\s+https:\/\/\S+oauth\/authorize\S+/);
 		expect(run.code).toBe(1);
-		expect(run.stderr).toContain("Login stopped: the input ended before an answer.");
+		expect(run.stderr).toContain("login stores the Subscription sign-in in the Instance aggregate of the Instance stack");
+		expect(run.stderr).toContain("RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL");
+		expect(run.stdout).not.toContain("Open this URL in a browser");
 	});
 });
 

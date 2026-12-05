@@ -1,6 +1,6 @@
 {
   "name": "open-ship",
-  "version": "0.0.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Self-hosted Review, Steward and Approvals agents for GitHub pull requests",
   "license": "MIT",
@@ -18,23 +18,39 @@
     "ci": "bash scripts/ci.sh"
   },
   "dependencies": {
+    "@alchemy.run/ai": "2.0.0-beta.88",
+    "@alchemy.run/docker": "2.0.0-beta.88",
+    "@alchemy.run/domain": "2.0.0-beta.88",
+    "@alchemy.run/fly": "2.0.0-beta.88",
+    "@alchemy.run/hetzner": "2.0.0-beta.88",
+    "@alchemy.run/pi": "2.0.0-beta.88",
+    "@alchemy.run/rivet": "2.0.0-beta.88",
     "@earendil-works/chord": "1.7.0",
     "@earendil-works/pi-ai": "1.7.0",
     "@earendil-works/pi-durable": "1.7.0",
     "@earendil-works/pi-env": "1.7.0",
     "@earendil-works/pi-schema": "1.7.0",
+    "@effect/platform-bun": "4.2.0",
     "@fly/sprites": "0.2.5",
     "@octokit/app": "16.1.4",
     "@octokit/rest": "22.0.1",
     "@octokit/webhooks-methods": "6.0.0",
+    "alchemy": "2.0.0-beta.88",
     "e2b": "2.66.0",
+    "effect": "4.2.0",
+    "pi-durable-harness": "npm:@earendil-works/pi-durable@1.5.0",
+    "rivetkit": "3.1.2",
     "yaml": "2.9.1"
   },
   "devDependencies": {
+    "@rivetkit/engine-cli": "3.1.2",
     "@types/bun": "1.4.5",
     "@types/ws": "8.18.2",
     "typescript": "7.0.2",
     "vitest": "5.1.2",
     "ws": "8.23.0"
+  },
+  "patchedDependencies": {
+    "alchemy@2.0.0-beta.88": "patches/alchemy@2.0.0-beta.88.patch"
   }
 }

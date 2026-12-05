@@ -3,6 +3,7 @@ import { diffOf, type DiffEntry, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
+
 const REPO = "acme/app";
 const HELD = "Held by a policy rule";
 const APPROVED = "Passed and approved by Open Ship";

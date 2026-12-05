@@ -14,6 +14,7 @@ import { FakeSprites } from "./harness/fake-sprites.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
 import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
+
 const TOKEN = "fake-org/1/sprites-token-for-round-tests";
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
@@ -189,4 +190,3 @@ describe("sprites Sandbox backend: the Sprite of a Sandbox id and its network po
 		]);
 	});
 });
-

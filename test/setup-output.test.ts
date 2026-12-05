@@ -48,7 +48,7 @@ async function stewardRunPage(open: TestInstance, pr: FakePullRequest) {
 	open.forge.addOrgMember("acme", "alice");
 	const { browser } = await signIn(open, "alice");
 	const pull = await browser.json(`/pulls/acme/app/${pr.number}`);
-	const steward = pull.runs.find((r: { workflow: string }) => r.workflow === "openship.steward");
+	const steward = pull.runs.find((r: { kind: string }) => r.kind === "openship.steward");
 	const path = `/run?name=${encodeURIComponent(steward.name)}`;
 	return { json: await browser.json(path), html: (await browser.page(path)).body };
 }

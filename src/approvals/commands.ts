@@ -1,12 +1,11 @@
 // What the Approvals Commands record on a pull request before the Policy is evaluated again: `@open-ship approve` and
 // the edit or delete of its comment, `@open-ship approvals rerun` (which can vouch for a fork commit), and
-// `@open-ship approvals resolve` (a Finding resolution). Each record can be written again after a restart.
-import type { Json, RunContext } from "../durable/durable.ts";
+// `@open-ship approvals resolve` (a Finding resolution). Each fact can be recorded again after a restart.
 import type { Forge, PullRequestRef } from "../forge/forge.ts";
 import { readPullRequestFindings } from "../review/result.ts";
 import type { FindingResolutions } from "./code-review.ts";
 import { POLICY_PATH } from "./policy.ts";
-import { pullRequestKey } from "./records.ts";
+import type { ApprovalsRun } from "./records.ts";
 
 /**
  * What a Command or a comment change asks of an Approvals Run before it evaluates. `approve`: `@open-ship approve`
@@ -28,45 +27,33 @@ export type CommentApprovals = Record<string, { author: string; sha: string; at?
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
 /** Record what a Command or a comment change asks, for the pull request `ref` with the head commit `headSha`. */
-export async function applyAction(forge: Forge, ref: PullRequestRef, headSha: string, action: ApprovalsAction, run: RunContext): Promise<void> {
-	const key = pullRequestKey(ref);
+export async function applyAction(forge: Forge, ref: PullRequestRef, headSha: string, action: ApprovalsAction, run: ApprovalsRun): Promise<void> {
 	if (action.type === "resolve") {
 		// The record comes first: the resolution counts even when a thread cannot be resolved.
-		await run.updateRecord(resolutionsKey(ref), (value) => {
-			const resolutions = { ...((value ?? {}) as Record<string, string[]>) };
-			for (const id of action.ids) {
-				const by = resolutions[id] ?? [];
-				if (!by.some((login) => login.toLowerCase() === action.author.toLowerCase())) resolutions[id] = [...by, action.author];
-			}
-			return resolutions as Json;
-		});
+		await run.record({ type: "findings-resolved", ids: [...action.ids], author: action.author });
 		for (const finding of await readPullRequestFindings(forge, ref, headSha)) {
 			if (finding.id === undefined || !action.ids.includes(finding.id) || finding.thread === undefined || finding.thread.resolved) continue;
 			await forge.resolveReviewThread(ref, finding.thread.id);
 		}
 		return;
 	}
-	if (action.type === "approve" || action.type === "revoke") {
-		await run.updateRecord(`${key}/comment-approvals`, (value) => {
-			const approvals = { ...((value ?? {}) as CommentApprovals) };
-			if (action.type === "approve") approvals[String(action.commentId)] = { author: action.author, sha: action.sha.toLowerCase(), at: run.now() };
-			else delete approvals[String(action.commentId)];
-			return approvals as Json;
+	if (action.type === "approve") {
+		await run.record({
+			type: "comment-approved",
+			commentId: String(action.commentId),
+			approval: { author: action.author, sha: action.sha.toLowerCase(), at: run.now() },
 		});
 		return;
 	}
-	const sha = action.sha?.toLowerCase();
-	if (sha !== undefined && FULL_SHA.test(sha)) {
-		await run.updateRecord(`${key}/vouched`, (value) => {
-			const vouched = (value ?? []) as string[];
-			return vouched.includes(sha) ? vouched : [...vouched, sha];
-		});
+	if (action.type === "revoke") {
+		await run.record({ type: "comment-revoked", commentId: String(action.commentId) });
+		return;
 	}
+	const sha = action.sha?.toLowerCase();
+	const full = sha !== undefined && FULL_SHA.test(sha);
+	if (full) await run.record({ type: "vouched", sha });
 	// Each rerun request adds one round for the commit: the Classifiers run again under new Run names.
-	await run.updateRecord(roundKey(ref, sha !== undefined && FULL_SHA.test(sha) ? sha : headSha), (value) => {
-		const requests = (value ?? []) as string[];
-		return requests.includes(run.runName) ? requests : [...requests, run.runName];
-	});
+	await run.record({ type: "rerun-requested", sha: full ? sha : headSha.toLowerCase(), run: run.runName });
 }
 
 /** The marker of the one reply to an `@open-ship approvals resolve` comment, so a redelivery does not post it twice. */
@@ -90,31 +77,21 @@ export async function answerWithoutPolicy(forge: Forge, ref: PullRequestRef, def
 }
 
 /** The Seats that `@open-ship approve` comments fill on the pull request. */
-export async function readCommentApprovals(run: RunContext, ref: PullRequestRef): Promise<CommentApprovals> {
-	return ((await run.readRecord(`${pullRequestKey(ref)}/comment-approvals`)) ?? {}) as CommentApprovals;
+export async function readCommentApprovals(run: ApprovalsRun): Promise<CommentApprovals> {
+	return { ...(await run.facts()).commentApprovals };
 }
 
 /** Whether a maintainer vouched for the commit `sha` of a fork pull request with `@open-ship approvals rerun <full sha>`. */
-export async function isVouched(run: RunContext, ref: PullRequestRef, sha: string): Promise<boolean> {
-	return ((await run.readRecord(`${pullRequestKey(ref)}/vouched`)) as string[] | null)?.includes(sha.toLowerCase()) === true;
+export async function isVouched(run: ApprovalsRun, sha: string): Promise<boolean> {
+	return (await run.facts()).vouched.includes(sha.toLowerCase());
 }
 
 /** The round of the Classifier runs on a head commit: 1, and one more for each rerun request. */
-export async function classifierRound(run: RunContext, ref: PullRequestRef, headSha: string): Promise<number> {
-	return (((await run.readRecord(roundKey(ref, headSha))) as string[] | null)?.length ?? 0) + 1;
+export async function classifierRound(run: ApprovalsRun, headSha: string): Promise<number> {
+	return ((await run.facts()).reruns[headSha.toLowerCase()]?.length ?? 0) + 1;
 }
 
 /** Who resolved each Finding ID of the pull request with a Command. */
-export async function readResolutions(run: RunContext, ref: PullRequestRef): Promise<FindingResolutions> {
-	return ((await run.readRecord(resolutionsKey(ref))) ?? {}) as FindingResolutions;
-}
-
-/** The record of the Finding resolutions of a pull request: who resolved each Finding ID with a Command. */
-function resolutionsKey(ref: PullRequestRef): string {
-	return `${pullRequestKey(ref)}/finding-resolutions`;
-}
-
-/** The record that lists the rerun requests for a head commit; the round of its Classifier runs is one more. */
-function roundKey(ref: PullRequestRef, headSha: string): string {
-	return `${pullRequestKey(ref)}/classifier-reruns/${headSha.toLowerCase()}`;
+export async function readResolutions(run: ApprovalsRun): Promise<FindingResolutions> {
+	return Object.fromEntries(Object.entries((await run.facts()).resolutions).map(([id, by]) => [id, [...by]]));
 }

@@ -6,6 +6,7 @@ import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { classificationMessage, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
+
 const REPO = "acme/app";
 const DEF = ".open-ship/classifiers/change_risk/def.yml";
 
@@ -227,7 +228,8 @@ describe("Custom Classifiers", () => {
 		t.classifier.replyWithClassification({ risk: "high" });
 		const pr = await open(t, 8);
 
-		await t.forge.waitFor((f) => f.comments(REPO, 8).some((c) => c.body.includes("`repo/change_risk`: risk = high")));
+		// An evaluation writes the results comment before the Check: wait for the Check that shows the answer.
+		await t.forge.waitFor((f) => f.checks(REPO).some((c) => c.headSha === pr.headSha && c.name === "Open Ship Approvals" && c.output?.summary?.includes("`repo/change_risk`: risk = high") === true));
 		const check = await t.approvalsCheck(pr, "Passed with no approval from Open Ship");
 		expect(check.output?.summary).toContain("Advisory Classifiers");
 		expect(check.output?.summary).toContain("`repo/change_risk`: risk = high");

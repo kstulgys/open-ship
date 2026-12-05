@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "rules": {
+    "OpenShip": {
+      "StewardPushes.OnlyTheHeadBranch": {
+        "kind": "invariant",
+        "source": "(state) => state.last === null || state.last.branch === state.last.headRef"
+      },
+      "StewardPushes.NoForcePush": {
+        "kind": "invariant",
+        "source": "(state) => state.last === null || !state.last.force"
+      },
+      "StewardPushes.NoTag": {
+        "kind": "invariant",
+        "source": "(state) => state.last === null || state.last.tag === null"
+      },
+      "StewardPushes.EachPushKeepsTheRules": {
+        "kind": "transition",
+        "source": "({ events }) =>\n\t\t\tevents.every((event) => event._tag !== \"PushAuthorized\" || (event.branch === event.headRef && !event.force && event.tag === null))"
+      },
+      "StewardSession.NothingAfterEnded": {
+        "kind": "transition",
+        "source": "({ before, after }) =>\n\t\t\tbefore.status !== \"Ended\" || after.session !== before.session || (after.status === \"Ended\" && after.step === before.step)"
+      },
+      "StewardSession.OneStepAtATime": {
+        "kind": "transition",
+        "source": "({ before, events }) =>\n\t\t\tevents.every(\n\t\t\t\t(event) =>\n\t\t\t\t\tevent._tag !== \"StewardStepRecorded\" ||\n\t\t\t\t\t(event.step === before.step + 1 &&\n\t\t\t\t\t\t(before.status === \"Looking\" || before.status === \"InRound\" || before.status === \"Updating\" || before.status === \"Ending\")),\n\t\t\t)"
+      },
+      "StewardSession.PausedWaits": {
+        "kind": "transition",
+        "source": "({ before, after }) =>\n\t\t\tbefore.status !== \"Paused\" ||\n\t\t\tafter.session !== before.session ||\n\t\t\tafter.status === \"Paused\" ||\n\t\t\tafter.status === \"Looking\" ||\n\t\t\tafter.status === \"Ending\""
+      },
+      "ApprovalsQueue.AtMostOneEvaluation": {
+        "kind": "transition",
+        "source": "({ before, events }) => events.every((event) => event._tag !== \"EvaluationBegan\" || before.evaluating === null)"
+      },
+      "ReviewRun.EndedHasOutcome": {
+        "kind": "invariant",
+        "source": "(state) => state.status !== \"Ended\" || state.outcome !== null"
+      },
+      "ReviewRun.PostedHasFindings": {
+        "kind": "invariant",
+        "source": "(state) => state.status !== \"Posted\" || state.findings !== null"
+      },
+      "ReviewRun.PostsOnce": {
+        "kind": "transition",
+        "source": "({ before, events }) => before.status === \"Running\" || !events.some((event) => event._tag === \"ReviewPosted\")"
+      },
+      "ReviewRun.CheckCompletesOnce": {
+        "kind": "transition",
+        "source": "({ before, events }) => !before.checkCompleted || !events.some((event) => event._tag === \"ReviewCheckCompleted\")"
+      },
+      "ReviewRun.EndedStaysEnded": {
+        "kind": "transition",
+        "source": "({ before, after }) => before.status !== \"Ended\" || after.status === \"Ended\""
+      },
+      "StewardPushes.NoPushAfterEnd": {
+        "kind": "transition",
+        "source": "({ before, events }) => events.every((event) => event._tag !== \"PushAuthorized\" || before.round !== null)"
+      },
+      "StewardPushes.PushOnTopOfHead": {
+        "kind": "transition",
+        "source": "({ before, events }) => events.every((event) => event._tag !== \"PushAuthorized\" || event.oldSha === before.round)"
+      }
+    }
+  }
+}

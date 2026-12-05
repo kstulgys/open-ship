@@ -5,6 +5,7 @@ import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { classificationMessage, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
+
 const REPO = "acme/app";
 const BILLING_POLICY = "services/billing/.open-ship/approvals.yml";
 
@@ -128,7 +129,8 @@ describe("Nested Policies", () => {
 		t.classifier.replyWithClassification({ risk: "high" });
 
 		const pr = await open(t, 1, "services/billing/src/charge.ts");
-		await t.forge.waitFor((f) => f.comments(REPO, 1).some((c) => c.body.includes("`repo/change_risk`: risk = high")));
+		// An evaluation writes the results comment before the Check: wait for the Check that shows the answer.
+		await t.forge.waitFor((f) => f.checks(REPO).some((c) => c.headSha === pr.headSha && c.name === "Open Ship Approvals" && c.output?.summary?.includes("`repo/change_risk`: risk = high") === true));
 		const check = await t.approvalsCheck(pr, "Waiting on human review from any person (1/2)");
 		expect(check.output?.summary).toContain("Two people");
 		expect(check.output?.summary).toContain("`repo/change_risk`: risk = high");

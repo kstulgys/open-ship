@@ -2,13 +2,12 @@
 // Approvals evaluated, and the built-in Diff Classifier `open-ship/diff` says how the push changed the diff. Each
 // evaluation records its head commit, and what counted on it, for the next push.
 import { createHash } from "node:crypto";
-import type { Json, RunContext } from "../durable/durable.ts";
-import type { PullRequestRef } from "../forge/forge.ts";
+import type { Json } from "../shared/json.ts";
 import type { ClassifierDefinition, LoadedClassifier } from "./classifiers.ts";
 import { callName, type ClassifierValue, DIFF, diffAnswer, type DiffValue, REPO_CLASSIFIER_PREFIX, callText } from "./conditions.ts";
 import type { CheckResult, EarlierHead, Person } from "./evaluate.ts";
 import type { KeptApprovals } from "./outcome.ts";
-import { pullRequestKey } from "./records.ts";
+import type { ApprovalsRun } from "./records.ts";
 
 /** The last head commit that Approvals evaluated on a pull request, as `open-ship/diff` compares it. */
 export type HeadRecord = {
@@ -48,20 +47,17 @@ const DIFF_BUDGET = { timeSeconds: 600, costUsd: 2 };
  * Record the head commit as the last one evaluated, and return the head commit evaluated before it: what
  * `open-ship/diff` compares with and `reuse` keeps from.
  */
-export async function trackHead(run: RunContext, ref: PullRequestRef, headSha: string, diff: string): Promise<TrackedHead> {
-	const key = pullRequestKey(ref);
+export async function trackHead(run: ApprovalsRun, headSha: string, diff: string): Promise<TrackedHead> {
 	const lines = changedLines(diff);
-	const last = (await run.readRecord(`${key}/evaluated`)) as HeadRecord | null;
-	if (last?.sha !== headSha) {
-		if (last) await run.writeRecord(`${key}/previous/${headSha}`, last);
-		await run.writeRecord(`${key}/evaluated`, { sha: headSha, lines, diff: diff.length <= MAX_KEPT_DIFF ? diff : null });
+	if ((await run.facts()).evaluated?.sha !== headSha) {
+		await run.record({ type: "head-tracked", head: { sha: headSha, lines, diff: diff.length <= MAX_KEPT_DIFF ? diff : null } });
 	}
-	return { previous: (await run.readRecord(`${key}/previous/${headSha}`)) as HeadRecord | null, lines };
+	return { previous: (await run.facts()).previous[headSha] ?? null, lines };
 }
 
 /** What counted on the earlier head commit; `null` on the first head commit or when nothing was recorded. */
-export async function readHeld(run: RunContext, ref: PullRequestRef, previous: HeadRecord | null): Promise<HeldRecord | null> {
-	return previous === null ? null : ((await run.readRecord(heldKey(ref, previous.sha))) as HeldRecord | null);
+export async function readHeld(run: ApprovalsRun, previous: HeadRecord | null): Promise<HeldRecord | null> {
+	return previous === null ? null : (((await run.facts()).held[previous.sha.toLowerCase()] ?? null) as HeldRecord | null);
 }
 
 /**
@@ -97,8 +93,7 @@ export function earlierHead(
  * commit (the approvals of `head`, and the kept ones of `earlier`) for the next push.
  */
 export function keptApprovals(
-	run: RunContext,
-	ref: PullRequestRef,
+	run: ApprovalsRun,
 	headSha: string,
 	result: CheckResult,
 	held: HeldRecord | null,
@@ -118,14 +113,9 @@ export function keptApprovals(
 		keep,
 		hold,
 		record: async (standing) => {
-			await run.writeRecord(heldKey(ref, headSha), { ...heldNow, reviews: [...heldNow.reviews, ...standing] } as Json);
+			await run.record({ type: "held", sha: headSha.toLowerCase(), held: { ...heldNow, reviews: [...heldNow.reviews, ...standing] } });
 		},
 	};
-}
-
-/** The record of what counted on a head commit, for `reuse` after the next push. */
-function heldKey(ref: PullRequestRef, headSha: string): string {
-	return `${pullRequestKey(ref)}/held/${headSha.toLowerCase()}`;
 }
 
 /**

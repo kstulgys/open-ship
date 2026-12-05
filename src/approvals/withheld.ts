@@ -1,13 +1,12 @@
 // Withheld: when other open pull requests have the same head commit, one approval of that commit would count for each
 // of them. Open Ship then does not evaluate the Policy and does not approve, until only one open pull request has that
 // head commit.
-import type { RunContext } from "../durable/durable.ts";
 import type { Forge, PullRequestRef, SubmittedReview } from "../forge/forge.ts";
 import type { ApprovalsRequest } from "./approvals.ts";
 import { TITLES, withheldResult } from "./evaluate.ts";
 import { approvalsExternalId, createApprovalsOutput } from "./outcome.ts";
 import type { PolicyMode } from "./policy.ts";
-import { pullRequestKey } from "./records.ts";
+import type { ApprovalsRun } from "./records.ts";
 
 /** `evaluate`: start an Approvals Run for another pull request, as an event would. */
 export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsRequest) => Promise<unknown>) {
@@ -25,7 +24,7 @@ export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsReque
 		headSha: string,
 		mode: PolicyMode | undefined,
 		reviews: readonly SubmittedReview[],
-		run: RunContext,
+		run: ApprovalsRun,
 	): Promise<"withheld" | "no-policy" | "alone"> {
 		const { repo } = ref;
 		const sharing = (await forge.listOpenPullRequestsWithHead(repo, headSha)).filter((n) => n !== ref.number);
@@ -36,7 +35,7 @@ export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsReque
 		if (mode === undefined) return "no-policy";
 		// In Enforce mode, a dismissal that GitHub refuses holds the Check, as it does after an evaluation.
 		await publish(ref, headSha, withheldResult(sharing, headSha), reviews, { mode });
-		await run.writeRecord(withheldKey(ref), { sha: headSha, with: sharing });
+		await run.record({ type: "withheld", withheld: { sha: headSha, with: sharing } });
 		// The other pull requests are withheld too; each one that is not yet is evaluated again.
 		for (const other of sharing) {
 			const check = await forge.findCheck(repo, headSha, approvalsExternalId({ repo, number: other }, headSha));
@@ -50,21 +49,16 @@ export function createWithheld(forge: Forge, evaluate?: (request: ApprovalsReque
 	 * Evaluate again each pull request that was withheld with this one, once this one no longer has that head commit
 	 * open: it closed, or it got a new head commit.
 	 */
-	async function release(ref: PullRequestRef, run: RunContext): Promise<void> {
-		const held = (await run.readRecord(withheldKey(ref))) as { sha: string; with: number[] } | null;
+	async function release(ref: PullRequestRef, run: ApprovalsRun): Promise<void> {
+		const held = (await run.facts()).withheld;
 		if (!held) return;
 		for (const other of held.with) {
 			const pull = await forge.getPullRequest({ repo: ref.repo, number: other });
 			if (!pull.open || pull.headSha !== held.sha) continue;
 			await evaluate?.({ repo: ref.repo, number: other, headSha: held.sha, deliveryId: `${run.runName}/released/${other}` });
 		}
-		await run.writeRecord(withheldKey(ref), null);
+		await run.record({ type: "withheld", withheld: null });
 	}
 
 	return { withhold, release };
-}
-
-/** The record of the pull requests that were withheld with this one, and their head commit. */
-function withheldKey(ref: PullRequestRef): string {
-	return `${pullRequestKey(ref)}/withheld`;
 }

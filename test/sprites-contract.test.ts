@@ -8,6 +8,7 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
 import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
+
 const ENABLED = process.env.OPEN_SHIP_SPRITES_CONTRACT === "1";
 const TOKEN = process.env.SPRITES_TOKEN ?? "";
 const SLOW = 300_000;

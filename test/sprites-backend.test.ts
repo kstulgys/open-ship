@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeSprites } from "./harness/fake-sprites.ts";
 import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
+
 /** An Instance config on the sprites backend with these sandbox keys, and a Sprites token in the Instance environment. */
 function onSprites(
 	keys: Record<string, unknown> = {},

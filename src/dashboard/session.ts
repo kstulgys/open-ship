@@ -1,8 +1,6 @@
 // Dashboard sessions: a signed cookie that names the GitHub login. The server keeps no session state; the signing key
-// lives on the data volume, so a session outlives an Instance restart.
+// lives in the Instance aggregate, so a session outlives an Instance restart and works on each node.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 
 export const SESSION_COOKIE = "open_ship_session";
 export const STATE_COOKIE = "open_ship_oauth_state";
@@ -13,6 +11,11 @@ export interface SessionUser {
 	readonly login: string;
 }
 
+/** A new random signing key, in hex. */
+export function newSessionKey(): string {
+	return randomBytes(32).toString("hex");
+}
+
 export class SessionKeys {
 	readonly #key: Buffer;
 
@@ -20,21 +23,9 @@ export class SessionKeys {
 		this.#key = key;
 	}
 
-	/** Read the signing key from the data folder, or create it on first start. */
-	static async open(dataDir: string): Promise<SessionKeys> {
-		const folder = join(dataDir, "dashboard");
-		const file = join(folder, "session-key");
-		try {
-			return new SessionKeys(Buffer.from((await readFile(file, "utf8")).trim(), "hex"));
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
-		await mkdir(folder, { recursive: true, mode: 0o700 });
-		const key = randomBytes(32);
-		await writeFile(file, key.toString("hex"), { mode: 0o600, flag: "wx" }).catch(async (error) => {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-		});
-		return new SessionKeys(Buffer.from((await readFile(file, "utf8")).trim(), "hex"));
+	/** The keys of a signing key in hex, as `newSessionKey` makes it. */
+	static fromHex(key: string): SessionKeys {
+		return new SessionKeys(Buffer.from(key, "hex"));
 	}
 
 	/** The cookie value for a signed-in user. */

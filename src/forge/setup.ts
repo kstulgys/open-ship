@@ -314,8 +314,15 @@ async function writeSecret(path: string, value: string): Promise<void> {
 }
 
 export function page(res: ServerResponse, status: number, title: string, body: string): void {
-	res
-		.writeHead(status, { "content-type": "text/html; charset=utf-8" })
-		.end(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`);
+	res.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(pageHtml(title, body));
+}
+
+/** The same page as `page`, as a web response. */
+export function pageResponse(status: number, title: string, body: string): Response {
+	return new Response(pageHtml(title, body), { status, headers: { "content-type": "text/html; charset=utf-8" } });
+}
+
+function pageHtml(title: string, body: string): string {
+	return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
 }
 

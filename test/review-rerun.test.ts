@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FakeCheck, FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
+
 // The re-run button on an Open Ship Check sends `check_run.rerequested`. On the Review Check it works as
 // `@open-ship review`; on the Approvals Check it works as `@open-ship approvals rerun`.
 
@@ -141,3 +142,4 @@ describe("Review Check titles", () => {
 		expect(reviewChecks(t, pr)[0]?.output?.title).toBe("No findings");
 	});
 });
+

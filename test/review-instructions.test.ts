@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { findingsMessage, systemText, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
+
 const SUM = `export function sum(values: number[]): number {
 	let total = 1;
 	for (const v of values) total += v;
@@ -338,3 +339,4 @@ ${DEFAULT_DIFF}`,
 		expect(markersSeen(t, 13)).toEqual(["FIXTURE-INCLUDED"]);
 	});
 });
+

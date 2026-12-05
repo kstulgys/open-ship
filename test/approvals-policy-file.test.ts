@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { diffOf, rule } from "./harness/approvals.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
+
 const REPO = "acme/app";
 const POLICY = ".open-ship/approvals.yml";
 

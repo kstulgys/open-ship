@@ -209,7 +209,9 @@ export class ScriptedRole {
 		const ids = ["scripted", ...(options.models ?? [])];
 		this.faux = fauxProvider({ provider, models: ids.map((id) => ({ id, ...(options.cost && { cost: options.cost }) })) });
 		this.piProvider = this.faux.provider;
-		// One step always stays queued on the faux provider and hands each request to this role's own queue.
+		// Steps stay queued on the faux provider and hand each request to this role's own queue. The faux provider takes a
+		// step when a request starts and runs it later, so requests that start at once (the Lenses of one Review) each need
+		// a step of their own.
 		const dispatch: FauxResponseFactory = (context, options, state, model) => {
 			this.faux.appendResponses([dispatch]);
 			this.#calls++;
@@ -221,7 +223,7 @@ export class ScriptedRole {
 			}
 			return typeof step === "function" ? step(context, options, state, model) : step;
 		};
-		this.faux.appendResponses([dispatch]);
+		this.faux.appendResponses(Array.from({ length: 32 }, () => dispatch));
 		const base = this.faux.provider;
 		this.piProvider = {
 			...base,
@@ -451,6 +453,8 @@ export class ScriptedSubscription extends ScriptedRole {
 	readonly accessTokens: (string | undefined)[] = [];
 	/** The model ID of each model request, in order. */
 	readonly modelIds: string[] = [];
+	/** The device ID that the Instance sent at each login, in order. */
+	readonly deviceIds: (string | undefined)[] = [];
 	/**
 	 * How `login` signs in. `paste-code`: it shows a URL and asks for the code to paste. `device-code`: it shows a
 	 * device code and waits until the test calls `approveDevice` or `denyDevice`, or the flow is cancelled.
@@ -474,7 +478,8 @@ export class ScriptedSubscription extends ScriptedRole {
 				oauth: {
 					name: `${provider} (subscription)`,
 					isSubscription: true,
-					async login(interaction) {
+					async login(interaction, options) {
+						subscription.deviceIds.push(options?.getDeviceId?.());
 						let code: string;
 						if (subscription.signInFlow === "device-code") {
 							const userCode = `CODE-${++subscription.#deviceCodes}`;

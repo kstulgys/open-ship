@@ -1,17 +1,14 @@
-// The dashboard over HTTP with Run listings that the test gives in place of the Durable runtime. These cases cover states
+// The dashboard, asked with web requests as the Instance program asks it, with Run listings that the test gives in place
+// of the Run list. These cases cover states
 // that a TestInstance does not reach on its own: a Run whose payer record has a Model role and no payer, a Review that
 // runs while an earlier one has Findings, connected Repos whose owner has two spellings, a Steward session that waits for
 // its next event, and the month picker on the current month.
-import { mkdtemp, rm } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDashboard, type Dashboard } from "../src/dashboard/dashboard.ts";
-import { type Json, type RunSummary, SYSTEM_CLOCK } from "../src/durable/durable.ts";
-import type { RunStatus } from "../src/durable/runs.ts";
-import { reviewFindingsKey } from "../src/review/result.ts";
+import { newSessionKey } from "../src/dashboard/session.ts";
+import type { Json } from "../src/shared/json.ts";
+import { SYSTEM_CLOCK } from "../src/shared/clock.ts";
+import type { RunStatus, RunSummary } from "../src/runs/views.ts";
 import type { SpendTotal } from "../src/spend/spend.ts";
 import { proxySignInHeader, PROXY_SECRET } from "./harness/dashboard.ts";
 
@@ -19,19 +16,15 @@ const NO_SPEND: SpendTotal = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
 const NOW = Date.parse("2026-12-03T12:00:00Z");
 const MINUTE = 60_000;
 
-let server: Server | undefined;
 let dashboard: Dashboard | undefined;
-let dataDir: string | undefined;
 
 afterEach(async () => {
 	await dashboard?.close();
-	await new Promise((resolve) => (server ? server.close(resolve) : resolve(undefined)));
-	if (dataDir) await rm(dataDir, { recursive: true, force: true });
-	server = dashboard = dataDir = undefined;
+	dashboard = undefined;
 });
 
 /** A Run listing with the fields that a test does not set filled in. */
-function run(fields: Partial<RunSummary> & Pick<RunSummary, "name" | "workflow">): RunSummary {
+function run(fields: Partial<RunSummary> & Pick<RunSummary, "name" | "kind">): RunSummary {
 	return {
 		agent: undefined,
 		repo: "acme/app",
@@ -45,31 +38,31 @@ function run(fields: Partial<RunSummary> & Pick<RunSummary, "name" | "workflow">
 	};
 }
 
-/** Serve a dashboard with proxy sign-in over these Runs and records; give a function that reads a page as alice. */
-async function serve(options: { repos: string[]; runs: RunSummary[]; records?: Record<string, Json> }): Promise<(path: string) => Promise<string>> {
-	dataDir = await mkdtemp(join(tmpdir(), "open-ship-dashboard-"));
-	const records = options.records ?? {};
+/**
+ * Serve a dashboard with proxy sign-in over these Runs and the Findings that each Review Run recorded; give a function
+ * that reads a page as alice.
+ */
+async function serve(options: { repos: string[]; runs: RunSummary[]; findings?: Record<string, Json> }): Promise<(path: string) => Promise<string>> {
+	const findings = options.findings ?? {};
 	dashboard = await createDashboard({
 		settings: { signIn: { kind: "proxy", secret: PROXY_SECRET }, publicUrl: undefined },
-		dataDir,
+		sessionKey: async () => newSessionKey(),
 		repos: options.repos,
 		forge: { getPermission: async () => "read", listComments: async () => [] },
 		signIn: { authorizeUrl: () => "", signIn: async () => undefined },
 		runs: {
 			listRuns: async () => options.runs,
 			watchRun: async () => undefined,
-			readRecord: async (key) => records[key] ?? null,
+			reviews: { findings: async (runName) => findings[runName] ?? null, resolved: async () => [] },
+			setupScripts: async () => [],
 		},
-		spend: { run: () => NO_SPEND, total: () => NO_SPEND, month: () => "2026-12" },
+		spend: async () => ({ run: () => NO_SPEND, total: () => NO_SPEND, month: () => "2026-12" }),
 		log: () => {},
 		clock: { ...SYSTEM_CLOCK, now: () => NOW },
 	});
 	const open = dashboard;
-	server = createServer((req, res) => void open.handle(req, res));
-	await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
-	const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 	return async (path) => {
-		const response = await fetch(base + path, { headers: { accept: "text/html", ...proxySignInHeader("alice", NOW) } });
+		const response = await open.fetch(new Request(`http://127.0.0.1${path}`, { headers: { accept: "text/html", ...proxySignInHeader("alice", NOW) } }));
 		expect(response.status, path).toBe(200);
 		return response.text();
 	};
@@ -88,7 +81,7 @@ describe("the payer line of the Run page", () => {
 	it("names no login when a Model role has no model and the payer record names no payer", async () => {
 		const page = await serve({
 			repos: ["acme/app"],
-			runs: [run({ name: "steward-1", workflow: "openship.steward", status: "stopped", paidBy: { type: "none", role: "steward" } })],
+			runs: [run({ name: "steward-1", kind: "openship.steward", status: "stopped", paidBy: { type: "none", role: "steward" } })],
 		});
 		const text = textOf(await page("/run?name=steward-1"));
 		expect(text).toContain("Not paid: no AI subscription has a model for the steward role.");
@@ -101,11 +94,11 @@ describe("the Review card of the pull request page", () => {
 		const page = await serve({
 			repos: ["acme/app"],
 			runs: [
-				run({ name: "review-new", workflow: "openship.review", status: "running", startedAt: NOW - 2 * MINUTE }),
-				run({ name: "review-old", workflow: "openship.review", status: "completed", startedAt: NOW - 60 * MINUTE }),
+				run({ name: "review-new", kind: "openship.review", status: "running", startedAt: NOW - 2 * MINUTE }),
+				run({ name: "review-old", kind: "openship.review", status: "completed", startedAt: NOW - 60 * MINUTE }),
 			],
-			records: {
-				[reviewFindingsKey("review-old")]: [
+			findings: {
+				"review-old": [
 					{ severity: "important", path: "src/sum.ts", line: 2, body: "The total starts at 1." },
 					{ severity: "nit", path: "src/sum.ts", line: 9, body: "The name is not clear." },
 				],
@@ -126,12 +119,12 @@ describe("the organization in the top bar with proxy sign-in", () => {
 });
 
 describe("a Run that waits for its next event", () => {
-	// The Durable runtime records a Run that waits as "waiting"; an older record can say "sleeping".
-	for (const status of ["waiting", "sleeping"] as RunStatus[]) {
+	// The Run list records a Run that waits as "waiting".
+	for (const status of ["waiting"] as RunStatus[]) {
 		it(`shows as Waiting, with no pulsing dot, when its status is ${status}`, async () => {
 			const page = await serve({
 				repos: ["acme/app"],
-				runs: [run({ name: "steward-1", workflow: "openship.steward", status })],
+				runs: [run({ name: "steward-1", kind: "openship.steward", status })],
 			});
 			for (const path of ["/", "/pulls/acme/app/1", "/run?name=steward-1"]) {
 				const html = await page(path);
@@ -146,7 +139,7 @@ describe("a Run that waits for its next event", () => {
 	it("says on the Run page that a waiting Steward waits for the next change and can still push a fix", async () => {
 		const page = await serve({
 			repos: ["acme/app"],
-			runs: [run({ name: "steward-1", workflow: "openship.steward", status: "waiting", paidBy: { type: "instance" } })],
+			runs: [run({ name: "steward-1", kind: "openship.steward", status: "waiting", paidBy: { type: "instance" } })],
 		});
 		const text = textOf(await page("/run?name=steward-1"));
 		expect(text).toContain("The Steward of acme/app#1 is Waiting for the next change and its AI spend so far is $0.00.");
@@ -156,7 +149,7 @@ describe("a Run that waits for its next event", () => {
 	it("says on the Run page only that another waiting Agent is Waiting", async () => {
 		const page = await serve({
 			repos: ["acme/app"],
-			runs: [run({ name: "review-1", workflow: "openship.review", status: "waiting", paidBy: { type: "instance" } })],
+			runs: [run({ name: "review-1", kind: "openship.review", status: "waiting", paidBy: { type: "instance" } })],
 		});
 		const text = textOf(await page("/run?name=review-1"));
 		expect(text).toContain("The Review of acme/app#1 is Waiting and its AI spend so far is $0.00.");
@@ -165,7 +158,7 @@ describe("a Run that waits for its next event", () => {
 	it("says that a waiting Review with no problems yet waits, on the pull request page and on the Run page", async () => {
 		const page = await serve({
 			repos: ["acme/app"],
-			runs: [run({ name: "review-1", workflow: "openship.review", status: "waiting" })],
+			runs: [run({ name: "review-1", kind: "openship.review", status: "waiting" })],
 		});
 		const pull = textOf(await page("/pulls/acme/app/1"));
 		expect(pull).toContain("Review waiting");

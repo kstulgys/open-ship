@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
+
 const REPO = "acme/app";
 const REVIEW_CHECK = "Open Ship Review";
 const FINDING_ID = /`(f-[0-9a-f]{8})`/;
@@ -264,3 +265,4 @@ describe("Finding IDs and Finding resolution", () => {
 		expect(summary).toContain("`rules[4].override[0].if`: open-ship/code_review.severity is none, nit or important");
 	});
 });
+

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
+
 /** Review checks on one head commit. */
 function reviewChecks(t: TestInstance, pr: FakePullRequest) {
 	return t.forge.checks(pr.repo).filter((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
@@ -102,3 +103,4 @@ describe("Review triggers from the Repo config", () => {
 		expect(reviewChecks(instance, pr)).toHaveLength(1);
 	});
 });
+

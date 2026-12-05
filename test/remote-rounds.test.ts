@@ -10,6 +10,7 @@ import { FakeRemoteSandboxes } from "./harness/fake-remote-sandboxes.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
 import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
+
 const TOKEN = "remote-sandbox-token-for-round-tests";
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";

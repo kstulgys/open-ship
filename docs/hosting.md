@@ -1,51 +1,149 @@
 # Host an Instance
 
-## What an Instance needs
+From release 0.4.0, an Operator deploys an Instance as an Instance stack. The stack has a Rivet engine, a pool of nodes that run the Instance program, and an HTTP server. The server takes the webhooks, and serves the health check, the setup page and the dashboard. The file `alchemy.run.ts` in this repository defines the stack, and one command, `bun alchemy deploy`, creates or updates all of it. The stack replaces the Docker image of 0.3. To move a 0.3 Instance, see [Upgrade from 0.3](hosting/upgrade-0.3.md). [ADR 0011](adr/0011-open-ship-is-an-alchemy-program-and-its-runs-live-on-rivet.md) records why.
 
-- One container of the image in this repository (`Dockerfile`). Build it yourself, or use the prebuilt image `ghcr.io/kstulgys/open-ship` after the Operator releases it with `scripts/release.sh` (see [Prebuilt image](#prebuilt-image)). It runs Bun as the `bun` user (uid 1000), which is not root.
-- One persistent volume, mounted at `/data`. The Instance writes only to this folder: the SQLite storage (`state.sqlite`), the Spend ledger (`spend.sqlite`), the GitHub App keys that `setup` writes, the encrypted Subscription sign-ins (`sign-ins.enc`), the encrypted Personal sign-ins (`personal-sign-ins/`), the signing key of dashboard sessions (`dashboard/`), the device ID that some sign-in flows send (`device-id`), the Setup token (`setup-token`) until setup ends, work folders such as `checkouts/`, and the git data of the Steward (`forge-git/` and `steward/`, see [Disk space of the Steward](steward.md#disk-space-of-the-steward)). The image can run with a read-only root file system. The SQLite storage keeps the ID of each handled webhook delivery for 30 days, so that a GitHub redelivery starts nothing twice. Then the Instance deletes the ID, at boot and once a day.
-- A public HTTPS URL that forwards to port 3000 in the container. GitHub sends webhooks to `<public URL>/webhooks/github`.
-- The Instance config, a YAML file. The image reads it from `$OPEN_SHIP_CONFIG`, which is `/data/open-ship.yml` by default. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables or files that hold them.
-- On a platform with no file editor, put the whole Instance config in the environment variable `OPEN_SHIP_CONFIG_YAML` in place of the file. When this variable is set, `serve`, `check-config`, `login` and `personal-sign-ins` read the Instance config from it, and do not read `$OPEN_SHIP_CONFIG` or `--config`. A relative path in it, such as `data_dir: ./`, starts at the working directory, which is `/data` in the image. An invalid config in the variable gives the same errors as an invalid file. `setup` does not run while the variable is set, because it cannot write to a variable. It prints the `github` lines to add to the variable. The setup page of the Instance needs no `github` lines: after a restart, the Instance reads the GitHub App from the data folder (see [On the Instance: the setup page](configure.md#on-the-instance-the-setup-page)).
-- A health check for the platform, if it has one: `GET /healthz`. It answers 200 with `{"status":"ok"}` when the SQLite storage answers a read, and 503 with `{"status":"failing"}` when it does not. While the Instance waits for setup (see [Create the GitHub App](configure.md#create-the-github-app)), it answers 200 with `{"status":"setup"}`, so that the platform does not restart the Instance. It needs no sign-in and writes no log line.
-- The environment variables that the Instance config names, such as the model API keys. `open-ship.example.env` lists the ones that the example config needs.
+## What an Instance stack needs
 
-## Run one replica only
+- A computer that runs the deploy: Bun 1.4.5 or later and git, with a clone of this repository at a release tag, such as `v0.4.0`, and `bun install` done in it. The deploy keeps the state of the stack in the folder `.alchemy/` of the clone. Keep that folder: a later deploy or destroy reads it.
+- An account on the host that runs the stack. Docker on one machine needs no account. See [Platforms](#platforms).
+- The Instance config, a YAML file: `open-ship.yml` in the clone, or the file that `OPEN_SHIP_CONFIG` names. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables that hold them. The deploy gives the whole file to the server and the nodes as `OPEN_SHIP_CONFIG_YAML`.
+- The secrets that the Instance config names, such as `ANTHROPIC_API_KEY`, `GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET`, in the environment of the deploy or in `.env` in the clone. The deploy copies each one to the server and the nodes. It never writes a secret to `alchemy.run.ts` or to `open-ship.yml`.
+- `OPEN_SHIP_SIGN_IN_KEY` (or the variable that `sign_in_key_env` names), for the setup page and for `open-ship login`. The Instance seals the GitHub App of the setup page and the Subscription sign-ins with it. Make it once, such as with `openssl rand -base64 32`, and keep it in a secret manager.
+- `ALCHEMY_STATE_PASSPHRASE`: the key that encrypts each secret in `.alchemy/`. Make it once, such as with `openssl rand -base64 32`, and keep it in a secret manager. A deploy with another passphrase cannot read the state.
+- A public HTTPS URL that forwards to the server. GitHub sends webhooks to `<public URL>/webhooks/github`. On Fly, the server has `https://<app>.fly.dev`. On Docker, the server listens on port 3000 of the machine, and you give it a public URL, such as with Tailscale Funnel or Caddy.
 
-An Instance must run as exactly one container. Do not scale it out, and do not let a deploy start the new container before the old one stops.
+## Deploy, plan and destroy
 
-The reason is storage. All Run state is in pi-durable on one SQLite file, and pi-durable allows one writer for each storage (ADR 0001). Two containers on the same volume compete for the same Runs. Two containers on two copies of the volume each handle every webhook, so each pull request gets two Reviews, two Checks and two sets of comments.
-
-The platform pages keep one replica on each platform: `replicas: 1` in Compose, one Machine with `--ha=false` on Fly, one replica on Railway, and a StatefulSet with `replicas: 1` on Kubernetes.
-
-## Prebuilt image
-
-The prebuilt image is on the GitHub container registry at `ghcr.io/kstulgys/open-ship`, for `linux/amd64` and `linux/arm64`. The Operator releases it with `scripts/release.sh` (see below). You can also build the image from source with the `Dockerfile` (see [Build the image from source](hosting/compose.md#build-the-image-from-source)), or release it to your own account. A release has a version tag, such as `ghcr.io/kstulgys/open-ship:0.1.0`, and moves the `latest` tag to it. Deploy a version tag, so that a restart does not change the version. The prebuilt image has no Instance config of yours. Put the Instance config on the data volume as `/data/open-ship.yml`, or in `OPEN_SHIP_CONFIG_YAML`.
-
-To release an image to your own account or organization, run `scripts/release.sh` on your computer. The repository does not use GitHub Actions. First sign in to ghcr.io with a token that has the `write:packages` scope:
+Run each command in the clone. `--stage` names one deployment of the stack: `prod` in the docs. Each stage has its own resources and its own state.
 
 ```sh
-gh auth refresh -s write:packages
-gh auth token | docker login ghcr.io -u <github user> --password-stdin
-scripts/release.sh <owner> <version>              # CI, build, push
-scripts/release.sh --no-push <owner> <version>    # CI and build only, no push
+bun alchemy plan --stage prod      # shows what a deploy would change, and changes nothing
+bun alchemy deploy --stage prod    # creates or updates the stack
+bun alchemy destroy --stage prod   # removes the stack
 ```
 
-- The script runs `scripts/ci.sh` first. When CI fails, it stops and pushes nothing.
-- Then it builds the image for `linux/amd64` and `linux/arm64` with `docker buildx`, and pushes `ghcr.io/<owner>/open-ship:<version>` and `ghcr.io/<owner>/open-ship:latest`. It writes `<owner>` in lowercase, because ghcr.io takes only lowercase names.
-- With `--no-push`, it runs CI and builds for both platforms, and pushes nothing.
-- With no owner or no version, it prints the usage line and does nothing.
+`deploy` prints the plan and asks you to approve it. `--yes` approves with no question. A deploy that changes the program rolls out to the nodes. The Runs on a node that stops continue on the new nodes, so a deploy loses no Run. At the end, the deploy prints the outputs of the stack, such as `url` on Fly.
 
-After each release of `ghcr.io/kstulgys/open-ship`, change the version tag in four places. On Railway, change the image of the template and the line of the [Railway page](hosting/railway.md) that names it. On Fly, change `image` in the `fly.toml` of the [Fly page](hosting/fly.md). On a home server, change `image` in the `compose.yaml` of the [Home server page](hosting/home-server.md). On a VPS, change `image` of the `open-ship` service in the `compose.yaml` of the [VPS with Docker Compose page](hosting/compose.md). The tutorials test checks that the four tags are the same.
+The stages `prod` and `production` are protected. A deploy, a plan or a destroy of a protected stage refuses to replace or delete the Rivet engine or its storage. So a typing error cannot delete the Runs and the Spend of the Instance. `OPEN_SHIP_PROTECTED_STAGES` changes the list. To destroy a protected stage, deploy it once with a list that does not name it, then destroy it.
 
-The build for a second platform needs QEMU on the computer, such as `docker run --privileged --rm tonistiigi/binfmt --install arm64` on an amd64 computer. It also needs a buildx builder for more than one platform: the Docker Desktop builder, the containerd image store, or `docker buildx create --use`. GitHub makes a new package private. To let Railway or another host pull the image with no credentials, set the package visibility to public in the package settings on GitHub.
+The deploy reads these variables from the environment, then from `.env` in the clone. A value in the environment wins.
+
+| Variable | Meaning |
+|---|---|
+| `OPEN_SHIP_HOST` | `docker` (the default), `fly`, `hetzner` or `rivet-cloud`. See [Platforms](#platforms). |
+| `OPEN_SHIP_CONFIG` | The Instance config file. The default is `open-ship.yml`. |
+| `OPEN_SHIP_NODES` | The number of nodes in the pool. The default is 1. |
+| `OPEN_SHIP_PORT` | Docker: the port of the server on the machine. The default is 3000. |
+| `OPEN_SHIP_RIVET_PORT` | Docker: the port of the API of the Rivet engine on the machine. The default is 6420. |
+| `OPEN_SHIP_DOCKER_SOCKET` | Docker: the socket of the Docker daemon that each node mounts, for the `docker` Sandbox backend. The default is `/var/run/docker.sock`. |
+| `OPEN_SHIP_REGION` | Fly: the region. Hetzner: the location. |
+| `OPEN_SHIP_PROTECTED_STAGES` | The protected stages, separated by commas. The default is `prod,production`. |
+| `ALCHEMY_STATE_PASSPHRASE` | The key of each secret in `.alchemy/`. |
+| `FLY_API_TOKEN`, `HCLOUD_TOKEN`, `RIVET_CLOUD_TOKEN`, `RIVET_CLOUD_CLUSTER` | The token of the cloud, for the hosts that need one. |
+
+To read the secrets from 1Password, list them in an env file of `op://` references and run the deploy under `op run`:
+
+```sh
+op run --env-file open-ship.op.env -- bun alchemy deploy --stage prod
+```
+
+## Change the Instance config
+
+Edit `open-ship.yml`, or add a secret to `.env`. Check the config on your computer, then deploy:
+
+```sh
+bun src/cli.ts check-config --skip-sandbox
+bun alchemy deploy --stage prod
+```
+
+`check-config` reads `open-ship.yml` and `.env`, and gives the same errors that the Instance gives at start, such as `spend_limit: must be a number of US dollars, 0 or more`. It also makes one test call for each Credential (see [Check the Instance config](configure.md#check-the-instance-config)). The deploy gives the new config and secrets to the server and the nodes, and restarts them.
+
+**Done when:** the deploy ends with `Done:`, and `curl <public URL>/healthz` answers `{"status":"ok"}`.
+
+## The GitHub App on an Instance stack
+
+The nodes of the pool write to GitHub, so they need the GitHub App. There are two ways to give it to them:
+
+- The setup page of the Instance (see [On the Instance: the setup page](configure.md#on-the-instance-the-setup-page)). Deploy with no `github.app_id` and with `OPEN_SHIP_SIGN_IN_KEY` in `.env`, then open the setup URL from the log of the server. The setup page seals the keys of the new app with the sign-in key and keeps them in the Instance aggregate on the Rivet engine. The server and every node read the app from there, and the Instance runs with it in a few seconds, with no new deploy. A later deploy keeps the app.
+- The `setup` command on the computer of the deploy, then the keys in `.env`. Use it when the keys must be in your secret manager.
+
+To use `setup`:
+
+1. Create the app with `setup` (see [On your computer: `setup`](configure.md#on-your-computer-setup)). With no `data_dir` in `open-ship.yml`, `setup` writes the keys to `./data/github-app/` in the clone. Git ignores that folder.
+
+   ```sh
+   bun src/cli.ts setup --url <public URL> --org acme
+   ```
+
+2. Add the keys to `.env`. The private key has more than one line, so it goes in double quotes:
+
+   ```sh
+   printf 'GITHUB_APP_PRIVATE_KEY="%s"\n' "$(cat data/github-app/private-key.pem)" >> .env
+   printf 'GITHUB_WEBHOOK_SECRET=%s\n' "$(cat data/github-app/webhook-secret)" >> .env
+   printf 'GITHUB_CLIENT_SECRET=%s\n' "$(cat data/github-app/client-secret)" >> .env
+   ```
+
+3. In `open-ship.yml`, `setup` set `github.app_id`, `github.private_key_file` and `github.webhook_secret_file`. Keep `app_id`, and replace the two `*_file` lines with the variables:
+
+   ```yaml
+   # open-ship.yml (part): keep app_id, replace the two *_file lines
+   github:
+     app_id: 123456
+     private_key_env: GITHUB_APP_PRIVATE_KEY
+     webhook_secret_env: GITHUB_WEBHOOK_SECRET
+   ```
+
+4. Deploy. `GITHUB_CLIENT_SECRET` is for the dashboard: `client_secret_env` of the `dashboard` block names it (see [Dashboard](dashboard.md)).
+
+When the Instance config sets `github.app_id`, the Instance uses that app, and the app of the setup page stays unused.
+
+## Reach the Instance stack from your computer
+
+`open-ship login`, `open-ship import-0.3` and `open-ship personal-sign-ins` work on the Instance through the Rivet engine. `open-ship check-config` also reads the GitHub App of the setup page and the Subscription sign-ins there. They read four variables: `RIVET_ENDPOINT`, `RIVET_TOKEN`, `RIVET_NAMESPACE` and `RIVET_POOL`. On each host, the state of the deploy holds all four in the record of the pool `Nodes`. Read them in the clone, with the passphrase of the state in `.env`:
+
+```sh
+bun alchemy state read OpenShip/prod/Nodes --reveal | bun scripts/rivet-env.ts > rivet.env
+set -a; . ./rivet.env; set +a
+```
+
+Use the stage of your deploy in place of `prod`. `RIVET_TOKEN` is the admin token of the Rivet engine: it gives full access to the Runs and the Spend of the Instance. Keep `rivet.env` out of git, and delete it after use.
+
+`RIVET_ENDPOINT` must be an address that your computer can reach:
+
+- Docker: `http://localhost:6420` (`OPEN_SHIP_RIVET_PORT`). Run the command on the machine of the stack, or open an SSH tunnel to that port first.
+- Fly: the public URL of the Rivet engine on Fly.
+- Hetzner: the address of the Rivet engine, as the record gives it.
+- Rivet Cloud: the endpoint of your Rivet Cloud cluster.
+
+## Health check
+
+`GET /healthz` on the server answers 200 with `{"status":"ok"}` when a node of the pool answers within 5 seconds, and 503 with `{"status":"failing"}` when no node answers. While the Instance waits for a GitHub App, it answers 200 with `{"status":"setup"}`. It needs no sign-in and writes no log line. Point the monitor of your host at it.
+
+## More than one node
+
+`OPEN_SHIP_NODES` sets the number of nodes in the pool. Each Run lives in a Rivet Durable Object, and the Rivet engine puts each object on one node at a time, so two nodes never handle the same Run. More nodes let a busy Instance run more Reviews and Steward rounds at the same time. Change the variable and deploy.
 
 ## Platforms
 
-- [VPS with Docker Compose](hosting/compose.md): the prebuilt image under Docker Compose on a Linux VPS, with HTTPS from Caddy in the same compose file. A short section builds the image from source.
-- [Fly](hosting/fly.md): the prebuilt image on one Machine with a volume, with no Docker on your computer.
-- [Home server](hosting/home-server.md): the prebuilt image under Docker Compose on a Mac mini or a Linux computer that stays on, with a public URL from Tailscale Funnel.
-- [Railway](hosting/railway.md): the one-click template, or a service that you set up yourself.
-- [Kubernetes](hosting/kubernetes.md): a StatefulSet with one replica.
+- [Docker on one machine](hosting/docker.md): the Rivet engine, one node and the server as Docker swarm services on one home server, VPS or laptop. It needs no cloud account.
+- [Fly](hosting/fly.md): the Rivet engine, the nodes and the server on Fly Machines, with no Docker on your computer.
+- [Hetzner](hosting/hetzner.md): the Rivet engine, the nodes and the server on Hetzner Cloud servers.
+- [Rivet Cloud](hosting/rivet-cloud.md): the Rivet engine and the nodes on Rivet Cloud, and the server on Fly.
+- [Kubernetes, AWS and GCP](hosting/kubernetes.md): the edits that a move to one of these clouds takes. This repository does not test them.
+- [Railway](hosting/railway.md): the Railway template of 0.3 is retired. The page says what replaces it.
+- [Upgrade from 0.3](hosting/upgrade-0.3.md): move a 0.3 Instance to an Instance stack, with its Personal sign-ins and the Spend of the month.
 
-To move an Instance to a new host, see [Back up and restore the data volume](hosting/backup.md).
+To back up the state of the stack, or to move it, see [Back up and restore an Instance stack](hosting/backup.md).
+
+## Releases
+
+A release is a tag, such as `v0.4.0`, with release notes in `docs/releases/`. It has no image and no package: you deploy a release from its tag. To take a new release, check out its tag in the clone, run `bun install`, read its release notes, and deploy:
+
+```sh
+git fetch --tags
+git checkout v0.4.0
+bun install
+bun alchemy deploy --stage prod
+```
+
+The maintainers release with `scripts/release.sh <version>`. It checks that `package.json` has the version and that `docs/releases/<version>.md` exists, runs `scripts/ci.sh`, then tags `v<version>`, pushes the tag and makes the GitHub release. `--no-push` runs the checks and CI only. The repository does not use GitHub Actions.

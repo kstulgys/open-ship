@@ -15,6 +15,9 @@ export const driverCase: DriverCase = {
 			reportNetworkOn: () => {
 				platform.reportedNetwork = "on";
 			},
+			limitSandboxes: (count) => {
+				platform.sandboxLimit = count;
+			},
 			dispose: () => platform.dispose(),
 		};
 	},

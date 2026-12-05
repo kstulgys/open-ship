@@ -39,26 +39,6 @@ describe("Instance config at boot", () => {
 		).rejects.toThrow("sandbox.allow_unsafe_local: must be true or false");
 	});
 
-	it("check-config refuses the local Sandbox backend without the opt-in", async () => {
-		instance = await TestInstance.start({ boot: false, config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: false }) });
-
-		await expect(instance.checkConfig()).rejects.toThrow("set sandbox.allow_unsafe_local: true to use it");
-	});
-
-	it("stops boot when a Model role names a provider that pi-ai does not know", async () => {
-		await expect(
-			TestInstance.start({ config: (c) => (c.model_roles.lens.provider = "no-such-provider") }),
-		).rejects.toThrow("model_roles.lens.provider: unknown provider no-such-provider");
-	});
-
-	it("stops boot when a Model role names a model that its provider does not have", async () => {
-		await expect(
-			TestInstance.start({
-				config: (c) => (c.model_roles.lens = { provider: "anthropic", model: "no-such-model", credential: "scripted" }),
-			}),
-		).rejects.toThrow("model_roles.lens.model: provider anthropic has no model no-such-model");
-	});
-
 	it("stops boot when the dashboard names no organization or its client secret is not set", async () => {
 		await expect(
 			TestInstance.start({ config: (c) => (c.dashboard = { client_id: "Iv1.x", client_secret_env: "DASHBOARD_SECRET" }), env: { DASHBOARD_SECRET: "s" } }),
@@ -137,6 +117,38 @@ describe("Instance config at boot", () => {
 			config: (c) => (c.model_roles.lens = { provider: "anthropic", model: "claude-haiku-4-5", credential: "scripted", thinking: "low" }),
 		});
 		expect(instance.url).toMatch(/^http:/);
+	});
+});
+
+// The Model roles are checked against the pi-ai providers as the Instance program starts its models.
+describe("Instance config at boot: Model roles and check-config", () => {
+	let instance: TestInstance | undefined;
+	let modelServer: OpenAICompatibleServer | undefined;
+	afterEach(async () => {
+		await instance?.close();
+		await modelServer?.close();
+		instance = undefined;
+		modelServer = undefined;
+	});
+
+	it("check-config refuses the local Sandbox backend without the opt-in", async () => {
+		instance = await TestInstance.start({ boot: false, config: (c) => (c.sandbox = { backend: "local", allow_unsafe_local: false }) });
+
+		await expect(instance.checkConfig()).rejects.toThrow("set sandbox.allow_unsafe_local: true to use it");
+	});
+
+	it("stops boot when a Model role names a provider that pi-ai does not know", async () => {
+		await expect(
+			TestInstance.start({ config: (c) => (c.model_roles.lens.provider = "no-such-provider") }),
+		).rejects.toThrow("model_roles.lens.provider: unknown provider no-such-provider");
+	});
+
+	it("stops boot when a Model role names a model that its provider does not have", async () => {
+		await expect(
+			TestInstance.start({
+				config: (c) => (c.model_roles.lens = { provider: "anthropic", model: "no-such-model", credential: "scripted" }),
+			}),
+		).rejects.toThrow("model_roles.lens.model: provider anthropic has no model no-such-model");
 	});
 
 	it("runs the lens role on an OpenAI-compatible server named by base URL, with the API key from its variable", async () => {

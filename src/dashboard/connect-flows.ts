@@ -2,7 +2,7 @@
 // process. The "My AI subscription" page reads the state of the flow and posts what the Member types. Each Member has at most
 // one flow. A flow that waits more than 15 minutes is cancelled. Flows are held in memory only: a restart drops an open
 // flow, and the Member starts again.
-import type { Clock } from "../durable/durable.ts";
+import type { Clock } from "../shared/clock.ts";
 import type { AuthInteraction, PersonalSignIns } from "../models/models.ts";
 
 /** What the "My AI subscription" page shows of a flow. */

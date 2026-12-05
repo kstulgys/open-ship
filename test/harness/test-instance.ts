@@ -1,17 +1,20 @@
 import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import * as Pi from "@alchemy.run/pi";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { stringify } from "yaml";
 import { instanceConfigSource, loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
 import { createGitHubForge } from "../../src/forge/github.ts";
-import { bootInstance, type Instance } from "../../src/instance.ts";
 import { type CredentialCheck, checkCredentials, signIn } from "../../src/models/models.ts";
-import { type CommandOutput, checkConfigCommand, listPersonalSignInsCommand, removePersonalSignInCommand } from "../../src/operator-commands.ts";
+import { type CommandOutput, checkConfigCommand } from "../../src/operator-commands.ts";
 import type { SubmittedReviewState } from "../../src/forge/forge.ts";
 import {
 	type PullRequestFinding,
 	readPullRequestFindings,
-	type ReadRecord,
+	type ReviewRecords,
 	readRecordedFindings,
 	readReviewOfHead,
 	readReviewRunResult,
@@ -20,14 +23,45 @@ import {
 	type ReviewRunResult,
 } from "../../src/review/result.ts";
 import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakePush, type FakeReviewComment } from "./fake-forge.ts";
+import { selfHostConfigSource } from "../../src/program/config-source.ts";
+import { SELF_HOSTED } from "../../src/program/instance-id.ts";
+import { InstanceRuntimes, ProgramOptions, reviewProgram } from "../../src/program/review-program.ts";
+import type { InstanceSpend } from "../../src/program/instance-store.ts";
+import type { PersonalSignIns } from "../../src/models/models.ts";
+import { serveProgram } from "../../src/program/serve.ts";
+import { importDataFolder } from "../../src/program/import-0-3.ts";
+import { instanceDeviceId, personalSignInsCommand, type SignInCommand, subscriptionSignInsOf } from "../../src/program/sign-in-commands.ts";
+import { InstanceAggregate, instanceAggregateId } from "../../src/program/instance-aggregate.ts";
+import { RunList } from "../../src/program/run-list.ts";
+import type { SignInStore } from "../../src/models/sign-in-store.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
+import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeSagas, resumeStewardSessions } from "./program-hosts.ts";
+import { deliveryPending, resumeDeliveries } from "./delivery-hosts.ts";
 import { TestClock } from "./test-clock.ts";
+import type { SandboxDriver } from "../../src/sandbox/sandbox-parts.ts";
+import { configuredSandboxBackends, driverSandboxBackends } from "../../src/program/sandboxes.ts";
 import { candidateOf, findingsMessage, followUpMessage, ScriptedRole, ScriptedSubscription, scriptedInteraction, verdictMessage } from "./scripted-models.ts";
 import { checkRunPayload, checkRunRerequestedPayload, checkSuiteRerequestedPayload, issueCommentPayload, labelPayload, mergeGroupPayload, pullRequestPayload, pullRequestReviewPayload, pushPayload, reviewCommentPayload, signPayload } from "./webhooks.ts";
 
 export const APPROVALS_CHECK_NAME = "Open Ship Approvals";
 
 export const WEBHOOK_SECRET = "test-webhook-secret";
+
+/** A running Instance of the harness: its URL, its Spend, and how to stop it. */
+interface Instance {
+	readonly url: string;
+	readonly spend: InstanceSpendView;
+	/** Whether the Dispatcher did not finish with the delivery `deliveryId` yet. */
+	dispatching(deliveryId: string): Promise<boolean>;
+	close(): Promise<void>;
+}
+
+/** The Spend of the Instance as the Instance aggregate holds it, read in a test without a wait. */
+export interface InstanceSpendView {
+	run(name: string): ReturnType<ReturnType<InstanceSpend["latest"]>["run"]>;
+	total(filter?: Parameters<ReturnType<InstanceSpend["latest"]>["total"]>[0]): ReturnType<ReturnType<InstanceSpend["latest"]>["total"]>;
+	month(): string;
+}
 
 // biome-ignore lint: the config is free-form YAML that tests edit.
 export type ConfigObject = Record<string, any>;
@@ -55,6 +89,16 @@ export interface TestInstanceOptions {
 	 * fake API answers only calls whose `Authorization` header `accepts` takes. It sets `github.base_url`.
 	 */
 	readonly githubApi?: { accepts(authorization: string | undefined): boolean };
+	/**
+	 * The Sandbox platform (in-memory, or the fake E2B) that the Sandbox Layer of the Instance program uses, whatever
+	 * backend the Instance config names. Each boot gets a new driver on it, as an Instance after a restart does.
+	 */
+	readonly sandboxes?: SandboxPlatform;
+}
+
+/** A Sandbox platform of the tests, such as the in-memory platform or the fake E2B: a new driver on it for each boot. */
+export interface SandboxPlatform {
+	driver(): SandboxDriver;
 }
 
 export interface SendOptions {
@@ -74,8 +118,9 @@ let commentIds = 9000;
 let sentinels = 0;
 
 /**
- * The Instance test harness: a real Instance, booted in-process with the fake Forge, scripted models on the pi-ai faux
- * provider and SQLite storage in a temporary folder. Tests send webhooks and read the fake Forge.
+ * The Instance test harness: the Instance program, booted in-process on the in-memory Domain and AI hosts, with the fake
+ * Forge and scripted models on the pi-ai faux provider. Its state outlives a stop, as a data volume does. Tests send
+ * webhooks and read the fake Forge.
  */
 export class TestInstance {
 	readonly forge: FakeForge;
@@ -104,9 +149,25 @@ export class TestInstance {
 	now: Date | undefined;
 	/** Messages the Instance logged, oldest first. A message with an error is also printed. */
 	readonly logs: string[] = [];
+	#sandboxes: SandboxPlatform | undefined;
+	/** The state of the Instance program that outlives a stop, as a data volume does. */
+	readonly #kept = new KeptState(() => this.clock.now());
+	/** The stand-in for the Rivet engine of the Instance program. */
+	readonly #controlPlane = new InMemoryControlPlane();
 	#instance: Instance | undefined;
-	/** Reads the Durable records of the running Instance. */
-	#readRecord: ReadRecord | undefined;
+	/** Reads what the Review Runs of the running Instance recorded. */
+	#reviews: ReviewRecords | undefined;
+	/** The names of the Runs that the Run list of the running Instance shows as running. */
+	#runningRuns: (() => Promise<readonly string[]>) | undefined;
+	/** The Personal sign-ins of the running Instance program; `undefined` when the config turns them off. */
+	#programSignIns: PersonalSignIns | undefined;
+	/** Runs `import-0.3` against the running Instance program. */
+	#importData: ((folder: string) => Promise<CommandOutput>) | undefined;
+	/** Runs `personal-sign-ins` against the running Instance program. */
+	#signInCommand: ((command: SignInCommand) => Promise<CommandOutput>) | undefined;
+	#login: ((provider: string, interaction: ReturnType<typeof scriptedInteraction>) => Promise<void>) | undefined;
+	#instanceState: (() => Promise<unknown>) | undefined;
+	#subscriptionSignIns: ((secret: string) => SignInStore) | undefined;
 
 	private constructor(
 		folder: string,
@@ -181,6 +242,7 @@ export class TestInstance {
 		};
 		const dataDir = resolve(folder, String(config.data_dir));
 		const harness = new TestInstance(folder, configPath, env, forge, dataDir, githubApi);
+		harness.#sandboxes = options.sandboxes;
 		try {
 			if (options.restoreData) await cp(options.restoreData, harness.dataDir, { recursive: true });
 			options.prepare?.(harness);
@@ -208,35 +270,144 @@ export class TestInstance {
 
 	async boot(): Promise<void> {
 		if (this.#instance) throw new Error("The Instance is already running");
-		this.#instance = await bootInstance({
-			configPath: this.configPath,
-			env: this.env,
-			forge: this.githubApi
-				? (config) =>
-						createGitHubForge(config.github, {
-							gitDir: join(config.dataDir, "forge-git"),
-							tempDir: join(config.dataDir, "tmp"),
-							log: (message) => this.logs.push(message),
-							now: () => this.clock.now(),
-						})
-				: this.forge,
-			extraProviders: this.#extraProviders(),
-			now: () => this.now ?? new Date(),
-			log: (message, error) => {
-				this.logs.push(message);
-				if (error !== undefined) console.error(message, error);
-			},
-			signIn: this.forge,
-			clock: this.clock,
-			defaultServer: { host: "127.0.0.1", port: 0 },
-			onRecords: (readRecord) => {
-				this.#readRecord = readRecord;
-			},
+		this.#instance = await this.#bootProgram();
+	}
+
+	#forgeFor(config: { readonly github: Parameters<typeof createGitHubForge>[0]; readonly dataDir: string }) {
+		if (!this.githubApi) return this.forge;
+		return createGitHubForge(config.github, {
+			gitDir: join(config.dataDir, "forge-git"),
+			tempDir: join(config.dataDir, "tmp"),
+			log: (message) => this.logs.push(message),
+			now: () => this.clock.now(),
 		});
 	}
 
-	/** The Spend ledger of the running Instance. */
-	get spend(): Instance["spend"] {
+	#log(message: string, error?: unknown): void {
+		this.logs.push(message);
+		if (error !== undefined) console.error(message, error);
+	}
+
+	/**
+	 * The Sandbox Layer options of the Instance program: the Sandbox platform, when the test gives one. Otherwise the
+	 * backend of the Instance config, with the Instance clock for the waits after a 429.
+	 */
+	#sandboxProgramOptions() {
+		const platform = this.#sandboxes;
+		return { sandboxes: platform ? driverSandboxBackends(() => platform.driver()) : configuredSandboxBackends(this.clock) };
+	}
+
+	/**
+	 * Boot the Instance program on the in-memory hosts, with the Review on it, the fake Forge and the scripted models. Its
+	 * Effect clock is the Instance clock (see `effectClockOf`).
+	 */
+	async #bootProgram(): Promise<Instance> {
+		const options = Layer.succeed(ProgramOptions, {
+			forge: (_instance, config) => this.#forgeFor(config),
+			extraProviders: this.#extraProviders(),
+			now: () => this.clock.now(),
+			spendNow: () => this.now ?? new Date(),
+			signIn: () => this.forge,
+			clock: this.clock,
+			log: (message, error) => this.#log(message, error),
+		});
+		const kept = this.#kept;
+		const server = await serveProgram({
+			program: reviewProgram(kept.piStorage, { ...this.#sandboxProgramOptions(), stops: kept.sagas.boot() }).pipe(
+				Layer.provideMerge(
+					Layer.mergeAll(
+						selfHostConfigSource({ configPath: this.configPath, env: this.env, log: (message) => this.logs.push(message) }),
+						this.#controlPlane.layer,
+						options,
+						inMemoryHosts({ instances: new Set([SELF_HOSTED]), kept, clock: this.clock }),
+					),
+				),
+			),
+			host: "127.0.0.1",
+			port: 0,
+		});
+		kept.sagas.resumeLate(() => void server.run(resumeSagas(kept)));
+		if (kept.booted) {
+			await server.run(resumeSagas(kept));
+			await server.run(resumeStewardSessions(kept.domain.control.commits.filter((c) => c.aggregate === "StewardSession").map((c) => c.id)));
+			await server.run(resumeDeliveries(kept.domain));
+		}
+		kept.booted = true;
+		const unfollow = this.clock.follow(() => void server.run(kept.domain.control.drain));
+		// An Instance in setup has no runtime, and no Spend.
+		const runtime = await server
+			.run(
+				Effect.gen(function* () {
+					return yield* (yield* InstanceRuntimes).of(SELF_HOSTED);
+				}).pipe(Effect.orDie),
+			)
+			.catch(() => undefined);
+		this.#programSignIns = runtime?.models.personalSignIns;
+		this.#reviews = runtime?.reviews;
+		this.#runningRuns = async () => {
+			const list = await server.run(
+				Effect.gen(function* () {
+					return Option.getOrUndefined(yield* (yield* RunList).get(SELF_HOSTED));
+				}).pipe(Effect.orDie),
+			);
+			return Object.entries(list?.runs ?? {}).flatMap(([name, row]) => (row.status === "running" ? [name] : []));
+		};
+		const spend: InstanceSpend | undefined = runtime?.spend;
+		// The Spend as the Instance aggregate holds it now, also after a restart.
+		await spend?.read();
+		const extraProviders = this.#extraProviders();
+		this.#login = async (provider, interaction) => {
+			const config = await loadInstanceConfig(this.configPath, this.env);
+			await server.run(
+				Effect.gen(function* () {
+					const store = yield* subscriptionSignInsOf(SELF_HOSTED);
+					const deviceId = yield* instanceDeviceId(SELF_HOSTED);
+					yield* Effect.tryPromise({
+						try: () => signIn(config, provider, interaction, { extraProviders, subscriptionSignIns: store, deviceId: async () => deviceId }),
+						catch: (error) => error,
+					}).pipe(Effect.orDie);
+				}),
+			);
+		};
+		this.#subscriptionSignIns = await server.run(subscriptionSignInsOf(SELF_HOSTED));
+		this.#instanceState = () =>
+			server.run(
+				Effect.gen(function* () {
+					return yield* (yield* InstanceAggregate).get(instanceAggregateId(SELF_HOSTED));
+				}),
+			);
+		this.#signInCommand = async (command) => {
+			const config = await loadInstanceConfig(this.configPath, this.env);
+			return server.run(personalSignInsCommand({ instance: SELF_HOSTED, config, command }));
+		};
+		this.#importData = async (folder) => {
+			const config = await loadInstanceConfig(this.configPath, this.env);
+			const output = await server.run(importDataFolder({ folder, instance: SELF_HOSTED, config, now: () => this.now ?? new Date() }));
+			await spend?.read();
+			return output;
+		};
+		return {
+			url: server.url,
+			dispatching: (deliveryId) => server.run(deliveryPending(kept.domain, deliveryId)),
+			async close() {
+				unfollow();
+				await server.close();
+			},
+			get spend(): InstanceSpendView {
+				if (!spend) throw new Error("The Instance waits for setup and has no Spend");
+				// The Instance aggregate as this process last read or wrote it: in a test, every write goes through it.
+				return { run: (name) => spend.latest().run(name), total: (filter) => spend.latest().total(filter), month: () => spend.latest().month() };
+			},
+		};
+	}
+
+	/** Take away the state of the running Instance: the Rivet engine of the Instance program stops answering. */
+	async breakStorage(): Promise<void> {
+		this.#controlPlane.down();
+	}
+
+	/** The Spend of the running Instance. */
+	get spend(): InstanceSpendView {
 		if (!this.#instance) throw new Error("The Instance is stopped");
 		return this.#instance.spend;
 	}
@@ -247,12 +418,41 @@ export class TestInstance {
 		);
 	}
 
-	/** Run `login <provider>` against this Instance's config and data folder, pasting `code` at the prompt. */
+	/**
+	 * `login` connects a Personal sign-in of `provider`, pasting `code` (default: the login). The harness runs the connect
+	 * flow of "My AI subscription" in the Models module directly, so a test needs no dashboard in its Instance config.
+	 */
+	async connectPersonalSignIn(login: string, provider: string, code = login): Promise<void> {
+		if (!this.#programSignIns) throw new Error("The Instance config turns Personal sign-ins off");
+		await this.#programSignIns.connect(login, provider, scriptedInteraction(code), () => this.clock.now());
+	}
+
+	/** Disconnect the Personal sign-in of `login`, as "My AI subscription" or `personal-sign-ins remove` does. */
+	async disconnectPersonalSignIn(login: string): Promise<boolean> {
+		if (!this.#programSignIns) throw new Error("The Instance config turns Personal sign-ins off");
+		return this.#programSignIns.disconnect(login);
+	}
+
+	/**
+	 * Run `login <provider>` against the Instance aggregate of this Instance, pasting `code` at the prompt, as the command
+	 * does on an Instance stack. A stopped Instance boots for the login and stops again after it.
+	 */
 	async login(provider: string, code = "code-1"): Promise<{ urls: string[] }> {
-		const config = await loadInstanceConfig(this.configPath, this.env);
-		const interaction = scriptedInteraction(code);
-		await signIn(config, provider, interaction, { extraProviders: this.#extraProviders() });
-		return { urls: interaction.urls };
+		const stopped = this.#instance === undefined;
+		if (stopped) await this.boot();
+		try {
+			const interaction = scriptedInteraction(code);
+			await this.#login!(provider, interaction);
+			return { urls: interaction.urls };
+		} finally {
+			if (stopped) await this.stop();
+		}
+	}
+
+	/** The state of the Instance aggregate of the running Instance, as the aggregate keeps it. */
+	async instanceState(): Promise<unknown> {
+		if (!this.#instanceState) throw new Error("The Instance is stopped");
+		return this.#instanceState();
 	}
 
 	/** The name of the Review Run of the head commit of `pr`, as its "Open Ship Review" Check on the Forge carries it. */
@@ -262,7 +462,7 @@ export class TestInstance {
 		return check.externalId;
 	}
 
-	/** The Review of the head commit of `pr`, as the Review result module reads it from the Forge and the Durable records. */
+	/** The Review of the head commit of `pr`, as the Review result module reads it from the Forge and the Review Runs. */
 	async reviewOfHead(pr: FakePullRequest): Promise<ReviewOfHead> {
 		return readReviewOfHead(this.forge, this.#records(), refOf(pr), pr.headSha);
 	}
@@ -272,48 +472,97 @@ export class TestInstance {
 		return readPullRequestFindings(this.forge, refOf(pr), pr.headSha);
 	}
 
-	/** The recorded Findings of the head commit of `pr`, as the Review result module reads them from the Durable records. */
+	/** The recorded Findings of the head commit of `pr`, as the Review result module reads them from the Review Runs. */
 	async recordedFindingsOf(pr: FakePullRequest): Promise<RecordedFinding[]> {
 		return readRecordedFindings(this.#records(), refOf(pr), pr.headSha);
 	}
 
-	/** The recorded result of the Review Run `runName`, as the Review result module reads it from the Durable records. */
+	/** The recorded result of the Review Run `runName`, as the Review result module reads it from the Review Runs. */
 	async reviewRunResult(runName: string): Promise<ReviewRunResult> {
 		return readReviewRunResult(this.#records(), runName);
 	}
 
-	#records(): ReadRecord {
-		if (!this.#readRecord) throw new Error("The Instance is stopped or waits for setup");
-		return this.#readRecord;
+	#records(): ReviewRecords {
+		if (!this.#reviews) throw new Error("The Instance is stopped or waits for setup");
+		return this.#reviews;
 	}
 
 	/** Run `check-config`: one small test call per Credential. */
 	async checkConfig(): Promise<readonly CredentialCheck[]> {
 		const config = await loadInstanceConfig(this.configPath, this.env);
-		return checkCredentials(config, { extraProviders: this.#extraProviders(), source: this.configPath });
+		return this.#onAggregate((subscriptionSignIns) =>
+			checkCredentials(config, { extraProviders: this.#extraProviders(), source: this.configPath, ...(subscriptionSignIns && { subscriptionSignIns }) }),
+		);
 	}
 
 	/** Run `check-config` against this Instance's config, and return what it prints. */
 	async checkConfigOutput(options: { skipSandbox?: boolean } = {}): Promise<CommandOutput> {
 		const config = await loadInstanceConfig(this.configPath, this.env);
-		return checkConfigCommand(config, instanceConfigSource(this.configPath, this.env), { extraProviders: this.#extraProviders(), ...options });
+		return this.#onAggregate((subscriptionSignIns) =>
+			checkConfigCommand(config, instanceConfigSource(this.configPath, this.env), {
+				extraProviders: this.#extraProviders(),
+				...(subscriptionSignIns && { subscriptionSignIns }),
+				...options,
+			}),
+		);
 	}
 
-	/** Run `personal-sign-ins list` against this Instance's config and data folder, and return what it prints. */
+	/**
+	 * Run `work` with the Subscription sign-ins of the Instance aggregate, as `check-config` on an Instance stack reads
+	 * them. A stopped Instance boots for it and stops after it. An Instance config that does not boot gives no store:
+	 * `check-config` then reports the errors of the config itself.
+	 */
+	async #onAggregate<A>(work: (subscriptionSignIns: ((secret: string) => SignInStore) | undefined) => Promise<A>): Promise<A> {
+		const stopped = this.#instance === undefined;
+		if (stopped) {
+			try {
+				await this.boot();
+			} catch {
+				return work(undefined);
+			}
+		}
+		try {
+			return await work(this.#subscriptionSignIns);
+		} finally {
+			if (stopped) await this.stop();
+		}
+	}
+
+	/** Run `import-0.3 <folder>` against the running Instance program, and return what it prints. */
+	async importData(folder: string): Promise<CommandOutput> {
+		if (!this.#importData) throw new Error("import-0.3 imports into a running Instance program");
+		return this.#importData(folder);
+	}
+
+	/** Run `personal-sign-ins list` against the Instance aggregate of the running Instance, and return what it prints. */
 	async personalSignIns(): Promise<CommandOutput> {
-		return listPersonalSignInsCommand(await loadInstanceConfig(this.configPath, this.env));
+		return this.#programSignInCommand({ action: "list" });
 	}
 
-	/** Run `personal-sign-ins remove <login>` against this Instance's config and data folder, and return what it prints. */
+	/** Run `personal-sign-ins remove <login>` against this Instance, as `personalSignIns` does, and return what it prints. */
 	async removePersonalSignIn(login: string): Promise<CommandOutput> {
-		return removePersonalSignInCommand(await loadInstanceConfig(this.configPath, this.env), login);
+		return this.#programSignInCommand({ action: "remove", login });
+	}
+
+	#programSignInCommand(command: SignInCommand): Promise<CommandOutput> {
+		if (!this.#signInCommand) throw new Error("personal-sign-ins runs against a running Instance program");
+		return this.#signInCommand(command);
 	}
 
 	/** Stop the Instance as a crash or a deploy would, keeping its storage. */
 	async stop(): Promise<void> {
 		const instance = this.#instance;
 		this.#instance = undefined;
-		this.#readRecord = undefined;
+		this.#reviews = undefined;
+		this.#runningRuns = undefined;
+		this.#programSignIns = undefined;
+		this.#importData = undefined;
+		this.#signInCommand = undefined;
+		this.#login = undefined;
+		this.#instanceState = undefined;
+		this.#subscriptionSignIns = undefined;
+		// A saga activity in flight keeps no result, as at a crash; the next boot runs it again.
+		if (instance) this.#kept.sagas.stop();
 		await instance?.close();
 	}
 
@@ -347,7 +596,21 @@ export class TestInstance {
 			body,
 		});
 		await response.arrayBuffer();
+		if (response.status === 202) await this.#dispatched(deliveryId);
 		return { status: response.status };
+	}
+
+	/**
+	 * Wait until the Dispatcher finished with a delivery that the Instance accepted, as a test reads the Forge after a
+	 * delivery. A stop of the Instance ends the wait: the next boot dispatches the delivery.
+	 */
+	async #dispatched(deliveryId: string): Promise<void> {
+		const instance = this.#instance;
+		while (instance !== undefined && this.#instance === instance) {
+			const pending = await instance.dispatching(deliveryId).catch(() => false);
+			if (!pending) return;
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
 	}
 
 	/** Send a `pull_request` webhook for a pull request held by the fake Forge. */
@@ -506,15 +769,29 @@ export class TestInstance {
 	}
 
 	/**
-	 * Wait until every delivery sent before this call has been handled: a maintainer requests a Review on a new
-	 * pull request in `repo`, and the call returns when that Review has completed. The Review uses the Lens and
-	 * verifier fallback replies when nothing is queued.
+	 * Wait until every delivery sent before this call has been handled, and every Run that ran before this call has
+	 * ended or waits for its next event. A maintainer requests a Review on a new pull request in `repo`, and the call
+	 * waits until that Review has completed. The Review uses the Lens and verifier fallback replies when nothing is
+	 * queued. The sagas of the Runs run side by side, so the sentinel Review can end before an earlier Run: the call
+	 * then also waits until the Run list shows none of the earlier Runs as running.
 	 */
-	async settle(repo = "acme/app"): Promise<void> {
+	async settle(repo = "acme/app", timeoutMs = 10_000): Promise<void> {
+		const before = (await this.#runningRuns?.()) ?? [];
 		const pr = this.forge.addPullRequest({ repo, number: 9000 + ++sentinels });
 		this.forge.setPermission(repo, "sentinel-maintainer", "write");
 		await this.sendComment(pr, "@open-ship review", { author: "sentinel-maintainer" });
 		await this.reviewCompleted(pr);
+		// A Run that a delivery before this call started can show in the Run list only after the first read.
+		const sentinel = `${repo}#${pr.number}/`;
+		const earlier = new Set([...before, ...((await this.#runningRuns?.()) ?? [])].filter((name) => !name.startsWith(sentinel)));
+		const deadline = Date.now() + timeoutMs;
+		for (;;) {
+			const running = new Set((await this.#runningRuns?.()) ?? []);
+			const left = [...earlier].filter((name) => running.has(name));
+			if (left.length === 0) return;
+			if (Date.now() > deadline) throw new Error(`settle timed out: these Runs still run: ${left.join(", ")}`);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
 	}
 
 	/**
@@ -536,3 +813,6 @@ function refOf(pr: FakePullRequest): { repo: { owner: string; name: string }; nu
 	const [owner, name] = pr.repo.split("/") as [string, string];
 	return { repo: { owner, name }, number: pr.number };
 }
+
+
+

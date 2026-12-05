@@ -4,8 +4,8 @@
 // script that opens the WebSocket, draws one card for each conversation with textContent only, folds the tool
 // output in <details>, and connects again after a close. The script is an asset (assets/live-view.js), so the Content
 // Security Policy needs no inline script.
-import type { Json } from "../../durable/durable.ts";
-import type { RunStatus } from "../../durable/runs.ts";
+import type { Json } from "../../shared/json.ts";
+import type { RunStatus } from "../../runs/views.ts";
 import type { PaidBy } from "../../models/models.ts";
 import type { SetupScriptRun } from "../../steward/setup-record.ts";
 import { escapeHtml } from "../../shared/html.ts";
@@ -73,7 +73,7 @@ export function payerSentence(paidBy: PaidBy, providers: readonly ProviderName[]
 
 /** What a waiting Run waits for, after its status badge: a Steward session waits for the next change on its pull request. */
 function waitClause(run: RunRow): string {
-	return run.workflow === "openship.steward" && isWaiting(run.status) ? " for the next change" : "";
+	return run.kind === "openship.steward" && isWaiting(run.status) ? " for the next change" : "";
 }
 
 function headerHtml(run: RunRow, providers: readonly ProviderName[]): string {
@@ -131,9 +131,9 @@ export function renderRun(
 ): string {
 	const { run } = data;
 	const details =
-		run.workflow === "openship.review"
+		run.kind === "openship.review"
 			? findingsCard(run, data.findings)
-			: run.workflow === "openship.steward"
+			: run.kind === "openship.steward"
 				? stewardFixesCard({ repo: run.repo, pushes: data.pushes, canStillPush: isUnfinished(run.status) }) + setupScriptsCard(data.setupScripts)
 				: "";
 	const title = run.repo !== undefined && run.pullRequest !== undefined ? `${agentName(run)} of ${run.repo}#${run.pullRequest}` : agentName(run);

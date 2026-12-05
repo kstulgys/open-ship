@@ -5,6 +5,7 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { candidateOf, classificationMessage, verdictMessage } from "./harness/scripted-models.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
+
 const ENV = { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 const PRICES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
 /** Prices high enough that one Review costs more than a few cents. */
@@ -53,7 +54,7 @@ function tokensOf(usages: readonly Usage[]): number {
 describe("Spend of a Run on a Personal sign-in", () => {
 	it("records the tokens with the Payer and no cost; the Instance Credential's calls keep their cost and no Payer", async () => {
 		const open = await start();
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.prices = PRICES;
 		open.verifier.prices = PRICES;
 		open.subscription.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
@@ -80,7 +81,7 @@ describe("Spend of a Run on a Personal sign-in", () => {
 		open.lens.prices = HIGH_PRICES;
 		await commandReview(open, 2, "bob");
 		expect(open.spend.total({ month: "2026-11", repo: "acme/app", agent: "review" }).cost).toBeGreaterThan(0.1);
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
 		open.subscription.fallback((context) => verdictMessage(candidateOf(context), "confirmed"));
 
@@ -114,7 +115,7 @@ describe("A Review when the Spend left is below the expected cost of one Review"
 		expect(open.forge.checks("acme/app").find((c) => c.headSha === skipped.headSha)?.output?.title).toBe(
 			"Skipped: Spend left is below the cost of one Review",
 		);
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 		open.subscription.replyWithFindings([]);
 
 		const pr = await commandReview(open, 5, "alice");
@@ -131,7 +132,7 @@ describe("Spend of a Run on a Personal sign-in with a role that the Instance Cre
 		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, spend_limits: { review: 0.1 } });
 		open.lens.prices = HIGH_PRICES;
 		await commandReview(open, 5, "bob");
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub");
 
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 6 });
 		await open.sendComment(pr, "@open-ship review", { author: "alice" });
@@ -274,9 +275,10 @@ describe("Spend limits and the payer line of other Runs on a Personal sign-in", 
 			c.model_roles.steward.personal = { "scripted-sub": "scripted" };
 		});
 		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" }, steward: { mode: "manual" }, spend_limits: { steward: 0 } });
-		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
+		open.forge.addOrgMember("acme", "alice");
+		await open.connectPersonalSignIn("alice", "scripted-sub", "alice");
 		const pr = await open.forge.addGitPullRequest(
-			{ repo: "acme/app", number: 12 },
+		{ repo: "acme/app", number: 12 },
 			{ base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } },
 		);
 

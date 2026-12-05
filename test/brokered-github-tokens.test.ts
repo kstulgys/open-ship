@@ -8,14 +8,18 @@ import { FakeControlPlane } from "./harness/fake-control-plane.ts";
 import { findingsMessage } from "./harness/scripted-models.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
+
 const REPO = "acme/app";
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
 const BROKER_TOKEN_ENV = "OPEN_SHIP_BROKER_TOKEN";
 
-/** Every file in a folder and its subfolders. */
+/** Every file in a folder and its subfolders; none when the folder does not exist, as before the first Run. */
 async function filesIn(folder: string): Promise<string[]> {
-	const entries = await readdir(folder, { recursive: true, withFileTypes: true });
+	const entries = await readdir(folder, { recursive: true, withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+		if (error.code === "ENOENT") return [];
+		throw error;
+	});
 	return entries.filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
 }
 

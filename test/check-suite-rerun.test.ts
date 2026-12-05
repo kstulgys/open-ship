@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FakeCheck, FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
+
 // The "Re-run all checks" button on the page of an Open Ship Check sends `check_suite.rerequested` for the check suite
 // of the GitHub App. Each Open Ship Check in the suite works as its own re-run button: the Review Check as
 // `@open-ship review`, the Approvals Check as `@open-ship approvals rerun`.

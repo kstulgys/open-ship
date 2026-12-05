@@ -4,6 +4,7 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
+
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 
 /** Map the lens role to the scripted model behind a Subscription sign-in. */
@@ -179,6 +180,26 @@ describe("Spend limits", () => {
 		expect(instance.forge.comments("acme/app", 8)).toEqual([]);
 		expect(instance.forge.reviews("acme/app", 8)).toHaveLength(1);
 		expect(instance.spend.total({ month: "2026-12" })).toEqual(instance.spend.run(instance.reviewRunName(december)));
+	});
+
+	it("keeps the Spend of every month, also more than a year back", async () => {
+		instance = await TestInstance.start();
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const reviewIn = async (now: string, number: number) => {
+			instance!.now = new Date(now);
+			const pr = instance!.forge.addPullRequest({ repo: "acme/app", number });
+			await instance!.sendPullRequest("opened", pr);
+			await instance!.reviewCompleted(pr);
+		};
+		await reviewIn("2025-10-15T12:00:00Z", 7);
+		await reviewIn("2025-11-15T12:00:00Z", 8);
+		expect(instance.spend.total({ month: "2025-10" }).totalTokens).toBeGreaterThan(0);
+
+		await reviewIn("2026-11-15T12:00:00Z", 9);
+
+		expect(instance.spend.total({ month: "2025-10" }).totalTokens).toBeGreaterThan(0);
+		expect(instance.spend.total({ month: "2025-11" }).totalTokens).toBeGreaterThan(0);
+		expect(instance.spend.total({ month: "2026-11" }).totalTokens).toBeGreaterThan(0);
 	});
 
 	it("stops a Steward round before its next model call when its model calls pass the limit of the pull request", async () => {

@@ -1,0 +1,50 @@
+diff --git a/lib/Runtime/Process.js b/lib/Runtime/Process.js
+index fdc48ec0757916e2dca34f26c99e8b265ee0f13c..bd4f578b91430c31e8f8a158726ce22c0f2988dd 100644
+--- a/lib/Runtime/Process.js
++++ b/lib/Runtime/Process.js
+@@ -3,7 +3,7 @@ import { FileSystem } from "effect/FileSystem";
+ import * as Option from "effect/Option";
+ import * as Http from "../Http.js";
+ import * as Output from "../Output.js";
+-import { packEnvValue, unpackEnvValue } from "../RuntimeContext.js";
++import { packEnvValueKeepRedacted, unpackEnvValue } from "../RuntimeContext.js";
+ import { serveSandboxAgent } from "../SandboxAgent.js";
+ import { SANDBOX_IDLE_TIMEOUT_ENV, SANDBOX_TOKEN_ENV } from "../SandboxAgentClient.js";
+ import { ManagedHttpShutdown } from "./ManagedHttpShutdown.js";
+@@ -28,9 +28,9 @@ export const createHostRuntimeContext = (type) => (id) => {
+         env,
+         set: (bindingId, output) => Effect.sync(() => {
+             const key = bindingId.replaceAll(/[^a-zA-Z0-9]/g, "_");
+-            // `packEnvValue` marker-packs Redacted values so they survive the
++            // A Redacted value stays Redacted outside its packed string, so the stack state keeps it sealed; the packing lets it survive the
+             // Output → env round-trip.
+-            env[key] = output.pipe(Output.map(packEnvValue));
++            env[key] = output.pipe(Output.map(packEnvValueKeepRedacted));
+             return key;
+         }),
+         get: (key) => 
+diff --git a/src/Runtime/Process.ts b/src/Runtime/Process.ts
+index a2d073c31370b6db3a170ef75ce2b362df186de2..5493b04c0780d615702407733d63d472273f81ea 100644
+--- a/src/Runtime/Process.ts
++++ b/src/Runtime/Process.ts
+@@ -8,7 +8,7 @@ import type { Terminal } from "effect/Terminal";
+ import type { HttpEffect } from "../Http.ts";
+ import * as Http from "../Http.ts";
+ import * as Output from "../Output.ts";
+-import { packEnvValue, unpackEnvValue } from "../RuntimeContext.ts";
++import { packEnvValueKeepRedacted, unpackEnvValue } from "../RuntimeContext.ts";
+ import { serveSandboxAgent, type SandboxAgentConfig } from "../SandboxAgent.ts";
+ import { SANDBOX_IDLE_TIMEOUT_ENV, SANDBOX_TOKEN_ENV } from "../SandboxAgentClient.ts";
+ import { ManagedHttpShutdown } from "./ManagedHttpShutdown.ts";
+@@ -58,9 +58,9 @@ export const createHostRuntimeContext =
+       set: (bindingId: string, output: Output.Output) =>
+         Effect.sync(() => {
+           const key = bindingId.replaceAll(/[^a-zA-Z0-9]/g, "_");
+-          // `packEnvValue` marker-packs Redacted values so they survive the
++          // A Redacted value stays Redacted outside its packed string, so the stack state keeps it sealed; the packing lets it survive the
+           // Output → env round-trip.
+-          env[key] = output.pipe(Output.map(packEnvValue));
++          env[key] = output.pipe(Output.map(packEnvValueKeepRedacted));
+           return key;
+         }),
+       get: <T>(key: string) =>

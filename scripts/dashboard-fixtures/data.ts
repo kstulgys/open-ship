@@ -1,5 +1,5 @@
 // Fixture data for the dashboard fixture pages: a fixed clock, the shell of each sign-in mode, and Runs.
-import type { RunSummary } from "../../src/durable/durable.ts";
+import type { RunSummary } from "../../src/runs/views.ts";
 import type { PageContext } from "../../src/dashboard/pages/layout.ts";
 import type { RunRow } from "../../src/dashboard/pages/parts.ts";
 import type { SpendTotal } from "../../src/spend/spend.ts";
@@ -20,11 +20,11 @@ export function spend(cost: number | null, totalTokens = 0): SpendTotal {
 	return { input: totalTokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens, cost };
 }
 
-const WORKFLOWS = { review: "openship.review", steward: "openship.steward", approvals: "openship.approvals", check: "openship.repo-config-check", classifier: "openship.classifier" } as const;
+const KINDS = { review: "openship.review", steward: "openship.steward", approvals: "openship.approvals", check: "openship.repo-config-check", classifier: "openship.classifier" } as const;
 
 /** A Run of `agent` on a pull request, `ago` ms before NOW. */
 export function run(parts: {
-	agent: keyof typeof WORKFLOWS;
+	agent: keyof typeof KINDS;
 	repo?: string;
 	pullRequest?: number;
 	status?: RunSummary["status"];
@@ -39,7 +39,7 @@ export function run(parts: {
 	const startedAt = NOW - (parts.ago ?? 5 * MINUTE);
 	return {
 		name: parts.name ?? `${repo}#${pullRequest}/${parts.agent}/6a98d4bcd201f07cee36563a2eb055e1bb5ecedc`,
-		workflow: WORKFLOWS[parts.agent],
+		kind: KINDS[parts.agent],
 		agent: parts.agent === "review" || parts.agent === "steward" || parts.agent === "approvals" ? parts.agent : undefined,
 		repo,
 		pullRequest,

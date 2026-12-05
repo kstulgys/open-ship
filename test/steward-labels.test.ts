@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
+
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM =
 	"export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
@@ -156,6 +157,9 @@ describe("The `open-ship-steward-working` label", () => {
 		instance.steward.reply(fauxAssistantMessage("", { stopReason: "error", errorMessage: "529 Overloaded" }));
 
 		await instance.sendComment(pr, "@open-ship steward");
+		// The round makes the failed call again after 1 second on the Instance clock.
+		await instance.forge.waitFor(() => instance!.steward.calls === 1);
+		instance.clock.advance(1_000);
 		await instance.forge.waitFor(() => commentsMatching(instance!, pr, /pushed no change/) === 1);
 		await instance.forge.waitFor(() => !labels(instance!, pr).includes(WORKING));
 		expect(labels(instance, pr)).toEqual([WATCHED]);
