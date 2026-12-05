@@ -182,7 +182,7 @@ describe("Spend limits", () => {
 		expect(instance.spend.total({ month: "2026-12" })).toEqual(instance.spend.run(instance.reviewRunName(december)));
 	});
 
-	it("keeps the Spend of the current month and the 12 months before it, and removes the Spend of older months", async () => {
+	it("keeps the Spend of every month, also more than a year back", async () => {
 		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
 		const reviewIn = async (now: string, number: number) => {
@@ -197,7 +197,7 @@ describe("Spend limits", () => {
 
 		await reviewIn("2026-11-15T12:00:00Z", 9);
 
-		expect(instance.spend.total({ month: "2025-10" }).totalTokens).toBe(0);
+		expect(instance.spend.total({ month: "2025-10" }).totalTokens).toBeGreaterThan(0);
 		expect(instance.spend.total({ month: "2025-11" }).totalTokens).toBeGreaterThan(0);
 		expect(instance.spend.total({ month: "2026-11" }).totalTokens).toBeGreaterThan(0);
 	});
