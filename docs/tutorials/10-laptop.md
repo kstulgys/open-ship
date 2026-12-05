@@ -37,7 +37,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    **Done when:** `bun install` ends with no error, and `git describe --tags` prints `v0.5.0`.
 
-3. Write `.env` in the clone, with the host, a new passphrase for the state of the stack, and the Anthropic API key. Keep a copy of the passphrase in a secret manager:
+3. Write `.env` in the clone. It holds the host, a new passphrase for the state of the stack, and the Anthropic API key. Keep a copy of the passphrase in a secret manager:
 
    ```sh
    echo "OPEN_SHIP_HOST=docker" >> .env
@@ -69,7 +69,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    **Done when:** `git status` does not list `open-ship.yml` and `.env`, because git ignores them.
 
-5. Give the Instance a public URL. Tailscale Funnel forwards `https://<machine>.<tailnet>.ts.net` to port 3000 of the laptop. The URL stays the same on each network and after a reboot, so the webhook URL of the GitHub App does not change:
+5. Give the Instance a public URL. Tailscale Funnel forwards `https://<machine>.<tailnet>.ts.net` to port 3000 of the laptop. The URL stays the same on each network and after a reboot. So the webhook URL of the GitHub App does not change:
 
    ```sh
    sudo tailscale funnel --bg 3000
@@ -97,7 +97,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
    printf 'GITHUB_CLIENT_SECRET=%s\n' "$(cat data/github-app/client-secret)" >> .env
    ```
 
-   In `open-ship.yml`, keep `app_id` as `setup` wrote it, and replace the lines `private_key_file` and `webhook_secret_file` with the variables. The container of the Instance does not have the key files of your computer, so it reads the keys from the variables (see [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack)):
+   In `open-ship.yml`, keep `app_id` as `setup` wrote it, and replace the lines `private_key_file` and `webhook_secret_file` with the variables. The container of the Instance does not have the key files of your computer. So it reads the keys from the variables (see [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack)):
 
    ```yaml
    # open-ship.yml (part): keep app_id, replace the two *_file lines
@@ -129,7 +129,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
 10. In `acme/app`, push a branch with a small code change, and open a pull request that is not a draft.
 
-   **Done when:** the pull request has the `Open Ship Review` Check. Its title goes from `Review queued` to `Review in progress`, and then to the result: `No findings`, or the count of Findings, such as `2 findings: 1 Important, 1 Nit`. Each Finding on a line of the diff is a review comment on that line.
+   **Done when:** the pull request has the `Open Ship Review` Check. Its title goes from `Review queued` to `Review in progress`, and then to the result. The result is `No findings`, or the count of Findings, such as `2 findings: 1 Important, 1 Nit`. Each Finding on a line of the diff is a review comment on that line.
 
 ## What you have now
 

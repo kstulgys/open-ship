@@ -1,8 +1,8 @@
 # Hetzner
 
-With `OPEN_SHIP_HOST=hetzner`, the Instance stack runs on Hetzner Cloud: one `cx23` server with Ubuntu 24.04, and one volume of 10 GB at `/data`. Cloud-init installs Docker on the server. The deploy then sends the name of the release image and the environment over SSH, and runs the image under systemd. The secrets go into a file that only root on the server can read.
+With `OPEN_SHIP_HOST=hetzner`, the Instance stack runs on Hetzner Cloud. It is one `cx23` server with Ubuntu 24.04, and one volume of 10 GB at `/data`. Cloud-init installs Docker on the server. The deploy then sends the name of the release image and the environment over SSH. It runs the image under systemd. The secrets go into a file that only root on the server can read.
 
-Caddy runs on the server in front of the Instance, and gets an HTTPS certificate from Let's Encrypt. The Instance listens only on `127.0.0.1` of the server, so each request goes through Caddy. With no `OPEN_SHIP_DOMAIN`, the Instance is at `https://<server address with dashes>.sslip.io`, such as `https://203-0-113-7.sslip.io`. sslip.io gives this name the address of the server, so you need no domain. The deploy prints the URL as `url`. [Tutorial 09](../tutorials/09-vps.md) follows the steps of this page.
+Caddy runs on the server in front of the Instance, and gets an HTTPS certificate from Let's Encrypt. The Instance listens only on `127.0.0.1` of the server, so each request goes through Caddy. With no `OPEN_SHIP_DOMAIN`, the Instance is at `https://<server address with dashes>.sslip.io`. An example is `https://203-0-113-7.sslip.io`. The DNS of sslip.io gives this name the address of the server, so you need no domain. The deploy prints the URL as `url`. [Tutorial 09](../tutorials/09-vps.md) follows the steps of this page.
 
 The maintainers have not deployed this host on a real Hetzner server yet. Tell them what you find in an issue.
 
@@ -45,7 +45,7 @@ To change the Instance config, see [Change the Instance config](../hosting.md#ch
 
 ## The Steward on Hetzner
 
-The container of the Instance gets no Docker socket on this host, so the `docker` Sandbox backend cannot start a Sandbox on the server. Use a hosted Sandbox backend (`sprites`, `e2b` or `remote`), or a remote Docker host with `sandbox.docker_host` (see [Remote Sandboxes](../steward/remote-sandboxes.md)).
+The container of the Instance gets no Docker socket on this host. So the `docker` Sandbox backend cannot start a Sandbox on the server. Use a hosted Sandbox backend (`sprites`, `e2b` or `remote`), or a remote Docker host with `sandbox.docker_host` (see [Remote Sandboxes](../steward/remote-sandboxes.md)).
 
 ## Remove the stack
 

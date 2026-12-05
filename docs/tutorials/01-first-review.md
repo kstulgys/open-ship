@@ -1,6 +1,6 @@
 # 01: A first Review on a pull request
 
-This tutorial takes you from an empty Fly account to a Review on a pull request in `acme/app`. You deploy the Instance stack to Fly with `bun alchemy deploy` from a clone of this repository. Fly runs the Instance on one Machine with one volume, so you need no server and no Docker on your computer. You create the GitHub App in the organization `acme` with `setup` on your computer. Then you install the app on `acme/app`, and open a pull request. The later tutorials continue on this Instance.
+This tutorial takes you from an empty Fly account to a Review on a pull request in `acme/app`. You deploy the Instance stack to Fly with `bun alchemy deploy` from a clone of this repository. Fly runs the Instance on one Machine with one volume. So you need no server and no Docker on your computer. You create the GitHub App in the organization `acme` with `setup` on your computer. Then you install the app on `acme/app`, and open a pull request. The later tutorials continue on this Instance.
 
 ## Before you start
 
@@ -12,7 +12,7 @@ This tutorial takes you from an empty Fly account to a Review on a pull request 
 
 This tutorial sets up no Sandbox. The Steward is off in the Default Repo config, so no Steward round runs before [tutorial 03](03-steward.md) turns it on.
 
-[Fly](../hosting/fly.md) gives the details of each step. To run the Instance on a computer of your own, such as a Mac mini, follow [tutorial 08](08-home-server.md) in place of this tutorial. To run it on a Hetzner Cloud server, follow [tutorial 09](09-vps.md) (see also [Hetzner](../hosting/hetzner.md)). To try it on a Linux laptop, follow [tutorial 10](10-laptop.md).
+[Fly](../hosting/fly.md) gives the details of each step. To run the Instance on a computer of your own, such as a Mac mini, follow [tutorial 08](08-home-server.md). To run it on a Hetzner Cloud server, follow [tutorial 09](09-vps.md) (see also [Hetzner](../hosting/hetzner.md)). To try it on a Linux laptop, follow [tutorial 10](10-laptop.md).
 
 ## Steps
 
@@ -27,7 +27,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    **Done when:** `bun install` ends with no error, and `git describe --tags` prints `v0.5.0`.
 
-2. Write `.env` in the clone, with the host, the Fly token, a new passphrase for the state of the stack, and the Anthropic API key. Keep a copy of the passphrase in a secret manager:
+2. Write `.env` in the clone. It holds the host, the Fly token, a new passphrase for the stack state, and the Anthropic API key. Keep a copy of the passphrase in a secret manager:
 
    ```sh
    echo "OPEN_SHIP_HOST=fly" >> .env
@@ -88,7 +88,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
    printf 'GITHUB_CLIENT_SECRET=%s\n' "$(cat data/github-app/client-secret)" >> .env
    ```
 
-   In `open-ship.yml`, keep `app_id` as `setup` wrote it, and replace the lines `private_key_file` and `webhook_secret_file` with the variables. The container of the Instance does not have the key files of your computer, so it reads the keys from the variables (see [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack)):
+   In `open-ship.yml`, keep `app_id` as `setup` wrote it, and replace the lines `private_key_file` and `webhook_secret_file` with the variables. The container of the Instance does not have the key files of your computer. So it reads the keys from the variables (see [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack)):
 
    ```yaml
    # open-ship.yml (part): keep app_id, replace the two *_file lines
@@ -113,11 +113,11 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
 8. In `acme/app`, push a branch with a small code change, and open a pull request that is not a draft.
 
-   **Done when:** the pull request has the `Open Ship Review` Check. Its title goes from `Review queued` to `Review in progress`, and then to the result: `No findings`, or the count of Findings, such as `2 findings: 1 Important, 1 Nit`. Each Finding on a line of the diff is a review comment on that line.
+   **Done when:** the pull request has the `Open Ship Review` Check. Its title goes from `Review queued` to `Review in progress`, and then to the result. The result is `No findings`, or the count of Findings, such as `2 findings: 1 Important, 1 Nit`. Each Finding on a line of the diff is a review comment on that line.
 
 ## What you have now
 
-An Instance stack runs on Fly, with the Instance at `https://<app>.fly.dev` and the GitHub App `open-ship-acme` in the organization `acme`. Each new pull request in `acme/app` gets one Review, and the Review posts the `Open Ship Review` Check and its Findings. The Instance config is `open-ship.yml` in the clone, and the secrets are in `.env`. The later tutorials change them as [Change the Instance config](../hosting.md#change-the-instance-config) tells: edit `open-ship.yml` or `.env`, run `bun src/cli.ts check-config --skip-sandbox`, then run `bun alchemy deploy --stage prod`. Keep the folder `.alchemy/` of the clone and the passphrase: each later deploy needs them (see [Back up and restore the data folder](../hosting/backup.md)).
+An Instance stack runs on Fly, with the Instance at `https://<app>.fly.dev` and the GitHub App `open-ship-acme` in the organization `acme`. Each new pull request in `acme/app` gets one Review. The Review posts the `Open Ship Review` Check and its Findings. The Instance config is `open-ship.yml` in the clone, and the secrets are in `.env`. The later tutorials change them as [Change the Instance config](../hosting.md#change-the-instance-config) tells. Edit `open-ship.yml` or `.env`, run `bun src/cli.ts check-config --skip-sandbox`, then run `bun alchemy deploy --stage prod`. Keep the folder `.alchemy/` of the clone and the passphrase. Each later deploy needs them (see [Back up and restore the data folder](../hosting/backup.md)).
 
 ## Next
 

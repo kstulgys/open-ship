@@ -1,8 +1,8 @@
 # Fly
 
-With `OPEN_SHIP_HOST=fly`, the Instance stack runs on Fly.io: one Fly app with one Machine that runs the release image, and one Fly volume of 1 GB at `/data`. The Instance is at `https://<app>.fly.dev`. The deploy makes the name of the app from the stack, the stage and an ID, and prints the URL as `url`. Fly pulls the image, so your computer needs no Docker. [Tutorial 01](../tutorials/01-first-review.md) follows these steps.
+With `OPEN_SHIP_HOST=fly`, the Instance stack runs on Fly.io. It is one Fly app with one Machine that runs the release image. A Fly volume of 1 GB at `/data`. The Instance is at `https://<app>.fly.dev`. The deploy makes the name of the app from the stack, the stage and an ID. It prints the URL as `url`. Fly pulls the image, so your computer needs no Docker. [Tutorial 01](../tutorials/01-first-review.md) follows these steps.
 
-The Machine has the default size of Fly, `shared-cpu-1x` with 256 MB of memory. It does not stop when it is idle: a Run goes on in the background after the webhook that started it.
+The Machine has the default size of Fly, `shared-cpu-1x` with 256 MB of memory. It does not stop when it is idle. A Run goes on in the background after the webhook that started it.
 
 ## Before you start
 
@@ -36,11 +36,11 @@ The Machine has the default size of Fly, `shared-cpu-1x` with 256 MB of memory. 
 
    **Done when:** `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`.
 
-To change the Instance config, see [Change the Instance config](../hosting.md#change-the-instance-config). Each secret of the deploy becomes a secret of the Fly app, out of the Machine config, and the Machine restarts when a secret changes. The log of the Instance is on the page of the app in the Fly dashboard.
+To change the Instance config, see [Change the Instance config](../hosting.md#change-the-instance-config). Each secret of the deploy becomes a secret of the Fly app, out of the Machine config. The Machine restarts when a secret changes. The log of the Instance is on the page of the app in the Fly dashboard.
 
 ## The Steward on Fly
 
-A Fly Machine has no Docker daemon, so the Steward runs its Sandboxes off the Instance host. The `sprites` backend runs each round in a Fly Sprite, with a Sprites token from the same Fly account (see [Sprites](../steward/remote-sandboxes.md#sprites)). [Tutorial 03](../tutorials/03-steward.md) turns it on. For E2B, a remote Docker host or a remote Sandbox service, see [Remote Sandboxes](../steward/remote-sandboxes.md).
+A Fly Machine has no Docker daemon, so the Steward runs its Sandboxes off the Instance host. The `sprites` backend runs each round in a Fly Sprite. It uses a Sprites token from the same Fly account (see [Sprites](../steward/remote-sandboxes.md#sprites)). [Tutorial 03](../tutorials/03-steward.md) turns it on. For E2B, a remote Docker host or a remote Sandbox service, see [Remote Sandboxes](../steward/remote-sandboxes.md).
 
 ## Remove the stack
 

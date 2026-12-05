@@ -1,6 +1,6 @@
 # Docker on one machine
 
-With `OPEN_SHIP_HOST=docker`, the Instance stack runs on one machine with Docker: a home server such as a Mac mini, a Linux VPS or a Linux laptop. It needs no cloud account. The deploy builds the image from the `Dockerfile` of the clone, and starts one container with one named Docker volume at `/data`. The container restarts by itself after a crash and after a reboot. [Tutorial 08](../tutorials/08-home-server.md) follows these steps on a home server, and [tutorial 10](../tutorials/10-laptop.md) on a laptop. On a VPS, follow tutorial 08, with Caddy in place of Tailscale Funnel (see [A public URL](#a-public-url)).
+With `OPEN_SHIP_HOST=docker`, the Instance stack runs on one machine with Docker. It can be a home server such as a Mac mini, a Linux VPS or a Linux laptop. It needs no cloud account. The deploy builds the image from the `Dockerfile` of the clone. It starts one container with one named Docker volume at `/data`. The container restarts by itself after a crash and after a reboot. [Tutorial 08](../tutorials/08-home-server.md) follows these steps on a home server, and [tutorial 10](../tutorials/10-laptop.md) on a laptop. On a VPS, follow tutorial 08, with Caddy in place of Tailscale Funnel (see [A public URL](#a-public-url)).
 
 ## Before you start
 
@@ -27,7 +27,7 @@ With `OPEN_SHIP_HOST=docker`, the Instance stack runs on one machine with Docker
    echo "ANTHROPIC_API_KEY=<key>" >> .env
    ```
 
-3. Write `open-ship.yml` in the clone (start from `open-ship.example.yml`), and create the GitHub App as [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack) tells. Then check the config:
+3. Write `open-ship.yml` in the clone (start from `open-ship.example.yml`). Create the GitHub App as [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack) tells. Then check the config:
 
    ```sh
    bun src/cli.ts check-config --skip-sandbox
@@ -85,7 +85,7 @@ The public URL exposes the whole Instance, and each path has its own guard:
 
 ## The Steward on Docker
 
-The image has git and the docker CLI, and the container mounts the socket of the Docker daemon of the machine, `/var/run/docker.sock`, with the group that owns it. So the `docker` Sandbox backend starts each Steward round in a container on the same Docker as the Instance (see [Sandbox](../steward/sandbox.md)). The deploy reads the group from `/var/run/docker.sock` on the computer of the deploy. When the socket has another group in the container, set `OPEN_SHIP_DOCKER_GID` to its group ID. Add the `sandbox` lines to `open-ship.yml`, and deploy:
+The image has git and the docker CLI. The container mounts `/var/run/docker.sock`, the socket of the Docker daemon of the machine. It gets the group that owns the socket. So the `docker` Sandbox backend starts each Steward round in a container on the Docker of the Instance (see [Sandbox](../steward/sandbox.md)). The deploy reads the group from `/var/run/docker.sock` on the computer of the deploy. When the socket has another group in the container, set `OPEN_SHIP_DOCKER_GID` to its group ID. Add the `sandbox` lines to `open-ship.yml`, and deploy:
 
 ```yaml
 # open-ship.yml (part): add the sandbox lines, keep the other lines
@@ -102,7 +102,7 @@ A hosted Sandbox backend also works: `sprites`, `e2b` or `remote` (see [Remote S
 
 A laptop runs the Instance only while it is awake. Keep its sleep settings. This fits one person or a small team that tries Open Ship.
 
-- While the laptop sleeps or is offline, GitHub cannot deliver webhooks, and it does not send a failed webhook again by itself. When the laptop is awake again, comment `@open-ship review` on a pull request that has no Review. Or redeliver the webhook from **Advanced** > **Recent Deliveries** in the settings of the GitHub App. GitHub keeps the deliveries of the past 3 days.
+- While the laptop sleeps or is offline, GitHub cannot deliver webhooks. It does not send a failed webhook again by itself. When the laptop is awake again, comment `@open-ship review` on a pull request that has no Review. Or redeliver the webhook from **Advanced** > **Recent Deliveries** in the settings of the GitHub App. GitHub keeps the deliveries of the past 3 days.
 - A Run in progress stops while the laptop sleeps, and continues when the laptop wakes.
 - When a dev server uses port 3000, set `OPEN_SHIP_PORT=3001` in `.env`, deploy, and run `tailscale funnel --bg 3001`. Give `setup` the option `--port 3001` too.
 - To stop the Instance, stop its container. To start it, start the container again:
@@ -112,7 +112,7 @@ A laptop runs the Instance only while it is awake. Keep its sleep settings. This
   docker start <container>
   ```
 
-When the Instance must run all the time, move it to a machine that stays on, as [Back up and restore the data folder](backup.md#on-docker) tells. The new machine has a new public URL: set **Webhook URL** in the settings of the GitHub App to `<new URL>/webhooks/github`.
+When the Instance must run all the time, move it to a machine that stays on. Follow [Back up and restore the data folder](backup.md#on-docker) tells. The new machine has a new public URL. Set **Webhook URL** in the settings of the GitHub App to `<new URL>/webhooks/github`.
 
 ## Remove the stack
 

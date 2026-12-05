@@ -27,7 +27,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    **Done when:** `bun install` ends with no error, and `git describe --tags` prints `v0.5.0`.
 
-2. Write `.env` in the clone, with the host, the Hetzner token, a new passphrase for the state of the stack, and the Anthropic API key. Keep a copy of the passphrase in a secret manager:
+2. Write `.env` in the clone. It holds the host, the Hetzner token, a new passphrase for the stack state, and the Anthropic API key. Keep a copy of the passphrase in a secret manager:
 
    ```sh
    echo "OPEN_SHIP_HOST=hetzner" >> .env
@@ -88,7 +88,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
    printf 'GITHUB_CLIENT_SECRET=%s\n' "$(cat data/github-app/client-secret)" >> .env
    ```
 
-   In `open-ship.yml`, keep `app_id` as `setup` wrote it, and replace the lines `private_key_file` and `webhook_secret_file` with the variables. The container of the Instance does not have the key files of your computer, so it reads the keys from the variables (see [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack)):
+   In `open-ship.yml`, keep `app_id` as `setup` wrote it, and replace the lines `private_key_file` and `webhook_secret_file` with the variables. The container of the Instance does not have the key files of your computer. So it reads the keys from the variables (see [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack)):
 
    ```yaml
    # open-ship.yml (part): keep app_id, replace the two *_file lines
@@ -113,11 +113,11 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
 8. In `acme/app`, push a branch with a small code change, and open a pull request that is not a draft.
 
-   **Done when:** the pull request has the `Open Ship Review` Check. Its title goes from `Review queued` to `Review in progress`, and then to the result: `No findings`, or the count of Findings, such as `2 findings: 1 Important, 1 Nit`. Each Finding on a line of the diff is a review comment on that line.
+   **Done when:** the pull request has the `Open Ship Review` Check. Its title goes from `Review queued` to `Review in progress`, and then to the result. The result is `No findings`, or the count of Findings, such as `2 findings: 1 Important, 1 Nit`. Each Finding on a line of the diff is a review comment on that line.
 
 ## What you have now
 
-An Instance stack runs on Hetzner, with the Instance at `https://<address>.sslip.io` and the GitHub App `open-ship-acme` in the organization `acme`. Each new pull request in `acme/app` gets one Review, and the Review posts the `Open Ship Review` Check and its Findings. Keep the folder `.alchemy/` of the clone and the passphrase: each later deploy needs them. Do not share or commit `.alchemy/`: its logs can hold secrets.
+An Instance stack runs on Hetzner, with the Instance at `https://<address>.sslip.io` and the GitHub App `open-ship-acme` in the organization `acme`. Each new pull request in `acme/app` gets one Review. The Review posts the `Open Ship Review` Check and its Findings. Keep the folder `.alchemy/` of the clone and the passphrase: each later deploy needs them. Do not share or commit `.alchemy/`: its logs can hold secrets.
 
 Tutorials 02 to 07 continue on the Fly Instance of tutorial 01. Follow them on Hetzner as [the list of tutorial 08](08-home-server.md#tutorials-02-to-07-on-a-home-server) tells. Use `https://<address>.sslip.io` in place of the Funnel URL. In tutorial 03, use the `sprites` backend, as that tutorial does. The `docker` backend does not run on the Hetzner host (see [The Steward on Hetzner](../hosting/hetzner.md#the-steward-on-hetzner)).
 

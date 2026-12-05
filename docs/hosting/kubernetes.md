@@ -1,8 +1,8 @@
 # Kubernetes
 
-Run one Pod with a persistent volume: a StatefulSet with `replicas: 1`. A StatefulSet stops the old Pod before it starts the new one, so two Instances never write to the volume at the same time (see [Run one replica only](../hosting.md#run-one-replica-only)). This repository does not test Kubernetes. The steps use the prebuilt image (see [Prebuilt image](../hosting.md#prebuilt-image)). An image that you build and push to your own registry also works.
+Run one Pod with a persistent volume: a StatefulSet with `replicas: 1`. A StatefulSet stops the old Pod before it starts the new one. So two Instances never write to the volume at the same time (see [Run one replica only](../hosting.md#run-one-replica-only)). This repository does not test Kubernetes. The steps use the prebuilt image (see [Prebuilt image](../hosting.md#prebuilt-image)). An image that you build and push to your own registry also works.
 
-1. Create the GitHub App with `setup` on your computer, with the public URL that the Ingress of step 5 will have (see [On your computer: `setup`](../configure.md#on-your-computer-setup)). In the Instance config, replace `private_key_file` and `webhook_secret_file` with `private_key_env: GITHUB_APP_PRIVATE_KEY` and `webhook_secret_env: GITHUB_WEBHOOK_SECRET`, as [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack) shows.
+1. Create the GitHub App with `setup` on your computer. Give it the public URL that the Ingress of step 5 will have (see [On your computer: `setup`](../configure.md#on-your-computer-setup)). In the Instance config, replace `private_key_file` with `private_key_env: GITHUB_APP_PRIVATE_KEY`. Replace `webhook_secret_file` with `webhook_secret_env: GITHUB_WEBHOOK_SECRET`, as [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack) shows.
 
 2. Put the keys in a Secret, with the model API key:
 
@@ -73,4 +73,4 @@ Run one Pod with a persistent volume: a StatefulSet with `replicas: 1`. A Statef
 
    **Done when:** `curl <public URL>/healthz` answers `{"status":"ok"}`.
 
-To change the Instance config, update the ConfigMap or the Secret, then restart the Pod with `kubectl rollout restart statefulset open-ship`. To deploy a new release, read its release notes, change the tag in `image`, and apply the StatefulSet again. The Pod has no Docker daemon, so the Steward needs a Sandbox off the cluster (see [Remote Sandboxes](../steward/remote-sandboxes.md)). To back up the volume, see [On Kubernetes](backup.md#on-kubernetes).
+To change the Instance config, update the ConfigMap or the Secret. Then restart the Pod with `kubectl rollout restart statefulset open-ship`. To deploy a new release, read its release notes, change the tag in `image`, and apply the StatefulSet again. The Pod has no Docker daemon, so the Steward needs a Sandbox off the cluster (see [Remote Sandboxes](../steward/remote-sandboxes.md)). To back up the volume, see [On Kubernetes](backup.md#on-kubernetes).

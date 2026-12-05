@@ -10,7 +10,7 @@ It has three Agents:
 
 ## Deploy
 
-An Instance is one Bun process with one data folder. You deploy it as an Instance stack from a clone of this repository with one command, `bun alchemy deploy`: one container and one volume on Docker, one Fly Machine and one volume on Fly, or one Hetzner server and one volume on Hetzner. A deploy restarts the process, and a Run that the restart stops continues after it.
+An Instance is one Bun process with one data folder. You deploy it as an Instance stack from a clone of this repository with one command, `bun alchemy deploy`. On Docker, the stack is one container and one volume. On Fly, it is one Fly Machine and one volume. On Hetzner, it is one server and one volume. A deploy restarts the process, and a Run that the restart stops continues after it.
 
 Start with [tutorial 01](docs/tutorials/01-first-review.md). It deploys the Instance stack to Fly, and ends on a Review of a pull request. It needs Bun, a Fly account, an Anthropic API key and a GitHub organization.
 
