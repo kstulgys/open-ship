@@ -1,7 +1,7 @@
-// A Review Run that a restart cuts off continues on the local Rivet host. The test starts the Rivet engine (see
-// harness/rivet-engine.ts), a node of its pool and `open-ship serve`, each in a process of its own. The fake Forge, its
-// GitHub API and the model server run in the test process. The node is killed while the verifier waits for its model,
-// and a new node takes over.
+// A Review Run and a Steward round that a restart cuts off continue on the local Rivet host. The test starts the Rivet
+// engine (see harness/rivet-engine.ts), a node of its pool and `open-ship serve`, each in a process of its own. The fake
+// Forge, its GitHub API and the model server run in the test process. The node is killed with SIGKILL while an agent
+// waits for its model, and a new node takes over.
 import type { ChildProcess } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import { FakeForge } from "./harness/fake-forge.ts";
 import { FakeGitHubRestApi } from "./harness/fake-github-rest-api.ts";
 import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
 import { RivetEngine, stopProcess } from "./harness/rivet-engine.ts";
-import { pullRequestPayload, signPayload } from "./harness/webhooks.ts";
+import { issueCommentPayload, pullRequestPayload, signPayload } from "./harness/webhooks.ts";
 
 const SECRET = "test-webhook-secret";
 const REPO = "acme/app";
@@ -66,6 +66,7 @@ beforeAll(async () => {
 			model_roles: {
 				lens: { provider: "local", model: "scripted", credential: "local" },
 				verifier: { provider: "local", model: "scripted", credential: "local" },
+				steward: { provider: "local", model: "scripted", credential: "local" },
 			},
 			repos: [REPO],
 			sandbox: { backend: "local", allow_unsafe_local: true },
@@ -125,3 +126,32 @@ it("continues a Review Run that a restart cuts off during verification, and post
 	const lensCalls = models.requests.filter((r) => JSON.stringify(r.body.messages).includes("Lens: general"));
 	expect(lensCalls).toHaveLength(1);
 }, 360_000);
+
+it("continues a Steward round that a restart cuts off, and pushes its fix once", async () => {
+	forge.setRepoConfig(REPO, { review: { trigger: "manual" }, steward: { mode: "manual" } });
+	const pr = await forge.addGitPullRequest({ repo: REPO, number: 2, baseRef: "release" }, { base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } });
+	forge.addCheckFailure(REPO, pr.headSha, { name: "test", log: "FAIL test/sum.test.ts > sum of no values\nexpected 1 to be 0" });
+	// The round edits the file; its next model call waits for an answer that never comes.
+	models.replyWithToolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
+	const fixing = models.hold(1);
+
+	expect(await sendWebhook("issue_comment", issueCommentPayload(pr, "@open-ship steward", { login: "alice", type: "User" }, 701), "delivery-2")).toBe(202);
+	let reached = false;
+	void fixing.reached.then(() => (reached = true));
+	await engine.until(() => reached, 120_000, "the second model call of the Steward round");
+
+	await stopProcess(node);
+	models.replyWithToolCall("push", { message: "Start the sum at 0" });
+	models.replyWithToolCall("finish_steward", { summary: "The total starts at 0 now." });
+	node = await engine.startNode(env);
+
+	await engine.until(async () => (await forge.commitsSince(REPO, pr.headRef, pr.headSha)).length > 0, 220_000, "the push of the Steward");
+	await engine.until(() => forge.comments(REPO, pr.number).some((c) => /git revert/.test(c.body)), 60_000, "the comment on the push");
+	// A round that ran twice would push a second commit or post a second comment on its push.
+	await new Promise((resolve) => setTimeout(resolve, 5_000));
+	const commits = await forge.commitsSince(REPO, pr.headRef, pr.headSha);
+	expect(commits).toHaveLength(1);
+	expect(commits[0]).toMatchObject({ subject: "Start the sum at 0", parents: [pr.headSha] });
+	expect(await forge.fileAt(REPO, commits[0]!.sha, "src/sum.ts")).toContain("let total = 0;");
+	expect(forge.comments(REPO, pr.number).filter((c) => /git revert/.test(c.body))).toHaveLength(1);
+}, 400_000);
