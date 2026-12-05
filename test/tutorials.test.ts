@@ -568,11 +568,11 @@ function readmeDeploy(): string {
 	return /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
 }
 
-/** The tutorials that deploy an Instance, and the host that each one uses. Tutorial 09 runs the docker host on a VPS. */
+/** The tutorials that deploy an Instance, and the host that each one uses. */
 const DEPLOY_TUTORIALS = [
 	["01-first-review.md", "fly"],
 	["08-home-server.md", "docker"],
-	["09-vps.md", "docker"],
+	["09-vps.md", "hetzner"],
 	["10-laptop.md", "docker"],
 ] as const satisfies readonly (readonly [string, HostName])[];
 

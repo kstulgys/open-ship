@@ -6,8 +6,10 @@
 //   OPEN_SHIP_HOST              docker (the default), fly or hetzner
 //   OPEN_SHIP_CONFIG            the Instance config file (default open-ship.yml). The stack copies each variable that the
 //                               file names, such as ANTHROPIC_API_KEY, to the server.
-//   OPEN_SHIP_PORT              docker and hetzner: the port of the server on the machine (default 3000)
+//   OPEN_SHIP_PORT              docker: the port of the server on the machine (default 3000)
 //   OPEN_SHIP_DOCKER_GID        docker: the group ID of the Docker socket (default: the group of /var/run/docker.sock)
+//   OPEN_SHIP_DOMAIN            hetzner: the domain of the Instance, for its HTTPS certificate (default
+//                               <server address with dashes>.sslip.io)
 //   OPEN_SHIP_REGION            fly: the region (default iad); hetzner: the location (default nbg1)
 //   OPEN_SHIP_IMAGE             fly and hetzner: the image (default ghcr.io/kstulgys/open-ship:<version in package.json>)
 //   OPEN_SHIP_PROTECTED_STAGES  the stages whose volume a deploy or destroy must not delete (default prod,production).

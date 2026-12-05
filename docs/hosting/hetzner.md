@@ -1,6 +1,8 @@
 # Hetzner
 
-With `OPEN_SHIP_HOST=hetzner`, the Instance stack runs on Hetzner Cloud: one `cx23` server with Ubuntu 24.04, and one volume of 10 GB at `/data`. Cloud-init installs Docker on the server. The deploy then sends the name of the release image and the environment over SSH, and runs the image under systemd. The secrets go into a file that only root on the server can read. The Instance is at `http://<server address>:3000` (`OPEN_SHIP_PORT`), and the deploy prints this address as `url`.
+With `OPEN_SHIP_HOST=hetzner`, the Instance stack runs on Hetzner Cloud: one `cx23` server with Ubuntu 24.04, and one volume of 10 GB at `/data`. Cloud-init installs Docker on the server. The deploy then sends the name of the release image and the environment over SSH, and runs the image under systemd. The secrets go into a file that only root on the server can read.
+
+Caddy runs on the server in front of the Instance, and gets an HTTPS certificate from Let's Encrypt. The Instance listens only on `127.0.0.1` of the server, so each request goes through Caddy. With no `OPEN_SHIP_DOMAIN`, the Instance is at `https://<server address with dashes>.sslip.io`, such as `https://203-0-113-7.sslip.io`. sslip.io gives this name the address of the server, so you need no domain. The deploy prints the URL as `url`. [Tutorial 09](../tutorials/09-vps.md) follows the steps of this page.
 
 The maintainers have not deployed this host on a real Hetzner server yet. Tell them what you find in an issue.
 
@@ -9,7 +11,6 @@ The maintainers have not deployed this host on a real Hetzner server yet. Tell t
 - A Hetzner Cloud project and an API token of it in `HCLOUD_TOKEN`.
 - Bun 1.4.5 or later, and git.
 - A clone of this repository at the release tag, with `bun install` done (see [What the stack needs](../hosting.md#what-the-stack-needs)). The server runs the image of the version in `package.json` of the clone, such as `ghcr.io/kstulgys/open-ship:0.5.0`. `OPEN_SHIP_IMAGE` names another image.
-- HTTPS in front of the server. The server answers on plain HTTP with no certificate. GitHub signs each webhook, but it does not encrypt one that it sends to a plain HTTP URL, and the dashboard sign-in needs HTTPS. Use a domain and a Hetzner Load Balancer with a managed certificate, or another TLS proxy, and give its URL to the GitHub App.
 
 ## Deploy
 
@@ -24,7 +25,9 @@ The maintainers have not deployed this host on a real Hetzner server yet. Tell t
 
    `OPEN_SHIP_REGION` sets the Hetzner location of the server and its volume, such as `fsn1`. The default is `nbg1`.
 
-2. Write `open-ship.yml`, create the GitHub App with the HTTPS URL as [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack) tells, and deploy:
+   To use a domain of your own, such as `open-ship.example.com`, add `OPEN_SHIP_DOMAIN=open-ship.example.com` to `.env`. After the first deploy, point an A record of the domain at the address of the server. Caddy gets the certificate when the record resolves.
+
+2. Write `open-ship.yml` with no `github` block, and deploy once to get the URL:
 
    ```sh
    bun alchemy deploy --stage prod
@@ -32,7 +35,11 @@ The maintainers have not deployed this host on a real Hetzner server yet. Tell t
 
    The deploy waits until the Instance on the server answers `/healthz`.
 
-   **Done when:** the deploy ends with `Done:` and prints `url`, and `curl <HTTPS URL>/healthz` answers `{"status":"ok"}`.
+   **Done when:** the deploy ends with `Done:` and prints `url`, and `curl <url>/healthz` answers `{"status":"setup"}`.
+
+3. Create the GitHub App with the URL, and deploy again, as [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack) tells.
+
+   **Done when:** the deploy ends with `Done:`, and `curl <url>/healthz` answers `{"status":"ok"}`.
 
 To change the Instance config, see [Change the Instance config](../hosting.md#change-the-instance-config). The log of the Instance is in the journal of the systemd unit `open-ship` on the server.
 

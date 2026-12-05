@@ -6,6 +6,7 @@ import { readdir, readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { caddyfile, sslipDomain, unitFile } from "../stack/hetzner-container.ts";
 import { stageInProtectedList, secretNames } from "../stack/host.ts";
 
 const REPO = resolve(import.meta.dirname, "..");
@@ -120,10 +121,32 @@ describe("The hetzner host", () => {
 		expect(server.props.userData).toContain("install -y docker.io");
 		expect(one(resources, "Hetzner.Volume").props).toMatchObject({ format: "ext4", server: { resource: "InstanceServer" } });
 		const container = one(resources, "OpenShip.HostedContainer").props;
-		expect(container).toMatchObject({ image: RELEASE_IMAGE, port: 3000, internalPort: 3000 });
+		expect(container).toMatchObject({ image: RELEASE_IMAGE, port: 3000, domain: { output: true } });
 		const environment = container.environment as Record<string, unknown>;
 		for (const name of Object.keys(SECRETS)) expect(environment[name], name).toEqual({ redacted: true });
 		expectNoSecretValue(text);
+	});
+
+	// GitHub sends webhooks to the Instance, and the dashboard sign-in needs HTTPS. Caddy gets a certificate for the domain.
+	it("serves HTTPS at the domain that OPEN_SHIP_DOMAIN names", async () => {
+		const { resources } = await declare("plan", { OPEN_SHIP_HOST: "hetzner", HCLOUD_TOKEN: "fake", OPEN_SHIP_DOMAIN: "open-ship.example.com" });
+
+		expect(one(resources, "OpenShip.HostedContainer").props).toMatchObject({ domain: "open-ship.example.com" });
+	});
+
+	it("names the server under sslip.io when OPEN_SHIP_DOMAIN is not set", () => {
+		expect(sslipDomain("203.0.113.7")).toBe("203-0-113-7.sslip.io");
+	});
+
+	it("gives Caddy a site for the domain that sends each request to the process on the server", () => {
+		expect(caddyfile("203-0-113-7.sslip.io")).toBe(
+			["203-0-113-7.sslip.io {", "\treverse_proxy 127.0.0.1:3000 {", "\t\tflush_interval -1", "\t}", "}", ""].join("\n"),
+		);
+	});
+
+	// Only Caddy reaches the process: the port of the process is open on 127.0.0.1 of the server, not on its public address.
+	it("publishes the port of the process on 127.0.0.1 of the server only", () => {
+		expect(unitFile({ image: "ghcr.io/acme/open-ship:dev", port: 8080 })).toContain("-p 127.0.0.1:3000:8080 ");
 	});
 
 	it("puts the server in the location of OPEN_SHIP_REGION, and the volume with it", async () => {

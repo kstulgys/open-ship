@@ -59,7 +59,8 @@ The deploy reads these variables from the environment, then from `.env` in the c
 |---|---|
 | `OPEN_SHIP_HOST` | `docker` (the default), `fly` or `hetzner`. Another value stops the deploy with a message that lists the hosts. See [Platforms](#platforms). |
 | `OPEN_SHIP_CONFIG` | The Instance config file. The default is `open-ship.yml`. |
-| `OPEN_SHIP_PORT` | Docker and Hetzner: the port of the Instance on the machine. The default is 3000. |
+| `OPEN_SHIP_PORT` | Docker: the port of the Instance on the machine. The default is 3000. |
+| `OPEN_SHIP_DOMAIN` | Hetzner: the domain of the Instance. Caddy gets its HTTPS certificate. The default is `<server address with dashes>.sslip.io`. |
 | `OPEN_SHIP_DOCKER_GID` | Docker: the group ID that owns the Docker socket in the container. The default is the group of `/var/run/docker.sock` on the computer of the deploy. |
 | `OPEN_SHIP_REGION` | Fly: the region, `iad` by default. Hetzner: the location, `nbg1` by default. |
 | `OPEN_SHIP_IMAGE` | Fly and Hetzner: the image. The default is `ghcr.io/kstulgys/open-ship:<version in package.json>`. The Docker host builds the image from the clone. |

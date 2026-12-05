@@ -1,6 +1,6 @@
 # Docker on one machine
 
-With `OPEN_SHIP_HOST=docker`, the Instance stack runs on one machine with Docker: a home server such as a Mac mini, a Linux VPS or a Linux laptop. It needs no cloud account. The deploy builds the image from the `Dockerfile` of the clone, and starts one container with one named Docker volume at `/data`. The container restarts by itself after a crash and after a reboot. [Tutorial 08](../tutorials/08-home-server.md) follows these steps on a home server, [tutorial 09](../tutorials/09-vps.md) on a VPS, and [tutorial 10](../tutorials/10-laptop.md) on a laptop.
+With `OPEN_SHIP_HOST=docker`, the Instance stack runs on one machine with Docker: a home server such as a Mac mini, a Linux VPS or a Linux laptop. It needs no cloud account. The deploy builds the image from the `Dockerfile` of the clone, and starts one container with one named Docker volume at `/data`. The container restarts by itself after a crash and after a reboot. [Tutorial 08](../tutorials/08-home-server.md) follows these steps on a home server, and [tutorial 10](../tutorials/10-laptop.md) on a laptop. On a VPS, follow tutorial 08, with Caddy in place of Tailscale Funnel (see [A public URL](#a-public-url)).
 
 ## Before you start
 

@@ -22,6 +22,9 @@ export const publishedPort: Config.Config<number> = Config.Int("OPEN_SHIP_PORT")
 /** OPEN_SHIP_REGION: the Fly region or the Hetzner location of the stack, `fallback` when it is not set. */
 export const region = (fallback: string): Config.Config<string> => Config.String("OPEN_SHIP_REGION").pipe(Config.withDefault(fallback));
 
+/** OPEN_SHIP_DOMAIN: the domain of the Instance on the hetzner host, or undefined when it is not set. */
+export const domain: Config.Config<string | undefined> = Config.String("OPEN_SHIP_DOMAIN").pipe(Config.withDefault(undefined));
+
 /** OPEN_SHIP_PROTECTED_STAGES, or undefined when it is not set. */
 export const protectedStages: Config.Config<string | undefined> = Config.String("OPEN_SHIP_PROTECTED_STAGES").pipe(
 	Config.withDefault(undefined),

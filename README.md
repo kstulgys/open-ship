@@ -16,7 +16,7 @@ Start with [tutorial 01](docs/tutorials/01-first-review.md). It deploys the Inst
 
 To run the Instance on a computer that you already have, such as a Mac mini, follow [tutorial 08](docs/tutorials/08-home-server.md). It runs the stack on Docker on that computer, and Tailscale Funnel gives the Instance a public URL. It needs Docker, Bun, a Tailscale account, an Anthropic API key and a GitHub organization.
 
-To run the Instance on a Linux VPS, such as a Hetzner Cloud server, follow [tutorial 09](docs/tutorials/09-vps.md). It runs the stack on Docker on the VPS, and Caddy gets an HTTPS certificate for your domain. It needs an Ubuntu VPS, a domain, an Anthropic API key and a GitHub organization.
+To run the Instance on a Hetzner Cloud server, follow [tutorial 09](docs/tutorials/09-vps.md). The stack makes the server, and Caddy on it gets an HTTPS certificate. It needs Bun, a Hetzner Cloud project, an Anthropic API key and a GitHub organization.
 
 To try the Instance on a Linux laptop, follow [tutorial 10](docs/tutorials/10-laptop.md). It runs the stack on Docker on the laptop, and the Instance works while the laptop is awake. It needs Docker Engine, Bun, a Tailscale account, an Anthropic API key and a GitHub organization.
 

@@ -1,7 +1,9 @@
 // The process of an Instance on a Hetzner server: the release image, run by Docker under systemd, with the volume of the
-// data folder mounted at /data. A deploy sends the image name and the environment over SSH, with the deploy key of the
-// server. The secrets go into a file that only root on the server can read. The user data of the server holds no
-// secret: every process on the server can read it from the metadata service.
+// data folder mounted at /data. Caddy, also under systemd, serves it over HTTPS at the domain of the Instance, with a
+// certificate from Let's Encrypt. The process listens only on 127.0.0.1 of the server. A deploy sends the image name and
+// the environment over SSH, with the deploy key of the server. The secrets go into a file that only root on the server
+// can read. The user data of the server holds no secret: every process on the server can read it from the metadata
+// service.
 import { openSshClient } from "@alchemy.run/hetzner/Ssh";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
@@ -20,10 +22,10 @@ export interface HostedContainerProps {
 	device: string;
 	/** The image to run. */
 	image: string;
-	/** The port of the process on the server. */
-	port: number;
 	/** The port that the process listens on in its container. */
-	internalPort: number;
+	port: number;
+	/** The domain of the Instance. Caddy gets a certificate for it, so its DNS must point at the server. */
+	domain: string;
 	/** The environment of the process. Each `Redacted` value stays encrypted in the stack state. */
 	environment: Instance["environment"];
 }
@@ -32,7 +34,7 @@ export type HostedContainer = Resource<
 	"OpenShip.HostedContainer",
 	HostedContainerProps,
 	{
-		/** The address of the Instance: `http://<host>:<port>`. */
+		/** The address of the Instance: `https://<domain>`. */
 		url: string;
 		/** The image that runs. */
 		image: string;
@@ -43,9 +45,16 @@ export const HostedContainer = Resource<HostedContainer>("OpenShip.HostedContain
 
 /** The systemd unit and the container of the process. */
 const UNIT = "open-ship";
+/** The systemd unit and the container of Caddy. */
+const CADDY_UNIT = "open-ship-caddy";
+/** The image of Caddy. */
+const CADDY_IMAGE = "caddy:2";
+/** The port of the process on 127.0.0.1 of the server. Caddy takes 80 and 443 in front of it. */
+const SERVER_PORT = 3000;
 /** Where the volume of the data folder is mounted on the server. */
 const MOUNT = "/mnt/open-ship-data";
 const ENV_FILE = "/etc/open-ship/env";
+const CADDYFILE = "/etc/open-ship/Caddyfile";
 
 /** The uid of the `bun` user of the image, which owns the data folder. */
 const IMAGE_UID = 1000;
@@ -84,8 +93,47 @@ export function prepareScript(device: string): string {
 	].join("\n");
 }
 
+/** The domain of a server with no domain of its own: its IPv4 address under sslip.io, which resolves to that address. */
+export function sslipDomain(ipv4: string): string {
+	return `${ipv4.replaceAll(".", "-")}.sslip.io`;
+}
+
+/**
+ * The Caddyfile: one site for the domain, which sends each request to the process. A live view of a Run streams
+ * through, because Caddy flushes at once. Caddy sets X-Forwarded-Proto and X-Forwarded-Host for the process.
+ */
+export function caddyfile(domain: string): string {
+	return `${domain} {
+\treverse_proxy 127.0.0.1:${SERVER_PORT} {
+\t\tflush_interval -1
+\t}
+}
+`;
+}
+
+/** The systemd unit that runs Caddy on the network of the server, with its certificates in a Docker volume. */
+function caddyUnitFile(): string {
+	return `[Unit]
+Description=Caddy for Open Ship
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/bin/docker rm -f ${CADDY_UNIT}
+ExecStart=/usr/bin/docker run --rm --name ${CADDY_UNIT} --network host -v ${CADDYFILE}:/etc/caddy/Caddyfile:ro -v ${CADDY_UNIT}:/data ${CADDY_IMAGE}
+ExecStop=/usr/bin/docker stop ${CADDY_UNIT}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+`;
+}
+
 /** The systemd unit that runs the image with the env file and the volume. */
-export function unitFile(props: Pick<HostedContainerProps, "image" | "port" | "internalPort">): string {
+export function unitFile(props: Pick<HostedContainerProps, "image" | "port">): string {
 	return `[Unit]
 Description=Open Ship
 After=network-online.target docker.service
@@ -96,7 +144,7 @@ Requires=docker.service
 Type=simple
 EnvironmentFile=${ENV_FILE}
 ExecStartPre=-/usr/bin/docker rm -f ${UNIT}
-ExecStart=/usr/bin/docker run --rm --name ${UNIT} -p ${props.port}:${props.internalPort} -v ${MOUNT}:${DATA_DIR} $ALCHEMY_DOCKER_ENV ${props.image}
+ExecStart=/usr/bin/docker run --rm --name ${UNIT} -p 127.0.0.1:${SERVER_PORT}:${props.port} -v ${MOUNT}:${DATA_DIR} $ALCHEMY_DOCKER_ENV ${props.image}
 ExecStop=/usr/bin/docker stop ${UNIT}
 Restart=always
 RestartSec=5
@@ -120,15 +168,18 @@ export const HostedContainerProvider = () =>
 						yield* ssh.exec(prepareScript(news.device));
 						yield* ssh.scp(new TextEncoder().encode(env), ENV_FILE);
 						yield* ssh.scp(new TextEncoder().encode(unitFile(news)), `/etc/systemd/system/${UNIT}.service`);
+						yield* ssh.scp(new TextEncoder().encode(caddyfile(news.domain)), CADDYFILE);
+						yield* ssh.scp(new TextEncoder().encode(caddyUnitFile()), `/etc/systemd/system/${CADDY_UNIT}.service`);
 						yield* ssh.exec(
 							[
 								"set -euo pipefail",
 								`docker pull -q ${quote(news.image)}`,
+								`docker pull -q ${CADDY_IMAGE}`,
 								"systemctl daemon-reload",
-								`systemctl enable ${UNIT}.service`,
-								`systemctl restart ${UNIT}.service`,
+								`systemctl enable ${UNIT}.service ${CADDY_UNIT}.service`,
+								`systemctl restart ${UNIT}.service ${CADDY_UNIT}.service`,
 								"for attempt in $(seq 1 60); do",
-								`  curl -sf -o /dev/null http://127.0.0.1:${news.port}/healthz && exit 0`,
+								`  curl -sf -o /dev/null http://127.0.0.1:${SERVER_PORT}/healthz && exit 0`,
 								"  sleep 2",
 								"done",
 								`echo "Open Ship did not answer /healthz" >&2`,
@@ -139,7 +190,7 @@ export const HostedContainerProvider = () =>
 					}),
 					ssh.close,
 				);
-				return { url: `http://${news.host}:${news.port}`, image: news.image };
+				return { url: `https://${news.domain}`, image: news.image };
 			}),
 			delete: Effect.fn(function* ({ olds }) {
 				const ssh = yield* openSshClient({ host: olds.host, privateKey: Redacted.value(olds.privateKey) });
@@ -147,9 +198,10 @@ export const HostedContainerProvider = () =>
 					ssh
 						.exec(
 							[
-								`systemctl disable --now ${UNIT}.service || true`,
-								`docker rm -f ${UNIT} >/dev/null 2>&1 || true`,
-								`rm -f /etc/systemd/system/${UNIT}.service`,
+								`systemctl disable --now ${UNIT}.service ${CADDY_UNIT}.service || true`,
+								`docker rm -f ${UNIT} ${CADDY_UNIT} >/dev/null 2>&1 || true`,
+								`docker volume rm ${CADDY_UNIT} >/dev/null 2>&1 || true`,
+								`rm -f /etc/systemd/system/${UNIT}.service /etc/systemd/system/${CADDY_UNIT}.service`,
 								"rm -rf /etc/open-ship",
 								"systemctl daemon-reload || true",
 							].join("\n"),

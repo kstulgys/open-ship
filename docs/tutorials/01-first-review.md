@@ -12,7 +12,7 @@ This tutorial takes you from an empty Fly account to a Review on a pull request 
 
 This tutorial sets up no Sandbox. The Steward is off in the Default Repo config, so no Steward round runs before [tutorial 03](03-steward.md) turns it on.
 
-[Fly](../hosting/fly.md) gives the details of each step. To host the Instance on [Hetzner](../hosting/hetzner.md), follow that page in place of steps 2 to 6. To run the Instance on a computer of your own, such as a Mac mini, follow [tutorial 08](08-home-server.md) in place of this tutorial. To run it on a Linux VPS, follow [tutorial 09](09-vps.md). To try it on a Linux laptop, follow [tutorial 10](10-laptop.md).
+[Fly](../hosting/fly.md) gives the details of each step. To run the Instance on a computer of your own, such as a Mac mini, follow [tutorial 08](08-home-server.md) in place of this tutorial. To run it on a Hetzner Cloud server, follow [tutorial 09](09-vps.md) (see also [Hetzner](../hosting/hetzner.md)). To try it on a Linux laptop, follow [tutorial 10](10-laptop.md).
 
 ## Steps
 

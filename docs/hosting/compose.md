@@ -1,6 +1,6 @@
 # VPS with Docker Compose
 
-This page runs the prebuilt image (see [Prebuilt image](../hosting.md#prebuilt-image)) under Docker Compose on a Linux VPS, with no Instance stack. To deploy an Instance stack on a VPS, follow [tutorial 09](../tutorials/09-vps.md). The example host is Ubuntu 24.04 LTS at any provider, on amd64 or arm64. The image has a build for each. You need no copy of this repository, and you build nothing on the VPS. The volume `open-ship-data` keeps the data at `/data`. The Instance config is a file next to the compose file. The container reads this file but cannot change it. Caddy runs in the same compose file. It gets an HTTPS certificate for a domain that points at the VPS. The setup page of the Instance creates the GitHub App.
+This page runs the prebuilt image (see [Prebuilt image](../hosting.md#prebuilt-image)) under Docker Compose on a Linux VPS, with no Instance stack. To deploy an Instance stack in place of this page, see [Docker on one machine](docker.md) or [Hetzner](hetzner.md). The example host is Ubuntu 24.04 LTS at any provider, on amd64 or arm64. The image has a build for each. You need no copy of this repository, and you build nothing on the VPS. The volume `open-ship-data` keeps the data at `/data`. The Instance config is a file next to the compose file. The container reads this file but cannot change it. Caddy runs in the same compose file. It gets an HTTPS certificate for a domain that points at the VPS. The setup page of the Instance creates the GitHub App.
 
 You need:
 
