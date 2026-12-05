@@ -15,8 +15,9 @@ describe("The rules of a Steward session", () => {
 		const report = await Effect.runPromise(
 			Verify.aggregate(StewardSession, {
 				source: new URL("../src/program/steward-session.ts", import.meta.url),
-				// The proof covers every state. The search that runs the real code stays at sequences of 2 commands: at 3 it
-				// stops at its budget.
+				// The proof covers every state. The search that runs the real code stays at sequences of 2 commands. At 3, with
+				// `budget: 1_000_000`, it runs 135 s and still stops at its budget, and the solver gives up on 2,080 questions:
+				// `Verify.aggregate` has no option that gives the solver more time.
 				depth: 2,
 				opaque: [idleWork, inboxAfter, queued, recheckWork, statusAfter, stepWork, wakeWork, hasRerun, withAgent, withRefused, withRerun, withSetupScript, withStop],
 			}).pipe(Effect.provide(NodeServices.layer)) as Effect.Effect<Verify.AggregateReport, unknown>,
