@@ -19,6 +19,6 @@ The decisions at the gate on 2026-12-03:
 ## Consequences
 
 - An Instance stack needs a Rivet engine, also on one machine. On Docker, the stack runs the Rivet engine, the pool and the HTTP server as containers.
-- The data folder holds no Run state, Spend or session key. The Instance aggregate holds the Personal sign-ins, the device ID and the dashboard session key. One Spend month aggregate for each month holds the Spend and the Reviews of that month, because one Rivet object writes each change in one SQLite commit of at most 128 MiB. `open-ship import-0.3` imports the Personal sign-ins and the Spend of the current month from a 0.3 data folder.
+- The data folder holds no Run state, Spend or session key. The Instance aggregate holds the Personal sign-ins, the device ID and the dashboard session key. One Spend month aggregate for each month holds the Spend and the Reviews of that month. One SQLite commit of a Rivet object holds at most 128 MiB. One object for all months would pass that limit. `open-ship import-0.3` imports the Personal sign-ins and the Spend of the current month from a 0.3 data folder.
 - The Docker image and the Railway template of 0.3 go.
 - Open Ship has no step engine. A saga activity holds each step whose result must not be lost. After a restart, the saga runs again and skips each activity that has a stored result. An agent keeps its conversation in its AI session, so an agent that a restart cut off continues in the same session.

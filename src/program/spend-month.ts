@@ -1,8 +1,9 @@
 // The Spend of one month (UTC) of one Instance: its Spend entries and its completed Reviews. Each month is an aggregate
-// of its own, so that no object grows with the years. One Rivet object keeps its state in one row, and RivetKit 3.1.2
-// writes each change in one SQLite commit of at most 32,768 pages (128 MiB at the default page size). A busy month
-// (2,000 Reviews and 500 Steward rounds) takes about 7 MB, so one object for every month would reach that limit in
-// less than two years. Its id is the Instance id, `spend/` and the month.
+// of its own, so that no object grows with the years. Its id is the Instance id, `spend/` and the month.
+//
+// One Rivet object keeps its state in one row of its SQLite database. RivetKit 3.1.2 writes each SQLite transaction in
+// one commit of at most 32,768 pages of 4 KiB, 128 MiB. A busy month (2,000 Reviews and 500 Steward rounds) takes
+// about 7 MB as JSON. One object for every month would reach the limit in less than two years.
 import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
 import { keepFirst, rowKey } from "../spend/spend-book.ts";
