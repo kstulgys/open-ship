@@ -201,7 +201,6 @@ export interface StewardEngine {
 	readonly session: StewardSteps;
 	/** The same engine on another Forge: a saga step gives the Forge External System. */
 	withForge(forge: Forge): StewardEngine;
-	readonly outputs: readonly ReturnType<typeof defineAgentOutput<any>>[];
 	readonly tools: readonly ReturnType<typeof defineHostTool<any>>[];
 	/**
 	 * Start a Steward session on a pull request, or post a tip comment that says why the Steward will not work on it.
@@ -358,6 +357,11 @@ export function createStewardEngine(options: {
 	 * rule. The Instance program checks the rules in the Domain model; without it, the checks of the push tool apply alone.
 	 */
 	readonly authorizePush?: (push: PushRequest) => Promise<void>;
+	/**
+	 * Tell the Instance that a round starts on the head commit `head` of `pr`, and that it ends. The Instance allows a
+	 * push only while a round runs, on top of its head commit.
+	 */
+	readonly pushRound?: { readonly open: (pr: PullRequestRef, head: string) => Promise<void>; readonly close: (pr: PullRequestRef) => Promise<void> };
 	/** The Steward sessions of the Instance. */
 	readonly sessions: StewardSessions;
 	/** What the Review Runs recorded: a session reads the Findings that a Review recorded before its Check completed. */
@@ -797,6 +801,7 @@ export function createStewardEngine(options: {
 					payerLine: payerLine(run.paidBy),
 				};
 				const key = `steward/round-${state.round}`;
+				await options.pushRound?.open(prOf(input), head.sha);
 				const result = await run.agent(key, {
 					role,
 					instructions: STEWARD_INSTRUCTIONS + (await projectInstructions(repo, pull.baseRef)),
@@ -811,7 +816,7 @@ export function createStewardEngine(options: {
 					workspace: { sandboxId, environment: choice.descriptor, scope: scope as unknown as Json },
 					tools: [push, reply, rerun],
 					maxTurns: 60,
-				});
+				}).finally(() => options.pushRound?.close(prOf(input)));
 
 				const pr = prOf(input);
 				const pushed = (await forge.listComments(pr)).some((c) => c.body.includes(`<!-- ${MARKER}: ${roundName} push `));
@@ -954,7 +959,6 @@ export function createStewardEngine(options: {
 	return {
 		session,
 		withForge: (other) => createStewardEngine({ ...options, forge: other }),
-		outputs: [StewardDone],
 		tools: [push, reply, rerun],
 		async request(request, spendStopped) {
 			const pull = await forge.getPullRequest(request.pr);

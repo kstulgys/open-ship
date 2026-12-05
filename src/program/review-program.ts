@@ -22,7 +22,7 @@ import { createDispatcher, type Dispatcher } from "../dispatcher/dispatcher.ts";
 import type { Clock } from "../shared/clock.ts";
 import type { Json } from "../shared/json.ts";
 import { type Forge, type ForgeSignIn, type PullRequestRef, repoFullName } from "../forge/forge.ts";
-import { createGitHubForge } from "../forge/github.ts";
+import { Forge as ForgeOps, forgeOf } from "../forge/forge.external.ts";
 import { type InstanceConfig, mappedRole, type ModelRoleName, repoConfigOptions } from "../instance-config/instance-config.ts";
 import { createInstanceModels, INSTANCE_PAYS, type InstanceModels } from "../models/models.ts";
 import { PersonalSignInRecords } from "../models/personal-sign-ins.ts";
@@ -88,7 +88,7 @@ import { DeliveryInbox, Dispatch } from "./delivery-inbox.ts";
 import { DispatchLive, inboxDeliveriesLive } from "./dispatch-live.ts";
 import { configuredSandboxBackends, EXEC_TARGET, type OpenShipSandboxHandle, RoundSpecs, roundSandboxesLive, roundSpecsLive, SandboxBackends } from "./sandboxes.ts";
 import { StewardAgentsLive, stewardProcess, StewardTools } from "./steward-agent.ts";
-import { AuthorizePush, StewardPushes, stewardPushesId } from "./steward-pushes.ts";
+import { AuthorizePush, ClosePushRound, OpenPushRound, StewardPushes, stewardPushesId } from "./steward-pushes.ts";
 import { StewardSession } from "./steward-session.ts";
 import {
 	StewardEnd,
@@ -122,14 +122,6 @@ export class ProgramOptions extends Context.Service<
 	}
 >()("open-ship/ProgramOptions") {}
 
-/** The options of a real Instance: GitHub as the Forge, with its git mirror in the data folder. */
-export const githubProgramOptions = (log: (message: string, error?: unknown) => void): Layer.Layer<ProgramOptions> =>
-	Layer.succeed(ProgramOptions, {
-		forge: (_instance, config) =>
-			createGitHubForge(config.github, { gitDir: join(config.dataDir, "forge-git"), tempDir: join(config.dataDir, "tmp"), log: (message) => log(message) }),
-		log,
-	});
-
 /**
  * One Instance as the program runs it: its config, Forge, models, Spend, its engines (Review, Approvals, Classifiers,
  * Steward), and what its Review Runs recorded.
@@ -141,18 +133,28 @@ export interface InstanceRuntime {
 	readonly spend: InstanceSpend;
 	readonly mySignInUrl: string;
 	readonly review: ReviewEngine;
-	readonly reviewStart: ReviewStart;
-	readonly approvals: ApprovalsEngine;
-	readonly classifiers: ClassifierEngine;
+	/**
+	 * The engines that reach the Forge on `forge`: the Review start, the Classifiers and Approvals, with the host tools
+	 * of the Classifier sessions. The sagas, the Dispatcher and the host tool runner give the Forge External System, so
+	 * every call of these engines goes through its ops.
+	 */
+	readonly enginesWith: (forge: Forge) => ForgeEngines;
 	readonly steward: StewardEngine;
 	/** The Sandbox backend of the Instance, with the Sandbox lifecycle around its driver. */
 	readonly sandboxes: SandboxBackend;
 	/** What the Review Runs of the Instance recorded. */
 	readonly reviews: ReviewRecords;
-	/** The host tools that agents of this Instance may call, by name. */
-	readonly hostTools: ReadonlyMap<string, HostTool>;
 	readonly now: () => number;
 	readonly log: (message: string, error?: unknown) => void;
+}
+
+/** The engines of an Instance on one Forge (`InstanceRuntime.enginesWith`). */
+export interface ForgeEngines {
+	readonly reviewStart: ReviewStart;
+	readonly approvals: ApprovalsEngine;
+	readonly classifiers: ClassifierEngine;
+	/** The host tools that agents of this Instance may call, by name. */
+	readonly hostTools: ReadonlyMap<string, HostTool>;
 }
 
 /** The Instance runtimes, built once for each Instance from its Instance config. */
@@ -389,7 +391,7 @@ const instanceRuntimesLive = Layer.effect(
 				starter: reviewStarter({ instance, prs, models, run, now: options.now ?? Date.now }),
 				// A finished Review can change the result of `open-ship/code_review`, so the Policy is evaluated again, unless the
 				// Instance config turns Approvals off.
-				onDone: async (pr, headSha, runName) => (config.agents.approvals ? approvals.afterReview(pr, headSha, runName) : undefined),
+				onDone: async (pr, headSha, runName, on) => (config.agents.approvals ? enginesWith(on).approvals.afterReview(pr, headSha, runName) : undefined),
 				onReviewed: (runName, repo, level) => spend.recordReview(runName, repo, level),
 				onImportantFindings: (pr, requestId) => steward.signal(pr, requestId, { type: "look" }),
 			});
@@ -415,6 +417,14 @@ const instanceRuntimesLive = Layer.effect(
 					now: options.now ?? Date.now,
 				}),
 				// The push rules of ADR 0003 are rules of the StewardPushes aggregate: the Instance pushes only what it allows.
+				pushRound: {
+					open: async (pr, head) => {
+						await run(pushes.send(new OpenPushRound({ pullRequest: stewardPushesId(instance, repoFullName(pr.repo), pr.number), head })));
+					},
+					close: async (pr) => {
+						await run(pushes.send(new ClosePushRound({ pullRequest: stewardPushesId(instance, repoFullName(pr.repo), pr.number) })));
+					},
+				},
 				async authorizePush(push) {
 					const pullRequest = stewardPushesId(instance, repoFullName(push.pr.repo), push.pr.number);
 					const { pr: _, ...request } = push;
@@ -424,53 +434,60 @@ const instanceRuntimesLive = Layer.effect(
 								OtherBranch: () => Effect.fail(new Error(`Refused: the Steward pushes only to the pull request head branch \`${push.headRef}\`.`)),
 								ForcePush: () => Effect.fail(new Error("Refused: the Steward never force-pushes. Add new commits on top of the head branch.")),
 								TagPush: () => Effect.fail(new Error("Refused: the Steward never pushes tags.")),
+								NoRound: () => Effect.fail(new Error("Refused: the Steward pushes only while its round runs.")),
+								NotOnHead: () => Effect.fail(new Error(`Refused: the push must go on top of the head commit that the round works on, not on ${push.oldSha}.`)),
 							}),
 						),
 					);
 				},
 			});
-			const reviewStart = createReviewStart({
-				forge,
-				repoConfigOf,
-				review,
-				spend: spend.guard,
-				reviewOn: config.agents.review,
-				tips: config.tips,
-				triggerPhrase: config.triggerPhrase,
-				reviewLevel: config.review.level,
-				async reviewSubscription(pr) {
-					// The review slice holds the login of the commenter.
-					const payer = (await run(prs.get(objectKey(instance, `${repoFullName(pr.repo)}#${pr.number}`)))).review?.subscription;
-					return typeof payer === "string" ? { payer } : undefined;
-				},
-			});
 			// A stored Classifier result requests an Approvals evaluation (the `ClassifierRuns` policy).
 			const classifierStore = classifierRunStore({ instance, models, runs: classifierRuns, findings: classifierFindings, run });
-			const classifiers = createClassifierEngine(forge, {
-				checkoutDir: join(config.dataDir, "checkouts"),
-				roles: new Set(config.modelRoles.keys()),
-				store: classifierStore,
-			});
-			const approvals = createApprovalsEngine(forge, {
-				on: config.agents.approvals,
-				defaultPolicy: config.defaultPolicy,
-				requests: approvalsRequests({ instance, ...approvalsClients, run, now: options.now ?? Date.now }),
-				facts: approvalsFacts({ instance, facts: approvalsClients.facts, run }),
-				reviews,
-				classifiers: classifierStore,
-				now: options.now ?? Date.now,
-				log: options.log,
-				wakeSteward: (pr, requestId, event) => steward.signal(pr, requestId, event),
-				// A custom Classifier runs on the Approvals Spend limit; at the limit it has no result.
-				async startClassifier(request) {
-					const loaded = await repoConfigOf(request.pr.repo, request.baseRef);
-					const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
-					const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
-					const started = await classifiers.start(request, async () => (await spend.guard.check(account, limits)) !== undefined);
-					return started !== "spend-stopped";
-				},
-				reviewStart,
-			});
+			const requests = approvalsRequests({ instance, ...approvalsClients, run, now: options.now ?? Date.now });
+			function enginesWith(on: Forge): ForgeEngines {
+				const configOf = repoConfigLoader(on, config.repoDefaults, repoConfigOptions(config.sandbox));
+				const reviewStart = createReviewStart({
+					forge: on,
+					repoConfigOf: configOf,
+					review,
+					spend: spend.guard,
+					reviewOn: config.agents.review,
+					tips: config.tips,
+					triggerPhrase: config.triggerPhrase,
+					reviewLevel: config.review.level,
+					async reviewSubscription(pr) {
+						// The review slice holds the login of the commenter.
+						const payer = (await run(prs.get(objectKey(instance, `${repoFullName(pr.repo)}#${pr.number}`)))).review?.subscription;
+						return typeof payer === "string" ? { payer } : undefined;
+					},
+				});
+				const classifiers = createClassifierEngine(on, {
+					checkoutDir: join(config.dataDir, "checkouts"),
+					roles: new Set(config.modelRoles.keys()),
+					store: classifierStore,
+				});
+				const approvals = createApprovalsEngine(on, {
+					on: config.agents.approvals,
+					defaultPolicy: config.defaultPolicy,
+					requests,
+					facts: approvalsFacts({ instance, facts: approvalsClients.facts, run }),
+					reviews,
+					classifiers: classifierStore,
+					now: options.now ?? Date.now,
+					log: options.log,
+					wakeSteward: (pr, requestId, event) => steward.signal(pr, requestId, event),
+					// A custom Classifier runs on the Approvals Spend limit; at the limit it has no result.
+					async startClassifier(request) {
+						const loaded = await configOf(request.pr.repo, request.baseRef);
+						const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
+						const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
+						const started = await classifiers.start(request, async () => (await spend.guard.check(account, limits)) !== undefined);
+						return started !== "spend-stopped";
+					},
+					reviewStart,
+				});
+				return { reviewStart, approvals, classifiers, hostTools: new Map(classifiers.tools.map((tool) => [tool.name, tool])) };
+			}
 			return {
 				config,
 				forge,
@@ -478,13 +495,10 @@ const instanceRuntimesLive = Layer.effect(
 				spend,
 				mySignInUrl: `${config.dashboard?.publicUrl ?? ""}/me/sign-in`,
 				review,
-				reviewStart,
-				approvals,
-				classifiers,
+				enginesWith,
 				steward,
 				sandboxes,
 				reviews,
-				hostTools: new Map(classifiers.tools.map((tool) => [tool.name, tool])),
 				now: options.now ?? Date.now,
 				log: options.log,
 			};
@@ -633,6 +647,9 @@ const stewardToolsLive = Layer.effect(
 		const late = yield* LateDomain;
 		const specs = yield* RoundSpecs;
 		const sandboxes = yield* Sandboxes;
+		const ops = yield* ForgeOps;
+		// The context of the program holds the runtime context that an op of the Forge needs, as in `bindDomain`.
+		const context = (yield* Effect.context<never>()) as Context.Context<RuntimeContext>;
 		const envs = new Map<string, ReturnType<typeof executionEnv>>();
 		return {
 			round: (sessionKey) =>
@@ -658,7 +675,9 @@ const stewardToolsLive = Layer.effect(
 			host: (round, name, args) =>
 				Effect.gen(function* () {
 					const runtime = yield* runtimes.of(round.instance).pipe(Effect.mapError((error) => new Error(errorText(error))));
-					const tool = runtime.steward.tools.find((t) => t.name === name);
+					// The tools push, reply and rerun through the Forge External System.
+					const forge = yield* forgeOf(round.instance, runtime.forge).pipe(Effect.provideService(ForgeOps, ops), Effect.provideContext(context));
+					const tool = runtime.steward.withForge(forge).tools.find((t) => t.name === name);
 					if (tool === undefined) return yield* Effect.fail(new Error(`No Steward tool ${name}`));
 					return yield* Effect.tryPromise({
 						try: async () => {
@@ -677,16 +696,20 @@ const stewardToolsLive = Layer.effect(
 	}),
 );
 
-/** Runs the host tools of each Instance for its agent sessions. */
+/** Runs the host tools of each Instance for its agent sessions. The tools reach the Forge through the Forge External System. */
 const hostToolRunnerLive = Layer.effect(
 	HostToolRunner,
 	Effect.gen(function* () {
 		const runtimes = yield* InstanceRuntimes;
+		const ops = yield* ForgeOps;
+		// The context of the program holds the runtime context that an op of the Forge needs, as in `bindDomain`.
+		const context = (yield* Effect.context<never>()) as Context.Context<RuntimeContext>;
 		return {
 			run: (instance, name, args, scope) =>
 				Effect.gen(function* () {
 					const runtime = yield* runtimes.of(instance as InstanceId).pipe(Effect.orDie);
-					const tool = runtime.hostTools.get(name);
+					const forge = yield* forgeOf(instance, runtime.forge).pipe(Effect.provideService(ForgeOps, ops), Effect.provideContext(context));
+					const tool = runtime.enginesWith(forge).hostTools.get(name);
 					if (tool === undefined) return yield* Effect.fail(new Error(`The Instance has no tool ${name}`));
 					return yield* Effect.tryPromise({
 						try: () =>
@@ -702,20 +725,33 @@ const hostToolRunnerLive = Layer.effect(
 	}),
 );
 
-/** The Approvals engine of each Instance runtime, for the Approvals sagas. */
+/** The Forge of an Instance through the Forge External System, for the engines that the sagas run. */
+const externalForge = (runtimes: Context.Service.Shape<typeof InstanceRuntimes>, ops: Context.Service.Shape<typeof ForgeOps>, context: Context.Context<RuntimeContext>) =>
+	(instance: InstanceId) =>
+		Effect.gen(function* () {
+			const runtime = yield* runtimes.of(instance);
+			const forge = yield* forgeOf(instance, runtime.forge).pipe(Effect.provideService(ForgeOps, ops), Effect.provideContext(context));
+			return runtime.enginesWith(forge);
+		});
+
+/** The Approvals engine of each Instance runtime on the Forge External System, for the Approvals sagas. */
 const approvalsWorkLive = ApprovalsWorkLive.pipe(
 	Layer.provide(
 		Layer.effect(
 			ApprovalsEngines,
 			Effect.gen(function* () {
-				const runtimes = yield* InstanceRuntimes;
-				return { of: (instance) => Effect.map(runtimes.of(instance), (runtime) => runtime.approvals) };
+				const enginesOf = externalForge(yield* InstanceRuntimes, yield* ForgeOps, (yield* Effect.context<never>()) as Context.Context<RuntimeContext>);
+				return { of: (instance) => Effect.map(enginesOf(instance), (engines) => engines.approvals) };
 			}),
 		),
 	),
+	Layer.provide(GitHubForgeLive),
 );
 
-/** The Classifier engine of each Instance runtime, for the `RunClassifier` saga. Its agents are sessions of the Review agents. */
+/**
+ * The Classifier engine of each Instance runtime on the Forge External System, for the `RunClassifier` saga. Its
+ * agents are sessions of the Review agents.
+ */
 const classifierWorkLive = ClassifierWorkLive.pipe(
 	Layer.provide(
 		Layer.effect(
@@ -724,10 +760,11 @@ const classifierWorkLive = ClassifierWorkLive.pipe(
 				const runtimes = yield* InstanceRuntimes;
 				const late = yield* LateDomain;
 				const agents = yield* ReviewAgents;
+				const enginesOf = externalForge(runtimes, yield* ForgeOps, (yield* Effect.context<never>()) as Context.Context<RuntimeContext>);
 				return {
 					of: (instance) =>
-						Effect.map(runtimes.of(instance), (runtime) => ({
-							engine: runtime.classifiers,
+						Effect.zipWith(runtimes.of(instance), enginesOf(instance), (runtime, engines) => ({
+							engine: engines.classifiers,
 							models: runtime.models,
 							spend: runtime.spend.guard,
 							mySignInUrl: runtime.mySignInUrl,
@@ -741,6 +778,7 @@ const classifierWorkLive = ClassifierWorkLive.pipe(
 			}),
 		),
 	),
+	Layer.provide(GitHubForgeLive),
 );
 
 /** On Rivet, the wait of an agent activity that runs again after a restart (see `ReviewRunHost.resumedAgentGraceMs`). */
@@ -806,7 +844,8 @@ export function instanceDispatcher(
 	/** Sets the Review subscription of a pull request on its review slice (`setReviewSubscription` of `review-saga.ts`). */
 	setSubscription: (pr: PullRequestRef, payer: string | null) => Promise<void>,
 ): Dispatcher {
-	const { config, reviewStart, approvals, steward, log } = runtime;
+	const { config, steward, log } = runtime;
+	const { reviewStart, approvals } = runtime.enginesWith(forge);
 	const repoConfigOf = repoConfigLoader(forge, config.repoDefaults, repoConfigOptions(config.sandbox));
 	return createDispatcher({
 		repos: config.repos,
@@ -855,7 +894,7 @@ export function reviewProgram(
 ) {
 	const processes = AI.layerObjects(Layer.mergeAll(reviewProcesses(storage), stewardProcess(storage)));
 	// Only the Steward tools see the `AI.Sandboxes` Layer: a harness that sees one opens a Sandbox of its own for each call.
-	const tools = stewardToolsLive.pipe(Layer.provide(roundSandboxesLive.pipe(Layer.provideMerge(roundSpecsLive))));
+	const tools = stewardToolsLive.pipe(Layer.provide(Layer.merge(roundSandboxesLive.pipe(Layer.provideMerge(roundSpecsLive)), GitHubForgeLive)));
 	const agents = Layer.mergeAll(ReviewAgentsLive, StewardAgentsLive).pipe(Layer.provide(processes), Layer.provideMerge(tools));
 	const domain = OpenShip.layer(
 		Layer.mergeAll(DispatchLive.pipe(Layer.provide(repoRunStartsLive)), repoRunHandlers, stewardWorkLive, approvalsHandlers, classifierHandlers, reviewRunLayers),
@@ -875,7 +914,7 @@ export function reviewProgram(
 				options.stops ?? NeverStops,
 			),
 		),
-		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive)),
+		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive.pipe(Layer.provide(GitHubForgeLive)))),
 		Layer.provideMerge(instanceRuntimesLive),
 		Layer.provideMerge(setupEndsLive),
 		Layer.provideMerge(lateDomainLive),

@@ -61,6 +61,8 @@ describe("The Instance program model", () => {
 			"StewardPushes.NoForcePush": "proved",
 			"StewardPushes.NoTag": "proved",
 			"StewardPushes.EachPushKeepsTheRules": "proved",
+			"StewardPushes.NoPushAfterEnd": "proved",
+			"StewardPushes.PushOnTopOfHead": "proved",
 			// ReceiveStewardEvent has more than 4096 paths, so the prover only checks these rules (`steward-session-rules.test.ts` proves them).
 			"StewardSession.NothingAfterEnded": "checked",
 			"StewardSession.OneStepAtATime": "checked",
