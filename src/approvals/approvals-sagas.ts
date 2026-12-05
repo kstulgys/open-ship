@@ -37,7 +37,7 @@ import {
 	RequestApprovals,
 } from "./approvals-state.ts";
 import { EndPolicyChange, PolicyChangeStarted, Repo, StartPolicyChange } from "../program/repo.ts";
-import { type ApprovalsFacts, pullRequestKey } from "./records.ts";
+import { type ApprovalsFacts, pullRequestKey, pullRequestOfKey } from "./records.ts";
 
 /** What a Policy change Run works on (`PolicyChangeListing` of `policy-change.ts`). */
 const PolicyChangeListing = Schema.Struct({
@@ -79,9 +79,9 @@ export class ApprovalsEngines extends Context.Service<
 
 /** The pull request of `owner/repo#n`. */
 function refOf(pullRequest: string): PullRequestRef {
-	const match = /^([^/]+)\/([^#]+)#(\d+)$/.exec(pullRequest);
-	if (!match) throw new Error(`Not a pull request: ${pullRequest}`);
-	return { repo: { owner: match[1]!, name: match[2]! }, number: Number(match[3]) };
+	const ref = pullRequestOfKey(pullRequest);
+	if (!ref) throw new Error(`Not a pull request: ${pullRequest}`);
+	return ref;
 }
 
 /** The Repo of `owner/repo`. */

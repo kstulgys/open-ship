@@ -693,7 +693,7 @@ export interface ClassifierRunContext {
 	/** The Instance clock, in epoch milliseconds. */
 	now(): number;
 	/**
-	 * Run the agent of the run inside its budget, as `RunContext.agentWithin` does. A Spend limit, a 402 or a rejected
+	 * Run the agent of the run inside its budget. A Spend limit, a 402 or a rejected
 	 * Personal sign-in throws a `RunStopError`.
 	 */
 	agentWithin<T>(key: string, request: AgentRequest<T>, budget: AgentBudget): Promise<BudgetedResult<T>>;

@@ -14,6 +14,7 @@ import { FakeGitHubRestApi } from "./harness/fake-github-rest-api.ts";
 import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
 import { SandboxContainers } from "./harness/sandbox-containers.ts";
 import { issueCommentPayload, signPayload } from "./harness/webhooks.ts";
+import { until } from "./harness/until.ts";
 import { HostRelay } from "./stack/host-relay.ts";
 import { StackCli } from "./stack/stack-cli.ts";
 
@@ -123,12 +124,3 @@ describe.skipIf(!DOCKER_RUNS)("A Steward round with the docker Sandbox backend o
 		expect(await containers!.gone(60_000)).toEqual([]);
 	}, DEPLOY_MS);
 });
-
-async function until(check: () => Promise<boolean> | boolean, ms: number, what: string, detail?: () => string): Promise<void> {
-	const end = Date.now() + ms;
-	while (Date.now() < end) {
-		if (await Promise.resolve().then(check).catch(() => false)) return;
-		await new Promise((resolve) => setTimeout(resolve, 1000));
-	}
-	throw new Error(`Timed out: ${what}.${detail ? `\n${detail()}` : ""}`);
-}

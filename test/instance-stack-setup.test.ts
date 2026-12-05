@@ -17,6 +17,7 @@ import { type FakeApp, FakeGitHubRestApi } from "./harness/fake-github-rest-api.
 import { readSetupPage } from "./harness/fake-github-api.ts";
 import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
 import { pullRequestPayload, signPayload } from "./harness/webhooks.ts";
+import { until } from "./harness/until.ts";
 import { HostRelay } from "./stack/host-relay.ts";
 import { StackCli } from "./stack/stack-cli.ts";
 
@@ -170,13 +171,4 @@ async function readTree(folder: string): Promise<string> {
 	const files = await readdir(folder, { recursive: true, withFileTypes: true });
 	const texts = await Promise.all(files.filter((f) => f.isFile()).map((f) => readFile(join(f.parentPath, f.name), "utf8")));
 	return texts.join("\n");
-}
-
-async function until(check: () => Promise<boolean> | boolean, ms: number, what: string, detail?: () => Promise<string>): Promise<void> {
-	const end = Date.now() + ms;
-	while (Date.now() < end) {
-		if (await Promise.resolve().then(check).catch(() => false)) return;
-		await new Promise((resolve) => setTimeout(resolve, 500));
-	}
-	throw new Error(`Timed out: ${what}.${detail ? `\n${await detail()}` : ""}`);
 }

@@ -204,9 +204,8 @@ export interface StewardEngine {
 	readonly tools: readonly ReturnType<typeof defineHostTool<any>>[];
 	/**
 	 * Start a Steward session on a pull request, or post a tip comment that says why the Steward will not work on it.
-	 * When a session runs already, it looks at the pull request again.
+	 * When a session runs already, it looks at the pull request again. `spendStopped`: the Spend check before a start.
 	 */
-	/** Start a session, or wake the running one. `spendStopped`: the Spend check before a start. */
 	request(request: StewardRequest, spendStopped?: () => Promise<boolean>): Promise<StewardRequestResult>;
 	/** Send an event to the session of a pull request; `no-run` when no session runs. */
 	signal(pr: PullRequestRef, deliveryId: string, event: StewardEvent): Promise<SignalRunResult>;

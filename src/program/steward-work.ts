@@ -55,6 +55,7 @@ import {
 	UpdateStewardRoundScope,
 	receiveEvent,
 	recordStep,
+	STEWARD_KIND,
 	stewardSessionId,
 } from "./steward-session.ts";
 // A cycle with review-program.ts: the Instance runtimes are read only when a step runs.
@@ -62,9 +63,6 @@ import { InstanceRuntimes } from "./review-program.ts";
 
 type Sessions = Context.Service.Shape<typeof StewardSession>;
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
-
-/** The Run kind of a Steward session, as the dashboard and its URLs name it. */
-export const STEWARD_KIND = "openship.steward";
 
 /** Whether a session in this status runs: it takes events, and no new session starts. */
 export function activeSession(status: StewardSessionState["status"]): boolean {

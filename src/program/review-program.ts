@@ -240,15 +240,15 @@ const bindDomain = Layer.effectDiscard(
 	}),
 );
 
+/** How many more times a server that starts asks the control plane for the GitHub App before it prints the setup URL. */
+const SETUP_ANSWER_ATTEMPTS = 24;
+
 /**
  * The Instance config source of the program: the source that the program is given, except that an Instance in setup
  * state is ready once its Instance aggregate has the GitHub App from the setup page. While an Instance waits for setup,
  * each load reads the aggregate again, so a setup that one node or server finishes ends setup state on every node, with
  * no restart. The setup page keeps the new app in the aggregate, sealed with the sign-in key.
  */
-/** How many more times a server that starts asks the control plane for the GitHub App before it prints the setup URL. */
-const SETUP_ANSWER_ATTEMPTS = 24;
-
 const setupEndsLive = Layer.effect(
 	InstanceConfigSource,
 	Effect.gen(function* () {

@@ -9,9 +9,10 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { ApprovalsQueue } from "../approvals/approvals-state.ts";
 import { ClassifierRun } from "../approvals/classifier-run.ts";
+import { pullRequestOfKey } from "../approvals/records.ts";
 import { instanceOfKey } from "./instance-id.ts";
-import { Repo, type RepoRunOutcome } from "./repo.ts";
-import { StewardSession } from "./steward-session.ts";
+import { Repo } from "./repo.ts";
+import { STEWARD_KIND, StewardSession } from "./steward-session.ts";
 import { REVIEW_KIND, ReviewRun } from "./review-run.ts";
 
 /** The status of a Run as the dashboard shows it (`RunStatus` of `src/runs/views.ts`). */
@@ -54,11 +55,19 @@ function runOfId(id: string): string {
 	return instance === undefined ? id : id.slice(instance.length + 1);
 }
 
+/** The `repo` and `pullRequest` of a row, from a key `owner/repo#n`; none for another text. */
+export function pullRequestFields(key: string): Pick<RunRow, "repo" | "pullRequest"> {
+	const ref = pullRequestOfKey(key);
+	return ref ? { repo: `${ref.repo.owner}/${ref.repo.name}`, pullRequest: ref.number } : {};
+}
+
 /** The `owner/repo` of a Repo aggregate id. */
 const repoOf = (id: string) => id.slice((instanceOfKey(id)?.length ?? -1) + 1);
 
-/** The status of a Run of the Repo that ended. */
-const endedStatus = (outcome: RepoRunOutcome) => (outcome === "done" ? ("completed" as const) : ("failed" as const));
+/** The status of a Run that ended with `outcome`: `done` shows as completed, `failed` and `stopped` as they are. */
+export function endedStatus<O extends "done" | "failed" | "stopped">(outcome: O): "completed" | Exclude<O, "done"> {
+	return (outcome === "done" ? "completed" : outcome) as "completed" | Exclude<O, "done">;
+}
 
 /** A row of a Run of the Repo that starts. */
 function repoRunRow(kind: string, source: { readonly id: string }, event: { readonly headSha: string; readonly at: number }, pullRequest?: number): RunRow {
@@ -110,7 +119,7 @@ export class RunList extends Domain.View("RunList", {
 			runs: {
 				...state.runs,
 				[event.run]: {
-					kind: "openship.steward",
+					kind: STEWARD_KIND,
 					owner: source.id,
 					status: "running" as const,
 					input: event.input,
@@ -126,10 +135,9 @@ export class RunList extends Domain.View("RunList", {
 			changed(state, event.run, { status: event.status === "Watching" || event.status === "Paused" ? "waiting" : "running" }),
 		StewardSessionWoke: (state, event) => changed(state, event.run, { status: "running" }),
 		StewardSessionEnded: (state, event) =>
-			changed(state, event.run, { status: event.outcome === "done" ? "completed" : event.outcome, endedAt: event.at }),
+			changed(state, event.run, { status: endedStatus(event.outcome), endedAt: event.at }),
 		// An Approvals evaluation (`owner/repo#n/approvals/<sha>/<request ID>`) on the queue of its pull request.
 		EvaluationBegan: (state, { request }, { source, at }) => {
-			const pr = /^(.+)#(\d+)$/.exec(runOfId(source.id));
 			return {
 				runs: {
 					...state.runs,
@@ -137,7 +145,7 @@ export class RunList extends Domain.View("RunList", {
 						kind: "openship.approvals",
 						owner: source.id,
 						status: "running" as const,
-						...(pr && { repo: pr[1]!, pullRequest: Number(pr[2]) }),
+						...pullRequestFields(runOfId(source.id)),
 						headSha: request.headSha,
 						startedAt: DateTime.toEpochMillis(at),
 					},
@@ -145,7 +153,7 @@ export class RunList extends Domain.View("RunList", {
 			};
 		},
 		ApprovalsEvaluated: (state, { request, outcome }, { at }) =>
-			changed(state, request.run, { status: outcome === "done" ? "completed" : "failed", endedAt: DateTime.toEpochMillis(at) }),
+			changed(state, request.run, { status: endedStatus(outcome), endedAt: DateTime.toEpochMillis(at) }),
 		PolicyChangeStarted: (state, event, { source }) => ({
 			runs: {
 				...state.runs,
@@ -155,7 +163,6 @@ export class RunList extends Domain.View("RunList", {
 		PolicyChangeEnded: (state, event) => changed(state, event.run, { status: "completed", endedAt: event.at }),
 		// A Classifier run, on its own aggregate. It spends on the Approvals Agent.
 		ClassifierRunStarted: (state, event, { source }) => {
-			const pr = /^(.+)#(\d+)$/.exec(event.pullRequest);
 			return {
 				runs: {
 					...state.runs,
@@ -164,7 +171,7 @@ export class RunList extends Domain.View("RunList", {
 						owner: source.id,
 						status: "running" as const,
 						paidBy: event.paidBy,
-						...(pr && { repo: pr[1]!, pullRequest: Number(pr[2]) }),
+						...pullRequestFields(event.pullRequest),
 						headSha: event.headSha,
 						agent: "approvals",
 						startedAt: event.at,
@@ -173,7 +180,7 @@ export class RunList extends Domain.View("RunList", {
 			};
 		},
 		ClassifierResultRecorded: (state, event, { source }) =>
-			changed(state, runOfId(source.id), { status: event.outcome === "done" ? "completed" : event.outcome, endedAt: event.at }),
+			changed(state, runOfId(source.id), { status: endedStatus(event.outcome), endedAt: event.at }),
 		ReviewRunOpened: (state, { run }, { source }) => ({
 			runs: {
 				...state.runs,
@@ -191,6 +198,6 @@ export class RunList extends Domain.View("RunList", {
 			},
 		}),
 		ReviewRunEnded: (state, event) =>
-			changed(state, event.run, { status: event.outcome === "done" ? "completed" : event.outcome, ...(event.at !== null && { endedAt: event.at }) }),
+			changed(state, event.run, { status: endedStatus(event.outcome), ...(event.at !== null && { endedAt: event.at }) }),
 	},
 }) {}

@@ -24,7 +24,7 @@ import { type AgentStop, stopOnAnswer } from "../program/agent-stop.ts";
 import { type InstanceId, instanceOfKey, objectKey } from "../program/instance-id.ts";
 import type { AgentAsked, ReviewAgents } from "../program/review-agents.ts";
 import { retryStep, type StepAttempt, TransientStepError, untilStopped } from "../program/saga-runs.ts";
-import { notPaidStop, type RunStop, RunStopError, SpendLimitReached } from "../runs/stops.ts";
+import { notPaidStop, type RunStop, RunStopError, RunStopSchema, SpendLimitReached } from "../runs/stops.ts";
 import type { Json } from "../shared/json.ts";
 import type { StartRunResult } from "../runs/start.ts";
 import { errorText, ForgeAccessError, isTransientError } from "../shared/errors.ts";
@@ -59,13 +59,6 @@ import {
 } from "./classifiers.ts";
 import { pullRequestKey } from "./records.ts";
 
-/** Why a run stops before it answers (`RunStop` of `src/runs/stops.ts`). */
-const RunStopSchema = Schema.Struct({
-	reason: Schema.Literals(["spend", "not-paid", "sign-in-rejected", "payment"]),
-	title: Schema.String,
-	message: Schema.String,
-	pausable: Schema.optional(Schema.Boolean),
-});
 
 /**
  * How a step of a run ended. `ok`: the step gave its result (`null`: no result yet). `stop`: a stop ends the run.
