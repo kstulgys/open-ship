@@ -1,10 +1,11 @@
-// The pull request aggregate: the Runs of one pull request (Reviews and Steward sessions), and the records that they
-// keep, such as the last Review, the Findings of each Run and the Review subscription. Its id is the Instance id, a slash and
+// The pull request aggregate: the Runs of one pull request on the step engine, and the records that they keep. The
+// review slice (`review-slice.ts`) holds the facts of its Reviews, such as the last Review and the Review subscription. Its id is the Instance id, a slash and
 // `owner/repo#number`, so two Instances on one Instance stack never share one.
 import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
 import { AgentStop } from "./agent-stop.ts";
 import { type InstanceId, objectKey } from "./instance-id.ts";
+import { decideRequestReview, evolveReview, REVIEW_COMMANDS, reviewDecide, type ReviewRequested, ReviewSlice } from "./review-slice.ts";
 
 /** A JSON value: the input and the state of a Run, and the value of a record. */
 const Json = Schema.Unknown;
@@ -83,6 +84,8 @@ export const PullRequestState = Schema.Struct({
 	records: Schema.Record(Schema.String, Json),
 	/** The signals that reached a Run, as `<run>:<request ID>`, so each request ID reaches a Run once. */
 	signals: Schema.optional(Schema.Array(Schema.String)),
+	/** The facts of the Reviews of the pull request (`review-slice.ts`). */
+	review: Schema.optional(ReviewSlice),
 });
 export type PullRequestState = typeof PullRequestState.Type;
 
@@ -285,7 +288,7 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 	id: PullRequestId,
 	state: PullRequestState,
 	initial: INITIAL_STATE,
-	commands: [StartRun, RecordStep, WakeRun, EndRun, WriteRecord, SignalRun, RefusePayment, AgentStopped],
+	commands: [StartRun, RecordStep, WakeRun, EndRun, WriteRecord, SignalRun, RefusePayment, AgentStopped, ...REVIEW_COMMANDS],
 	keyOf: (command) => command.pullRequest,
 	decide: {
 		StartRun: (state, command) => {
@@ -335,6 +338,14 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 		RefusePayment: (state, { run, agent }) => (state.runs[run]?.status === "running" ? [new PaymentRefused({ run, agent })] : []),
 		AgentStopped: (state, { run, agent, stop }) =>
 			state.runs[run]?.status === "running" && state.runs[run]?.stops?.[agent] === undefined ? [new AgentStopRecorded({ run, agent, stop })] : [],
+		RequestReview: (state, command) => decideRequestReview(state.review, handledBefore(state.requests, state.requestTimes, command.requestId, command.at ?? undefined), command),
+		FinishReview: (state, command) => reviewDecide.FinishReview(state.review, command),
+		SetReviewLevel: (state, command) => reviewDecide.SetReviewLevel(state.review, command),
+		RecordReviewAnswer: (state, command) => reviewDecide.RecordReviewAnswer(state.review, command),
+		SetNewestReview: (state, command) => reviewDecide.SetNewestReview(state.review, command),
+		RecordDisprovedThread: (state, command) => reviewDecide.RecordDisprovedThread(state.review, command),
+		RecordResolvedThreads: (state, command) => reviewDecide.RecordResolvedThreads(state.review, command),
+		SetReviewSubscription: (state, command) => reviewDecide.SetReviewSubscription(state.review, command),
 	},
 	evolve: {
 		RunStarted: (state, event) => {
@@ -392,6 +403,22 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 			if (!run) return state;
 			return { ...state, runs: { ...state.runs, [event.run]: { ...run, stops: { ...run.stops, [event.agent]: event.stop } } } };
 		},
+		ReviewRequested: (state, event) => {
+			const recent = keepRecent(state.requests.filter((id) => id !== event.requestId), state.requestTimes, event.at ?? undefined);
+			return {
+				...state,
+				requests: [...recent.handled, event.requestId],
+				...(event.at !== null && { requestTimes: { ...recent.times, [event.requestId]: event.at } }),
+				review: evolveReview(state.review, event),
+			};
+		},
+		ReviewFinished: (state, event) => ({ ...state, review: evolveReview(state.review, event) }),
+		ReviewLevelSet: (state, event) => ({ ...state, review: evolveReview(state.review, event) }),
+		ReviewAnswered: (state, event) => ({ ...state, review: evolveReview(state.review, event) }),
+		NewestReviewSet: (state, event) => ({ ...state, review: evolveReview(state.review, event) }),
+		ThreadDisproved: (state, event) => ({ ...state, review: evolveReview(state.review, event) }),
+		ReviewThreadsResolved: (state, event) => ({ ...state, review: evolveReview(state.review, event) }),
+		ReviewSubscriptionSet: (state, event) => ({ ...state, review: evolveReview(state.review, event) }),
 		PaymentRefused: (state, event) => {
 			const run = state.runs[event.run];
 			if (!run || run.refused?.includes(event.agent)) return state;
@@ -401,5 +428,6 @@ export class PullRequest extends Domain.Aggregate("PullRequest", {
 	reply: {
 		StartRun: (_state, events) => ({ run: events.find((e): e is RunStarted => e._tag === "RunStarted")?.run ?? "" }),
 		SignalRun: (_state, events) => ({ delivered: events.length > 0 }),
+		RequestReview: (_state, events) => ({ run: events.find((e): e is ReviewRequested => e._tag === "ReviewRequested")?.run ?? "" }),
 	},
 }) {}

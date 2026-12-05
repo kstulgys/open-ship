@@ -16,7 +16,8 @@ import { Deliveries, DeliveryNotKept } from "./deliveries.ts";
 import { DeliveryInbox, Dispatch, deliveryEventOf, inboxIdOf, MarkDispatched, ReceiveDelivery, storedEvent } from "./delivery-inbox.ts";
 import { instanceOfKey } from "./instance-id.ts";
 import { RepoRunStarts } from "./repo-runs.ts";
-import { InstanceRuntimes, instanceDispatcher } from "./review-program.ts";
+import { InstanceRuntimes, instanceDispatcher, LateDomain } from "./review-program.ts";
+import { setReviewSubscription } from "./review-saga.ts";
 
 /**
  * The Deliveries of the Instance program: each checked delivery goes to its inbox, with the delivery ID as the command
@@ -70,6 +71,7 @@ export const DispatchLive = Layer.unwrap(
 				const runtimes = yield* InstanceRuntimes;
 				const ops = yield* Forge;
 				const repoRuns = yield* RepoRunStarts;
+				const late = yield* LateDomain;
 				return ({ source, event }) => {
 					const delivery = deliveryEventOf(event);
 					const dispatch = Effect.gen(function* () {
@@ -78,7 +80,10 @@ export const DispatchLive = Layer.unwrap(
 						const runtime = yield* runtimes.of(instance);
 						const forge = yield* forgeOf(instance, runtime.forge).pipe(Effect.provideService(Forge, ops));
 						yield* Effect.promise(() =>
-							instanceDispatcher(instance, runtime, forge, repoRuns)
+							instanceDispatcher(instance, runtime, forge, repoRuns, async (pr, payer) => {
+								const { prs, run } = await late.clients;
+								await setReviewSubscription(prs, run, instance, pr, payer);
+							})
 								.dispatch(delivery)
 								.catch((error: unknown) => {
 									if (error instanceof ForgeAccessError) runtime.log(`${error.message}. Open Ship did not act on this delivery.`);

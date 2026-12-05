@@ -20,6 +20,7 @@ import { type PullRequest, type PullRequestState, runOwnerOf } from "./pull-requ
 import { type AgentTranscript, type LiveAgent, liveAgentKey, type ReviewAgents } from "./review-agents.ts";
 import type { RunList, RunRow } from "./run-list.ts";
 import { runRecords } from "./runs.ts";
+import type { SagaRunView } from "./review-saga.ts";
 import type { StewardAgents } from "./steward-agent.ts";
 import type { StewardSession } from "./steward-session.ts";
 import type { AgentStop } from "./agent-stop.ts";
@@ -47,6 +48,8 @@ export interface ProgramRunsOptions {
 	readonly run: RunPromise;
 	readonly workflows: ReadonlyMap<string, Workflow<any, any>>;
 	readonly models: InstanceModels;
+	/** The live view of a saga Run: its row, Payer, agents and their stops; `undefined` for no saga Run of that name. */
+	readonly sagaRun?: (name: string) => Promise<SagaRunView | undefined>;
 }
 
 /** What the dashboard reads of the Runs of one Instance on the Instance program. */
@@ -125,7 +128,7 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		},
 		readRecord: (key) => records.read(key),
 		async watchRun(name, listener): Promise<RunWatch | undefined> {
-			const source = (await pullRequestSource(name)) ?? (await stewardSource(name)) ?? (await classifierSource(name));
+			const source = (await pullRequestSource(name)) ?? (await stewardSource(name)) ?? (await classifierSource(name)) ?? (await sagaSource(name));
 			if (source === undefined) return watchRow(name, listener);
 			let stopped = false;
 			let stop!: () => void;
@@ -237,6 +240,16 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 				agents: state.agents.map((a) => ({ key: a.key, role: a.role as LiveAgent["role"] })),
 				stopOf: (key) => state.stops.find((s) => s.key === key)?.stop as AgentStop | undefined,
 			};
+		};
+	}
+
+	/** A Review Run, which its ReviewRun aggregate holds. */
+	async function sagaSource(name: string): Promise<Source | undefined> {
+		if ((await options.sagaRun?.(name)) === undefined) return undefined;
+		return async () => {
+			const view = await options.sagaRun?.(name);
+			if (view === undefined) return undefined;
+			return { summary: summarize(name, view.row), paidBy: view.paidBy, agents: view.agents, stopOf: (key) => view.stops[key] };
 		};
 	}
 

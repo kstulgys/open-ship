@@ -12,6 +12,7 @@ import { instanceOfKey } from "./instance-id.ts";
 import { PullRequest } from "./pull-request.ts";
 import { Repo, type RepoRunOutcome } from "./repo.ts";
 import { StewardSession } from "./steward-session.ts";
+import { REVIEW_KIND, ReviewRun } from "./review-run.ts";
 
 /** The status of a Run as the dashboard shows it (`RunStatus` of `src/runs/views.ts`). */
 const RunListStatus = Schema.Literals(["running", "waiting", "completed", "stopped", "failed"]);
@@ -75,8 +76,8 @@ function repoRunRow(kind: string, source: { readonly id: string }, event: { read
 
 /** The Runs of each Instance, keyed by the Instance id. */
 export class RunList extends Domain.View("RunList", {
-	version: 4,
-	from: [PullRequest, Repo, StewardSession, ApprovalsQueue, ClassifierRun],
+	version: 5,
+	from: [PullRequest, Repo, StewardSession, ApprovalsQueue, ClassifierRun, ReviewRun],
 	key: Schema.String,
 	keyOf: {
 		RunStarted: instanceOf,
@@ -98,6 +99,8 @@ export class RunList extends Domain.View("RunList", {
 		PolicyChangeEnded: instanceOf,
 		ClassifierRunStarted: instanceOf,
 		ClassifierResultRecorded: instanceOf,
+		ReviewRunOpened: instanceOf,
+		ReviewRunEnded: instanceOf,
 	},
 	state: RunListState,
 	initial: { runs: {} },
@@ -195,5 +198,23 @@ export class RunList extends Domain.View("RunList", {
 		},
 		ClassifierResultRecorded: (state, event, { source }) =>
 			changed(state, runOfId(source.id), { status: event.outcome === "done" ? "completed" : event.outcome, endedAt: event.at }),
+		ReviewRunOpened: (state, { run }, { source }) => ({
+			runs: {
+				...state.runs,
+				[run.name]: {
+					kind: REVIEW_KIND,
+					owner: source.id,
+					status: "running" as const,
+					paidBy: JSON.parse(run.paidBy),
+					repo: run.repo,
+					pullRequest: run.number,
+					headSha: run.headSha,
+					agent: "review",
+					...(run.startedAt !== null && { startedAt: run.startedAt }),
+				},
+			},
+		}),
+		ReviewRunEnded: (state, event) =>
+			changed(state, event.run, { status: event.outcome === "done" ? "completed" : event.outcome, ...(event.at !== null && { endedAt: event.at }) }),
 	},
 }) {}
