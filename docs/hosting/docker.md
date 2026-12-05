@@ -85,7 +85,7 @@ The public URL exposes the whole Instance, and each path has its own guard:
 
 ## The Steward on Docker
 
-The image has git and the docker CLI, and the container mounts the socket of the Docker daemon of the machine, `/var/run/docker.sock`, with the group that owns it. So the `docker` Sandbox backend starts each Steward round in a container on the same Docker as the Instance (see [Sandbox](../steward/sandbox.md)). Add the `sandbox` lines to `open-ship.yml`, and deploy:
+The image has git and the docker CLI, and the container mounts the socket of the Docker daemon of the machine, `/var/run/docker.sock`, with the group that owns it. So the `docker` Sandbox backend starts each Steward round in a container on the same Docker as the Instance (see [Sandbox](../steward/sandbox.md)). The deploy reads the group from `/var/run/docker.sock` on the computer of the deploy. When the socket has another group in the container, set `OPEN_SHIP_DOCKER_GID` to its group ID. Add the `sandbox` lines to `open-ship.yml`, and deploy:
 
 ```yaml
 # open-ship.yml (part): add the sandbox lines, keep the other lines

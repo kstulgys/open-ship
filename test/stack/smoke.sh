@@ -2,6 +2,8 @@
 # The deploy smoke test of the Instance stack on Docker. It deploys the docker host with `bun alchemy deploy` and the
 # example Instance config on a throwaway stage, then checks:
 #   - /healthz answers 200, a signed webhook gets 202 and an unsigned one gets 401;
+#   - the process in the container reaches the Docker daemon of the machine through the socket, for the docker Sandbox
+#     backend;
 #   - the stack state holds no secret value in plain text;
 #   - the stage is protected, so a destroy fails and a second deploy keeps the volume and the files in it;
 #   - once the stage is not protected, a destroy removes the container and the volume.
@@ -92,6 +94,10 @@ signed=$(post "$signature")
 unsigned=$(post sha256=00)
 [ "$unsigned" = 401 ] || fail "the unsigned webhook got HTTP $unsigned, not 401"
 echo "signed: $signed, unsigned: $unsigned"
+
+echo "--- Reach the Docker daemon from the container, as the docker Sandbox backend does"
+daemon=$(docker exec "$(container)" docker version --format '{{.Server.Version}}') || fail "the container cannot use the Docker socket"
+echo "the container reaches Docker $daemon"
 
 echo "--- Look for the secret values in the stack state"
 for secret in "$model_key" "$app_key" "$webhook_secret"; do

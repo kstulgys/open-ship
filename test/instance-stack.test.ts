@@ -155,10 +155,19 @@ describe("The docker host", () => {
 		expect(one(resources, "Docker.Image").props).toMatchObject({ build: { context: REPO } });
 		expect(one(resources, "Docker.Container").props).toMatchObject({
 			ports: [{ external: 3080, internal: 3000 }],
-			volumes: [{ containerPath: "/data" }],
+			volumes: expect.arrayContaining([expect.objectContaining({ containerPath: "/data" })]),
 			start: true,
 		});
 		expectNoSecretValue(text);
+	});
+
+	// The docker Sandbox backend starts each Steward round in a container on the Docker of the machine, as compose.yaml does.
+	it("mounts the Docker socket of the machine, with the group that OPEN_SHIP_DOCKER_GID names", async () => {
+		const { resources } = await declare("plan", { OPEN_SHIP_HOST: "docker", OPEN_SHIP_DOCKER_GID: "990" });
+
+		const container = one(resources, "Docker.Container").props;
+		expect(container.volumes).toContainEqual({ hostPath: "/var/run/docker.sock", containerPath: "/var/run/docker.sock" });
+		expect(container.groupAdd).toEqual(["990"]);
 	});
 });
 
