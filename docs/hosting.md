@@ -4,7 +4,7 @@ From release 0.4.0, an Operator deploys an Instance as an Instance stack. The st
 
 ## What an Instance stack needs
 
-- A computer that runs the deploy: Bun 1.4.5 or later and git, with a clone of this repository at a release tag, such as `v0.4.0`, and `bun install` done in it. The deploy keeps the state of the stack in the folder `.alchemy/` of the clone. Keep that folder: a later deploy or destroy reads it.
+- A computer that runs the deploy: Bun 1.4.5 or later and git, with a clone of this repository at a release tag, such as `v0.4.1`, and `bun install` done in it. The deploy keeps the state of the stack in the folder `.alchemy/` of the clone. Keep that folder: a later deploy or destroy reads it.
 - An account on the host that runs the stack. Docker on one machine needs no account. See [Platforms](#platforms).
 - The Instance config, a YAML file: `open-ship.yml` in the clone, or the file that `OPEN_SHIP_CONFIG` names. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables that hold them. The deploy gives the whole file to the server and the nodes as `OPEN_SHIP_CONFIG_YAML`.
 - The secrets that the Instance config names, such as `ANTHROPIC_API_KEY`, `GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET`, in the environment of the deploy or in `.env` in the clone. The deploy copies each one to the server and the nodes. It never writes a secret to `alchemy.run.ts` or to `open-ship.yml`.
@@ -137,11 +137,11 @@ To back up the state of the stack, or to move it, see [Back up and restore an In
 
 ## Releases
 
-A release is a tag, such as `v0.4.0`, with release notes in `docs/releases/`. It has no image and no package: you deploy a release from its tag. To take a new release, check out its tag in the clone, run `bun install`, read its release notes, and deploy:
+A release is a tag, such as `v0.4.1`, with release notes in `docs/releases/`. It has no image and no package: you deploy a release from its tag. To take a new release, check out its tag in the clone, run `bun install`, read its release notes, and deploy:
 
 ```sh
 git fetch --tags
-git checkout v0.4.0
+git checkout v0.4.1
 bun install
 bun alchemy deploy --stage prod
 ```
