@@ -28,12 +28,20 @@ import {
 	InstanceAggregate,
 	type InstanceState,
 	instanceAggregateId,
-	RecordReview,
-	RecordSpend,
+	NoteSpendMonth,
 	WriteSignIn,
 	WriteSubscriptionSignIns,
 } from "./instance-aggregate.ts";
 import type { InstanceId } from "./instance-id.ts";
+import {
+	INITIAL_SPEND_MONTH,
+	RecordMonthReview,
+	RecordMonthSpend,
+	SpendMonth,
+	spendIndexKey,
+	spendMonthId,
+	type SpendMonthState,
+} from "./spend-month.ts";
 
 /** The prefix of the key and the Run of each imported Spend entry. */
 export const IMPORT_PREFIX = "0.3/";
@@ -256,10 +264,18 @@ export function importDataFolder(options: ImportOptions) {
 			if (written) importedSignIns.push(login);
 			else beforeSignIns.push(login);
 		}
-		const newSpend = data.spend.filter((row) => state.spend[rowKey(row)] === undefined);
-		for (const row of newSpend) yield* instances.send(new RecordSpend({ instance: id, row }));
-		for (const review of data.reviews) yield* instances.send(new RecordReview({ instance: id, review }));
-		const beforeSpend = data.spend.filter((row) => state.spend[rowKey(row)] !== undefined);
+		// The Spend of the month goes to the Spend month aggregate of the month, and the index of its pull request names it.
+		const months = yield* SpendMonth;
+		const spendMonth = spendMonthId(options.instance, month);
+		const monthState = ((yield* months.get(spendMonth)) as SpendMonthState | undefined) ?? INITIAL_SPEND_MONTH;
+		const imported = (row: SpendRow) => state.spend[rowKey(row)] !== undefined || monthState.spend[rowKey(row)] !== undefined;
+		const newSpend = data.spend.filter((row) => !imported(row));
+		for (const pullRequest of new Set(newSpend.map((row) => spendIndexKey(row.repo, row.pullRequest)))) {
+			yield* instances.send(new NoteSpendMonth({ instance: id, pullRequest, month }));
+		}
+		for (const row of newSpend) yield* months.send(new RecordMonthSpend({ spendMonth, row }));
+		for (const review of data.reviews) yield* months.send(new RecordMonthReview({ spendMonth, review: { ...review, month } }));
+		const beforeSpend = data.spend.filter(imported);
 		// Subscription sign-ins that the Instance has, from `open-ship login` or an earlier import, stay.
 		let subscription: "none" | "imported" | "before" = "none";
 		if (data.subscriptionSignIns !== undefined) {

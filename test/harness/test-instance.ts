@@ -354,7 +354,7 @@ export class TestInstance {
 		};
 		const spend: InstanceSpend | undefined = runtime?.spend;
 		// The Spend as the Instance aggregate holds it now, also after a restart.
-		await spend?.read();
+		await spend?.read({ all: true });
 		const extraProviders = this.#extraProviders();
 		this.#login = async (provider, interaction) => {
 			const config = await loadInstanceConfig(this.configPath, this.env);
@@ -384,7 +384,7 @@ export class TestInstance {
 			const config = await loadInstanceConfig(this.configPath, this.env);
 			const keys = signInKeys({ ...this.env, ...env }, { env: config.signIns.keyEnv, value: config.signIns.key });
 			const output = await server.run(importDataFolder({ folder, instance: SELF_HOSTED, keys, now: () => this.now ?? new Date() }));
-			await spend?.read();
+			await spend?.read({ all: true });
 			return output;
 		};
 		return {

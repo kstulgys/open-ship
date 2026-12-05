@@ -182,6 +182,48 @@ describe("Spend limits", () => {
 		expect(instance.spend.total({ month: "2026-12" })).toEqual(instance.spend.run(instance.reviewRunName(december)));
 	});
 
+	it("keeps the Spend of each month out of the Instance aggregate, and the Spend limit of the month still holds", async () => {
+		instance = await TestInstance.start({ config: (c) => (c.spend_limit = 0.1) });
+		instance.now = new Date("2026-11-20T10:00:00Z");
+		instance.lens.prices = HIGH_PRICES;
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const first = instance.forge.addPullRequest({ repo: "acme/app", number: 12 });
+		await instance.sendPullRequest("opened", first);
+		await instance.reviewCompleted(first);
+		expect(instance.spend.total({ month: "2026-11" }).cost).toBeGreaterThan(0.1);
+
+		// One busy month of Spend takes megabytes: the Instance aggregate keeps no Spend row, so it stays small.
+		const state = (await instance.instanceState()) as { spend?: Record<string, unknown> };
+		expect(Object.keys(state.spend ?? {})).toEqual([]);
+		const second = instance.forge.addPullRequest({ repo: "acme/app", number: 13 });
+		await instance.sendPullRequest("opened", second);
+		await instance.forge.waitFor((f) => f.comments("acme/app", 13).length > 0);
+
+		const [comment] = instance.forge.comments("acme/app", 13);
+		expect(comment!.body).toContain("did not start a Review: the Instance Spend limit for November 2026 is reached");
+	});
+
+	it("counts the Steward Spend of a pull request from earlier months in its Spend limit", async () => {
+		instance = await TestInstance.start();
+		instance.now = new Date("2026-11-30T20:00:00Z");
+		instance.forge.setRepoConfig("acme/app", { steward: { mode: "manual" }, spend_limits: { steward_per_pull_request: 0.000001 } });
+		instance.steward.prices = PRICES;
+		const pr = await stewardPullRequest(instance, 14);
+		instance.steward.replyWithToolCall("read", { path: "src/sum.ts" });
+		instance.steward.replyWithToolCall("finish_steward", { summary: "Read the file." });
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor((f) => f.comments("acme/app", 14).some((c) => c.body.includes("Spend limit")));
+		const calls = instance.steward.calls;
+
+		instance.now = new Date("2026-12-01T09:00:00Z");
+		await instance.sendComment(pr, "@open-ship steward");
+		await instance.forge.waitFor((f) => f.comments("acme/app", 14).some((c) => c.body.includes("did not start the Steward")));
+
+		expect(instance.steward.calls).toBe(calls);
+		const refused = instance.forge.comments("acme/app", 14).find((c) => c.body.includes("did not start the Steward"));
+		expect(refused!.body).toContain("the Steward Spend limit of this pull request is reached");
+	});
+
 	it("keeps the Spend of every month, also more than a year back", async () => {
 		instance = await TestInstance.start();
 		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });

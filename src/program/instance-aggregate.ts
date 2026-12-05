@@ -6,9 +6,11 @@
 // share one.
 //
 // The Spend and the Reviews of every month stay, as the 0.3 Spend ledger kept them: what a team sees does not change.
+// Each month keeps them in a Spend month aggregate of its own (spend-month.ts). The Instance aggregate keeps the index
+// of those months for each pull request, and the Spend and Reviews that release 0.4.0 recorded here.
 import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
-import { type SpendRow, rowKey } from "../spend/spend-book.ts";
+import { keepFirst, rowKey } from "../spend/spend-book.ts";
 import { type InstanceId, objectKey } from "./instance-id.ts";
 
 /** The id of the Instance aggregate of an Instance. */
@@ -16,7 +18,7 @@ export function instanceAggregateId(instance: InstanceId): string {
 	return objectKey(instance, "instance");
 }
 
-const SpendRowSchema = Schema.Struct({
+export const SpendRowSchema = Schema.Struct({
 	key: Schema.String,
 	provider: Schema.String,
 	model: Schema.String,
@@ -35,7 +37,7 @@ const SpendRowSchema = Schema.Struct({
 });
 
 /** `month`: the month (UTC) of the Review. A Review recorded before Open Ship kept its month has none, and stays. */
-const ReviewRowSchema = Schema.Struct({ run: Schema.String, repo: Schema.String, level: Schema.String, month: Schema.optional(Schema.String) });
+export const ReviewRowSchema = Schema.Struct({ run: Schema.String, repo: Schema.String, level: Schema.String, month: Schema.optional(Schema.String) });
 
 /** A sign-in sealed with the sign-in key, as `Sealer` writes it. */
 const SealedSchema = Schema.Struct({
@@ -66,10 +68,12 @@ const GitHubAppSchema = Schema.Struct({
 });
 
 export const InstanceState = Schema.Struct({
-	/** The Spend entries, by `rowKey`. */
+	/** The Spend entries that release 0.4.0 recorded, by `rowKey`. Later Spend is in the Spend month aggregates. */
 	spend: Schema.Record(Schema.String, SpendRowSchema),
-	/** The completed Reviews, oldest first. */
+	/** The completed Reviews that release 0.4.0 recorded, oldest first. */
 	reviews: Schema.Array(ReviewRowSchema),
+	/** The months that have Spend of each pull request, by `spendIndexKey`, oldest first. */
+	spendMonths: Schema.optional(Schema.Record(Schema.String, Schema.Array(Schema.String))),
 	/** The Personal sign-ins, by lower-case login. */
 	signIns: Schema.Record(Schema.String, SignInRecordSchema),
 	/** The stable ID that some sign-in flows send for the Instance, made at the first sign-in. */
@@ -87,6 +91,7 @@ export const INITIAL_INSTANCE_STATE: InstanceState = { spend: {}, reviews: [], s
 
 export class SpendRecorded extends Domain.Event("SpendRecorded", { row: SpendRowSchema }) {}
 export class ReviewRecorded extends Domain.Event("ReviewRecorded", { review: ReviewRowSchema }) {}
+export class SpendMonthNoted extends Domain.Event("SpendMonthNoted", { pullRequest: Schema.String, month: Schema.String }) {}
 export class DeviceIdSet extends Domain.Event("DeviceIdSet", { deviceId: Schema.String }) {}
 export class SessionKeySet extends Domain.Event("SessionKeySet", { sessionKey: Schema.String }) {}
 export class GitHubAppSet extends Domain.Event("GitHubAppSet", { app: GitHubAppSchema }) {}
@@ -107,12 +112,18 @@ export class StaleSignIn extends Domain.Rejection("StaleSignIn") {}
 export class GitHubAppExists extends Domain.Rejection("GitHubAppExists") {}
 
 /**
- * Record the Spend of one conversation on one model. The row replaces the row of the same key, provider and model, and
+ * Record the Spend of one conversation on one model, for a row that release 0.4.0 recorded here. The row replaces the row of the same key, provider and model, and
  * keeps the month and the account of its first record, so a step that runs again counts nothing twice.
  */
 export class RecordSpend extends Domain.Command("RecordSpend", {
 	input: { instance: Schema.String, row: SpendRowSchema },
 	events: [SpendRecorded],
+}) {}
+
+/** Note that a pull request (`spendIndexKey`) has Spend in `month`. Noting a month again changes nothing. */
+export class NoteSpendMonth extends Domain.Command("NoteSpendMonth", {
+	input: { instance: Schema.String, pullRequest: Schema.String, month: Schema.String },
+	events: [SpendMonthNoted],
 }) {}
 
 /** Record a completed Review. Recording the same Run again changes nothing. */
@@ -160,7 +171,7 @@ export class InstanceAggregate extends Domain.Aggregate("Instance", {
 	id: Schema.String,
 	state: InstanceState,
 	initial: INITIAL_INSTANCE_STATE,
-	commands: [RecordSpend, RecordReview, WriteSignIn, ClaimDeviceId, ClaimSessionKey, SetGitHubApp, WriteSubscriptionSignIns],
+	commands: [RecordSpend, RecordReview, NoteSpendMonth, WriteSignIn, ClaimDeviceId, ClaimSessionKey, SetGitHubApp, WriteSubscriptionSignIns],
 	keyOf: (command) => command.instance,
 	decide: {
 		RecordSpend: (state, { row }) => {
@@ -168,6 +179,8 @@ export class InstanceAggregate extends Domain.Aggregate("Instance", {
 			return [new SpendRecorded({ row: before ? keepFirst(before, row) : row })];
 		},
 		RecordReview: (state, { review }) => (state.reviews.some((r) => r.run === review.run) ? [] : [new ReviewRecorded({ review })]),
+		NoteSpendMonth: (state, { pullRequest, month }) =>
+			state.spendMonths?.[pullRequest]?.includes(month) ? [] : [new SpendMonthNoted({ pullRequest, month })],
 		WriteSignIn: (state, { login, revision, sealed }) =>
 			(state.signIns[login]?.revision ?? 0) === revision
 				? [new SignInWritten({ login, revision: revision + 1, ...(sealed !== undefined && { sealed }) })]
@@ -183,6 +196,10 @@ export class InstanceAggregate extends Domain.Aggregate("Instance", {
 	evolve: {
 		SpendRecorded: (state, { row }) => ({ ...state, spend: { ...state.spend, [rowKey(row)]: row } }),
 		ReviewRecorded: (state, { review }) => ({ ...state, reviews: [...state.reviews, review] }),
+		SpendMonthNoted: (state, { pullRequest, month }) => ({
+			...state,
+			spendMonths: { ...state.spendMonths, [pullRequest]: [...(state.spendMonths?.[pullRequest] ?? []), month] },
+		}),
 		SignInWritten: (state, { login, revision, sealed }) => ({
 			...state,
 			signIns: { ...state.signIns, [login]: { revision, ...(sealed !== undefined && { sealed }) } },
@@ -204,9 +221,3 @@ export class InstanceAggregate extends Domain.Aggregate("Instance", {
 		}),
 	},
 }) {}
-
-/** A row that replaces `before`: the tokens, the cost and the payer of `next`, with the month and account of `before`. */
-function keepFirst(before: SpendRow, next: SpendRow): SpendRow {
-	const { input, output, cacheRead, cacheWrite, totalTokens, cost, payer } = next;
-	return { ...before, input, output, cacheRead, cacheWrite, totalTokens, cost, payer };
-}

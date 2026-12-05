@@ -78,6 +78,12 @@ export function recordedRow(before: SpendRow | undefined, entry: SpendEntry, mon
 	};
 }
 
+/** A row that replaces `before`: the tokens, the cost and the payer of `next`, with the month and account of `before`. */
+export function keepFirst(before: SpendRow, next: SpendRow): SpendRow {
+	const { input, output, cacheRead, cacheWrite, totalTokens, cost, payer } = next;
+	return { ...before, input, output, cacheRead, cacheWrite, totalTokens, cost, payer };
+}
+
 const NO_SPEND: SpendTotal = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: null };
 
 function sum(rows: Iterable<SpendRow>): SpendTotal {

@@ -69,8 +69,17 @@ import { SignInStoreError } from "../models/sign-in-store.ts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { InstanceAggregate } from "./instance-aggregate.ts";
+import { SpendMonth } from "./spend-month.ts";
 import { type InstanceId, instanceOfKey, objectKey } from "./instance-id.ts";
-import { deviceIdOf, githubAppStore, type InstanceSpend, instanceSpend, signInRecords, subscriptionSignInStore } from "./instance-store.ts";
+import {
+	conversationRows,
+	deviceIdOf,
+	githubAppStore,
+	type InstanceSpend,
+	instanceSpend,
+	signInRecords,
+	subscriptionSignInStore,
+} from "./instance-store.ts";
 import { dashboardsLive } from "./dashboards.ts";
 import { PullRequest } from "./pull-request.ts";
 import { GitHubForgeLive } from "./forge-live.ts";
@@ -178,6 +187,8 @@ type Instances = Context.Service.Shape<typeof InstanceAggregate>;
 interface DomainClients {
 	readonly prs: PullRequests;
 	readonly instances: Instances;
+	/** The Spend of each month of each Instance. */
+	readonly months: Context.Service.Shape<typeof SpendMonth>;
 	readonly pushes: Context.Service.Shape<typeof StewardPushes>;
 	readonly stewardSessions: Context.Service.Shape<typeof StewardSession>;
 	/** The Classifier runs, and the Findings that each Classifier posted. */
@@ -220,6 +231,7 @@ const bindDomain = Layer.effectDiscard(
 		const late = yield* LateDomain;
 		const prs = yield* PullRequest;
 		const instances = yield* InstanceAggregate;
+		const months = yield* SpendMonth;
 		const pushes = yield* StewardPushes;
 		const stewardSessions = yield* StewardSession;
 		const classifierRuns = yield* ClassifierRun;
@@ -233,6 +245,7 @@ const bindDomain = Layer.effectDiscard(
 		late.bind({
 			prs,
 			instances,
+			months,
 			pushes,
 			stewardSessions,
 			classifierRuns,
@@ -364,7 +377,7 @@ const instanceRuntimesLive = Layer.effect(
 		const built = new Map<InstanceId, Promise<InstanceRuntime>>();
 		const build = async (instance: InstanceId, config: InstanceConfig): Promise<InstanceRuntime> => {
 			const clients = await late.clients;
-			const { prs, instances, run, pushes, stewardSessions, classifierRuns, classifierFindings, runList, approvals: approvalsClients } = clients;
+			const { prs, instances, months, run, pushes, stewardSessions, classifierRuns, classifierFindings, runList, approvals: approvalsClients } = clients;
 			const reviews = reviewRecords(clients, run, instance);
 			const models = await createInstanceModels(config, {
 				...(options.extraProviders && { extraProviders: options.extraProviders }),
@@ -381,6 +394,7 @@ const instanceRuntimesLive = Layer.effect(
 			const spend = instanceSpend({
 				instance,
 				instances,
+				months,
 				run,
 				now: options.spendNow ?? (() => new Date()),
 				instanceLimit: config.spendLimit,
@@ -546,7 +560,7 @@ const completeWith =
 /** The Spend that the session `rest` of an Instance recorded, by `provider/model`. */
 async function recordedUsage(runtime: InstanceRuntime, rest: string): Promise<Map<string, ConversationUsage>> {
 	const usage = new Map<string, ConversationUsage>();
-	for (const row of (await runtime.spend.read()).rows(rest)) usage.set(`${row.provider}/${row.model}`, { ...row, cost: row.cost ?? 0 });
+	for (const row of await conversationRows(runtime.spend, rest)) usage.set(`${row.provider}/${row.model}`, { ...row, cost: row.cost ?? 0 });
 	return usage;
 }
 
@@ -831,6 +845,7 @@ export class OpenShip extends Domain.Model("OpenShip", {
 	aggregates: [
 		PullRequest,
 		InstanceAggregate,
+		SpendMonth,
 		DeliveryInbox,
 		StewardPushes,
 		Repo,

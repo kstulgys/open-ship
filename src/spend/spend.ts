@@ -153,7 +153,7 @@ export interface SpendReader {
  * function that reads it again for each check, as the Instance program does: another node can record Spend at any time.
  */
 export function createSpendGuard(options: {
-	readonly ledger: SpendReader | (() => Promise<SpendReader>);
+	readonly ledger: SpendReader | ((account: SpendAccount) => Promise<SpendReader>);
 	/** The Instance Spend limit in US dollars per calendar month (UTC); `undefined` for no limit. */
 	readonly instanceLimit: number | undefined;
 	/** The Spend limits of the Repo config on a branch; `undefined` when the Repo has no valid Repo config. */
@@ -161,7 +161,7 @@ export function createSpendGuard(options: {
 }): SpendGuard {
 	return {
 		async check(account, limits, checkOptions) {
-			const ledger = typeof options.ledger === "function" ? await options.ledger() : options.ledger;
+			const ledger = typeof options.ledger === "function" ? await options.ledger(account) : options.ledger;
 			const month = ledger.month();
 			const when = `for ${monthName(month)}`;
 			const resets = `Spend starts again on ${nextMonthName(month)} (UTC).`;
