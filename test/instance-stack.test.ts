@@ -106,7 +106,7 @@ describe("An Instance stack with two Instances", () => {
 	});
 });
 
-describe("The health check on a Rivet control plane", () => {
+describe("The health check on a Rivet engine", () => {
 	it("answers 200 while the Rivet engine answers its health check, and 503 once it stops", async () => {
 		const folder = await mkdtemp(join(tmpdir(), "open-ship-stack-"));
 		const engine = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => new Response(null, { status: new URL(request.url).pathname === "/health" ? 200 : 404 }) });

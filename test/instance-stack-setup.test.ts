@@ -138,7 +138,7 @@ describe(`The setup page of an Instance stack on Docker (${DOCKER}), with a pool
 		await until(async () => (await health()).status === "ok", 60_000, "the health check after setup", printed);
 		expect((await fetch(new URL("/setup", stack.url))).status).toBe(404);
 
-		// A Review on each of three Repos: the control plane spreads the Runs over both nodes, and each one needs the app.
+		// A Review on each of three Repos: the Rivet engine spreads the Runs over both nodes, and each one needs the app.
 		for (const [index, repo] of REPOS.entries()) {
 			forge.setRepoConfig(repo, { review: { trigger: "once" } });
 			const pr = await forge.addGitPullRequest({ repo, number: index + 1 }, { base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } });

@@ -20,7 +20,7 @@ free_port() {
 	local port
 	while :; do
 		port=$((20000 + RANDOM % 20000))
-		# The control plane takes three ports from its port on.
+		# The Rivet engine takes three ports from its port on.
 		if ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && ! (exec 3<>"/dev/tcp/127.0.0.1/$((port + 1))") 2>/dev/null && ! (exec 3<>"/dev/tcp/127.0.0.1/$((port + 2))") 2>/dev/null; then
 			echo "$port"
 			return

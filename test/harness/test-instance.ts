@@ -152,7 +152,7 @@ export class TestInstance {
 	#sandboxes: SandboxPlatform | undefined;
 	/** The state of the Instance program that outlives a stop, as a data volume does. */
 	readonly #kept = new KeptState(() => this.clock.now());
-	/** The control plane of the Instance program. */
+	/** The stand-in for the Rivet engine of the Instance program. */
 	readonly #controlPlane = new InMemoryControlPlane();
 	#instance: Instance | undefined;
 	/** Reads what the Review Runs of the running Instance recorded. */
@@ -401,7 +401,7 @@ export class TestInstance {
 		};
 	}
 
-	/** Take away the state of the running Instance: the control plane of the Instance program stops answering. */
+	/** Take away the state of the running Instance: the Rivet engine of the Instance program stops answering. */
 	async breakStorage(): Promise<void> {
 		this.#controlPlane.down();
 	}

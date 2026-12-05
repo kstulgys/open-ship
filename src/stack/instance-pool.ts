@@ -1,4 +1,4 @@
-// The Rivet control plane and the pool of nodes of an Instance stack, on the host that OPEN_SHIP_HOST names. Every
+// The Rivet engine and the pool of nodes of an Instance stack, on the host that OPEN_SHIP_HOST names. Every
 // Durable Object of the Instance program takes `InstancePool`, so all of them run on the same nodes.
 import * as Rivet from "@alchemy.run/rivet";
 import * as RivetCloud from "@alchemy.run/rivet/Cloud";
@@ -17,7 +17,7 @@ import { ENGINE_IMAGE } from "./engine-image.ts";
 import { FlyPool, HetznerPool, RivetCloudPool } from "./node-pools.ts";
 import { type HostName, hostName, isProtectedStage, nodeCount, protectedStages } from "./host.ts";
 
-/** The port of the control plane API on the Docker host: OPEN_SHIP_RIVET_PORT, 6420 when it is not set. */
+/** The port of the Rivet engine API on the Docker host: OPEN_SHIP_RIVET_PORT, 6420 when it is not set. */
 const rivetPort = Config.Int("OPEN_SHIP_RIVET_PORT").pipe(Config.withDefault(6420));
 /**
  * The Fly region or the Hetzner location of the Rivet engine and of the nodes: OPEN_SHIP_REGION, the default of the
@@ -41,7 +41,7 @@ export const stageIsProtected: Effect.Effect<boolean> = Effect.gen(function* () 
 }).pipe(Effect.orDie);
 
 /**
- * The control plane of the stack. On a protected stage, a plan that would replace or delete one of its resources (the
+ * The Rivet engine of the stack. On a protected stage, a plan that would replace or delete one of its resources (the
  * engines, their storage, the admin token, the namespace) fails before it changes anything.
  */
 export const InstanceControlPlane: Layer.Layer<Rivet.Cluster, never, any> = Layer.unwrap(

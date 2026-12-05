@@ -240,7 +240,7 @@ const bindDomain = Layer.effectDiscard(
 	}),
 );
 
-/** How many more times a server that starts asks the control plane for the GitHub App before it prints the setup URL. */
+/** How many more times a server that starts asks the Rivet engine for the GitHub App before it prints the setup URL. */
 const SETUP_ANSWER_ATTEMPTS = 24;
 
 /**
@@ -256,7 +256,7 @@ const setupEndsLive = Layer.effect(
 		const late = yield* LateDomain;
 		const options = yield* ProgramOptions;
 		const ready = new Map<InstanceId, LoadedInstance>();
-		/** The Instances whose last load got no answer about the GitHub App in time: the control plane did not answer. */
+		/** The Instances whose last load got no answer about the GitHub App in time: the Rivet engine did not answer. */
 		const unanswered = new Set<InstanceId>();
 		const reported = new Set<string>();
 		/** Log a problem once, not at each load. */
@@ -291,7 +291,7 @@ const setupEndsLive = Layer.effect(
 				};
 				const secret = loaded.signInKey.value;
 				if (secret === undefined) return waiting;
-				// The control plane may not answer yet, as a stack starts: the Instance then waits for setup a little longer.
+				// The Rivet engine may not answer yet, as a stack starts: the Instance then waits for setup a little longer.
 				const app = yield* Effect.tryPromise(async () => (await storeOf(instance, secret)).read()).pipe(
 					Effect.timeout("5 seconds"),
 					Effect.tap(() => Effect.sync(() => unanswered.delete(instance))),
@@ -320,7 +320,7 @@ const setupEndsLive = Layer.effect(
 			...source,
 			load,
 			// The setup URL is news only while the Instance waits for setup. As a stack starts, or as a deploy replaces its
-			// nodes, the control plane may not answer yet. The URL then waits for an answer in the background, so a server
+			// nodes, the Rivet engine may not answer yet. The URL then waits for an answer in the background, so a server
 			// that starts beside new nodes does not print it again for an Instance that has its app.
 			started: (url) =>
 				Effect.gen(function* () {

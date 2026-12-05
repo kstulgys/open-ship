@@ -1,4 +1,4 @@
-// The HTTP server of an Instance stack on Docker: one swarm service beside the control plane, on its network, with the
+// The HTTP server of an Instance stack on Docker: one swarm service beside the Rivet engine, on its network, with the
 // data volume at /data. OPEN_SHIP_PORT is the port that it publishes on the machine (3000 when it is not set).
 import * as Docker from "@alchemy.run/docker";
 import * as Rivet from "@alchemy.run/rivet";

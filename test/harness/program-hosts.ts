@@ -1,5 +1,5 @@
 // The in-memory hosts that the Instance test harness boots the Instance program on: the Domain model in memory, the
-// AI sessions on an object host in memory, a control plane that a test can take down, and the Effect clock of the test.
+// AI sessions on an object host in memory, a stand-in for the Rivet engine that a test can take down, and the Effect clock of the test.
 import * as Domain from "@alchemy.run/domain";
 import * as DomainInMemory from "@alchemy.run/domain/InMemory";
 import * as Pi from "@alchemy.run/pi";
@@ -184,7 +184,7 @@ export const resumeStewardSessions = (ids: Iterable<string>) =>
 /** An in-memory Domain platform, and its control: `drain` sends the scheduled commands that are due. */
 export type InMemoryDomain = ReturnType<typeof DomainInMemory.make>;
 
-/** A control plane in memory. It answers until `down` is called. */
+/** A stand-in for the Rivet engine, in memory. It answers until `down` is called. */
 export class InMemoryControlPlane {
 	#up = true;
 	readonly layer: Layer.Layer<ControlPlane> = Layer.succeed(ControlPlane, { answers: Effect.sync(() => this.#up) });

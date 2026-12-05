@@ -1,11 +1,11 @@
-// Where an Instance stack runs: its Rivet control plane, its pool of nodes and its HTTP server. The Operator picks the
+// Where an Instance stack runs: its Rivet engine, its pool of nodes and its HTTP server. The Operator picks the
 // host with OPEN_SHIP_HOST, in the environment or in .env, and the stage with `bun alchemy deploy --stage <stage>`.
 import * as Config from "effect/Config";
 import { parse } from "yaml";
 import { DEFAULT_SIGN_IN_KEY_ENV } from "../instance-config/instance-config.ts";
 
 /**
- * The hosts that an Instance stack runs on. `rivet-cloud` runs the control plane and the nodes on Rivet Cloud, and the
+ * The hosts that an Instance stack runs on. `rivet-cloud` runs the Rivet engine and the nodes on Rivet Cloud, and the
  * HTTP server on Fly. docs/hosting/kubernetes.md gives the edits for Kubernetes, AWS and GCP, which this repo does not test.
  */
 export const HOSTS = ["docker", "fly", "hetzner", "rivet-cloud"] as const;
@@ -26,7 +26,7 @@ export const protectedStages: Config.Config<string | undefined> = Config.String(
 export const DEFAULT_PROTECTED_STAGES = ["prod", "production"];
 
 /**
- * Whether a deploy, plan or destroy of `stage` must refuse to replace or delete the control plane or its storage.
+ * Whether a deploy, plan or destroy of `stage` must refuse to replace or delete the Rivet engine or its storage.
  * `protectedStages` is OPEN_SHIP_PROTECTED_STAGES, a comma-separated list of stage names.
  */
 export function isProtectedStage(stage: string, protectedStages: string | undefined): boolean {

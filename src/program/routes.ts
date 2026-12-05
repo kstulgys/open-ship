@@ -131,7 +131,7 @@ const webhook = (request: Request) =>
 	});
 
 /**
- * The health check, with no sign-in and no log line, because the platform calls it often. 200 when the control plane
+ * The health check, with no sign-in and no log line, because the platform calls it often. 200 when the Rivet engine
  * that holds the state of the Instance answers, 503 when not.
  */
 /** The health check: `status` while the Rivet engine answers, and 503 `failing` when it does not, also in setup state. */

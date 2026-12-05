@@ -34,7 +34,7 @@ export const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
 /** The socket of the Docker daemon on the host: OPEN_SHIP_DOCKER_SOCKET, /var/run/docker.sock when it is not set. */
 const dockerSocket = Config.String("OPEN_SHIP_DOCKER_SOCKET").pipe(Config.withDefault(DOCKER_SOCKET_TARGET));
 
-/** `replicas` nodes on the Docker swarm of the control plane (RivetDocker.SwarmControlPlane). */
+/** `replicas` nodes on the Docker swarm of the Rivet engine (RivetDocker.SwarmControlPlane). */
 export function DockerPool(id: string, options: { readonly replicas: number }): Layer.Layer<PoolHost, never, any> {
 	return Layer.unwrap(
 		Effect.map(dockerSocket, (socket) =>

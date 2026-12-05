@@ -3,7 +3,7 @@
 // `open-ship personal-sign-ins`. The values come from the state record of the pool of the stack, which holds the
 // endpoint, the token, the namespace and the pool name on each host:
 //   bun alchemy state read OpenShip/<stage>/Nodes --reveal | bun scripts/rivet-env.ts > rivet.env
-// The token gives full access to the control plane. Keep rivet.env out of git, and delete it after use.
+// The token gives full access to the Rivet engine. Keep rivet.env out of git, and delete it after use.
 
 const WRONG_RECORD = "Pipe in the record of the pool: bun alchemy state read OpenShip/<stage>/Nodes --reveal | bun scripts/rivet-env.ts";
 

@@ -19,7 +19,7 @@ describe("Protected stages", () => {
 	});
 });
 
-describe("The Rivet engine of the control plane", () => {
+describe("The Rivet engine of an Instance stack", () => {
 	// An engine of another version than rivetkit answers each node with HTTP 500, so no node connects to it.
 	it("runs the engine image of the rivetkit version that the nodes run", async () => {
 		const rivetkit = JSON.parse(await readFile(new URL("../node_modules/rivetkit/package.json", import.meta.url), "utf8"));

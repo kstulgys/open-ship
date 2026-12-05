@@ -1,12 +1,12 @@
 // The Instance program on Rivet: the pull request aggregate, the Instance aggregate, their policy and the agent sessions
 // are Durable Objects of one class, `OpenShip`, and the sessions keep their conversations in `RivetStorage`. A node of the
 // pool loads this module and hosts the objects of its default export. A caller, such as `open-ship serve` or
-// `import-0.3`, builds `selfHostedProgram` to reach the objects through the gateway of the control plane, with the
+// `import-0.3`, builds `selfHostedProgram` to reach the objects through the gateway of the Rivet engine, with the
 // gateway that `gatewayRuntime` binds. A stack that serves many Instances (Open Ship Cloud) builds `rivetProgram` with
 // its own config source, and its nodes load its own module (`objectHost`).
 //
 // The class deploys to the pool that `ProgramPool` names: the Instance stack gives `InstancePool`. With no
-// `ProgramPool`, the control plane and its pool run already, and building the class deploys nothing.
+// `ProgramPool`, the Rivet engine and its pool run already, and building the class deploys nothing.
 //
 // A process that runs this module without a bundle (a node or caller of a test, `open-ship serve`) imports
 // ./runtime-phase.ts first. The Instance stack imports this module to deploy, so the module itself must not.
@@ -57,7 +57,7 @@ export interface RivetProgramOptions<E> {
 	readonly log: (message: string, error?: unknown) => void;
 	/** The folder of the git mirror and the temporary files of the Forge of an Instance. Default: its data folder. */
 	readonly workDir?: (instance: InstanceId, config: InstanceConfig) => string;
-	/** Whether the control plane answers, for the health check. The default says yes. */
+	/** Whether the Rivet engine answers, for the health check. The default says yes. */
 	readonly controlPlane?: Layer.Layer<ControlPlane>;
 	/** The host of the `OpenShip` objects. Default: `OpenShipObjects`, for nodes that load this module. */
 	readonly objects?: typeof OpenShipObjects;
@@ -125,7 +125,7 @@ const nodeEnv = nodeEnvironment(process.env);
 export default selfHostedProgram({ configPath: nodeEnv.OPEN_SHIP_CONFIG ?? "open-ship.yml", env: nodeEnv, log });
 
 /**
- * What a deploy binds into the environment of a caller of the `OpenShip` objects: the gateway of the control plane, from
+ * What a deploy binds into the environment of a caller of the `OpenShip` objects: the gateway of the Rivet engine, from
  * RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL.
  */
 export function gatewayRuntime(env: Record<string, string | undefined>): Layer.Layer<RuntimeContext> {
