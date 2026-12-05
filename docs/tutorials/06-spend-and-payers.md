@@ -75,7 +75,7 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
    echo "OPEN_SHIP_SIGN_IN_KEY=$(openssl rand -base64 32)" >> .env
    ```
 
-   The key encrypts the Personal sign-ins in the control plane. Keep it with your other secrets. In `open-ship.yml`, add `personal_sign_ins`, and give the `lens` Model role a `personal` map. The map names the model that the role calls for each provider of a Personal sign-in. The `verifier` and `steward` roles use the `lens` role, because this Instance config does not map them. Your Instance config can map more Model roles, such as `classifier` from tutorial 05. Give each one a `personal` map too.
+   The key encrypts the Personal sign-ins in the Rivet engine. Keep it with your other secrets. In `open-ship.yml`, add `personal_sign_ins`, and give the `lens` Model role a `personal` map. The map names the model that the role calls for each provider of a Personal sign-in. The `verifier` and `steward` roles use the `lens` role, because this Instance config does not map them. Your Instance config can map more Model roles, such as `classifier` from tutorial 05. Give each one a `personal` map too.
 
    ```yaml
    # open-ship.yml (part): add personal_sign_ins and the personal map of lens, keep the other lines

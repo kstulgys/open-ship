@@ -1,8 +1,9 @@
 // The ADRs in docs/adr/ record each decision once. A later ADR that changes an earlier one is linked from the earlier
 // one, so a reader of the earlier ADR finds the change. This test checks those links and the glossary terms that ADRs
-// 0008 and 0011 add or change. It does not check prose.
+// 0008 and 0011 add or change. It checks one rule of words: "Control plane" keeps its glossary meaning in the README,
+// the docs and the messages of the CLI. It does not check other prose.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -17,6 +18,13 @@ function adrText(number: string): string {
 	const name = adrFile(number);
 	if (name === undefined) throw new Error(`docs/adr has no ADR ${number}`);
 	return readFileSync(join(ADR_DIR, name), "utf8");
+}
+
+/** Each Markdown file in this folder and in the folders below it. */
+function markdownFiles(folder: string): string[] {
+	return readdirSync(folder, { recursive: true, encoding: "utf8" })
+		.filter((name) => name.endsWith(".md"))
+		.map((name) => join(folder, name));
 }
 
 /** The relative Markdown links of a text, without their #heading part. */
@@ -81,12 +89,20 @@ describe("ADR 0011: Open Ship is an Alchemy program, and its Runs live on Rivet"
 });
 
 describe("the glossary", () => {
-	it.each(["Control plane", "Token broker", "Proxy sign-in", "Sandbox service", "Instance stack", "Instance", "Operator"])("defines %s, with an Avoid line", (term) => {
+	it.each(["Control plane", "Token broker", "Proxy sign-in", "Sandbox service", "Instance stack", "Rivet engine", "Instance", "Operator"])("defines %s, with an Avoid line", (term) => {
 		const glossary = readFileSync(join(ROOT, "GLOSSARY.md"), "utf8");
 		// A term entry: the bold term, one line of definition, then the Avoid line.
 		const entry = new RegExp(`\\n\\*\\*${term}\\*\\*:\\n[^\\n_][^\\n]*\\n_Avoid_: [^\\n]+\\n`);
 		expect(glossary).toMatch(entry);
 	});
+
+	it("keeps Control plane for the service of many teams: the README, the docs and the CLI name the Rivet part of a stack the Rivet engine", () => {
+		const pages = [join(ROOT, "README.md"), join(ROOT, "CHANGELOG.md"), join(ROOT, "src", "cli.ts"), ...markdownFiles(join(ROOT, "docs"))];
+		const misuses = pages.flatMap((path) =>
+			readFileSync(path, "utf8")
+				.split("\n")
+				.flatMap((line, index) => (/control plane|Rivet Control plane/.test(line) ? [`${relative(ROOT, path)}:${index + 1}`] : [])),
+		);
+		expect(misuses).toEqual([]);
+	});
 });
-
-

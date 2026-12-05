@@ -1,6 +1,6 @@
 # Upgrade from 0.3
 
-Release 0.3 ran an Instance as one container of the image `ghcr.io/kstulgys/open-ship`, with all its state in one data folder. Release 0.4.0 runs it as an Instance stack (see [Host an Instance](../hosting.md)). There is no upgrade in place: you deploy a new Instance stack, import the Personal sign-ins and the Spend of the current month from the 0.3 data folder, and then point the GitHub App at the new Instance. The Instance config stays the same, except for the changes in [Change the Instance config for 0.4.0](#change-the-instance-config-for-040).
+Release 0.3 ran an Instance as one container of the image `ghcr.io/kstulgys/open-ship`, with all its state in one data folder. Release 0.4.0 runs it as an Instance stack (see [Host an Instance](../hosting.md)). There is no upgrade in place. You deploy a new Instance stack, and import the Personal sign-ins and the Spend of the current month from the 0.3 data folder. Then you point the GitHub App at the new Instance. The Instance config stays the same, except for the changes in [Change the Instance config for 0.4.0](#change-the-instance-config-for-040).
 
 The import does not carry the Run history, the Findings records or the Runs that sleep or wait for an event. An open pull request gets a new Review at its next push or Command. The Spend of the earlier months stays in the 0.3 data folder, so `steward_per_pull_request` counts only the Steward Spend from the current month on.
 

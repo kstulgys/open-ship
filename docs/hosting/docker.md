@@ -1,6 +1,6 @@
 # Docker on one machine
 
-With `OPEN_SHIP_HOST=docker`, the Instance stack runs on one machine with Docker: a home server such as a Mac mini, a Linux VPS or a Linux laptop. It needs no cloud account. The deploy puts Docker in charge of three swarm services: the Rivet control plane (one engine, with its data in a Docker volume), the pool of nodes, and the server with the data volume at `/data`. [Tutorial 08](../tutorials/08-home-server.md) follows these steps on a home server, [tutorial 09](../tutorials/09-vps.md) on a VPS, and [tutorial 10](../tutorials/10-laptop.md) on a laptop.
+With `OPEN_SHIP_HOST=docker`, the Instance stack runs on one machine with Docker: a home server such as a Mac mini, a Linux VPS or a Linux laptop. It needs no cloud account. The deploy makes three Docker swarm services: the Rivet engine, the pool of nodes and the server. The Rivet engine keeps its data in a Docker volume, and the server has the data volume at `/data`. [Tutorial 08](../tutorials/08-home-server.md) follows these steps on a home server, [tutorial 09](../tutorials/09-vps.md) on a VPS, and [tutorial 10](../tutorials/10-laptop.md) on a laptop.
 
 One engine on one disk is what Alchemy calls a development setup of Rivet. Open Ship accepts it for an Instance on one machine: the 0.3 Instance also kept all its state in one SQLite file on one volume. Back up the volumes as [Back up and restore an Instance stack](backup.md#on-docker) tells. For more than one engine, use [Fly](fly.md), [Hetzner](hetzner.md) or [Rivet Cloud](rivet-cloud.md).
 
@@ -83,7 +83,7 @@ GitHub sends webhooks to `<public URL>/webhooks/github`. Two ways give the serve
 
 ## What the machine exposes
 
-Docker swarm publishes port 3000 (the server) and port 6420 (the control plane API) on each network interface of the machine. On a VPS, the firewall `ufw` does not filter the ports that Docker publishes. Use the firewall of your VPS provider, and let in only ports 22, 80 and 443. The control plane API needs its admin token, but do not let it face the internet.
+Docker swarm publishes port 3000 (the server) and port 6420 (the API of the Rivet engine) on each network interface of the machine. On a VPS, the firewall `ufw` does not filter the ports that Docker publishes. Use the firewall of your VPS provider, and let in only ports 22, 80 and 443. The API of the Rivet engine needs its admin token, but do not let it face the internet.
 
 The public URL exposes only the server, and each path has its own guard:
 
@@ -105,7 +105,7 @@ A hosted Sandbox backend also works: `sprites`, `e2b` or `remote` (see [Remote S
 
 A laptop runs the Instance only while it is awake. Keep its sleep settings. This fits one person or a small team that tries Open Ship.
 
-- While the laptop sleeps or is offline, GitHub cannot deliver webhooks, and it does not send a failed webhook again by itself. When the laptop is awake again, comment `@open-ship review` on a pull request that has no Review, or redeliver the webhook from **Advanced** > **Recent Deliveries** in the settings of the GitHub App. GitHub keeps the deliveries of the past 3 days.
+- While the laptop sleeps or is offline, GitHub cannot deliver webhooks, and it does not send a failed webhook again by itself. When the laptop is awake again, comment `@open-ship review` on a pull request that has no Review. Or redeliver the webhook from **Advanced** > **Recent Deliveries** in the settings of the GitHub App. GitHub keeps the deliveries of the past 3 days.
 - A Run in progress stops while the laptop sleeps, and continues when the laptop wakes.
 - When a dev server uses port 3000, set `OPEN_SHIP_PORT=3001` in `.env`, deploy, and run `tailscale funnel --bg 3001`. When port 6420 is taken, set `OPEN_SHIP_RIVET_PORT`.
 - To stop the Instance, scale its services to 0. To start it, deploy again:
@@ -119,7 +119,7 @@ When the Instance must run all the time, move it to a machine that stays on, as 
 
 ## Remove the stack
 
-The stage `prod` is protected, so a destroy keeps the control plane and the volumes. To remove everything, deploy once with another list of protected stages, then destroy:
+The stage `prod` is protected, so a destroy keeps the Rivet engine and the volumes. To remove everything, deploy once with another list of protected stages, then destroy:
 
 ```sh
 OPEN_SHIP_PROTECTED_STAGES=none bun alchemy deploy --stage prod

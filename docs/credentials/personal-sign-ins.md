@@ -91,7 +91,7 @@ When a model call fails, the Review Check and the Steward comment name the error
 
 ## List and remove Personal sign-ins
 
-On an Instance stack, run these commands in the clone, with the `RIVET_*` values of the stack (see [Reach the Instance stack from your computer](../hosting.md#reach-the-instance-stack-from-your-computer)) and the sign-in key variable in `.env`:
+On an Instance stack, run these commands in the clone. Use the `RIVET_*` values of the stack (see [Reach the Instance stack from your computer](../hosting.md#reach-the-instance-stack-from-your-computer)) and the sign-in key variable in `.env`:
 
 ```sh
 bun src/cli.ts personal-sign-ins list --config open-ship.yml
