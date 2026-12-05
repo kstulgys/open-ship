@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Browser, DASHBOARD_ENV, PROXY_ENV, proxyBrowser, signIn, withDashboard, withProxySignIn } from "./harness/dashboard.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
-
 let instance: TestInstance | undefined;
 
 afterEach(async () => {

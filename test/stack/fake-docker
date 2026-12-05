@@ -1,3 +1,0 @@
-#!/bin/sh
-# The fake docker CLI of the Instance stack tests: see fake-docker.ts.
-exec bun "$(dirname "$0")/fake-docker.ts" "$@"

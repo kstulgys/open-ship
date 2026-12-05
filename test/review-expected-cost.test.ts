@@ -4,7 +4,6 @@ import { parse, stringify } from "yaml";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
-
 const REPO = "acme/app";
 const SKIPPED = "Skipped: Spend left is below the cost of one Review";
 /** Prices high enough that one Review costs more than a few cents. */

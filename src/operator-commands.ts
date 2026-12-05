@@ -19,10 +19,6 @@ import {
 	PersonalSignInsError,
 	removePersonalSignIn,
 } from "./models/models.ts";
-import type { PersonalSignInStore } from "./models/personal-sign-ins.ts";
-
-/** Where the Personal sign-ins of an Instance are, given the sign-in key. Default: the files of the data folder. */
-export type SignInStoreOf = (secret: string) => PersonalSignInStore;
 
 /** What a command prints, and its exit code. */
 export interface CommandOutput {
@@ -195,13 +191,10 @@ function personalSignInLines(config: InstanceConfig): string[] {
 	return lines;
 }
 
-/**
- * `personal-sign-ins list`: the login, provider, time of connection and state of each Personal sign-in, never its
- * Credential. `store`: where the sign-ins are, such as the Instance aggregate on the Instance program.
- */
-export async function listPersonalSignInsCommand(config: InstanceConfig, store?: SignInStoreOf): Promise<CommandOutput> {
+/** `personal-sign-ins list`: the login, provider, time of connection and state of each Personal sign-in, never its Credential. */
+export async function listPersonalSignInsCommand(config: InstanceConfig): Promise<CommandOutput> {
 	return operatorCommand(async () => {
-		const entries = await listPersonalSignIns(config, store);
+		const entries = await listPersonalSignIns(config);
 		if (entries.length === 0) return "No Member has a Personal sign-in.";
 		return table([
 			["Login", "Provider", "Connected", "State"],
@@ -211,9 +204,9 @@ export async function listPersonalSignInsCommand(config: InstanceConfig, store?:
 }
 
 /** `personal-sign-ins remove <login>`: delete the Personal sign-in of a Member. Exit code 1 when there is none. */
-export async function removePersonalSignInCommand(config: InstanceConfig, login: string, store?: SignInStoreOf): Promise<CommandOutput> {
+export async function removePersonalSignInCommand(config: InstanceConfig, login: string): Promise<CommandOutput> {
 	return operatorCommand(async () => {
-		if (!(await removePersonalSignIn(config, login, store))) throw new PersonalSignInsError(`No Personal sign-in for ${login}.`);
+		if (!(await removePersonalSignIn(config, login))) throw new PersonalSignInsError(`No Personal sign-in for ${login}.`);
 		return `Removed the Personal sign-in of ${login.toLowerCase()}.`;
 	});
 }

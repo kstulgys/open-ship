@@ -4,7 +4,6 @@ import { type FakePullRequest, forgeHttpError, OPEN_SHIP_LOGIN } from "./harness
 import { TestInstance } from "./harness/test-instance.ts";
 import { pullRequestReviewPayload } from "./harness/webhooks.ts";
 
-
 const REPO = "acme/app";
 const HELD = "Open Ship's approval still stands; dismiss it";
 const REFUSED = forgeHttpError(422, "Can not dismiss a review on this pull request");

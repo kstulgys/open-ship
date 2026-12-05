@@ -3,7 +3,6 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
-
 const SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const FLAKY_LOG = "FAIL test/net.test.ts > fetches the index\nError: connect ETIMEDOUT 140.82.112.3:443";
 

@@ -5,7 +5,6 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SandboxEnvironment } from "../src/instance-config/instance-config.ts";
-import { daemonFile } from "../src/sandbox/lifecycle.ts";
 import type { SandboxSpec } from "../src/sandbox/sandbox.ts";
 import { FakeForge } from "./harness/fake-forge.ts";
 import { type DriverCase, type DriverFixture, environment } from "./sandbox-drivers/driver-case.ts";
@@ -175,16 +174,5 @@ describe.each(cases)("Sandbox lifecycle on the $name driver", (driverCase) => {
 			await expect(fixture.backend().check(off)).rejects.toThrow(/network: off/);
 			expect(await fixture.live()).toEqual([]);
 		});
-	});
-});
-
-// The nodes of an Instance stack run the Instance program as a bundle, with no pi-env folder next to it. Their image
-// installs pi-env and names its folder in OPEN_SHIP_PI_ENV_PACKAGE (src/stack/node-image/Dockerfile).
-describe("The pi-env daemon that a Sandbox gets", () => {
-	it("comes from OPEN_SHIP_PI_ENV_PACKAGE when it is set, and from the pi-env package otherwise", () => {
-		const env = { OPEN_SHIP_PI_ENV_PACKAGE: "/app/node_modules/@earendil-works/pi-env" };
-		expect(daemonFile("x64", env)).toBe("/app/node_modules/@earendil-works/pi-env/bin/pi-env-linux-x64/pi-env");
-		expect(daemonFile("arm64", env)).toBe("/app/node_modules/@earendil-works/pi-env/bin/pi-env-linux-arm64/pi-env");
-		expect(daemonFile("x64", {})).toMatch(/@earendil-works\/pi-env\/bin\/pi-env-linux-x64\/pi-env$/);
 	});
 });

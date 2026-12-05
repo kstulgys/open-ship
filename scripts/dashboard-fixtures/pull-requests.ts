@@ -7,7 +7,7 @@ import type { Fixture } from "./fixture.ts";
 const POLICY_CHANGE = {
 	...run({ agent: "check", ago: 5 * HOUR, cost: null, tokens: 0 }),
 	name: "pexx-me/pexx-saas/policy-change/delivery-3-1796312332274",
-	kind: "openship.policy-change",
+	workflow: "openship.policy-change",
 	pullRequest: undefined,
 	headSha: undefined,
 };

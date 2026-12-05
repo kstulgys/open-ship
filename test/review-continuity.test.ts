@@ -4,7 +4,6 @@ import { inlineComment } from "../src/review/findings.ts";
 import { findingsMessage as findingsMessageFor, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
-
 const FIXED_DIFF = `diff --git a/src/sum.ts b/src/sum.ts
 index 1111111..5555555 100644
 --- a/src/sum.ts
@@ -154,4 +153,3 @@ describe("Review continuity", () => {
 		expect(lensTasks.some((task) => task.includes("copied this Finding"))).toBe(false);
 	});
 });
-

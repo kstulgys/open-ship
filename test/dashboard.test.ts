@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Browser, DASHBOARD_ENV, frameText, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
@@ -217,14 +215,16 @@ describe("live Run view", () => {
 		const hold = open.lens.holdStream(STREAMED, [{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
 		await open.sendComment(pr, "@open-ship review");
 		await hold.reached;
+		// pi-durable hands streamed text to watchers every 100 ms.
+		await new Promise((resolve) => setTimeout(resolve, 300));
 
 		const live = await browser.live(runOf(pr));
 		const first = await live.waitFor(() => true);
 		expect(first.type).toBe("view");
 		expect(first.run).toMatchObject({ name: runOf(pr), status: "running", repo: "acme/app", pullRequest: 4 });
-		// The Instance program shows what a session stored, and not the text that the model streams now: the live events
-		// of a session stay in the object that hosts it.
-		expect(first.agents.some((a: { busy: boolean }) => a.busy)).toBe(true);
+		const partial = first.agents.map((a: { streaming?: string }) => a.streaming ?? "").find((s: string) => s !== "");
+		expect(partial).toBeTruthy();
+		expect(STREAMED.startsWith(partial)).toBe(true);
 		expect(frameText(first)).not.toContain(STREAMED);
 
 		hold.release();
@@ -244,8 +244,7 @@ describe("live Run view", () => {
 		await hold.reached;
 
 		const before = await browser.live(runOf(pr));
-		// The live view shows that the agent works.
-		await before.waitFor((f) => f.agents.some((a: { busy: boolean }) => a.busy));
+		await before.waitFor((f) => f.agents.some((a: { streaming?: string }) => a.streaming));
 		await open.restart();
 		await before.waitClosed();
 
@@ -261,8 +260,6 @@ describe("live Run view", () => {
 		const reconnected = await browser.live(runOf(pr));
 		expect((await reconnected.waitFor(() => true)).run.status).toBe("completed");
 		reconnected.close();
-		// The key that signs the session cookie lives in the Instance aggregate, which the restart keeps.
-		expect(existsSync(join(open.dataDir, "dashboard", "session-key"))).toBe(false);
 	});
 });
 
@@ -417,10 +414,10 @@ describe("pull request page", () => {
 		const data = await browser.json("/pulls/acme/app/8");
 		expect(data.pushes).toEqual([expect.objectContaining({ sha: commit!.sha })]);
 		expect(data.pushes[0].comment).toContain(`git revert ${commit!.sha}`);
-		const steward = data.runs.find((r: { kind: string }) => r.kind === "openship.steward");
+		const steward = data.runs.find((r: { workflow: string }) => r.workflow === "openship.steward");
 		const runPage = await browser.json(`/run?name=${encodeURIComponent(steward.name)}`);
 		expect(runPage.pushes.map((p: { sha: string }) => p.sha)).toEqual([commit!.sha]);
-		expect(data.runs.some((r: { kind: string }) => r.kind === "openship.steward")).toBe(true);
+		expect(data.runs.some((r: { workflow: string }) => r.workflow === "openship.steward")).toBe(true);
 		expect((await browser.page("/pulls/acme/app/8")).body).toContain(commit!.sha.slice(0, 12));
 	});
 	it("shows the problems that the Review found by Severity, each with its file and line", async () => {

@@ -1,18 +1,10 @@
 # Docker on one machine
 
-With `OPEN_SHIP_HOST=docker`, the Instance stack runs on one machine with Docker: a home server such as a Mac mini, a Linux VPS or a Linux laptop. It needs no cloud account. The deploy makes three Docker swarm services: the Rivet engine, the pool of nodes and the server. The Rivet engine keeps its data in a Docker volume, and the server has the data volume at `/data`. [Tutorial 08](../tutorials/08-home-server.md) follows these steps on a home server, [tutorial 09](../tutorials/09-vps.md) on a VPS, and [tutorial 10](../tutorials/10-laptop.md) on a laptop.
-
-One engine on one disk is what Alchemy calls a development setup of Rivet. Open Ship accepts it for an Instance on one machine: the 0.3 Instance also kept all its state in one SQLite file on one volume. Back up the volumes as [Back up and restore an Instance stack](backup.md#on-docker) tells. For more than one engine, use [Fly](fly.md), [Hetzner](hetzner.md) or [Rivet Cloud](rivet-cloud.md).
+With `OPEN_SHIP_HOST=docker`, the Instance stack runs on one machine with Docker. It can be a home server such as a Mac mini, a Linux VPS or a Linux laptop. It needs no cloud account. The deploy builds the image from the `Dockerfile` of the clone. It starts one container with one named Docker volume at `/data`. The container restarts by itself after a crash and after a reboot. [Tutorial 08](../tutorials/08-home-server.md) follows these steps on a home server, and [tutorial 10](../tutorials/10-laptop.md) on a laptop. On a VPS, follow tutorial 08, with Caddy in place of Tailscale Funnel (see [A public URL](#a-public-url)).
 
 ## Before you start
 
 - Docker Engine on Linux, or Docker Desktop on macOS. The machine needs no Compose plugin.
-- Docker in swarm mode. `docker info --format '{{.Swarm.LocalNodeState}}'` prints `active` when it is. Else, turn it on once:
-
-  ```sh
-  docker swarm init --advertise-addr 127.0.0.1
-  ```
-
 - Bun 1.4.5 or later and git.
 - A public URL that forwards to port 3000 of the machine (see [A public URL](#a-public-url)).
 
@@ -23,7 +15,7 @@ One engine on one disk is what Alchemy calls a development setup of Rivet. Open 
    ```sh
    git clone https://github.com/kstulgys/open-ship.git
    cd open-ship
-   git checkout v0.4.1
+   git checkout v0.5.0
    bun install
    ```
 
@@ -35,7 +27,7 @@ One engine on one disk is what Alchemy calls a development setup of Rivet. Open 
    echo "ANTHROPIC_API_KEY=<key>" >> .env
    ```
 
-3. Write `open-ship.yml` in the clone (start from `open-ship.example.yml`), and create the GitHub App as [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack) tells. Then check the config:
+3. Write `open-ship.yml` in the clone (start from `open-ship.example.yml`). Create the GitHub App as [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack) tells. Then check the config:
 
    ```sh
    bun src/cli.ts check-config --skip-sandbox
@@ -47,22 +39,21 @@ One engine on one disk is what Alchemy calls a development setup of Rivet. Open 
    bun alchemy deploy --stage prod
    ```
 
-   The first deploy builds two images on the machine and starts the three services. It takes some minutes.
+   The first deploy builds the image on the machine, so it takes some minutes. A later deploy with no change to the clone, the config or a secret leaves the container as it is.
 
-   **Done when:** the deploy ends with `Done:`, and `curl http://localhost:3000/healthz` answers `{"status":"ok"}`. The nodes connect some seconds after the deploy ends: until then, the answer is `{"status":"failing"}`.
+   **Done when:** the deploy ends with `Done:` and prints `url`, `container` and `volume`, and `curl http://localhost:3000/healthz` answers `{"status":"ok"}`.
 
-To read the log of a service, name it by its label:
+To read the log of the Instance, use the name that the deploy prints as `container`:
 
 ```sh
-docker service logs $(docker service ls -q --filter label=alchemy::stage=prod --filter label=alchemy::id=InstanceServer)
-docker service logs $(docker service ls -q --filter label=alchemy::stage=prod --filter label=alchemy::id=NodesNodes)
+docker logs <container>
 ```
 
-To change the Instance config, see [Change the Instance config](../hosting.md#change-the-instance-config). To read the `RIVET_*` values for `import-0.3`, see [Reach the Instance stack from your computer](../hosting.md#reach-the-instance-stack-from-your-computer): on Docker, `RIVET_ENDPOINT` is `http://localhost:6420`.
+To change the Instance config, see [Change the Instance config](../hosting.md#change-the-instance-config).
 
 ## A public URL
 
-GitHub sends webhooks to `<public URL>/webhooks/github`. Two ways give the server a public HTTPS URL:
+GitHub sends webhooks to `<public URL>/webhooks/github`. Two ways give the Instance a public HTTPS URL:
 
 - Tailscale Funnel, on a home server or a laptop. It forwards `https://<machine>.<tailnet>.ts.net` to port 3000, and needs no domain and no change on your router. `--bg` keeps the setting after a reboot. On Linux, run it with `sudo`:
 
@@ -83,9 +74,9 @@ GitHub sends webhooks to `<public URL>/webhooks/github`. Two ways give the serve
 
 ## What the machine exposes
 
-Docker swarm publishes port 3000 (the server) and port 6420 (the API of the Rivet engine) on each network interface of the machine. On a VPS, the firewall `ufw` does not filter the ports that Docker publishes. Use the firewall of your VPS provider, and let in only ports 22, 80 and 443. The API of the Rivet engine needs its admin token, but do not let it face the internet.
+Docker publishes port 3000 (`OPEN_SHIP_PORT`) on each network interface of the machine. On a VPS, the firewall `ufw` does not filter the ports that Docker publishes. Use the firewall of your VPS provider, and let in only ports 22, 80 and 443.
 
-The public URL exposes only the server, and each path has its own guard:
+The public URL exposes the whole Instance, and each path has its own guard:
 
 - `/webhooks/github`: the Instance accepts a webhook only with a valid signature from the webhook secret of the GitHub App.
 - `/setup`: it answers only while the Instance waits for a GitHub App, and only with the Setup token.
@@ -94,32 +85,38 @@ The public URL exposes only the server, and each path has its own guard:
 
 ## The Steward on Docker
 
-The image of the nodes has git and the docker CLI, and each node mounts the socket of the Docker daemon of the machine, `/var/run/docker.sock`. So the `docker` Sandbox backend starts each Steward round in a container on the same Docker as the stack (see [Sandbox](../steward/sandbox.md)). To use another socket, such as the socket of rootless Docker, set `OPEN_SHIP_DOCKER_SOCKET` in `.env` and deploy.
+The image has git and the docker CLI. The container mounts `/var/run/docker.sock`, the socket of the Docker daemon of the machine. It gets the group that owns the socket. So the `docker` Sandbox backend starts each Steward round in a container on the Docker of the Instance (see [Sandbox](../steward/sandbox.md)). The deploy reads the group from `/var/run/docker.sock` on the computer of the deploy. When the socket has another group in the container, set `OPEN_SHIP_DOCKER_GID` to its group ID. Add the `sandbox` lines to `open-ship.yml`, and deploy:
+
+```yaml
+# open-ship.yml (part): add the sandbox lines, keep the other lines
+sandbox:
+  backend: docker
+```
 
 > [!WARNING]
-> The socket gives each node root access to the machine: a node can start any container, with any folder of the machine mounted in it. The model commands run in the Sandbox containers, which do not get the socket. Do not run the stack on a machine that holds data that the Instance must not reach.
+> RISK: the Docker socket gives root on the host to anything that can write to it. Only the Instance process uses it. The model commands run inside the Sandbox containers and never see it (see [Docker socket](../steward/sandbox.md#docker-socket)). Do not run the stack on a machine that holds data that the Instance must not reach.
 
-A hosted Sandbox backend also works: `sprites`, `e2b` or `remote` (see [Remote Sandboxes](../steward/remote-sandboxes.md)). The `local` backend does not run on an Instance stack (see [Docker socket](../steward/sandbox.md#docker-socket)).
+A hosted Sandbox backend also works: `sprites`, `e2b` or `remote` (see [Remote Sandboxes](../steward/remote-sandboxes.md)), or a remote Docker host with `sandbox.docker_host`. With one of them, the Instance does not use the socket.
 
 ## On a laptop
 
 A laptop runs the Instance only while it is awake. Keep its sleep settings. This fits one person or a small team that tries Open Ship.
 
-- While the laptop sleeps or is offline, GitHub cannot deliver webhooks, and it does not send a failed webhook again by itself. When the laptop is awake again, comment `@open-ship review` on a pull request that has no Review. Or redeliver the webhook from **Advanced** > **Recent Deliveries** in the settings of the GitHub App. GitHub keeps the deliveries of the past 3 days.
+- While the laptop sleeps or is offline, GitHub cannot deliver webhooks. It does not send a failed webhook again by itself. When the laptop is awake again, comment `@open-ship review` on a pull request that has no Review. Or redeliver the webhook from **Advanced** > **Recent Deliveries** in the settings of the GitHub App. GitHub keeps the deliveries of the past 3 days.
 - A Run in progress stops while the laptop sleeps, and continues when the laptop wakes.
-- When a dev server uses port 3000, set `OPEN_SHIP_PORT=3001` in `.env`, deploy, and run `tailscale funnel --bg 3001`. When port 6420 is taken, set `OPEN_SHIP_RIVET_PORT`.
-- To stop the Instance, scale its services to 0. To start it, deploy again:
+- When a dev server uses port 3000, set `OPEN_SHIP_PORT=3001` in `.env`, deploy, and run `tailscale funnel --bg 3001`. Give `setup` the option `--port 3001` too.
+- To stop the Instance, stop its container. To start it, start the container again:
 
   ```sh
-  docker service scale $(docker service ls -q --filter label=alchemy::stage=prod | sed 's/$/=0/')
-  bun alchemy deploy --stage prod
+  docker stop <container>
+  docker start <container>
   ```
 
-When the Instance must run all the time, move it to a machine that stays on, as [Back up and restore an Instance stack](backup.md#on-docker) tells. The new machine has a new public URL: set **Webhook URL** in the settings of the GitHub App to `<new URL>/webhooks/github`.
+When the Instance must run all the time, move it to a machine that stays on. Follow [Back up and restore the data folder](backup.md#on-docker) tells. The new machine has a new public URL. Set **Webhook URL** in the settings of the GitHub App to `<new URL>/webhooks/github`.
 
 ## Remove the stack
 
-The stage `prod` is protected, so a destroy keeps the Rivet engine and the volumes. To remove everything, deploy once with another list of protected stages, then destroy:
+The stage `prod` is protected, so a destroy keeps the volume. To remove everything, deploy once with another list of protected stages, then destroy:
 
 ```sh
 OPEN_SHIP_PROTECTED_STAGES=none bun alchemy deploy --stage prod

@@ -12,20 +12,13 @@ import { parsePolicies, policyFolder, type PolicyFile } from "../src/approvals/p
 import { commandOfAlias, parseCommand, reviewCommandMode } from "../src/dispatcher/dispatcher.ts";
 import { type InstanceConfig, InstanceConfigError, parseInstanceConfig, type SavedGitHubApp } from "../src/instance-config/instance-config.ts";
 import { createInstanceModels } from "../src/models/models.ts";
-import { HOSTS, type HostName } from "../src/stack/host.ts";
 import { parseRepoConfig } from "../src/repo-config/repo-config.ts";
+import { HOSTS, type HostName } from "../stack/host.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const TUTORIALS = join(ROOT, "docs", "tutorials");
 const HUB = join(ROOT, "docs", "tutorials.md");
 const README = join(ROOT, "README.md");
-const HOSTING = join(ROOT, "docs", "hosting");
-const OVERVIEW = join(ROOT, "docs", "hosting.md");
-
-/** The Deploy section of the README. */
-function readmeDeploy(): string {
-	return /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
-}
 
 /** A scratch folder for the files that an Instance config names, such as the GitHub App key that setup writes. */
 const SCRATCH_DIR = mkdtempSync(join(tmpdir(), "open-ship-tutorials-"));
@@ -367,108 +360,237 @@ function markdownFiles(folder: string): string[] {
 		.map((name) => join(folder, name));
 }
 
-const UPGRADE = join(HOSTING, "upgrade-0.3.md");
+/** The version in package.json: the version of the release tag and of the release image. */
+const VERSION = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string }).version;
+/** The image that scripts/release.sh pushes for the version in package.json. */
+const RELEASE_IMAGE = `ghcr.io/kstulgys/open-ship:${VERSION}`;
 
 /**
- * The commands of the 0.3 image: the image itself, its Compose files, its deploy and secrets on Fly, a `docker run` of
- * it, its Dockerfile and the Railway template. Release 0.4.0 deploys an Instance stack with `bun alchemy deploy`, so only
- * the upgrade page names them, to stop the 0.3 Instance.
+ * What 0.4 had and 0.5.0 does not: the Rivet engine and the pool of nodes, the RIVET_* values, the import from 0.3, the
+ * swarm services of the Docker host, and the Railway template, which is unpublished. 0.5.0 runs one process on SQLite
+ * (ADR 0012), so only the ADRs and the release notes name them.
  */
-const OLD_IMAGE_COMMANDS = [
-	/ghcr\.io\/kstulgys\/open-ship/,
-	/\bdocker[ -]compose\b|\bcompose\.ya?ml\b/,
-	/\bfly(?:ctl)? (?:deploy|secrets|apps restart|volumes|launch|ssh)\b/,
-	/\bdocker run\b[^\n]*\bopen-ship\b/,
-	/railway\.com\/(?:deploy|button)/,
-	/\bDockerfile\b/,
-];
+const GONE = [/\bRivet\b/, /\bRIVET_/, /\bpool\b/i, /\bimport-0\.3\b/, /\bswarm\b/i, /\bOPEN_SHIP_(?:NODES|RIVET_PORT)\b/, /\brailway\b/i];
 
 describe("The README and the docs", () => {
 	// The ADRs and the release notes record what was true at their time.
-	const allowed = (path: string) => path === UPGRADE || path.includes(`${join("docs", "adr")}`) || path.includes(`${join("docs", "releases")}`);
-	const pages = [README, ...markdownFiles(join(ROOT, "docs"))].filter((path) => !allowed(path));
+	const history = (path: string) => path.includes(join("docs", "adr")) || path.includes(join("docs", "releases"));
+	const pages = [README, ...markdownFiles(join(ROOT, "docs"))].filter((path) => !history(path));
 
-	it("name no command of the 0.3 image, except on the upgrade page", () => {
+	it("name no Rivet engine, pool, import-0.3 or Railway", () => {
 		const found: string[] = [];
 		for (const page of pages) {
 			readFileSync(page, "utf8")
 				.split("\n")
 				.forEach((line, i) => {
-					if (OLD_IMAGE_COMMANDS.some((pattern) => pattern.test(line))) found.push(`${relative(ROOT, page)}:${i + 1}: ${line.trim()}`);
+					if (GONE.some((pattern) => pattern.test(line))) found.push(`${relative(ROOT, page)}:${i + 1}: ${line.trim()}`);
 				});
 		}
 		expect(found).toEqual([]);
 	});
 
-	it("give links that lead to files and headings that exist", () => {
-		const problems = pages.flatMap((page) => checkLinks(readFileSync(page, "utf8"), page).map((p) => `${relative(ROOT, page)}: ${p}`));
+	// The release notes keep their links: a page that a later release removed is linked at the tag of its release.
+	it("give links that lead to files and headings that exist, in the release notes too", () => {
+		const problems = [...pages, ...markdownFiles(join(ROOT, "docs", "releases"))].flatMap((page) => checkLinks(readFileSync(page, "utf8"), page).map((p) => `${relative(ROOT, page)}: ${p}`));
 		expect(problems).toEqual([]);
 	});
 });
 
-/** The page of each host of the Instance stack, under docs/hosting/. */
-const HOST_PAGES = { docker: "docker.md", fly: "fly.md", hetzner: "hetzner.md", "rivet-cloud": "rivet-cloud.md" } satisfies Record<HostName, string>;
+const HOSTING = join(ROOT, "docs", "hosting");
+const OVERVIEW = join(ROOT, "docs", "hosting.md");
 
-/** The section of the hosting overview that gives the RIVET_* values, and the command that it gives. */
-const RIVET_SECTION = "../hosting.md#reach-the-instance-stack-from-your-computer";
-const RIVET_ENV_COMMAND = "bun alchemy state read OpenShip/prod/Nodes --reveal | bun scripts/rivet-env.ts > rivet.env";
+/** The page of each host of the Instance stack, under docs/hosting/. */
+const HOST_PAGES = { docker: "docker.md", fly: "fly.md", hetzner: "hetzner.md" } satisfies Record<HostName, string>;
+
+/** The Platforms section of the hosting overview. */
+function platforms(): string {
+	return /^## Platforms\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(readFileSync(OVERVIEW, "utf8"))?.[1] ?? "";
+}
+
+/** The variables that the header of alchemy.run.ts lists: each one that a deploy reads. */
+function deployVariables(): string[] {
+	const header = readFileSync(join(ROOT, "alchemy.run.ts"), "utf8").split("\nimport ", 1)[0]!;
+	return [...new Set([...header.matchAll(/\b(OPEN_SHIP_[A-Z_]+|ALCHEMY_[A-Z_]+|FLY_API_TOKEN|HCLOUD_TOKEN)\b/g)].map((m) => m[1]!))];
+}
 
 describe("The hosting pages", () => {
-	const overview = readFileSync(OVERVIEW, "utf8");
-	const platforms = /^## Platforms\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(overview)?.[1] ?? "";
-
 	it.each(HOSTS.map((host) => [host, HOST_PAGES[host]] as const))("give the host %s a page, listed under Platforms of the overview", (host, page) => {
 		const path = join(HOSTING, page);
 		expect(existsSync(path), page).toBe(true);
 		const text = readFileSync(path, "utf8");
 		expect(text).toContain(`OPEN_SHIP_HOST=${host}`);
 		expect(text).toContain("bun alchemy deploy --stage prod");
-		expect(text, "the page says where the RIVET_* values come from").toContain(`](${RIVET_SECTION})`);
-		expect(platforms).toContain(`](hosting/${page})`);
+		expect(platforms()).toContain(`](hosting/${page})`);
 	});
 
-	it("give the command that reads the RIVET_* values from the pool of the stack", () => {
-		expect(overview).toContain(RIVET_ENV_COMMAND);
-		// The command names the stack and the pool of the code: the stack OpenShip and its pool Nodes.
-		expect(readFileSync(join(ROOT, "alchemy.run.ts"), "utf8")).toMatch(/Stack\(\s*"OpenShip"/);
-		expect(readFileSync(join(ROOT, "src", "stack", "instance-pool.ts"), "utf8")).toMatch(/Pool\("Nodes"/);
+	it("name each variable of the deploy that alchemy.run.ts reads", () => {
+		const variables = deployVariables();
+		expect(variables).toContain("OPEN_SHIP_HOST");
+		const overview = readFileSync(OVERVIEW, "utf8");
+		expect(variables.filter((name) => !overview.includes("`" + name + "`"))).toEqual([]);
 	});
 
-	it("give an upgrade page from 0.3 that imports the data folder on the Instance stack", () => {
-		const upgrade = readFileSync(UPGRADE, "utf8");
-		expect(upgrade).toContain("import-0.3");
-		expect(upgrade).toContain(`](${RIVET_SECTION})`);
-		expect(platforms + overview).toContain("](hosting/upgrade-0.3.md)");
+	it("give the Compose and Kubernetes pages the release image of the version in package.json", () => {
+		expect(openShipService(composeFiles(readFileSync(join(HOSTING, "compose.md"), "utf8"))[0]).image).toBe(RELEASE_IMAGE);
+		expect(readFileSync(join(HOSTING, "kubernetes.md"), "utf8")).toContain(`image: ${RELEASE_IMAGE}`);
+		for (const page of ["compose.md", "kubernetes.md"]) expect(platforms()).toContain(`](hosting/${page})`);
 	});
 
-	it("give a Railway page that names no template and points at Rivet Cloud", () => {
-		const railway = readFileSync(join(HOSTING, "railway.md"), "utf8");
-		expect(railway).toContain("OPEN_SHIP_HOST=rivet-cloud");
-		expect(railway).toContain("](rivet-cloud.md)");
-	});
-
-	it("give backup and restore steps for each host", () => {
+	it("give the backup of the data folder on each host, with Compose and on Kubernetes", () => {
 		const backup = readFileSync(join(HOSTING, "backup.md"), "utf8");
-		const headings = anchors(backup);
-		for (const host of HOSTS) expect(headings, `backup.md has a heading for ${host}`).toContain(`on-${host}`);
+		for (const anchor of ["on-docker", "on-fly", "on-hetzner", "with-docker-compose", "on-kubernetes"]) expect(anchors(backup)).toContain(anchor);
+		expect(readFileSync(OVERVIEW, "utf8")).toContain("](hosting/backup.md)");
+	});
+
+	it("say that the Docker host mounts the Docker socket, and warn about it", () => {
+		const docker = readFileSync(join(HOSTING, "docker.md"), "utf8");
+		expect(docker).toContain("/var/run/docker.sock");
+		expect(docker).toContain("](../steward/sandbox.md#docker-socket)");
+	});
+
+	it.each(["fly.md", "hetzner.md"])("say on %s that the Steward needs a Sandbox off the host", (page) => {
+		expect(readFileSync(join(HOSTING, page), "utf8")).toContain("](../steward/remote-sandboxes.md");
 	});
 });
 
-/** The tutorials that deploy an Instance stack, with the host that each one uses and the page of that host. */
+/** The whole compose file of a page: the YAML snippet whose first line is `# compose.yaml`. */
+function composeFiles(markdown: string): Record<string, unknown>[] {
+	return snippets(markdown)
+		.filter((s) => s.lang === "yaml" && s.text.split("\n", 1)[0]!.trim() === "# compose.yaml")
+		.map((s) => parse(s.text) as Record<string, unknown>);
+}
+
+/** The `open-ship` service of a parsed compose file, or an empty mapping. */
+function openShipService(file: Record<string, unknown> | undefined): Record<string, unknown> {
+	const services = isMapping(file?.services) ? file.services : {};
+	return isMapping(services["open-ship"]) ? services["open-ship"] : {};
+}
+
+/** The names of the top-level volumes of a parsed compose file. */
+function topLevelVolumes(file: Record<string, unknown> | undefined): string[] {
+	return Object.keys(isMapping(file?.volumes) ? file.volumes : {});
+}
+
+/** A list of strings in a parsed compose file, such as the `volumes` or the `ports` of a service, or an empty list. */
+function stringList(value: unknown): string[] {
+	return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+const VPS_PAGE = join(HOSTING, "compose.md");
+
+// The VPS page runs the release image under Docker Compose, for an Operator who does not use the Instance stack. Its
+// compose file keeps one replica, keeps /data in a named volume, and opens port 3000 only on 127.0.0.1, because the ports
+// that Docker publishes skip the ufw firewall of the VPS.
+describe("The VPS page", () => {
+	const page = existsSync(VPS_PAGE) ? readFileSync(VPS_PAGE, "utf8") : "";
+	const files = composeFiles(page);
+	const service = openShipService(files[0]);
+	const volumes = stringList(service.volumes);
+	const environment = isMapping(service.environment) ? service.environment : {};
+
+	it("gives one compose file that runs the release image", () => {
+		expect(files).toHaveLength(1);
+		expect(service.image).toBe(RELEASE_IMAGE);
+	});
+
+	it("runs one replica that restarts by itself, with /data in the named volume open-ship-data", () => {
+		expect(isMapping(service.deploy) && service.deploy.replicas).toBe(1);
+		expect(service.restart).toBe("unless-stopped");
+		expect(volumes).toContain("open-ship-data:/data");
+		expect(topLevelVolumes(files[0])).toContain("open-ship-data");
+	});
+
+	it("mounts the Instance config read-only at the path that OPEN_SHIP_CONFIG names", () => {
+		const config = environment.OPEN_SHIP_CONFIG;
+		expect(typeof config).toBe("string");
+		expect(volumes.some((v) => v.endsWith(`:${config}:ro`))).toBe(true);
+	});
+
+	it("publishes port 3000 on 127.0.0.1 only", () => {
+		expect(service.ports).toEqual(["127.0.0.1:3000:3000"]);
+	});
+
+	it("runs caddy:2 on ports 80 and 443, with a read-only Caddyfile and its data in a named volume", () => {
+		const services = isMapping(files[0]?.services) ? files[0].services : {};
+		const caddy = isMapping(services.caddy) ? services.caddy : {};
+		expect(caddy.image).toBe("caddy:2");
+		expect(caddy.restart).toBe("unless-stopped");
+		expect(caddy.ports).toEqual(["80:80", "443:443"]);
+		const caddyVolumes = stringList(caddy.volumes);
+		expect(caddyVolumes).toContain("./Caddyfile:/etc/caddy/Caddyfile:ro");
+		const data = caddyVolumes.find((v) => v.endsWith(":/data"))?.split(":")[0];
+		expect(topLevelVolumes(files[0])).toContain(data);
+	});
+
+	it("gives a Caddyfile that sends the domain of the Instance to open-ship:3000", () => {
+		const caddyfiles = snippets(page).filter((s) => s.text.split("\n", 1)[0]!.trim() === "# Caddyfile");
+		expect(caddyfiles).toHaveLength(1);
+		expect(caddyfiles[0]!.text).toMatch(/^open-ship\.example\.com \{\n\s*reverse_proxy open-ship:3000\n\}$/m);
+	});
+
+	it("gives an Instance config with no github block that parses", async () => {
+		const state: ReaderState = {};
+		const yaml = snippets(page).filter(isInstanceSnippet);
+		expect(yaml.length).toBeGreaterThan(0);
+		const problems: string[] = [];
+		for (const s of yaml) problems.push(...(await checkYaml(s, state)));
+		expect(problems).toEqual([]);
+		for (const config of instanceConfigs(page)) expect(Object.keys(config)).not.toContain("github");
+	});
+
+	// Docker makes an empty folder when the bind-mount source is missing, and `docker compose config` does not find this
+	// fault. So the page checks that open-ship.yml is a file before the start.
+	it("checks that open-ship.yml is a file", () => {
+		expect(page).toContain("`ls -l open-ship.yml` prints one line that starts with `-`");
+	});
+
+	it("adds the Docker socket and the group that owns it in its Steward section", () => {
+		const section = /^## The Steward with Docker Compose\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(page)?.[1] ?? "";
+		const parts = snippets(section)
+			.filter((s) => s.lang === "yaml" && /^# compose\.yaml \(part\)/.test(s.text.split("\n", 1)[0]!.trim()))
+			.map((s) => parse(s.text) as Record<string, unknown>);
+		expect(parts).toHaveLength(1);
+		const withSocket = openShipService(overlay(files[0] ?? {}, parts[0]!));
+		expect(withSocket.volumes).toEqual(["open-ship-data:/data", "./open-ship.yml:/config/open-ship.yml:ro", "/var/run/docker.sock:/var/run/docker.sock"]);
+		expect(withSocket.group_add).toEqual(["${DOCKER_GID:?set DOCKER_GID in .env}"]);
+		expect(withSocket.image, "the part keeps the other lines").toBe(RELEASE_IMAGE);
+		expect(section).toContain("`Sandbox backend docker, environment default: working, git version <version>`");
+		expect(section).toContain("](../steward/sandbox.md#docker-socket)");
+	});
+
+	it("gives links that lead to files and headings that exist, and links to the backup with Docker Compose", () => {
+		expect(checkLinks(page, VPS_PAGE)).toEqual([]);
+		expect(page).toContain("](backup.md#with-docker-compose)");
+	});
+});
+
+/** The Deploy section of the README. */
+function readmeDeploy(): string {
+	return /^## Deploy\n([\s\S]*?)(?=^## )/m.exec(readFileSync(README, "utf8"))?.[1] ?? "";
+}
+
+/** The tutorials that deploy an Instance, and the host that each one uses. */
 const DEPLOY_TUTORIALS = [
 	["01-first-review.md", "fly"],
 	["08-home-server.md", "docker"],
-	["09-vps.md", "docker"],
+	["09-vps.md", "hetzner"],
 	["10-laptop.md", "docker"],
 ] as const satisfies readonly (readonly [string, HostName])[];
 
 describe.each(DEPLOY_TUTORIALS)("Tutorial %s", (page, host) => {
 	const tutorial = readFileSync(join(TUTORIALS, page), "utf8");
 
-	it("deploys the Instance stack on its host with bun alchemy deploy, and links to the page of the host", () => {
+	it("deploys the Instance stack on its host from the release tag, and links to the page of the host", () => {
 		expect(tutorial).toContain(`OPEN_SHIP_HOST=${host}`);
+		expect(tutorial).toContain(`git checkout v${VERSION}`);
+		expect(tutorial).toContain("`git describe --tags` prints `v" + VERSION + "`");
 		expect(tutorial).toContain("bun alchemy deploy --stage prod");
 		expect(tutorial).toContain(`](../hosting/${HOST_PAGES[host]}`);
+	});
+
+	it("runs no Compose file, no fly secrets and no image tag", () => {
+		expect(composeFiles(tutorial)).toEqual([]);
+		expect(tutorial).not.toMatch(/docker compose|fly secrets|fly deploy|ghcr\.io\/kstulgys\/open-ship:/);
 	});
 
 	it("gives an Instance config with no Sandbox, which takes the GitHub App keys from the environment", () => {
@@ -489,11 +611,23 @@ describe.each(DEPLOY_TUTORIALS)("Tutorial %s", (page, host) => {
 	});
 });
 
-describe.each(["08-home-server.md", "09-vps.md", "10-laptop.md"])("Tutorial %s", (page) => {
+describe.each(["09-vps.md", "10-laptop.md"])("Tutorial %s", (page) => {
 	it("links to the list of tutorial 08 for tutorials 02 to 07", () => {
-		const tutorial = readFileSync(join(TUTORIALS, page), "utf8");
-		if (page !== "08-home-server.md") expect(tutorial).toContain("](08-home-server.md#tutorials-02-to-07-on-a-home-server)");
-		else expect(anchors(tutorial)).toContain("tutorials-02-to-07-on-a-home-server");
+		expect(readFileSync(join(TUTORIALS, page), "utf8")).toContain("](08-home-server.md#tutorials-02-to-07-on-a-home-server)");
+	});
+});
+
+describe("Tutorial 10", () => {
+	const tutorial = readFileSync(join(TUTORIALS, "10-laptop.md"), "utf8");
+
+	it("links to the laptop section of the Docker page, and masks no sleep target", () => {
+		expect(tutorial).toContain("](../hosting/docker.md#on-a-laptop)");
+		expect(tutorial).not.toContain("systemctl mask");
+	});
+
+	it("runs docker with no sudo after the docker group step", () => {
+		expect(tutorial).toContain("`docker run --rm hello-world`");
+		expect(tutorial).not.toContain("sudo docker");
 	});
 });
 
@@ -506,7 +640,7 @@ describe("Tutorial 03", () => {
 		.filter(isMapping);
 
 	it("turns on the sprites backend with SPRITES_TOKEN in .env and a deploy, and names no E2B and no Railway", () => {
-		expect(tutorial).toContain("SPRITES_TOKEN=");
+		expect(tutorial).toContain('echo "SPRITES_TOKEN=<token>" >> .env');
 		expect(tutorial).toContain("bun alchemy deploy --stage prod");
 		expect(sandboxes.length).toBeGreaterThan(0);
 		for (const sandbox of sandboxes) expect(sandbox.backend).toBe("sprites");
@@ -541,14 +675,15 @@ describe.each(["03-steward.md", "05-custom-classifier.md", "06-spend-and-payers.
 	it("changes the Instance config with a deploy of the Instance stack", () => {
 		expect(tutorial).toContain("bun alchemy deploy --stage prod");
 		expect(tutorial).toContain("](../hosting.md#change-the-instance-config)");
+		expect(tutorial).not.toMatch(/fly secrets|fly logs|fly ssh/);
 	});
 });
 
-/** The version in package.json. */
-const VERSION = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string }).version;
+const RELEASES = join(ROOT, "docs", "releases");
+const ADR_0012 = "../adr/0012-the-instance-runs-as-one-process-on-sqlite-again-and-alchemy-only-deploys-it.md";
 
 describe("The release notes", () => {
-	const path = join(ROOT, "docs", "releases", `${VERSION}.md`);
+	const path = join(RELEASES, `${VERSION}.md`);
 	const notes = existsSync(path) ? readFileSync(path, "utf8") : "";
 
 	it("exist for the version in package.json, and the CHANGELOG links them", () => {
@@ -556,17 +691,19 @@ describe("The release notes", () => {
 		const changelog = readFileSync(join(ROOT, "CHANGELOG.md"), "utf8");
 		expect(changelog).toContain(`## ${VERSION}`);
 		expect(changelog).toContain(`](docs/releases/${VERSION}.md)`);
+		expect(checkLinks(changelog, join(ROOT, "CHANGELOG.md"))).toEqual([]);
 	});
 
-	it("tell an Operator what to do to upgrade, on the upgrade page", () => {
-		expect(notes).toContain("](../hosting/upgrade-0.3.md)");
+	it("tell an Operator of 0.3 and an Operator of 0.4 how to upgrade, and give the reason", () => {
+		expect(anchors(notes)).toContain("upgrade-from-03");
+		expect(anchors(notes)).toContain("upgrade-from-040-or-041");
+		expect(notes).toContain(`](${ADR_0012})`);
 		expect(checkLinks(notes, path)).toEqual([]);
 	});
 
-	it("of 0.4.0 say that the live view of a Run shows Working and each finished message, with no streamed partial text", () => {
-		const notes040 = readFileSync(join(ROOT, "docs", "releases", "0.4.0.md"), "utf8");
-		expect(notes040).toContain("`Working`");
-		expect(notes040).toContain("no streamed partial text");
+	it.each(["0.4.0", "0.4.1"])("of %s start with a line that points to the release of 0.5.0", (version) => {
+		const first = readFileSync(join(RELEASES, `${version}.md`), "utf8").split("\n", 1)[0]!;
+		expect(first).toContain("](https://github.com/kstulgys/open-ship/releases/tag/v0.5.0)");
 	});
 });
 
@@ -623,10 +760,10 @@ describe("The tutorial check", () => {
 	});
 
 	it("refuses a relative link to a file or a heading that does not exist", async () => {
-		expect(await check("See [Railway](../hosting/railway.md#railway).")).toEqual([]);
+		expect(await check("See [Fly](../hosting/fly.md#fly).")).toEqual([]);
 		expect(await check("See [Fly](../hosting/flyio.md).")).toEqual(["link ../hosting/flyio.md: no file docs/hosting/flyio.md"]);
-		expect(await check("See [Railway](../hosting/railway.md#no-such-step).")).toEqual([
-			"link ../hosting/railway.md#no-such-step: docs/hosting/railway.md has no heading #no-such-step",
+		expect(await check("See [Fly](../hosting/fly.md#no-such-step).")).toEqual([
+			"link ../hosting/fly.md#no-such-step: docs/hosting/fly.md has no heading #no-such-step",
 		]);
 	});
 });

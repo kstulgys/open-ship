@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
-
 function reviewChecks(t: TestInstance, pr: FakePullRequest) {
 	return t.forge.checks(pr.repo).filter((c) => c.name === "Open Ship Review" && c.headSha === pr.headSha);
 }
@@ -119,17 +118,35 @@ describe("Review Commands", () => {
 		t.lens.replyWithFindings([]);
 		await t.sendComment(pr, "@open-ship review", { author: MAINTAINER });
 		await t.reviewCompleted(pr);
+		await t.settle();
 
 		t.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
 		t.verifier.judge(() => "confirmed");
-		// The Run ends just after its Check completes; a request in between starts nothing, so ask until one starts.
-		for (let attempt = 0; reviewChecks(t, pr).length < 2 && attempt < 20; attempt++) {
-			await t.sendComment(pr, "@open-ship review", { author: MAINTAINER });
-			await new Promise((resolve) => setTimeout(resolve, 50));
-		}
+		await t.sendComment(pr, "@open-ship review", { author: MAINTAINER });
 		await t.forge.waitFor(() => reviewChecks(t, pr).filter((c) => c.status === "completed").length === 2);
 
 		expect(t.forge.reviews("acme/app", 9)).toHaveLength(2);
+	});
+
+	it("starts a new Review on a request that comes after the Check completed and before the Run ended", async () => {
+		const t = await start();
+		const pr = t.forge.addPullRequest({ repo: "acme/app", number: 10 });
+		const lens = t.lens.hold();
+		await t.sendComment(pr, "@open-ship review", { author: MAINTAINER });
+		await lens.reached;
+		// The completed Check is on the Forge, and its write has not returned, so the Run has not ended.
+		const completing = t.forge.holdNext("updateCheck");
+		lens.release([]);
+		await completing.reached;
+		expect(reviewChecks(t, pr)).toMatchObject([{ status: "completed" }]);
+
+		t.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
+		t.verifier.judge(() => "confirmed");
+		await t.sendComment(pr, "@open-ship review", { author: MAINTAINER });
+		completing.release();
+		await t.forge.waitFor(() => reviewChecks(t, pr).length === 2 && reviewChecks(t, pr).every((c) => c.status === "completed"));
+
+		expect(t.forge.reviews("acme/app", 10)).toHaveLength(2);
 	});
 
 	it("`always` reviews now and on each push; `stop` ends the subscription", async () => {

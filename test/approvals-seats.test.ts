@@ -3,7 +3,6 @@ import { diffOf, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
-
 const REPO = "acme/app";
 
 describe("Approvals Seats and People lists", () => {

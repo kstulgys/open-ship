@@ -5,7 +5,7 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 ## Before you start
 
 - The Instance from [tutorial 01](01-first-review.md), with at least one Review on a pull request in `acme/app`. The GitHub App must be installed on the organization `acme`. The dashboard uses it to check that each person who signs in is a member of `acme`.
-- The clone of [tutorial 01](01-first-review.md), with `open-ship.yml`, `.env` and `.alchemy/`. Change the Instance config as in [Change the Instance config](../hosting.md#change-the-instance-config): edit `open-ship.yml` or `.env`, run `bun src/cli.ts check-config --skip-sandbox`, then run `bun alchemy deploy --stage prod`.
+- The clone of [tutorial 01](01-first-review.md), with `open-ship.yml`, `.env` and `.alchemy/`. Change the Instance config as in [Change the Instance config](../hosting.md#change-the-instance-config). Edit `open-ship.yml` or `.env`, run `bun src/cli.ts check-config --skip-sandbox`, then run `bun alchemy deploy --stage prod`.
 - Membership of the organization `acme`, and write access to `acme/app`.
 - A Claude Pro or Max subscription, for the Personal sign-in in step 6.
 
@@ -27,7 +27,7 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    When the limit is reached, all Agents stop until the first day of the next month. A Run that stops posts a comment on the pull request that names the limit.
 
-   **Done when:** the deploy ends with `Done:`, and `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`. For an amount that is not a number, `check-config` exits with code 1 and prints `spend_limit: must be a number of US dollars, 0 or more`.
+   **Done when:** the deploy ends with `Done:`, and `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`. For an amount that is not a number, `check-config` exits with code 1. It prints `spend_limit: must be a number of US dollars, 0 or more`.
 
 2. Set the Repo Spend limits. In `acme/app`, open a pull request that adds `spend_limits` to `.open-ship/config.yml` (create the file when the Repo has none). `review` and `steward` limit the Spend of one Agent in the Repo for one month. `steward_per_pull_request` limits the Steward Spend on one pull request over its whole life. [Spend limits](../credentials.md#spend-limits) gives the other limits.
 
@@ -69,13 +69,13 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    **Done when:** the page **AI spend** has a row for `acme/app` with a cost in the `Review` column. The page **Reviews** has a row for `acme/app` with 1 or more in the `Reviews` column.
 
-5. Turn on Personal sign-ins. Make a long random secret, and add it to `.env` as `OPEN_SHIP_SIGN_IN_KEY`. The deploy below gives it to the nodes.
+5. Turn on Personal sign-ins. Make a long random secret, and add it to `.env` as `OPEN_SHIP_SIGN_IN_KEY`. The deploy below gives it to the Instance.
 
    ```sh
    echo "OPEN_SHIP_SIGN_IN_KEY=$(openssl rand -base64 32)" >> .env
    ```
 
-   The key encrypts the Personal sign-ins in the Rivet engine. Keep it with your other secrets. In `open-ship.yml`, add `personal_sign_ins`, and give the `lens` Model role a `personal` map. The map names the model that the role calls for each provider of a Personal sign-in. The `verifier` and `steward` roles use the `lens` role, because this Instance config does not map them. Your Instance config can map more Model roles, such as `classifier` from tutorial 05. Give each one a `personal` map too.
+   The key encrypts the Personal sign-ins in the data folder. Keep it with your other secrets. In `open-ship.yml`, add `personal_sign_ins`, and give the `lens` Model role a `personal` map. The map names the model that the role calls for each provider of a Personal sign-in. The `verifier` and `steward` roles use the `lens` role, because this Instance config does not map them. Your Instance config can map more Model roles, such as `classifier` from tutorial 05. Give each one a `personal` map too.
 
    ```yaml
    # open-ship.yml (part): add personal_sign_ins and the personal map of lens, keep the other lines
@@ -95,7 +95,7 @@ This tutorial puts a ceiling on what the Instance from [tutorial 01](01-first-re
 
    > When an automated service uses a consumer subscription, this can break the terms of the provider. This is also true when each person pays only for their own work. Read [Sign in to a model subscription](../credentials/subscription-sign-in.md) before you turn Personal sign-ins on. The "My AI subscription" page tells each Member this before they connect.
 
-   **Done when:** the top of the dashboard shows **My AI subscription**. The page **My AI subscription** shows **Not connected** and says `You have not connected an AI subscription. Until you do, the AI account of this Open Ship pays for the Runs that you cause.` When `.env` has no `OPEN_SHIP_SIGN_IN_KEY`, `check-config` exits with code 1 and prints `sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set; it holds the key of the Personal sign-ins`. Fix it before you deploy.
+   **Done when:** the top of the dashboard shows **My AI subscription**. The page **My AI subscription** shows **Not connected** and says `You have not connected an AI subscription. Until you do, the AI account of this Open Ship pays for the Runs that you cause.` When `.env` has no `OPEN_SHIP_SIGN_IN_KEY`, `check-config` exits with code 1. It prints `sign_in_key_env: the environment variable OPEN_SHIP_SIGN_IN_KEY is not set; it holds the key of the Personal sign-ins`. Fix it before you deploy.
 
 6. Connect your Personal sign-in. On **My AI subscription**, select **Connect Anthropic (Claude Pro/Max)**. Select **Open the sign-in page**, and sign in to Anthropic. Copy the code that Anthropic shows, paste it into the field `Paste the code Anthropic shows after you sign in:`, and select **Send**.
 

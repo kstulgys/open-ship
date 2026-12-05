@@ -4,7 +4,7 @@ Open Ship runs on Bun. Bun runs the Instance, installs the packages and runs the
 
 The code keeps the `node:*` APIs, which Bun supports. The HTTP server and the WebSocket upgrade of the live Run view stay as they were. The Spend ledger and the SQLite storage of pi-durable also stay as they were. Code that starts a JavaScript child process uses `process.execPath` and never starts `node` by name. Vitest stays the test runner and runs under Bun (`bun run test`). A preload in `bunfig.toml` stops `bun test` with a message that names `bun run test`. The image keeps its contract. It serves on port 3000 and runs as the `bun` user (uid 1000). It writes only to `/data`, and it reads `OPEN_SHIP_CONFIG` and `OPEN_SHIP_CONFIG_YAML`. The `node` user of the Node image also had uid 1000. So a data volume of the Node image works with no migration.
 
-We measured these facts on 2026-12-03 with Bun 1.4.5. The two durations (35 s and 252 s) come from the same local computer. Compare them only with each other. On a cloud sandbox with 4 vCPU and 8 GB of memory, the whole suite under Bun takes 140 to 170 s.
+We measured these facts on 2026-12-03 with Bun 1.4.5. The two durations (35 s and 252 s) come from the same local computer. Compare them only with each other. On an Agent37 instance, the whole suite under Bun takes 140 to 170 s.
 
 - `bun src/cli.ts` starts the CLI. `node:sqlite` works under Bun, and the SQLite storage of pi-durable reaches it through chord.
 - `env -i bun -e '<script with require("node:net")>'` works. This is the command of the pi-env bridge of the remote Sandbox backends.

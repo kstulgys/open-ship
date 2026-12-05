@@ -1,10 +1,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { type Browser, DASHBOARD_ENV, type MySignIn, mySignInWrite, signIn, startConnect, waitForMySignIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
-
 
 const ENV = { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 
@@ -138,26 +137,6 @@ describe("My AI subscription with a device code", () => {
 		expect(html).toContain('action="/me/sign-in/connect"');
 	});
 
-	it("sends the same device ID of the Instance at each connect, also after a restart", async () => {
-		const open = await start();
-		const browser = await member(open, "alice");
-		await startConnect(browser, "scripted-sub");
-		open.subscription.approveDevice("alice");
-		await waitForMySignIn(browser, connected);
-
-		await open.restart();
-		await startConnect(browser, "scripted-sub-b");
-		open.subscriptionB.approveDevice("alice-b");
-		await waitForMySignIn(browser, (p) => connected(p) && p.signIn?.provider === "scripted-sub-b");
-
-		const [first, second, ...rest] = [...open.subscription.deviceIds, ...open.subscriptionB.deviceIds];
-		expect(rest).toEqual([]);
-		expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-		expect(second).toBe(first);
-		// The Instance program keeps the ID in the Instance aggregate, not in a file of the data folder.
-		expect(existsSync(join(open.dataDir, "device-id"))).toBe(false);
-	});
-
 	it("drops an open flow at a restart, and the Member can start again", async () => {
 		const open = await start();
 		const browser = await member(open, "alice");
@@ -220,50 +199,17 @@ describe("Replace and disconnect a Personal sign-in", () => {
 		await startConnect(browser, "scripted-sub");
 		open.subscription.approveDevice("alice");
 		await waitForMySignIn(browser, connected);
-		// The Instance program keeps the sign-in in the Instance aggregate, not in a file of the data folder.
 		const file = join(open.dataDir, "personal-sign-ins", "alice.enc");
-		expect((await open.personalSignIns()).stdout).toContain("alice");
+		expect(existsSync(file)).toBe(true);
 		expect((await browser.post("/me/sign-in/disconnect", {})).status).toBe(403);
 
 		expect((await mySignInWrite(browser, "disconnect")).status).toBe(303);
 
 		expect(existsSync(file)).toBe(false);
-		expect((await open.personalSignIns()).stdout).toBe("No Member has a Personal sign-in.\n");
 		expect((await browser.json<MySignIn>("/me/sign-in")).signIn).toBeNull();
 		expect(await mySignInWrite(browser, "disconnect")).toEqual({ status: 409, body: "You have no Personal sign-in." });
 		await commandReview(open, 3, "alice");
 		expect(open.lens.calls).toBe(1);
 		expect(open.subscription.accessTokens).toEqual([]);
-	});
-});
-
-describe("A Personal sign-in that the Member replaces or disconnects", () => {
-	let open: TestInstance;
-	beforeEach(async () => {
-		open = instance = await TestInstance.start({ config: personalSignIns, env: ENV });
-		open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
-	});
-
-	it("pays the next Command Review with the new sign-in after the Member connects another provider", async () => {
-		await open.connectPersonalSignIn("alice", "scripted-sub", "alice-a");
-		await open.connectPersonalSignIn("alice", "scripted-sub-b", "alice-b");
-
-		await commandReview(open, 4, "alice");
-
-		expect(open.subscriptionB.accessTokens).toEqual(["access-alice-b"]);
-		expect(open.subscriptionB.modelIds).toEqual(["scripted"]);
-		expect(open.subscription.accessTokens).toEqual([]);
-		expect(open.lens.calls).toBe(0);
-	});
-
-	it("pays the next Command Review with the Instance Credential after the Member disconnects", async () => {
-		await open.connectPersonalSignIn("alice", "scripted-sub");
-
-		expect(await open.disconnectPersonalSignIn("alice")).toBe(true);
-		await commandReview(open, 5, "alice");
-
-		expect(open.lens.calls).toBe(1);
-		expect(open.subscription.accessTokens).toEqual([]);
-		expect(await open.disconnectPersonalSignIn("alice")).toBe(false);
 	});
 });

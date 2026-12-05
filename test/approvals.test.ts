@@ -3,7 +3,6 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { diffOf, rule } from "./harness/approvals.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
-
 const REPO = "acme/app";
 const POLICY = ".open-ship/approvals.yml";
 

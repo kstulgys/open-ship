@@ -4,15 +4,15 @@ This tutorial continues on the Instance of tutorial 01, on Fly. The Operator tur
 
 ## Before you start
 
-- The Instance and the GitHub App of [tutorial 01](01-first-review.md), and its clone, with `open-ship.yml`, `.env` and `.alchemy/`. Change the Instance config as in [Change the Instance config](../hosting.md#change-the-instance-config): edit `open-ship.yml` or `.env`, run `bun src/cli.ts check-config --skip-sandbox`, then run `bun alchemy deploy --stage prod`.
-- A Sprites token from the Fly account of the Instance. Make it at [sprites.dev/account](https://sprites.dev/account). The nodes of an Instance stack on Fly have no Docker daemon, so the Steward runs its Sandboxes in Fly Sprites. The token comes from the same Fly account, so you need no account with another Sandbox service. The Free plan of Fly allows up to 3 Sprites, and each Steward round uses one (see [Sprites](../steward/remote-sandboxes.md#sprites) for the limits and prices). A Sprites token also works for an Instance stack on a home server of [tutorial 08](08-home-server.md).
+- The Instance and the GitHub App of [tutorial 01](01-first-review.md), and its clone, with `open-ship.yml`, `.env` and `.alchemy/`. Change the Instance config as in [Change the Instance config](../hosting.md#change-the-instance-config). Edit `open-ship.yml` or `.env`, run `bun src/cli.ts check-config --skip-sandbox`, then run `bun alchemy deploy --stage prod`.
+- A Sprites token from the Fly account of the Instance. Make it at [sprites.dev/account](https://sprites.dev/account). A Fly Machine has no Docker daemon, so the Steward runs its Sandboxes in Fly Sprites. The token comes from the same Fly account, so you need no account with another Sandbox service. The Free plan of Fly allows up to 3 Sprites. Each Steward round uses one (see [Sprites](../steward/remote-sandboxes.md#sprites) for the limits and prices). A Sprites token also works for an Instance stack on a home server of [tutorial 08](08-home-server.md).
 - Write access to `acme/app`. The Steward works only on a pull request from a branch in `acme/app` that a person with write access opened.
 - A workflow in `acme/app` that runs the tests on each pull request, such as a GitHub Actions workflow. Its check fails when a test fails. The Steward reads check runs, such as the checks of GitHub Actions. It does not read commit statuses, so a CI that reports only a commit status starts no round.
 - For steps 8 to 10: an npm token that can only read your private packages.
 
 ## Steps
 
-1. Turn on the `sprites` Sandbox backend. This step is for the Operator. Add the Sprites token to `.env`. The next deploy gives it to the nodes:
+1. Turn on the `sprites` Sandbox backend. This step is for the Operator. Add the Sprites token to `.env`. The next deploy gives it to the Instance:
 
    ```sh
    echo "SPRITES_TOKEN=<token>" >> .env
@@ -41,7 +41,7 @@ This tutorial continues on the Instance of tutorial 01, on Fly. The Operator tur
    bun src/cli.ts check-config
    ```
 
-   The last line is `Sandbox backend sprites, environment default: working`, with the git version of the Sprite. When `SPRITES_TOKEN` is not in `.env`, `check-config` exits with code 1 and prints `sandbox.sprites.token_env: the environment variable SPRITES_TOKEN is not set`. Fix it before you deploy.
+   The last line is `Sandbox backend sprites, environment default: working`, with the git version of the Sprite. When `SPRITES_TOKEN` is not in `.env`, `check-config` exits with code 1. It prints `sandbox.sprites.token_env: the environment variable SPRITES_TOKEN is not set`. Fix it before you deploy.
 
 2. Turn on the Steward in `acme/app`, and write the Steward instructions. In one pull request, add the `steward` lines to `.open-ship/config.yml` and add the file `.open-ship/steward.md`. Then merge it. These are the lines for `.open-ship/config.yml`:
 

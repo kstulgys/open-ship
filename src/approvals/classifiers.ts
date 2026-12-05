@@ -1,7 +1,7 @@
 // Custom Classifiers. A Classifier is defined in `.open-ship/classifiers/<name>/def.yml` (with an optional `prompt.md`)
 // on the default branch. A Classifier run is a Run that asks one Model role one question about the head commit of a
-// pull request, inside a time and cost budget, and records the answer (or `error` or `incomplete`) on its
-// `ClassifierRun` aggregate. The `RunClassifier` saga carries a run out (`classifier-sagas.ts`). Rules read the answer as `repo/<name>` or `repo/<name>.<output>`. A Classifier can declare inputs, which
+// pull request, inside a time and cost budget, and stores the answer (or `error` or `incomplete`) as a record for
+// that head commit. Rules read the answer as `repo/<name>` or `repo/<name>.<output>`. A Classifier can declare inputs, which
 // a Rule sets with a call such as `repo/<name>(<input>=<value>)`. Each distinct set of input values is its own run,
 // unless the input's `merge` joins the calls into one run. A Classifier with the `findings` tool posts open Findings as
 // review threads (Rules read them as `repo/<name>.severity`), and one with the `comment` tool posts one comment. A run
@@ -12,16 +12,25 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { arr, int, obj, oneOf, str } from "@earendil-works/pi-schema";
 import { parse } from "yaml";
-import { type AgentBudget, type AgentRequest, type BudgetedResult, defineAgentOutput, defineHostTool, type HostTool } from "../runs/agents.ts";
-import type { Json } from "../shared/json.ts";
-import type { StartRunResult } from "../runs/start.ts";
-import { type RunStop, RunStopError, stopVerb } from "../runs/stops.ts";
+import {
+	defineAgentOutput,
+	defineHostTool,
+	defineWorkflow,
+	type HostTool,
+	type HostToolCall,
+	type DurableRuntime,
+	type Json,
+	RunStopError,
+	type StartRunResult,
+	stopVerb,
+} from "../durable/durable.ts";
 import { type Forge, prOf, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import { upsertMarkedComment } from "../forge/marked-comment.ts";
 import { MODEL_ROLE_NAMES, type ModelRoleName } from "../instance-config/instance-config.ts";
-import { type PaidBy, payerLine } from "../models/models.ts";
+import { payerLine } from "../models/models.ts";
 import { commentableLines } from "../review/diff.ts";
 import { findingId, inlineComment, parseFindingComment, SEVERITIES, SEVERITY_LABELS, type Severity } from "../review/findings.ts";
+import { errorText } from "../shared/errors.ts";
 import { exists } from "../shared/files.ts";
 import {
 	type AnswerValue,
@@ -62,17 +71,6 @@ export type PostingTool = Exclude<ClassifierTool, "code">;
 export const MAX_OPEN_FINDINGS = 16;
 /** The longest text that the `comment` tool posts. */
 export const MAX_COMMENT_CHARS = 5000;
-
-/** What the model reads about each tool with which a Classifier run posts on the pull request, by tool name. */
-export const POSTING_TOOL_DESCRIPTIONS = {
-	post_finding: `Post a Finding on a line of the diff, as a review thread. Each Finding names one problem. The Classifier may have at most ${MAX_OPEN_FINDINGS} open Findings on the pull request; resolve one of yours to post another.`,
-	resolve_finding: "Resolve one of your own open Findings on this pull request, by its ID, when it no longer applies.",
-	reopen_finding: "Open one of your own resolved Findings on this pull request again, by its ID, when it applies again.",
-	post_comment: `Post one comment on the pull request that explains your answer, in Markdown, at most ${MAX_COMMENT_CHARS.toLocaleString("en-US")} characters. A later call replaces the text, and a later run edits the same comment.`,
-} as const;
-
-/** What the model reads about the output tool of a Classifier run. */
-export const CLASSIFICATION_DESCRIPTION = "Submit your answer: one value for each output of the Classifier, then stop. Call it exactly once, at the end.";
 
 export type OutputDefinition =
 	| { readonly type: "criteria" | "ordinal"; readonly values: readonly string[]; readonly description?: string }
@@ -559,7 +557,6 @@ function comparisonError(definition: ClassifierDefinition, output: string | unde
 // ---------------------------------------------------------------------------------------------------------------
 // Classifier runs
 
-
 /** What a Classifier run stores for a head commit. */
 export type ClassifierResult =
 	| {
@@ -578,7 +575,7 @@ type Classification = { answers: { output: string; value: string }[] };
 
 const ClassificationOutput = defineAgentOutput<Classification>({
 	name: "submit_classification",
-	description: CLASSIFICATION_DESCRIPTION,
+	description: "Submit your answer: one value for each output of the Classifier, then stop. Call it exactly once, at the end.",
 	parameters: obj({
 		answers: arr(
 			obj({
@@ -589,8 +586,7 @@ const ClassificationOutput = defineAgentOutput<Classification>({
 	}),
 });
 
-/** What a Classifier run asks: the pull request, the definition, the input values and the tools that may post. */
-export type ClassifierInput = {
+type ClassifierInput = {
 	owner: string;
 	repo: string;
 	number: number;
@@ -599,8 +595,10 @@ export type ClassifierInput = {
 	body: string;
 	baseRef: string;
 	definition: ClassifierDefinition & Json;
-	/** The input values of this run. None for a Classifier with no inputs. */
+	/** The input values of this run. Missing in Runs that started before Classifiers had inputs. */
 	inputs?: RunInputs & Json;
+	/** The record that receives the result. */
+	resultKey: string;
 	/** The tools of the definition that this run may use to post on the pull request. */
 	post?: PostingTool[];
 };
@@ -609,7 +607,7 @@ export type ClassifierInput = {
 export type ClassifierFindingState = { id: string; path: string; line: number; severity: Severity; body: string; open: boolean };
 
 /** What a run's tools asked to post, which the `post` step writes to the pull request when the model is done. */
-export type Staged = { posts: ClassifierFindingState[]; resolve: string[]; reopen: string[]; comment?: string };
+type Staged = { posts: ClassifierFindingState[]; resolve: string[]; reopen: string[]; comment?: string };
 
 /** The data of a run's host tools. */
 type ToolScope = { runName: string; owner: string; repo: string; number: number; name: string; inputs?: RunInputs; post: PostingTool[] };
@@ -634,9 +632,16 @@ export function openClassifierFindings(
 		.map((f) => ({ id: f.id, severity: f.severity, resolvedBy: resolutions[f.id] ?? [] }));
 }
 
+function stagedKey(runName: string): string {
+	return `${runName}/staged`;
+}
+
 function classifierCommentMarker(name: string): string {
 	return `<!-- open-ship-classifier-comment: ${name} -->`;
 }
+
+/** `checkout`: relative to the checkout folder of the Instance (absolute in Runs that started before), as for a Review. */
+type ClassifierState = { checkout: string | null; result: ClassifierResult | null };
 
 export interface ClassifierRequest {
 	readonly pr: PullRequestRef;
@@ -658,54 +663,13 @@ export interface ClassifierRequest {
 	readonly post?: readonly PostingTool[];
 }
 
-/** Where the Classifier runs of an Instance are kept: the `ClassifierRun` and `ClassifierFindings` aggregates. */
-export interface ClassifierRunStore {
-	/**
-	 * Start the run `name`, unless a run of that name exists. The Payer is decided first, from `payer` and the Model
-	 * roles of the run; `spendStopped` is asked only when a model call can go to the Instance Credential.
-	 */
-	start(run: {
-		readonly name: string;
-		readonly pr: PullRequestRef;
-		readonly headSha: string;
-		readonly input: ClassifierInput;
-		readonly roles: readonly ModelRoleName[];
-		readonly payer?: string;
-		readonly spendStopped?: () => Promise<boolean>;
-	}): Promise<StartRunResult>;
-	/** What the tools of a run staged to post; `null` when they staged nothing. */
-	staged(runName: string): Promise<Staged | null>;
-	/** Replace what the tools of a run staged to post. */
-	stage(runName: string, staged: Staged): Promise<void>;
-	/** The result that the run `runName` stored; `null` while it has none. */
-	result(runName: string): Promise<ClassifierResult | null>;
-	/** The Findings of `classifierFindingsKey`; `null` when the Classifier posted none. */
-	findings(key: string): Promise<ClassifierFindingState[] | null>;
-	recordFindings(key: string, findings: readonly ClassifierFindingState[]): Promise<void>;
-}
-
-/** One Classifier run, as its steps see it. */
-export interface ClassifierRunContext {
-	readonly runName: string;
-	readonly input: ClassifierInput;
-	/** What pays for the model calls of the run, as decided when it started. */
-	readonly paidBy: PaidBy;
-	/** The Instance clock, in epoch milliseconds. */
-	now(): number;
-	/**
-	 * Run the agent of the run inside its budget. A Spend limit, a 402 or a rejected
-	 * Personal sign-in throws a `RunStopError`.
-	 */
-	agentWithin<T>(key: string, request: AgentRequest<T>, budget: AgentBudget): Promise<BudgetedResult<T>>;
-}
-
 export interface ClassifierEngineOptions {
 	/** Folder for read-only checkouts of head commits. Each run removes its own when it ends. */
 	readonly checkoutDir: string;
 	/** The Model roles the Instance config maps. A Classifier whose role is not mapped gives `error`. */
 	readonly roles: ReadonlySet<ModelRoleName>;
-	/** Where the runs are kept. */
-	readonly store: ClassifierRunStore;
+	/** Called when a run stored its result, so the Policy is evaluated again. */
+	readonly onDone?: (pr: PullRequestRef, headSha: string, runName: string) => Promise<unknown>;
 }
 
 /** The Run name of a Classifier on a head commit, for one definition, one set of input values and one round. */
@@ -715,28 +679,13 @@ export function classifierRunName(pr: PullRequestRef, name: string, headSha: str
 	return round <= 1 ? base : `${base}/rerun-${round - 1}`;
 }
 
-/** What an Approvals evaluation reads of the Classifier runs: the stored result of a run, and the Findings of a Classifier call. */
-export type ClassifierRecords = Pick<ClassifierRunStore, "result" | "findings">;
-
-/** The result of a run that a stop ended: the Approvals Check shows the reason. */
-export function stoppedResult(stop: RunStop): ClassifierResult {
-	return { status: "error", reason: stop.reason === "spend" ? `Spend limit: ${stop.message}` : stop.message };
+/** The record that holds a Classifier run's result. */
+export function classifierResultKey(runName: string): string {
+	return `${runName}/result`;
 }
 
-/** The result of a run whose step still failed after its retries. */
-export function unfinishedResult(error: string): ClassifierResult {
-	return { status: "error", reason: `the run did not finish: ${error}` };
-}
-
-export type ClassifierEngine = ReturnType<typeof createClassifierEngine>;
-
-/**
- * The steps of the Classifier runs of an Instance, which the `RunClassifier` saga carries out: `prepare`, `classify`,
- * `post`, and `stopped` or `clean` at the end. Each step is safe to run again after a restart.
- */
 export function createClassifierEngine(forge: Forge, options: ClassifierEngineOptions) {
-	const { store } = options;
-	const folderOf = (runName: string) => join(options.checkoutDir, checkoutName(runName));
+	const checkoutOf = (state: ClassifierState) => (state.checkout === null ? null : resolve(options.checkoutDir, state.checkout));
 
 	/** Post the staged Findings that have no thread yet in one review, and resolve or reopen the threads the run asked for. */
 	async function postFindings(pr: PullRequestRef, headSha: string, name: string, staged: Staged, runName: string): Promise<void> {
@@ -774,20 +723,23 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 	}
 
 	/**
-	 * Change what the run staged to post. `change` gets the staged changes and the Findings that the Classifier posted
-	 * before this run, and returns the text for the model, or throws to refuse and change nothing.
+	 * Change the staged record of the run in one read-modify-write. `change` gets the staged changes and the Findings that
+	 * the Classifier posted before this run, and returns the text for the model, or throws to refuse and change nothing.
 	 */
-	async function stage(scope: ToolScope, change: (staged: Staged, posted: readonly ClassifierFindingState[]) => string): Promise<string> {
-		const posted = (await store.findings(findingsKeyOf(scope))) ?? [];
-		const staged = structuredClone((await store.staged(scope.runName)) ?? emptyStaged());
-		const text = change(staged, posted);
-		await store.stage(scope.runName, staged);
+	async function stage(call: HostToolCall, scope: ToolScope, change: (staged: Staged, posted: readonly ClassifierFindingState[]) => string): Promise<string> {
+		const posted = ((await call.readRecord(findingsKeyOf(scope))) ?? []) as ClassifierFindingState[];
+		let text = "";
+		await call.updateRecord(stagedKey(scope.runName), (value) => {
+			const staged = (value ?? emptyStaged()) as Staged;
+			text = change(staged, posted);
+			return staged as unknown as Json;
+		});
 		return text;
 	}
 
 	const postFinding = defineHostTool<{ path: string; line: number; severity: Severity; body: string }>({
 		name: "post_finding",
-		description: POSTING_TOOL_DESCRIPTIONS.post_finding,
+		description: `Post a Finding on a line of the diff, as a review thread. Each Finding names one problem. The Classifier may have at most ${MAX_OPEN_FINDINGS} open Findings on the pull request; resolve one of yours to post another.`,
 		parameters: obj({
 			path: str({ description: "File path relative to the repository root" }),
 			line: int({ description: "A line of the new version of the file that the diff adds or shows" }),
@@ -806,7 +758,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 			}
 			const finding = { path: args.path, line: args.line, severity: args.severity, body };
 			const id = findingId(scope.runName, finding);
-			return stage(scope, (staged, posted) => {
+			return stage(call, scope, (staged, posted) => {
 				if (staged.posts.some((f) => f.id === id)) return `You posted this Finding already: ${id}.`;
 				const open = openAfter(posted, staged);
 				if (open.size >= MAX_OPEN_FINDINGS) {
@@ -820,12 +772,12 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 
 	const resolveFinding = defineHostTool<{ id: string }>({
 		name: "resolve_finding",
-		description: POSTING_TOOL_DESCRIPTIONS.resolve_finding,
+		description: "Resolve one of your own open Findings on this pull request, by its ID, when it no longer applies.",
 		parameters: obj({ id: str({ description: "The Finding ID, such as f-1a2b3c4d" }) }),
 		async execute(args, call) {
 			const scope = call.scope as unknown as ToolScope;
 			const id = String(args.id ?? "").trim().toLowerCase();
-			return stage(scope, (staged, posted) => {
+			return stage(call, scope, (staged, posted) => {
 				const index = staged.posts.findIndex((f) => f.id === id);
 				if (index >= 0) {
 					staged.posts.splice(index, 1);
@@ -841,12 +793,12 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 
 	const reopenFinding = defineHostTool<{ id: string }>({
 		name: "reopen_finding",
-		description: POSTING_TOOL_DESCRIPTIONS.reopen_finding,
+		description: "Open one of your own resolved Findings on this pull request again, by its ID, when it applies again.",
 		parameters: obj({ id: str({ description: "The Finding ID, such as f-1a2b3c4d" }) }),
 		async execute(args, call) {
 			const scope = call.scope as unknown as ToolScope;
 			const id = String(args.id ?? "").trim().toLowerCase();
-			return stage(scope, (staged, posted) => {
+			return stage(call, scope, (staged, posted) => {
 				if (!posted.some((f) => f.id === id)) throw new Error(`Refused: ${id} is not a Finding of this Classifier on this pull request.`);
 				const open = openAfter(posted, staged);
 				if (open.has(id)) return `Finding ${id} is open.`;
@@ -864,7 +816,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 
 	const commentTool = defineHostTool<{ text: string }>({
 		name: "post_comment",
-		description: POSTING_TOOL_DESCRIPTIONS.post_comment,
+		description: `Post one comment on the pull request that explains your answer, in Markdown, at most ${MAX_COMMENT_CHARS.toLocaleString("en-US")} characters. A later call replaces the text, and a later run edits the same comment.`,
 		parameters: obj({ text: str({ description: "The comment, in Markdown" }) }),
 		async execute(args, call) {
 			const scope = call.scope as unknown as ToolScope;
@@ -874,30 +826,152 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 			if (text.length > MAX_COMMENT_CHARS) {
 				throw new Error(`Refused: the comment has ${text.length.toLocaleString("en-US")} characters, and ${MAX_COMMENT_CHARS.toLocaleString("en-US")} is the most. Nothing was posted.`);
 			}
-			return stage(scope, (staged) => {
+			return stage(call, scope, (staged) => {
 				staged.comment = text;
 				return "The comment is posted when you submit your answer.";
 			});
 		},
 	});
 
-	/** The checkout of a run whose Classifier has the `code` tool. */
-	const checkoutOf = (run: ClassifierRunContext) => ((run.input.definition as ClassifierDefinition).tools.includes("code") ? folderOf(run.runName) : undefined);
+	const workflow = defineWorkflow<ClassifierInput, ClassifierState>({
+		name: "openship.classifier",
+		version: 1,
+		start: "start",
+		initial: () => ({ checkout: null, result: null }),
+		spend: {
+			account: (input) => ({ agent: "approvals", repo: `${input.owner}/${input.repo}`, pullRequest: input.number, baseRef: input.baseRef }),
+			roles: (input) => [(input.definition as ClassifierDefinition).model],
+			free: ["start", "post", "done"],
+			async stop(input, state, run, stop) {
+				if (state.checkout !== null) await removeCheckout(checkoutOf(state)!);
+				const reason = stop.reason === "spend" ? `Spend limit: ${stop.message}` : stop.message;
+				if (stop.reason !== "spend") {
+					// The Approvals Check shows only "error", so say why on the pull request: once for each head commit.
+					const marker = `<!-- open-ship-classifier-stop: ${input.headSha} ${stop.reason} -->`;
+					if (!(await forge.listComments(prOf(input))).some((c) => c.body.includes(marker))) {
+						await forge.postComment(prOf(input), `**Open Ship** ${stopVerb(stop)} a Classifier run: ${stop.message}\n\n${marker}`);
+					}
+				}
+				await run.writeRecord(input.resultKey, { status: "error", reason });
+				await options.onDone?.(prOf(input), input.headSha, run.runName);
+			},
+		},
+		// A step that still fails after its retries gives `error`, as a run with no answer does, and the Policy is evaluated again.
+		async fail(input, state, run, error) {
+			// The `start` step can fail in the download, before its state names the checkout.
+			await removeCheckout(join(options.checkoutDir, checkoutName(run.runName)));
+			if (state.checkout !== null) await removeCheckout(checkoutOf(state)!);
+			// The `done` step can fail after it stored the answer: keep that answer.
+			if ((await run.readRecord(input.resultKey)) === null) {
+				await run.writeRecord(input.resultKey, { status: "error", reason: `the run did not finish: ${errorText(error)}` });
+			}
+			await options.onDone?.(prOf(input), input.headSha, run.runName);
+		},
+		steps: {
+			async start(input, state, run) {
+				const definition = input.definition as ClassifierDefinition;
+				if (!options.roles.has(definition.model)) {
+					const result: ClassifierResult = { status: "error", reason: `the Model role ${definition.model} is not set in the Instance config` };
+					return { next: "done", state: { ...state, result } };
+				}
+				if (!definition.tools.includes("code")) return { next: "classify", state };
+				const name = checkoutName(run.runName);
+				const folder = join(options.checkoutDir, name);
+				const ready = `${folder}.ready`;
+				if (!(await exists(ready))) {
+					await rm(folder, { recursive: true, force: true });
+					await mkdir(folder, { recursive: true });
+					await forge.downloadCommit({ owner: input.owner, name: input.repo }, input.headSha, folder);
+					await writeFile(ready, input.headSha);
+				}
+				return { next: "classify", state: { ...state, checkout: name } };
+			},
+
+			async classify(input, state, run) {
+				const definition = input.definition as ClassifierDefinition;
+				const post = input.post ?? [];
+				const tools = [...(post.includes("findings") ? findingTools : []), ...(post.includes("comment") ? [commentTool] : [])];
+				let result: ClassifierResult;
+				try {
+					const diff = await forge.getPullRequestDiff(prOf(input));
+					const own = post.includes("findings")
+						? ((await run.readRecord(classifierFindingsKey(prOf(input), definition.name, input.inputs))) as ClassifierFindingState[] | null)
+						: null;
+					const scope: ToolScope = {
+						runName: run.runName,
+						owner: input.owner,
+						repo: input.repo,
+						number: input.number,
+						name: definition.name,
+						...(input.inputs !== undefined && { inputs: input.inputs }),
+						post,
+					};
+					const answer = await run.agentWithin(
+						"classifier",
+						{
+							role: definition.model,
+							instructions: classifierInstructions(definition, state.checkout !== null, post),
+							prompt: classifierPrompt(input, definition, diff, own),
+							output: ClassificationOutput,
+							...(state.checkout !== null && { checkout: checkoutOf(state)! }),
+							...(tools.length > 0 && { tools, scope: scope as unknown as Json }),
+							maxTurns: 40,
+						},
+						{ timeMs: definition.budget.timeSeconds * 1000, costUsd: definition.budget.costUsd },
+					);
+					if (answer.stopped === "time") result = { status: "error", reason: `the run took longer than its budget of ${definition.budget.timeSeconds} s` };
+					else if (answer.stopped === "cost") result = { status: "incomplete", reason: `the run passed its budget of $${definition.budget.costUsd}` };
+					else if (!answer.value) result = { status: "incomplete", reason: "the run ended with no answer" };
+					else result = checkAnswer(definition, answer.value, payerLine(run.paidBy));
+				} catch (error) {
+					if (error instanceof RunStopError) throw error;
+					result = { status: "error", reason: `the run failed: ${(error as Error).message}` };
+				}
+				if (result.status === "answered") result = { ...result, at: run.now(), ...(post.includes("findings") && { findingsTool: true }) };
+				return { next: post.length > 0 ? "post" : "done", state: { ...state, result } };
+			},
+
+			// What the tools staged goes to the pull request now. Each write first looks for what an earlier attempt wrote.
+			async post(input, state, run) {
+				const definition = input.definition as ClassifierDefinition;
+				const post = input.post ?? [];
+				const staged = (await run.readRecord(stagedKey(run.runName))) as Staged | null;
+				if (staged !== null) {
+					const pr = prOf(input);
+					if (post.includes("findings")) await postFindings(pr, input.headSha, definition.name, staged, run.runName);
+					if (post.includes("comment") && staged.comment !== undefined) {
+						await postClassifierComment(pr, input.headSha, definition.name, staged.comment);
+					}
+					// The Findings record changes last, so that an attempt that stops early posts the rest again.
+					if (post.includes("findings")) {
+						await run.updateRecord(classifierFindingsKey(pr, definition.name, input.inputs), (value) => applyStaged((value ?? []) as ClassifierFindingState[], staged) as unknown as Json);
+					}
+				}
+				return { next: "done", state };
+			},
+
+			async done(input, state, run) {
+				if (state.checkout !== null) await removeCheckout(checkoutOf(state)!);
+				await run.writeRecord(input.resultKey, (state.result ?? { status: "error", reason: "no result" }) as Json);
+				await options.onDone?.(prOf(input), input.headSha, run.runName);
+				return { done: true };
+			},
+		},
+	});
 
 	return {
-		/** The host tools of Classifier runs: the Classifier sagas give them to the agent of each run. */
+		workflows: [workflow],
+		outputs: [ClassificationOutput],
+		/** The host tools of Classifier runs: register them with the Durable runtime. */
 		tools: [...findingTools, commentTool],
-
 		/** Start the run of a Classifier on a head commit, unless it exists. */
-		start(request: ClassifierRequest, spendStopped?: () => Promise<boolean>): Promise<StartRunResult> {
+		start(runtime: DurableRuntime, request: ClassifierRequest, spendStopped?: () => Promise<boolean>): Promise<StartRunResult> {
 			const { pr, definition } = request;
 			const name = classifierRunName(pr, definition.name, request.headSha, definition.hash, request.round, request.inputs);
-			return store.start({
+			return runtime.startRun(workflow, {
 				name,
-				pr,
-				headSha: request.headSha,
-				roles: [definition.model],
-				...(request.payer !== undefined && { payer: request.payer }),
+				requestId: `${name}/start`,
+				payer: request.payer,
 				...(spendStopped && { spendStopped }),
 				input: {
 					owner: pr.repo.owner,
@@ -909,106 +983,11 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 					baseRef: request.baseRef,
 					definition: definition as ClassifierDefinition & Json,
 					...(request.inputs !== undefined && Object.keys(request.inputs).length > 0 && { inputs: request.inputs as RunInputs & Json }),
+					resultKey: classifierResultKey(name),
 					...(request.post !== undefined && request.post.length > 0 && { post: [...request.post] }),
 				},
 			});
 		},
-
-		/**
-		 * The first step: an `error` result when the Model role of the Classifier is not mapped, or the checkout of the
-		 * head commit for a Classifier with the `code` tool. `null`: the run asks the model next.
-		 */
-		async prepare(run: ClassifierRunContext): Promise<ClassifierResult | null> {
-			const definition = run.input.definition as ClassifierDefinition;
-			if (!options.roles.has(definition.model)) return { status: "error", reason: `the Model role ${definition.model} is not set in the Instance config` };
-			const folder = checkoutOf(run);
-			if (folder === undefined) return null;
-			const ready = `${folder}.ready`;
-			if (!(await exists(ready))) {
-				await rm(folder, { recursive: true, force: true });
-				await mkdir(folder, { recursive: true });
-				await forge.downloadCommit({ owner: run.input.owner, name: run.input.repo }, run.input.headSha, folder);
-				await writeFile(ready, run.input.headSha);
-			}
-			return null;
-		},
-
-		/** Ask the model of the Classifier inside the time and cost budget, and check its answer. */
-		async classify(run: ClassifierRunContext): Promise<ClassifierResult> {
-			const { input } = run;
-			const definition = input.definition as ClassifierDefinition;
-			const post = input.post ?? [];
-			const checkout = checkoutOf(run);
-			const tools = [...(post.includes("findings") ? findingTools : []), ...(post.includes("comment") ? [commentTool] : [])];
-			let result: ClassifierResult;
-			try {
-				const diff = await forge.getPullRequestDiff(prOf(input));
-				const own = post.includes("findings") ? await store.findings(classifierFindingsKey(prOf(input), definition.name, input.inputs)) : null;
-				const scope: ToolScope = {
-					runName: run.runName,
-					owner: input.owner,
-					repo: input.repo,
-					number: input.number,
-					name: definition.name,
-					...(input.inputs !== undefined && { inputs: input.inputs }),
-					post,
-				};
-				const answer = await run.agentWithin(
-					"classifier",
-					{
-						role: definition.model,
-						instructions: classifierInstructions(definition, checkout !== undefined, post),
-						prompt: classifierPrompt(input, definition, diff, own),
-						output: ClassificationOutput,
-						...(checkout !== undefined && { checkout }),
-						...(tools.length > 0 && { tools, scope: scope as unknown as Json }),
-						maxTurns: 40,
-					},
-					{ timeMs: definition.budget.timeSeconds * 1000, costUsd: definition.budget.costUsd },
-				);
-				if (answer.stopped === "time") result = { status: "error", reason: `the run took longer than its budget of ${definition.budget.timeSeconds} s` };
-				else if (answer.stopped === "cost") result = { status: "incomplete", reason: `the run passed its budget of $${definition.budget.costUsd}` };
-				else if (!answer.value) result = { status: "incomplete", reason: "the run ended with no answer" };
-				else result = checkAnswer(definition, answer.value, payerLine(run.paidBy));
-			} catch (error) {
-				if (error instanceof RunStopError) throw error;
-				result = { status: "error", reason: `the run failed: ${(error as Error).message}` };
-			}
-			if (result.status === "answered") result = { ...result, at: run.now(), ...(post.includes("findings") && { findingsTool: true }) };
-			return result;
-		},
-
-		/** What the tools staged goes to the pull request now. Each write first looks for what an earlier attempt wrote. */
-		async post(run: ClassifierRunContext): Promise<void> {
-			const { input } = run;
-			const definition = input.definition as ClassifierDefinition;
-			const post = input.post ?? [];
-			if (post.length === 0) return;
-			const staged = await store.staged(run.runName);
-			if (staged === null) return;
-			const pr = prOf(input);
-			if (post.includes("findings")) await postFindings(pr, input.headSha, definition.name, staged, run.runName);
-			if (post.includes("comment") && staged.comment !== undefined) await postClassifierComment(pr, input.headSha, definition.name, staged.comment);
-			// The Findings record changes last, so that an attempt that stops early posts the rest again.
-			if (post.includes("findings")) {
-				const key = classifierFindingsKey(pr, definition.name, input.inputs);
-				await store.recordFindings(key, applyStaged((await store.findings(key)) ?? [], staged));
-			}
-		},
-
-		/** Clean up a run that a stop ended, and say why on the pull request: once for each head commit. */
-		async stopped(run: ClassifierRunContext, stop: RunStop): Promise<void> {
-			await removeCheckout(folderOf(run.runName));
-			if (stop.reason === "spend") return;
-			// The Approvals Check shows only "error", so say why on the pull request.
-			const marker = `<!-- open-ship-classifier-stop: ${run.input.headSha} ${stop.reason} -->`;
-			if (!(await forge.listComments(prOf(run.input))).some((c) => c.body.includes(marker))) {
-				await forge.postComment(prOf(run.input), `**Open Ship** ${stopVerb(stop)} a Classifier run: ${stop.message}\n\n${marker}`);
-			}
-		},
-
-		/** Remove the checkout of a run, if it has one. */
-		clean: (runName: string): Promise<void> => removeCheckout(folderOf(runName)),
 	};
 }
 

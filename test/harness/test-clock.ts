@@ -1,4 +1,4 @@
-import type { Clock } from "../../src/shared/clock.ts";
+import type { Clock } from "../../src/durable/durable.ts";
 
 /**
  * A clock that tests can move forward. It runs with the system clock, plus every `advance`. A timer fires after its
@@ -8,7 +8,6 @@ import type { Clock } from "../../src/shared/clock.ts";
 export class TestClock implements Clock {
 	#offset = 0;
 	readonly #timers = new Set<{ due: number; fire: () => void }>();
-	readonly #followers = new Set<(ms: number) => void>();
 
 	now(): number {
 		return Date.now() + this.#offset;
@@ -30,16 +29,9 @@ export class TestClock implements Clock {
 		return disarm;
 	}
 
-	/** Call `follower` with each move of the clock, such as the Effect test clock of the Instance program. Returns a stop function. */
-	follow(follower: (ms: number) => void): () => void {
-		this.#followers.add(follower);
-		return () => void this.#followers.delete(follower);
-	}
-
 	/** Move the clock forward by `ms` and fire each timer that is due. */
 	advance(ms: number): void {
 		this.#offset += ms;
-		for (const follower of this.#followers) follower(ms);
 		const now = this.now();
 		for (const timer of [...this.#timers]) if (timer.due <= now) timer.fire();
 	}

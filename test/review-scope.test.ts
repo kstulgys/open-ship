@@ -3,7 +3,6 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { findingsMessage } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
-
 // A later automatic Review covers only the change since the last Review, when the head commit of that Review is an
 // ancestor of the new head commit. Commands, re-runs, a Review level change and a rewritten branch give a full Review.
 
@@ -212,4 +211,3 @@ describe("A later automatic Review", () => {
 		expect(approvals.output?.summary).toContain("`open-ship/code_review`: fail");
 	});
 });
-

@@ -6,23 +6,26 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = join(import.meta.dirname, "..");
 
-// The Instance runs on Bun (ADR 0010). packageManager, engines.bun and the Bun types must name the same Bun version, so
-// that the code is checked against the Bun that runs it. A version bump changes all of them.
+// The Instance runs on Bun (ADR 0010). The image tag, packageManager, engines.bun and the Bun types must name the same
+// Bun version, so that the image runs the Bun that the code is checked against. A version bump changes all of them.
 describe("Bun version", () => {
-	async function readPackageJson() {
-		return JSON.parse(await readFile(join(ROOT, "package.json"), "utf8"));
+	async function readImageVersionAndPackageJson() {
+		const dockerfile = await readFile(join(ROOT, "Dockerfile"), "utf8");
+		const pkg = JSON.parse(await readFile(join(ROOT, "package.json"), "utf8"));
+		const image = /^FROM oven\/bun:(\d+\.\d+\.\d+)-slim$/m.exec(dockerfile)?.[1];
+		return { image, pkg };
 	}
 
-	it("names one Bun version in packageManager, engines.bun and @types/bun", async () => {
-		const pkg = await readPackageJson();
-		const version = /^bun@(\d+\.\d+\.\d+)$/.exec(pkg.packageManager)?.[1];
-		expect(version, "the Bun version of packageManager").toMatch(/^\d+\.\d+\.\d+$/);
-		expect(pkg.engines).toEqual({ bun: `>=${version}` });
-		expect(pkg.devDependencies["@types/bun"]).toBe(version);
+	it("names the image's Bun version in packageManager, engines.bun and @types/bun", async () => {
+		const { image, pkg } = await readImageVersionAndPackageJson();
+		expect(image, "the FROM line of the Dockerfile").toMatch(/^\d+\.\d+\.\d+$/);
+		expect(pkg.packageManager).toBe(`bun@${image}`);
+		expect(pkg.engines).toEqual({ bun: `>=${image}` });
+		expect(pkg.devDependencies["@types/bun"]).toBe(image);
 	});
 
 	it("has no Node types", async () => {
-		const pkg = await readPackageJson();
+		const { pkg } = await readImageVersionAndPackageJson();
 		expect(pkg.devDependencies).not.toHaveProperty("@types/node");
 	});
 });

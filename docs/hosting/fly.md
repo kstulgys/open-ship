@@ -1,13 +1,15 @@
 # Fly
 
-With `OPEN_SHIP_HOST=fly`, the Instance stack runs on Fly.io. The Rivet engine runs on Fly Machines with a volume each, and keeps its object data in a Tigris bucket. The pool of nodes runs on Fly Machines, and the server is a Fly app at `https://<app>.fly.dev`. Fly builds the images, so your computer needs no Docker. [Tutorial 01](../tutorials/01-first-review.md) follows these steps.
+With `OPEN_SHIP_HOST=fly`, the Instance stack runs on Fly.io. It is one Fly app with one Machine that runs the release image. A Fly volume of 1 GB at `/data`. The Instance is at `https://<app>.fly.dev`. The deploy makes the name of the app from the stack, the stage and an ID. It prints the URL as `url`. Fly pulls the image, so your computer needs no Docker. [Tutorial 01](../tutorials/01-first-review.md) follows these steps.
+
+The Machine has the default size of Fly, `shared-cpu-1x` with 256 MB of memory. It does not stop when it is idle. A Run goes on in the background after the webhook that started it.
 
 ## Before you start
 
 - A Fly account with a card on file.
 - A Fly organization token in `FLY_API_TOKEN`. Make one in the Fly dashboard under **Tokens**, or with `fly tokens create org`.
 - Bun 1.4.5 or later, and git.
-- A clone of this repository at the release tag, with `bun install` done (see [What an Instance stack needs](../hosting.md#what-an-instance-stack-needs)).
+- A clone of this repository at the release tag, with `bun install` done (see [What the stack needs](../hosting.md#what-the-stack-needs)). The Machine runs the image of the version in `package.json` of the clone, such as `ghcr.io/kstulgys/open-ship:0.5.0`. `OPEN_SHIP_IMAGE` names another image.
 
 ## Deploy
 
@@ -20,9 +22,9 @@ With `OPEN_SHIP_HOST=fly`, the Instance stack runs on Fly.io. The Rivet engine r
    echo "ANTHROPIC_API_KEY=<key>" >> .env
    ```
 
-   `OPEN_SHIP_REGION` sets the Fly region of the server, such as `ams`. The default is `iad`.
+   `OPEN_SHIP_REGION` sets the Fly region of the Machine and its volume, such as `ams`. The default is `iad`.
 
-2. Write `open-ship.yml` with no `github` block, and deploy once to learn the URL of the server:
+2. Write `open-ship.yml` with no `github` block, and deploy once to learn the URL of the Instance:
 
    ```sh
    bun alchemy deploy --stage prod
@@ -34,15 +36,15 @@ With `OPEN_SHIP_HOST=fly`, the Instance stack runs on Fly.io. The Rivet engine r
 
    **Done when:** `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`.
 
-To change the Instance config, see [Change the Instance config](../hosting.md#change-the-instance-config). Each secret of the deploy becomes a secret of the Fly app, out of the Machine config. To read the `RIVET_*` values for `import-0.3`, see [Reach the Instance stack from your computer](../hosting.md#reach-the-instance-stack-from-your-computer): on Fly, `RIVET_ENDPOINT` is the public URL of the Rivet engine.
+To change the Instance config, see [Change the Instance config](../hosting.md#change-the-instance-config). Each secret of the deploy becomes a secret of the Fly app, out of the Machine config. The Machine restarts when a secret changes. The log of the Instance is on the page of the app in the Fly dashboard.
 
 ## The Steward on Fly
 
-A Fly Machine has no Docker daemon, so the Steward runs its Sandboxes off the nodes. The `sprites` backend runs each round in a Fly Sprite, with a Sprites token from the same Fly account (see [Sprites](../steward/remote-sandboxes.md#sprites)). [Tutorial 03](../tutorials/03-steward.md) turns it on. For E2B or a remote Sandbox service, see [Remote Sandboxes](../steward/remote-sandboxes.md).
+A Fly Machine has no Docker daemon, so the Steward runs its Sandboxes off the Instance host. The `sprites` backend runs each round in a Fly Sprite. It uses a Sprites token from the same Fly account (see [Sprites](../steward/remote-sandboxes.md#sprites)). [Tutorial 03](../tutorials/03-steward.md) turns it on. For E2B, a remote Docker host or a remote Sandbox service, see [Remote Sandboxes](../steward/remote-sandboxes.md).
 
 ## Remove the stack
 
-The stage `prod` is protected, so a destroy keeps the Rivet engine and its storage. To remove everything, deploy once with another list of protected stages, then destroy:
+The stage `prod` is protected, so a destroy keeps the app, the Machine and the volume. To remove everything, deploy once with another list of protected stages, then destroy:
 
 ```sh
 OPEN_SHIP_PROTECTED_STAGES=none bun alchemy deploy --stage prod

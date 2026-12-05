@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, normalize } from "node:path";
 import { parseArgs } from "node:util";
-import { assetFiles } from "../src/dashboard/assets.ts";
+import { ASSET_FILES } from "../src/dashboard/assets.ts";
 import { escapeHtml } from "../src/shared/html.ts";
 import type { Fixture } from "./dashboard-fixtures/fixture.ts";
 import { fixtures as layout } from "./dashboard-fixtures/layout.ts";
@@ -33,7 +33,7 @@ function fileName(fixture: Fixture): string {
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, "assets"), { recursive: true });
-for (const asset of assetFiles()) writeFileSync(join(out, asset.path), asset.body);
+for (const asset of ASSET_FILES) writeFileSync(join(out, asset.path), asset.body);
 for (const fixture of FIXTURES) writeFileSync(join(out, fileName(fixture)), fixture.html());
 const links = FIXTURES.map((f) => `<li><a href="${fileName(f)}">${escapeHtml(f.page)}: ${escapeHtml(f.state)}</a></li>`).join("");
 writeFileSync(join(out, "index.html"), `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Dashboard fixtures</title></head><body><h1>Dashboard fixtures</h1><ul>${links}</ul></body></html>`);

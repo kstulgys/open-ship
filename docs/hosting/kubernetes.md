@@ -1,23 +1,76 @@
-# Kubernetes, AWS and GCP
+# Kubernetes
 
-Alchemy can run a Rivet engine and its pool on Kubernetes, AWS and GCP. This repository does not test these clouds. A move to one of them is not a one-line change: it takes these edits in your clone.
+Run one Pod with a persistent volume: a StatefulSet with `replicas: 1`. A StatefulSet stops the old Pod before it starts the new one. So two Instances never write to the volume at the same time (see [Run one replica only](../hosting.md#run-one-replica-only)). This repository does not test Kubernetes. The steps use the prebuilt image (see [Prebuilt image](../hosting.md#prebuilt-image)). An image that you build and push to your own registry also works.
 
-1. Add the Alchemy package of the cloud at the version of the other `@alchemy.run/*` packages in `package.json`: `@alchemy.run/kubernetes`, `@alchemy.run/aws` or `@alchemy.run/gcp`. Then run `bun install`.
-2. In `alchemy.run.ts`, add the providers of that package to `providers`, as `Fly.providers()` is there.
-3. In `src/stack/host.ts`, add a host name to `HOSTS`.
-4. In `src/stack/instance-pool.ts`, add a Rivet engine for that host name to `controlPlanes` and a pool to `pools`, from the table below. Give the Rivet engine `image: ENGINE_IMAGE`, as the other hosts do, so that it has the version of `rivetkit`. The pools of Alchemy in the table do not install pi-env on the nodes, so a Steward round with a daemon Sandbox backend (`e2b`, `sprites`, `remote`) fails there. To run one, build the pool as `src/stack/node-pools.ts` builds the Fly, Hetzner and Rivet Cloud pools: install `@earendil-works/pi-env` beside `rivetkit`, and set `OPEN_SHIP_PI_ENV_PACKAGE` to its folder.
-5. Add a page for the host to `HOST_PAGES` in `test/tutorials.test.ts`, and write that page under `docs/hosting/`. CI fails until each host in `HOSTS` has a page.
-6. Decide where the HTTP server of the Instance runs. `alchemy.run.ts` runs it on Docker for `docker`, on Hetzner for `hetzner`, and on Fly for every other host. With no change there, the new host needs `FLY_API_TOKEN` too.
+1. Create the GitHub App with `setup` on your computer. Give it the public URL that the Ingress of step 5 will have (see [On your computer: `setup`](../configure.md#on-your-computer-setup)). In the Instance config, replace `private_key_file` with `private_key_env: GITHUB_APP_PRIVATE_KEY`. Replace `webhook_secret_file` with `webhook_secret_env: GITHUB_WEBHOOK_SECRET`, as [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack) shows.
 
-| Cloud | Rivet engine | Pool |
-|---|---|---|
-| Kubernetes | `RivetKubernetes.StatefulSetControlPlane` | `RivetKubernetes.DeploymentPool` |
-| AWS | `RivetAWS.EcsControlPlane` or `RivetAWS.Ec2ControlPlane` | `RivetAWS.EcsPool` or `RivetAWS.Ec2Pool` |
-| GCP | `RivetGCP.ComputeEngineControlPlane` | `RivetGCP.ComputeEnginePool` or `RivetGCP.CloudRunPool` |
-| Railway (nodes only) | Rivet Cloud (see [Rivet Cloud](rivet-cloud.md#nodes-on-railway)) | `RivetRailway.ServicePool` |
+2. Put the keys in a Secret, with the model API key:
 
-Import each one from `@alchemy.run/rivet/<Cloud>`, such as `@alchemy.run/rivet/Kubernetes`. Then deploy with the new host:
+   ```sh
+   kubectl create secret generic open-ship \
+     --from-literal=ANTHROPIC_API_KEY=<key> \
+     --from-file=GITHUB_APP_PRIVATE_KEY=data/github-app/private-key.pem \
+     --from-file=GITHUB_WEBHOOK_SECRET=data/github-app/webhook-secret
+   ```
 
-```sh
-OPEN_SHIP_HOST=<new host> bun alchemy deploy --stage prod
-```
+3. Put the Instance config in a ConfigMap. Set `data_dir: /data` in it, so that the data folder is the volume:
+
+   ```sh
+   kubectl create configmap open-ship --from-file=open-ship.yml
+   ```
+
+4. Apply the StatefulSet:
+
+   ```yaml
+   apiVersion: apps/v1
+   kind: StatefulSet
+   metadata:
+     name: open-ship
+   spec:
+     replicas: 1 # One replica only. See "Run one replica only".
+     serviceName: open-ship
+     selector:
+       matchLabels: { app: open-ship }
+     template:
+       metadata:
+         labels: { app: open-ship }
+       spec:
+         securityContext:
+           runAsNonRoot: true
+           runAsUser: 1000
+           fsGroup: 1000
+         containers:
+           - name: open-ship
+             image: ghcr.io/kstulgys/open-ship:0.5.0
+             ports: [{ containerPort: 3000 }]
+             env:
+               - { name: OPEN_SHIP_CONFIG, value: /config/open-ship.yml }
+             envFrom:
+               - secretRef: { name: open-ship } # ANTHROPIC_API_KEY, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET
+             readinessProbe:
+               httpGet: { path: /healthz, port: 3000 }
+             securityContext:
+               readOnlyRootFilesystem: true
+               allowPrivilegeEscalation: false
+             volumeMounts:
+               - { name: data, mountPath: /data }
+               - { name: config, mountPath: /config, readOnly: true }
+         volumes:
+           - name: config
+             configMap: { name: open-ship } # key: open-ship.yml
+     volumeClaimTemplates:
+       - metadata:
+           name: data
+         spec:
+           accessModes: [ReadWriteOnce]
+           resources:
+             requests: { storage: 1Gi }
+   ```
+
+   **Done when:** `kubectl get pods` shows `open-ship-0` as `Running`, and `kubectl logs open-ship-0` shows `Open Ship listening on`.
+
+5. Add a Service for port 3000, and an Ingress with TLS at the public URL of step 1.
+
+   **Done when:** `curl <public URL>/healthz` answers `{"status":"ok"}`.
+
+To change the Instance config, update the ConfigMap or the Secret. Then restart the Pod with `kubectl rollout restart statefulset open-ship`. To deploy a new release, read its release notes, change the tag in `image`, and apply the StatefulSet again. The Pod has no Docker daemon, so the Steward needs a Sandbox off the cluster (see [Remote Sandboxes](../steward/remote-sandboxes.md)). To back up the volume, see [On Kubernetes](backup.md#on-kubernetes).

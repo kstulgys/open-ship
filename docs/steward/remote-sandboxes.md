@@ -33,7 +33,7 @@ sandbox:
 
 ## E2B
 
-The `e2b` backend runs each round of a Steward session in an [E2B](https://e2b.dev) Sandbox. It needs no Docker daemon, so it works on Railway, Fly and Kubernetes (see [ADR 0006](../adr/0006-sandboxes-off-the-instance-host.md)). Make an E2B API key in your E2B account and put it in the Instance environment:
+The `e2b` backend runs each round of a Steward session in an [E2B](https://e2b.dev) Sandbox. It needs no Docker daemon, so it works on Fly, Hetzner and Kubernetes (see [ADR 0006](../adr/0006-sandboxes-off-the-instance-host.md)). Make an E2B API key in your E2B account and put it in the Instance environment:
 
 ```yaml
 sandbox:
@@ -69,7 +69,7 @@ sandbox:
 
 ## Sprites
 
-The `sprites` backend runs each round of a Steward session in a [Fly Sprite](https://docs.fly.io/sprites/): a Firecracker microVM that Fly runs. It needs no Docker daemon and no second vendor for an Instance on Fly, because the Sprites token comes from the same Fly account (see [ADR 0007](../adr/0007-sprites-second-hosted-sandbox-backend.md)). Make a Sprites token at [sprites.dev/account](https://sprites.dev/account) and put it in the environment of the deploy, such as in `.env` of the clone (`SPRITES_TOKEN=<token>`):
+The `sprites` backend runs each round of a Steward session in a [Fly Sprite](https://docs.fly.io/sprites/): a Firecracker microVM that Fly runs. It needs no Docker daemon and no second vendor for an Instance on Fly, because the Sprites token comes from the same Fly account (see [ADR 0007](../adr/0007-sprites-second-hosted-sandbox-backend.md)). Make a Sprites token at [sprites.dev/account](https://sprites.dev/account) and put it in the Instance environment, for example with `fly secrets set SPRITES_TOKEN=<token>`:
 
 ```yaml
 sandbox:

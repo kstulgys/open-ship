@@ -82,8 +82,6 @@ export class FakeRemoteSandboxes {
 	refuseCreates = 0;
 	/** How many of the next destroy requests get 500 and remove nothing, as a service with an outage answers. */
 	refuseDestroys = 0;
-	/** When set, the service holds at most this many Sandboxes, and answers 429 to the create of another one. */
-	sandboxLimit: number | undefined;
 	/** The `Retry-After` header of a 429 answer; `undefined` sends none. */
 	retryAfter: string | undefined = "60";
 	/** Each create request with the status of its answer, in order. A 429 is here and not in `created`. */
@@ -190,9 +188,8 @@ export class FakeRemoteSandboxes {
 			if (size !== undefined && !(FAKE_REMOTE_SIZES as readonly string[]).includes(size)) {
 				return send(response, 400, { error: `unknown sandbox size ${String(size)}` });
 			}
-			const full = this.sandboxLimit !== undefined && !this.#sandboxes.has(id) && this.#sandboxes.size >= this.sandboxLimit;
-			if (this.refuseCreates > 0 || full) {
-				if (!full) this.refuseCreates--;
+			if (this.refuseCreates > 0) {
+				this.refuseCreates--;
 				this.createRequests.push({ id, status: 429, at: this.now() });
 				const headers: Record<string, string> = this.retryAfter === undefined ? {} : { "retry-after": this.retryAfter };
 				return send(response, 429, { error: "sandbox limit reached" }, headers);

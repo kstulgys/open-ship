@@ -8,7 +8,6 @@
 // socket to a terminal in the E2B Sandbox where the daemon runs. The terminal is in raw mode, so the bytes of the pi-env protocol pass unchanged.
 import type { Socket } from "node:net";
 import { join } from "node:path";
-import type * as E2bModule from "e2b";
 import type { ConnectionOpts, Sandbox as E2bSandbox } from "e2b";
 import type { SandboxBackendSettingsByName } from "../instance-config/instance-config.ts";
 import type { Raw, Validator } from "../instance-config/validator.ts";
@@ -72,42 +71,16 @@ function readE2b(v: Validator, sandbox: Raw): SandboxBackendSettingsByName["e2b"
 	return key && { backend: "e2b", e2b: { apiKeyEnv: key.env, apiKey: key.value, domain } };
 }
 
-/**
- * The fixed variables of each command, except the home folder. The variables of the Sandbox environment come first, so
- * these win.
- */
+/** The fixed variables of each command. The variables of the Sandbox environment come first, so these win. */
 const E2B_ENV = {
 	PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+	HOME: "/root",
 	LANG: "C.UTF-8",
 	GIT_TERMINAL_PROMPT: "0",
 };
 const USER = "root";
-/** The fixed paths of every E2B Sandbox, under `root`: `""` in E2B. */
-function layoutUnder(root: string): SandboxLayout {
-	return {
-		home: `${root}/root`,
-		workspace: `${root}${WORKSPACE}`,
-		daemon: `${root}${DAEMON_PATH}`,
-		tmp: `${root}/tmp`,
-		ready: `${root}${READY_FILE}`,
-	};
-}
-
-/** The parts of the E2B SDK that the driver calls. */
-export type E2bSdk = Pick<typeof E2bModule, "Sandbox" | "CommandExitError" | "FileNotFoundError">;
-
-/**
- * Where the e2b driver finds E2B: the SDK, and the folder where the fixed paths of a Sandbox start. In E2B the paths
- * start at `/`. The fake E2B of the tests gives each Sandbox a folder on the test host.
- */
-export interface E2bPlatform {
-	readonly sdk: () => Promise<E2bSdk>;
-	readonly root: (id: string) => string;
-}
-
-/** E2B itself. */
-const E2B_PLATFORM: E2bPlatform = { sdk: () => import("e2b"), root: () => "" };
-
+/** The fixed paths of every E2B Sandbox. */
+const LAYOUT: SandboxLayout = { home: E2B_ENV.HOME, workspace: WORKSPACE, daemon: DAEMON_PATH, tmp: "/tmp", ready: READY_FILE };
 /** The metadata key of an E2B Sandbox that holds the Sandbox id that Open Ship gave it. `find` looks for it. */
 const ID_KEY = "open-ship.sandbox";
 /**
@@ -121,12 +94,9 @@ const LIFETIME_MS = 60 * 60 * 1000;
 /** How often Open Ship extends the E2B timeout of a Sandbox that a round uses, at most. */
 const KEEP_ALIVE_MS = 10 * 60 * 1000;
 
-export function e2bDriver(e2b: E2bSettings, dataDir: string, platform: E2bPlatform = E2B_PLATFORM): SandboxDriver {
+export function e2bDriver(e2b: E2bSettings, dataDir: string): SandboxDriver {
 	const connection: ConnectionOpts = { apiKey: e2b.apiKey, ...(e2b.domain !== undefined && { domain: e2b.domain }) };
-	const { sdk } = platform;
-	const layoutOf = (id: string) => layoutUnder(platform.root(id));
-	/** The fixed variables of each command in Sandbox `id`. */
-	const fixed = (id: string) => ({ ...E2B_ENV, HOME: layoutOf(id).home });
+	const sdk = () => import("e2b");
 	const bridges = bridgeSockets(join(dataDir, "e2b"));
 	/**
 	 * The connected E2B Sandbox of each Sandbox id that this process started or found, so a later call does not wait for
@@ -159,7 +129,7 @@ export function e2bDriver(e2b: E2bSettings, dataDir: string, platform: E2bPlatfo
 	/** Keep `sandbox` as the E2B Sandbox of `id`, and start the bridge socket of the coding tools. */
 	async function keep(id: string, sandbox: E2bSandbox): Promise<void> {
 		connected.set(id, sandbox);
-		sockets.set(id, await bridges.ensure(id, (socket) => serveDaemon(socket, sandbox.sandboxId, layoutOf(id))));
+		sockets.set(id, await bridges.ensure(id, (socket) => serveDaemon(socket, sandbox.sandboxId)));
 	}
 
 	/** The connected E2B Sandbox of `id`; it throws when there is none. */
@@ -173,7 +143,7 @@ export function e2bDriver(e2b: E2bSettings, dataDir: string, platform: E2bPlatfo
 	 * One pi-env client on `socket`: start the daemon in a terminal of the E2B Sandbox, then pass bytes both ways. The
 	 * client's bytes wait until the daemon prints its sync line, because the terminal is not in raw mode before that.
 	 */
-	async function serveDaemon(socket: Socket, sandboxId: string, layout: SandboxLayout): Promise<void> {
+	async function serveDaemon(socket: Socket, sandboxId: string): Promise<void> {
 		const first = await daemonRequest(socket);
 		const { token } = first;
 		const { Sandbox } = await sdk();
@@ -206,7 +176,7 @@ export function e2bDriver(e2b: E2bSettings, dataDir: string, platform: E2bPlatfo
 			cols: 200,
 			rows: 50,
 			user: USER,
-			cwd: layout.workspace,
+			cwd: WORKSPACE,
 			timeoutMs: 0,
 			onData: (data) => {
 				socket.write(data);
@@ -227,7 +197,7 @@ export function e2bDriver(e2b: E2bSettings, dataDir: string, platform: E2bPlatfo
 			sandbox.pty.kill(terminal.pid).catch(() => undefined);
 		});
 		socket.resume();
-		await sandbox.pty.sendInput(terminal.pid, Buffer.from(`stty raw -echo -iexten; exec ${layout.daemon} ${first.line}\n`));
+		await sandbox.pty.sendInput(terminal.pid, Buffer.from(`stty raw -echo -iexten; exec ${DAEMON_PATH} ${first.line}\n`));
 		terminal.wait().then(
 			() => socket.end(),
 			() => socket.end(),
@@ -277,7 +247,7 @@ export function e2bDriver(e2b: E2bSettings, dataDir: string, platform: E2bPlatfo
 				const r = await sandbox.commands.run(argv.map(shellQuote).join(" "), {
 					cwd: options.cwd,
 					user: USER,
-					envs: { ...options.env, ...fixed(id) },
+					envs: { ...options.env, ...E2B_ENV },
 					shell: ["/bin/sh", "-c"],
 					timeoutMs: 0,
 				});
@@ -312,7 +282,7 @@ export function e2bDriver(e2b: E2bSettings, dataDir: string, platform: E2bPlatfo
 				await Sandbox.kill(sandboxId, connection);
 			}
 		},
-		layout: async (id) => layoutOf(id),
+		layout: async () => LAYOUT,
 		target(id, layout, environment) {
 			const socket = sockets.get(id);
 			if (socket === undefined) throw new Error(`The E2B Sandbox of Sandbox ${id} is not connected`);
@@ -320,7 +290,7 @@ export function e2bDriver(e2b: E2bSettings, dataDir: string, platform: E2bPlatfo
 				kind: "daemon",
 				id: `sandbox:e2b:${id}`,
 				cwd: layout.workspace,
-				env: { ...environment.env, ...fixed(id) },
+				env: { ...environment.env, ...E2B_ENV },
 				command: bridgeCommand(socket),
 			};
 		},

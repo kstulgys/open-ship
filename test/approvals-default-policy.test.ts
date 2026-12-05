@@ -5,7 +5,6 @@ import { diffOf, rule } from "./harness/approvals.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
-
 const REPO = "acme/app";
 
 /** The Policy that the Control plane writes for Approvals "On": Open Ship approves when the Review leaves no Important Finding open. */

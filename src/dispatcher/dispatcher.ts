@@ -28,11 +28,11 @@ import {
 	type ReviewCommentEvent,
 	type ReviewEvent,
 } from "../forge/webhooks.ts";
-import type { SignalRunResult } from "../runs/start.ts";
+import type { SignalRunResult } from "../durable/durable.ts";
 import { type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
 import { createAgentGate } from "./agent-gate.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
-import { botLogin, type LoadedRepoConfig, REPO_CONFIG_PATH, type RepoConfig, type RepoConfigLoader, spendLimitsOf } from "../repo-config/repo-config.ts";
+import { botLogin, type LoadedRepoConfig, REPO_CONFIG_PATH, type RepoConfig, type RepoConfigLoader } from "../repo-config/repo-config.ts";
 import { REVIEW_CHECK_NAME, SKIPPED_SUFFIX } from "../review/review.ts";
 import type { ReviewStart } from "../review/start.ts";
 import { postSpendNotice, type RepoSpendLimits, type SpendAccount, type SpendGuard } from "../spend/spend.ts";
@@ -50,7 +50,7 @@ export interface DispatchTargets {
 	setReviewSubscription(pr: PullRequestRef, payer: string | null): Promise<void>;
 	/**
 	 * Start a Steward session on a pull request: a person with write access asked, or the Repo config's Steward mode.
-	 * The Steward session calls `spendStopped` only when the Instance Credential may pay for it.
+	 * The Durable runtime calls `spendStopped` only when the Instance Credential may pay for it.
 	 */
 	startSteward(request: StewardRequest, spendStopped: SpendStopped): Promise<StewardRequestResult>;
 	/** Send an event to the Steward session of a pull request, when one runs; `no-run` when none runs. */
@@ -116,17 +116,6 @@ const SHA = /^[0-9a-f]{7,40}$/i;
 
 /** Check conclusions that the Steward tries to fix. */
 const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "startup_failure"]);
-
-/**
- * Whether the Dispatcher acts on nothing in `event`, whatever the Instance config and the Repo config say: a check run
- * that did not fail or belongs to no pull request, or a comment on an issue.
- */
-export function surelyIgnored(event: ForgeEvent): boolean {
-	if (event.kind === "unhandled") return true;
-	if (event.kind === "check_run.completed") return !FAILED_CONCLUSIONS.has(event.conclusion) || event.pullRequests.length === 0;
-	if ("isPullRequest" in event) return !event.isPullRequest;
-	return false;
-}
 
 /** The mode of `@open-ship review [once|always|stop|off|pause]`, or `undefined` for other arguments. */
 export function reviewCommandMode(args: string): ReviewCommandMode | undefined {
@@ -294,7 +283,7 @@ export function createDispatcher(options: {
 		const { baseRef, headSha } = event.pullRequest;
 		const config = await repoConfig(event.repo, baseRef);
 		if (await stewardOff(ref, config, baseRef)) return;
-		const limits = spendLimitsOf(config);
+		const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
 		// The person who added the label pays for the whole session.
 		await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.sender.login }, baseRef, headSha, limits);
 	}
@@ -357,7 +346,7 @@ export function createDispatcher(options: {
 			const pr = await forge.getPullRequest(ref);
 			const config = await repoConfig(event.repo, pr.baseRef);
 			if (await stewardOff(ref, config, pr.baseRef)) return "refused";
-			const limits = spendLimitsOf(config);
+			const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
 			// The commenter pays for the whole session.
 			const result = await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.comment.author }, pr.baseRef, pr.headSha, limits);
 			// The Steward refuses a fork, a bot's pull request, a closed pull request and an author without write access.

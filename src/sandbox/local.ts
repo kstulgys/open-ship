@@ -36,10 +36,6 @@ export const localDefinition: SandboxBackendDefinition<"local"> = {
 			`WARNING: sandbox.backend is local. Steward sessions run model commands on this host as the Instance user, with no isolation. ` +
 				`That code can read the data folder (${dataDir}) and the Instance environment, including the GitHub App private key. ` +
 				"Use the docker backend outside development and tests.",
-			// Each node keeps the Sandbox folders in its own data folder, and a Run can move to another node.
-			"WARNING: The local backend does not run on an Instance stack. Each node keeps its Sandboxes in its own data folder, " +
-				"so a Run that moves to another node loses its Sandbox, and the node images of Fly, Hetzner and Rivet Cloud have no git. " +
-				"On an Instance stack, use docker (on the Docker host), sprites, e2b or remote.",
 		];
 		const offline = [...settings.environments.values()].filter((e) => e.network === "off").map((e) => e.name);
 		if (offline.length > 0) {

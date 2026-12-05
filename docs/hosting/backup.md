@@ -1,49 +1,87 @@
-# Back up and restore an Instance stack
+# Back up and restore the data folder
 
-The Rivet engine of the Instance stack holds all state of the Instance: the Runs, the Spend, the Personal sign-ins and the sign-in keys of the dashboard. Its storage depends on the host. The deploy also keeps the state of the stack on your computer: the folder `.alchemy/`, which needs `ALCHEMY_STATE_PASSPHRASE` to read its secrets. On each host, back up these four with the storage:
+The data folder holds all state of the Instance. It has the Runs, the Spend ledger and the GitHub App keys that the setup page wrote. It has the encrypted Subscription sign-ins and Personal sign-ins, and the signing key of dashboard sessions. It also has the device ID that some sign-in flows send, and the Setup token until setup ends. It is on the volume at `/data`. A copy of the volume moves the Instance to a new host. On the new host, the Runs that were in progress when the Instance stopped continue from where they stopped.
 
-- `.alchemy/` in the clone,
-- `.env` and `open-ship.yml`,
-- `ALCHEMY_STATE_PASSPHRASE`, in a secret manager,
-- the sign-in key in `OPEN_SHIP_SIGN_IN_KEY`, when the Instance has Personal sign-ins. A restored Instance with another key cannot open them.
+Stop the Instance before you copy the volume. A copy of a running SQLite file can be inconsistent. A Run keeps the paths of its files relative to the data folder. So a Review in progress continues on the copy.
 
-Without `.alchemy/`, a deploy does not know the resources of the stack, and it makes new ones.
+Start the restored Instance only after the old one has stopped for good. Move the public URL to the new host. Two Instances that run at the same time on copies of the volume both answer each webhook.
+
+On an Instance stack, also keep the clone with `open-ship.yml`, `.env` and `.alchemy/`, and the passphrase of the state. A later deploy or destroy of the stack needs them.
 
 ## On Docker
 
-The engine keeps its data in the Docker volume of the resource `RivetData`, mounted at `/var/lib/rivet`. Stop the engine while you copy the volume, because a copy of a volume that the engine writes can be inconsistent. Run these commands on the machine, in the clone:
+The deploy of the Docker host prints the names of the container and the volume as `container` and `volume`. Run these commands on the machine of the stack:
 
 ```sh
-engine=$(docker service ls -q --filter label=alchemy::stage=prod --filter label=alchemy::id=RivetEngine)
-volume=$(docker volume ls -q --filter label=alchemy::stage=prod --filter label=alchemy::id=RivetData)
-
 # Back up
-docker service scale "$engine=0"
-docker run --rm -v "$volume":/data:ro -v "$PWD":/backup alpine tar czf /backup/rivet-data.tgz -C /data .
-docker service scale "$engine=1"
-tar czf stack-state.tgz .alchemy .env open-ship.yml
+docker stop <container>
+docker run --rm -v <volume>:/data:ro -v "$PWD":/backup alpine tar czf /backup/open-ship-data.tgz -C /data .
+docker start <container>
 ```
 
-To restore on the same machine, stop the engine, put the copy back, and start it:
+To restore on a new machine, deploy the stack there with the same `open-ship.yml` and `.env`. Follow [Docker on one machine](docker.md) tells. Then copy the backup into the new volume:
 
 ```sh
-docker service scale "$engine=0"
-docker run --rm -v "$volume":/data -v "$PWD":/backup:ro alpine sh -c 'rm -rf /data/* && tar xzpf /backup/rivet-data.tgz -C /data'
-docker service scale "$engine=1"
+# Restore, with the names that the new deploy printed
+docker stop <container>
+docker run --rm -v <volume>:/data -v "$PWD":/backup:ro alpine sh -c 'rm -rf /data/* && tar xzpf /backup/open-ship-data.tgz -C /data'
+docker start <container>
 ```
 
-The Runs that were in progress continue from where they stopped. The server of the stack keeps no state that a restore needs.
+The local CI script `scripts/ci.sh` runs the same `tar` commands on a Docker volume in `test/image/smoke.sh`.
 
-Release 0.4.0 has no tested way to move a Docker stack to a new machine. The maintainers have not restored `.alchemy/` on a machine where its resources do not exist. Keep the old machine until a later release gives the steps.
+You can move an Instance that runs the image of 0.3 to the Docker host of the stack. Back up its volume as above, and keep `data_dir` of its Instance config as it was, such as `data_dir: /data`. Then deploy the stack with that Instance config, and restore the backup into the new volume. The Instance reads the data folder of 0.3 as it is. The Instance config of 0.3 can name key files on the volume, such as `/data/github-app/private-key.pem`. `check-config` on your computer cannot read them, so check `/healthz` after the deploy.
 
 ## On Fly
 
-Each engine Machine has a Fly volume, and the engine keeps its object data in a Tigris bucket of the stack. Fly takes a daily snapshot of each volume and keeps it for 5 days. To restore, make a volume from a snapshot in the Fly dashboard, and attach it in place of the old one. Keep `.alchemy/` and the passphrase: the deploy needs them to update the stack.
+Fly takes a snapshot of each volume once a day. To take one now, use `flyctl` with the name of the app that the deploy printed:
+
+```sh
+fly volumes list -a <app>
+fly volumes snapshots create <volume id>
+```
+
+To restore, make a new volume from a snapshot with `fly volumes create --snapshot-id <snapshot id>`. The Instance stack does not manage that volume. Copy its files into the volume of the stack. Or attach it to the Machine in place of the old one. This repository does not test a restore on Fly.
 
 ## On Hetzner
 
-The engine keeps its data on a Hetzner Volume. Take a snapshot of the Volume, or turn on backups for its server, in the Hetzner console. Keep `.alchemy/` and the passphrase: the deploy needs them to update the stack.
+Hetzner Cloud makes no snapshot of a volume, so copy the data folder over SSH. The deploy made the server with an SSH key of its own. To sign in with yours, reset the root password of the server in the Hetzner Console, and add your key. Then stop the Instance, copy the volume, and start the Instance:
 
-## On Rivet Cloud
+```sh
+# Back up
+ssh root@<server address> 'systemctl stop open-ship && tar czf - -C /mnt/open-ship-data . ; systemctl start open-ship' > open-ship-data.tgz
 
-Rivet Cloud runs the Rivet engine, its storage and its backups. Keep `.alchemy/` and the passphrase: the deploy needs them to update the server on Fly and the pool.
+# Restore, on the server of a new deploy
+ssh root@<server address> 'systemctl stop open-ship && tar xzpf - -C /mnt/open-ship-data ; systemctl start open-ship' < open-ship-data.tgz
+```
+
+The volume of a protected stage stays after a destroy of the server. This repository does not test a backup on Hetzner.
+
+## With Docker Compose
+
+The [VPS with Docker Compose page](compose.md) keeps the data in the named volume `open-ship-data`. Run these commands in the folder of the Instance:
+
+```sh
+# Back up
+docker compose stop
+docker run --rm -v open-ship-data:/data:ro -v "$PWD":/backup alpine tar czf /backup/open-ship-data.tgz -C /data .
+docker compose start
+
+# Restore on the new host, in a folder with compose.yaml, Caddyfile, .env and open-ship.yml
+docker compose create
+docker run --rm -v open-ship-data:/data -v "$PWD":/backup:ro alpine tar xzpf /backup/open-ship-data.tgz -C /data
+docker compose up -d
+```
+
+`docker compose create` makes the volume and the containers, and starts nothing. With the `docker` Sandbox backend, do step 1 of [The Steward with Docker Compose](compose.md#the-steward-with-docker-compose) again on the new host.
+
+The `compose.yaml` at the root of this repository keeps the data in the folder `./data`. Back it up with `sudo tar czf open-ship-data.tgz -C data .` while the Instance is stopped. Restore it with `mkdir data && sudo tar xzpf open-ship-data.tgz -C data && sudo chown -R 1000:1000 data`.
+
+## On Kubernetes
+
+Scale the StatefulSet to 0, then copy the volume or take a VolumeSnapshot. Scale it to 1 again after the copy:
+
+```sh
+kubectl scale statefulset open-ship --replicas=0
+kubectl scale statefulset open-ship --replicas=1
+```
