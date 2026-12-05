@@ -1,6 +1,6 @@
 {
   "name": "open-ship",
-  "version": "0.0.0",
+  "version": "0.5.0",
   "private": true,
   "description": "Self-hosted Review, Steward and Approvals agents for GitHub pull requests",
   "license": "MIT",

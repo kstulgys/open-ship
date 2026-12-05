@@ -65,6 +65,29 @@ describe("ADR 0010: the Instance runs on Bun", () => {
 	});
 });
 
+describe("ADR 0012: the Instance runs as one process on SQLite again, and Alchemy only deploys it", () => {
+	it("exists, and each relative link in it leads to a file", () => {
+		const text = adrText("0012");
+		expect(text).toMatch(/^# The Instance runs as one process on SQLite again, and Alchemy only deploys it\n/);
+		for (const target of relativeLinks(text)) expect(existsSync(resolve(ADR_DIR, target)), target).toBe(true);
+	});
+
+	it("links to ADR 0001, which holds again, and to ADR 0011, which it supersedes", () => {
+		const links = relativeLinks(adrText("0012"));
+		expect(links).toContain(adrFile("0001"));
+		expect(links).toContain(adrFile("0011"));
+	});
+
+	it("is linked from the first lines of ADR 0011, which says that it is superseded", () => {
+		const target = adrFile("0012");
+		expect(target, "ADR 0012").toBeDefined();
+		const [title, , superseded] = adrText("0011").split("\n");
+		expect(title).toBe("# Open Ship is an Alchemy program, and its Runs live on Rivet");
+		expect(superseded).toMatch(/^Superseded by \[ADR 0012\]/);
+		expect(relativeLinks(superseded!)).toContain(target);
+	});
+});
+
 describe("the glossary", () => {
 	it.each(["Control plane", "Token broker", "Proxy sign-in", "Sandbox service"])("defines %s, with an Avoid line", (term) => {
 		const glossary = readFileSync(join(ROOT, "GLOSSARY.md"), "utf8");

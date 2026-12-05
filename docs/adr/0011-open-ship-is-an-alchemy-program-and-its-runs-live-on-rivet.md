@@ -1,5 +1,7 @@
 # Open Ship is an Alchemy program, and its Runs live on Rivet
 
+Superseded by [ADR 0012](0012-the-instance-runs-as-one-process-on-sqlite-again-and-alchemy-only-deploys-it.md) on 2026-12-05: Open Ship 0.5.0 runs as one process on SQLite again, and Alchemy only deploys it.
+
 Open Ship is one Alchemy program, written with Effect, and Rivet Durable Objects hold its Runs. Before, an Instance was one Bun process with all Run state in pi-durable on one SQLite file ([ADR 0001](0001-one-instance-per-team-on-sqlite.md)). It ran as one replica, a deploy stopped every Run, and Open Ship Cloud needed one VM for each Customer. The durable state is an `@alchemy.run/domain` model of aggregates, policies and sagas. Each Run is a saga, an AI session, or both. A Review, a Classifier run, an Approvals evaluation and a Policy change Run are each a saga. A Steward session is an aggregate that starts a short saga for each look, round, update and end. The agents of a Run are `@alchemy.run/ai` sessions on the Pi harness. Rivet Durable Objects host the model and the agents, on a pool of one or more nodes, and a Run continues on another node after a restart or a deploy. An Operator deploys an Instance stack with `bun alchemy deploy`. The stack file names where the Rivet engine and its pool run. The Instance config, the Repo config, the Policy files, the Commands, the Checks and the protocols of the Token broker, the Proxy sign-in and the Remote Sandbox stay as they were.
 
 The decisions at the gate on 2026-12-03:
