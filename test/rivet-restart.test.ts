@@ -131,6 +131,9 @@ it("continues a Steward round that a restart cuts off, and pushes its fix once",
 	forge.setRepoConfig(REPO, { review: { trigger: "manual" }, steward: { mode: "manual" } });
 	const pr = await forge.addGitPullRequest({ repo: REPO, number: 2, baseRef: "release" }, { base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } });
 	forge.addCheckFailure(REPO, pr.headSha, { name: "test", log: "FAIL test/sum.test.ts > sum of no values\nexpected 1 to be 0" });
+	// A reply that the Review test queued and no request took must not answer the round.
+	models.clearReplies();
+	const before = models.requests.length;
 	// The round edits the file; its next model call waits for an answer that never comes.
 	models.replyWithToolCall("edit", { path: "src/sum.ts", edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }] });
 	const fixing = models.hold(1);
@@ -138,7 +141,10 @@ it("continues a Steward round that a restart cuts off, and pushes its fix once",
 	expect(await sendWebhook("issue_comment", issueCommentPayload(pr, "@open-ship steward", { login: "alice", type: "User" }, 701), "delivery-2")).toBe(202);
 	let reached = false;
 	void fixing.reached.then(() => (reached = true));
-	await engine.until(() => reached, 120_000, "the second model call of the Steward round");
+	await engine.until(() => reached, 120_000, "the second model call of the Steward round").catch((error: Error) => {
+		const said = forge.comments(REPO, pr.number).map((c) => c.body).join("\n---\n");
+		throw new Error(`${error.message.slice(0, 200)}\n${models.requests.length - before} model requests of the round. Comments:\n${said}`);
+	});
 
 	await stopProcess(node);
 	models.replyWithToolCall("push", { message: "Start the sum at 0" });
