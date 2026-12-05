@@ -3,7 +3,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
-import { ENGINE_IMAGE } from "../src/stack/instance-pool.ts";
+import { ENGINE_IMAGE } from "../src/stack/engine-image.ts";
 import { PI_ENV_PACKAGE, rivetCloudNodeDockerfile } from "../src/stack/node-pools.ts";
 import { alchemyPoolHost } from "../src/stack/pool-host.js";
 import { isProtectedStage, secretNames } from "../src/stack/host.ts";

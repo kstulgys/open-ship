@@ -17,10 +17,12 @@ import { ENGINE_IMAGE } from "./engine-image.ts";
 import { FlyPool, HetznerPool, RivetCloudPool } from "./node-pools.ts";
 import { type HostName, hostName, isProtectedStage, nodeCount, protectedStages } from "./host.ts";
 
-export { ENGINE_IMAGE };
 /** The port of the control plane API on the Docker host: OPEN_SHIP_RIVET_PORT, 6420 when it is not set. */
 const rivetPort = Config.Int("OPEN_SHIP_RIVET_PORT").pipe(Config.withDefault(6420));
-/** The Fly region or the Hetzner location: OPEN_SHIP_REGION, the Alchemy default of the host when it is not set. */
+/**
+ * The Fly region or the Hetzner location of the Rivet engine and of the nodes: OPEN_SHIP_REGION, the default of the
+ * host when it is not set.
+ */
 const region = Config.String("OPEN_SHIP_REGION").pipe(Config.withDefault(undefined));
 
 const controlPlanes = {
@@ -50,17 +52,18 @@ export const InstanceControlPlane: Layer.Layer<Rivet.Cluster, never, any> = Laye
 	}),
 ).pipe(Layer.orDie);
 
+/** The pool of nodes on each host. The nodes of Fly and Hetzner go to the region of the Rivet engine. */
 const pools = {
-	docker: (replicas: number) => DockerPool("Nodes", { replicas }),
-	fly: (replicas: number) => FlyPool("Nodes", { replicas }),
-	hetzner: (replicas: number) => HetznerPool("Nodes", { replicas }),
-	"rivet-cloud": (nodeCount: number) => RivetCloudPool("Nodes", { nodeCount }),
-} satisfies Record<HostName, (nodes: number) => Layer.Layer<PoolHost, never, any>>;
+	docker: (replicas: number) => Effect.succeed(DockerPool("Nodes", { replicas })),
+	fly: (replicas: number) => Effect.map(region, (region) => FlyPool("Nodes", { replicas, ...(region === undefined ? {} : { region }) })),
+	hetzner: (replicas: number) => Effect.map(region, (location) => HetznerPool("Nodes", { replicas, ...(location === undefined ? {} : { location }) })),
+	"rivet-cloud": (nodeCount: number) => Effect.succeed(RivetCloudPool("Nodes", { nodeCount })),
+} satisfies Record<HostName, (nodes: number) => Effect.Effect<Layer.Layer<PoolHost, never, any>, any, any>>;
 
 /** The pool of nodes that runs every Durable Object of the Instance program. OPEN_SHIP_NODES sets its size. */
 export const InstancePool: Layer.Layer<PoolHost, never, any> = Layer.unwrap(
 	Effect.gen(function* () {
-		const pool: Layer.Layer<PoolHost, never, any> = pools[yield* hostName](yield* nodeCount);
+		const pool: Layer.Layer<PoolHost, never, any> = yield* pools[yield* hostName](yield* nodeCount);
 		return pool.pipe(Layer.provide(InstanceControlPlane));
 	}),
 ).pipe(Layer.orDie);

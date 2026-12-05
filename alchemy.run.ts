@@ -10,7 +10,7 @@
 //   OPEN_SHIP_NODES             the number of nodes in the pool (default 1)
 //   OPEN_SHIP_PORT              docker: the port of the server on the machine (default 3000)
 //   OPEN_SHIP_RIVET_PORT        docker: the port of the control plane API on the machine (default 6420)
-//   OPEN_SHIP_REGION            fly: the region; hetzner: the location
+//   OPEN_SHIP_REGION            fly: the region; hetzner: the location. The Rivet engine, the nodes and the server go there.
 //   OPEN_SHIP_PROTECTED_STAGES  the stages whose control plane and storage a deploy or destroy must not delete
 //                               (default prod,production). To destroy a protected stage, deploy it once with a list
 //                               that does not name it, then destroy it.
@@ -48,6 +48,7 @@ export default Alchemy.Stack(
 			const server = yield* HetznerServer;
 			return { host, url: server.url };
 		}
+		// On fly and on rivet-cloud, the HTTP server runs on Fly.
 		const server = yield* FlyServer;
 		return { host, url: server.url };
 	}),
