@@ -41,8 +41,11 @@ export interface InstanceSpend {
 	record(entry: SpendEntry): Promise<void>;
 	/** Record a completed Review, whose Spend counts in the expected cost of one Review. */
 	recordReview(runName: string, repo: string, level: ReviewLevel): Promise<void>;
-	/** The Spend limits of the Instance config and of each Repo config, over the Spend that the aggregate holds. */
-	readonly guard: SpendGuard;
+	/**
+	 * The Spend limits of the Instance config and of each Repo config, over the Spend that the aggregate holds.
+	 * `repoLimits` reads the Spend limits of a Repo config: each caller reads them on the Forge External System.
+	 */
+	guard(repoLimits: (repo: string, ref: string) => Promise<RepoSpendLimits | undefined>): SpendGuard;
 }
 
 /** Where an Instance keeps its Spend and its Personal sign-ins: its Instance aggregate. */
@@ -54,7 +57,6 @@ export interface InstanceStoreOptions {
 	readonly now: () => Date;
 	/** The Instance Spend limit in US dollars per calendar month (UTC); `undefined` for no limit. */
 	readonly instanceLimit: number | undefined;
-	readonly repoLimits: (repo: string, ref: string) => Promise<RepoSpendLimits | undefined>;
 }
 
 function readState(options: Pick<InstanceStoreOptions, "instance" | "instances" | "run">): Promise<InstanceState> {
@@ -83,7 +85,7 @@ export function instanceSpend(options: InstanceStoreOptions): InstanceSpend {
 			await options.run(options.instances.send(new RecordReview({ instance: id, review: { run: runName, repo: repo.toLowerCase(), level, month: latest.month() } })));
 			await read();
 		},
-		guard: createSpendGuard({ ledger: read, instanceLimit: options.instanceLimit, repoLimits: options.repoLimits }),
+		guard: (repoLimits) => createSpendGuard({ ledger: read, instanceLimit: options.instanceLimit, repoLimits }),
 	};
 }
 

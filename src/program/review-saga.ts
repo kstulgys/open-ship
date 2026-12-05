@@ -82,7 +82,8 @@ export interface ReviewRunHost {
 	/** The Forge of the Instance, for the git ops that stay on the node (the checkout). */
 	readonly forge: ForgeApi;
 	readonly models: InstanceModels;
-	readonly spend: SpendGuard;
+	/** The Spend guard, which reads the Spend limits of a Repo config on `forge`: the saga gives the Forge External System. */
+	readonly spend: (forge: ForgeApi) => SpendGuard;
 	/** The "My AI subscription" page of the dashboard, which the comment of a Run that nothing pays for links to. */
 	readonly mySignInUrl: string;
 	readonly now: () => number;
@@ -275,8 +276,8 @@ export const ReviewRunSagaLive = ReviewRunSaga.toLayer(
 			/** The Spend check before a step that calls a model: it applies when the Instance Credential may pay. */
 			const spendCheck = (phase: string) =>
 				Effect.flatMap(
-					step(`spend/${phase}`, Schema.NullOr(SpendStopSchema), async ({ host }) =>
-						host.models.instanceMayPay(paidBy, host.steps.roles(input)) ? ((await host.spend.check(host.steps.account(input))) ?? null) : null,
+					step(`spend/${phase}`, Schema.NullOr(SpendStopSchema), async ({ host, forge }) =>
+						host.models.instanceMayPay(paidBy, host.steps.roles(input)) ? ((await host.spend(forge).check(host.steps.account(input))) ?? null) : null,
 					),
 					(limit) => (limit === null ? Effect.void : Effect.fail(new ReviewStopped({ stop: spendStop(limit) }))),
 				);

@@ -64,7 +64,7 @@ import { createStewardEngine, type StewardEngine } from "../steward/steward.ts";
 import { errorText } from "../shared/errors.ts";
 import { InstanceConfigSource, type LoadedInstance } from "./config-source.ts";
 import type { SetupAppStore } from "../forge/setup-page.ts";
-import type { SpendAccount } from "../spend/spend.ts";
+import type { SpendAccount, SpendGuard } from "../spend/spend.ts";
 import { SignInStoreError } from "../models/sign-in-store.ts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
@@ -131,6 +131,11 @@ export interface InstanceRuntime {
 	readonly forge: Forge;
 	readonly models: InstanceModels;
 	readonly spend: InstanceSpend;
+	/**
+	 * The Spend guard of the Instance, which reads the Spend limits of a Repo config on `forge`. Each caller gives the
+	 * Forge External System.
+	 */
+	readonly spendGuard: (forge: Forge) => SpendGuard;
 	readonly mySignInUrl: string;
 	readonly review: ReviewEngine;
 	/**
@@ -155,6 +160,8 @@ export interface ForgeEngines {
 	readonly classifiers: ClassifierEngine;
 	/** The host tools that agents of this Instance may call, by name. */
 	readonly hostTools: ReadonlyMap<string, HostTool>;
+	/** The Spend guard, which reads the Spend limits of a Repo config on the same Forge. */
+	readonly spend: SpendGuard;
 }
 
 /** The Instance runtimes, built once for each Instance from its Instance config. */
@@ -377,12 +384,15 @@ const instanceRuntimesLive = Layer.effect(
 				run,
 				now: options.spendNow ?? (() => new Date()),
 				instanceLimit: config.spendLimit,
-				async repoLimits(repo, ref) {
-					const [owner = "", name = ""] = repo.split("/");
-					const loaded = await repoConfigOf({ owner, name }, ref);
-					return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
-				},
 			});
+			const spendGuard = (on: Forge): SpendGuard => {
+				const configOf = repoConfigLoader(on, config.repoDefaults, repoConfigOptions(config.sandbox));
+				return spend.guard(async (repo, ref) => {
+					const [owner = "", name = ""] = repo.split("/");
+					const loaded = await configOf({ owner, name }, ref);
+					return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
+				});
+			};
 			// The engines call each other through these callbacks.
 			const review = createReviewEngine(forge, {
 				checkoutDir: join(config.dataDir, "checkouts"),
@@ -446,11 +456,12 @@ const instanceRuntimesLive = Layer.effect(
 			const requests = approvalsRequests({ instance, ...approvalsClients, run, now: options.now ?? Date.now });
 			function enginesWith(on: Forge): ForgeEngines {
 				const configOf = repoConfigLoader(on, config.repoDefaults, repoConfigOptions(config.sandbox));
+				const guard = spendGuard(on);
 				const reviewStart = createReviewStart({
 					forge: on,
 					repoConfigOf: configOf,
 					review,
-					spend: spend.guard,
+					spend: guard,
 					reviewOn: config.agents.review,
 					tips: config.tips,
 					triggerPhrase: config.triggerPhrase,
@@ -481,18 +492,19 @@ const instanceRuntimesLive = Layer.effect(
 						const loaded = await configOf(request.pr.repo, request.baseRef);
 						const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
 						const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
-						const started = await classifiers.start(request, async () => (await spend.guard.check(account, limits)) !== undefined);
+						const started = await classifiers.start(request, async () => (await guard.check(account, limits)) !== undefined);
 						return started !== "spend-stopped";
 					},
 					reviewStart,
 				});
-				return { reviewStart, approvals, classifiers, hostTools: new Map(classifiers.tools.map((tool) => [tool.name, tool])) };
+				return { reviewStart, approvals, classifiers, hostTools: new Map(classifiers.tools.map((tool) => [tool.name, tool])), spend: guard };
 			}
 			return {
 				config,
 				forge,
 				models,
 				spend,
+				spendGuard,
 				mySignInUrl: `${config.dashboard?.publicUrl ?? ""}/me/sign-in`,
 				review,
 				enginesWith,
@@ -544,6 +556,7 @@ async function recordedUsage(runtime: InstanceRuntime, rest: string): Promise<Ma
  */
 function sagaRunModels(
 	runtime: InstanceRuntime,
+	guard: SpendGuard,
 	rest: string,
 	steward: Pick<NonNullable<Awaited<ReturnType<typeof stewardRunModel>>>, "name" | "paidBy" | "asked" | "refusePayment" | "stop"> & { readonly account: SpendAccount },
 	roles: readonly ModelRoleName[],
@@ -568,7 +581,7 @@ function sagaRunModels(
 				payer: model.paidBy.type === "personal" ? model.paidBy.login : null,
 			});
 		},
-		reached: async () => (limited ? runtime.spend.guard.check(account) : undefined),
+		reached: async () => (limited ? guard.check(account) : undefined),
 		refusePayment: steward.refusePayment,
 		stop: steward.stop,
 	};
@@ -579,21 +592,27 @@ const runModelsLive = Layer.effect(
 	Effect.gen(function* () {
 		const runtimes = yield* InstanceRuntimes;
 		const late = yield* LateDomain;
+		const ops = yield* ForgeOps;
+		// The context of the program holds the runtime context that an op of the Forge needs, as in `bindDomain`.
+		const context = (yield* Effect.context<never>()) as Context.Context<RuntimeContext>;
 		return {
 			of: (key: string) =>
 				Effect.gen(function* () {
 					const instance = instanceOfKey(key);
 					if (instance === undefined) return yield* Effect.fail(new Error(`The session ${key} belongs to no Instance`));
 					const runtime = yield* runtimes.of(instance);
+					// The Spend guard reads the Repo config through the Forge External System.
+					const forge = yield* forgeOf(instance, runtime.forge).pipe(Effect.provideService(ForgeOps, ops), Effect.provideContext(context));
+					const guard = runtime.spendGuard(forge);
 					const rest = key.slice(instance.length + 1);
 					const clients = yield* Effect.promise(() => late.clients);
 					const { run, stewardSessions, classifierRuns } = clients;
 					// A Steward round keeps its session in the StewardSession aggregate.
 					const steward = yield* Effect.tryPromise(() => stewardRunModel(stewardSessions, run, instance, rest));
-					if (steward !== undefined) return sagaRunModels(runtime, rest, steward, [mappedRole(new Set(runtime.config.modelRoles.keys()), "steward")]);
+					if (steward !== undefined) return sagaRunModels(runtime, guard, rest, steward, [mappedRole(new Set(runtime.config.modelRoles.keys()), "steward")]);
 					// A Classifier run keeps its session in the ClassifierRun aggregate.
 					const classifier = yield* Effect.tryPromise(() => classifierRunModel(classifierRuns, run, instance, rest));
-					if (classifier !== undefined) return sagaRunModels(runtime, rest, classifier, classifier.roles);
+					if (classifier !== undefined) return sagaRunModels(runtime, guard, rest, classifier, classifier.roles);
 					// A session of a Review Run reads its Run from the Review Run aggregate. A session of no Run spends on no account.
 					const review = yield* Effect.tryPromise(() => run(reviewSessionRun(clients, instance, rest)));
 					const paidBy = review?.paidBy ?? INSTANCE_PAYS;
@@ -620,7 +639,7 @@ const runModelsLive = Layer.effect(
 								payer: model.paidBy.type === "personal" ? model.paidBy.login : null,
 							});
 						},
-						reached: async () => (limited && account ? runtime.spend.guard.check(account) : undefined),
+						reached: async () => (limited && account ? guard.check(account) : undefined),
 						async refusePayment() {
 							if (review !== undefined) await run(review.refusePayment);
 						},
@@ -764,7 +783,7 @@ const classifierWorkLive = ClassifierWorkLive.pipe(
 						Effect.zipWith(runtimes.of(instance), enginesOf(instance), (runtime, engines) => ({
 							engine: engines.classifiers,
 							models: runtime.models,
-							spend: runtime.spend.guard,
+							spend: engines.spend,
 							mySignInUrl: runtime.mySignInUrl,
 							log: runtime.log,
 							context: async (runName: string, run: <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>) => {
@@ -794,7 +813,7 @@ const reviewRunHostsLive = (resumedAgentGraceMs: number) =>
 						steps: r.review.steps,
 						forge: r.forge,
 						models: r.models,
-						spend: r.spend.guard,
+						spend: r.spendGuard,
 						mySignInUrl: r.mySignInUrl,
 						now: r.now,
 						log: r.log,
@@ -852,7 +871,7 @@ export function instanceDispatcher(
 		triggerPhrase: config.triggerPhrase,
 		forge,
 		reviewStart,
-		spend: runtime.spend.guard,
+		spend: runtime.spendGuard(forge),
 		log: (message) => log(message),
 		targets: {
 			checkRepoConfig: (request) => repoRuns.checkRepoConfig(instance, request),
@@ -912,7 +931,7 @@ export function reviewProgram(
 				options.stops ?? NeverStops,
 			),
 		),
-		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive.pipe(Layer.provide(GitHubForgeLive)))),
+		Layer.provide(Layer.mergeAll(runModelsLive, hostToolRunnerLive).pipe(Layer.provide(GitHubForgeLive))),
 		Layer.provideMerge(instanceRuntimesLive),
 		Layer.provideMerge(setupEndsLive),
 		Layer.provideMerge(lateDomainLive),
