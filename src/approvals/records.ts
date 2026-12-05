@@ -11,6 +11,12 @@ export function pullRequestKey(ref: PullRequestRef): string {
 	return `${ref.repo.owner}/${ref.repo.name}#${ref.number}`;
 }
 
+/** The pull request of a key `owner/repo#n`; `undefined` for another text. */
+export function pullRequestOfKey(key: string): PullRequestRef | undefined {
+	const match = /^([^/#]+)\/([^/#]+)#(\d+)$/.exec(key);
+	return match ? { repo: { owner: match[1]!, name: match[2]! }, number: Number(match[3]) } : undefined;
+}
+
 /** One evaluation of the Policy for one pull request, as the parts of an evaluation see it. */
 export interface ApprovalsRun {
 	/** The Run name: `owner/repo#n/approvals/<head sha>/<request ID>`. */

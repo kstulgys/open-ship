@@ -7,9 +7,11 @@
 // gets the fixed variables of its backend and the variables of its Sandbox environment, and nothing else.
 //
 // Every backend here is an Open Ship driver, e2b too. Alchemy's E2B Layer (`@alchemy.run/ai/E2B`) fails the Sandbox
-// Layer contract suite (test/sandbox-layer.test.ts): its `open` creates a Sandbox for a key that no round created, it
-// cannot turn the network off, its handle gives the coding tools no pi-env daemon, and it takes its template from a
-// deploy, while the Instance config names an E2B template for each Sandbox environment.
+// Layer contract suite (test/sandbox-layer.test.ts) in four ways:
+// - Its `open` creates a Sandbox for a key that no round created.
+// - It cannot turn the network off.
+// - Its handle gives the coding tools no pi-env daemon.
+// - It takes its template from a deploy. The Instance config names an E2B template for each Sandbox environment.
 import { type SandboxHandle, Sandboxes } from "@alchemy.run/ai/Sandbox";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

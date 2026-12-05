@@ -18,10 +18,10 @@ import { stopText } from "./agent-stop.ts";
 import type { ClassifierRun } from "../approvals/classifier-run.ts";
 import { type InstanceId, objectKey } from "./instance-id.ts";
 import { type AgentTranscript, type LiveAgent, type ReviewAgents } from "./review-agents.ts";
-import type { RunList, RunRow } from "./run-list.ts";
+import { endedStatus, pullRequestFields, type RunList, type RunRow } from "./run-list.ts";
 import type { SagaRunView } from "./review-saga.ts";
 import type { StewardAgents } from "./steward-agent.ts";
-import type { StewardSession } from "./steward-session.ts";
+import { STEWARD_KIND, type StewardSession } from "./steward-session.ts";
 import type { AgentStop } from "./agent-stop.ts";
 
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
@@ -69,7 +69,7 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		const agent = row.agent as SpendAgent | undefined;
 		return {
 			name,
-			workflow: row.kind,
+			kind: row.kind,
 			agent,
 			repo: row.repo ?? (typeof owner === "string" && typeof repo === "string" ? `${owner}/${repo}` : undefined),
 			pullRequest: row.pullRequest ?? (typeof number === "number" ? number : undefined),
@@ -181,11 +181,11 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 	/** A Steward session, which the StewardSession aggregate of its pull request holds while it is the last session. */
 	async function stewardSource(name: string): Promise<Source | undefined> {
 		const row = (await scan()).find((r) => r.name === name)?.row;
-		if (row === undefined || row.kind !== "openship.steward") return undefined;
+		if (row === undefined || row.kind !== STEWARD_KIND) return undefined;
 		return async () => {
 			const state = await run(options.stewardSessions.get(row.owner));
 			if (state.run !== name) return { summary: summarize(name, row), paidBy: (row.paidBy as PaidBy) ?? { type: "instance" }, agents: [], stopOf: () => undefined };
-			const status = state.status === "Ended" ? (state.outcome === "done" ? "completed" : (state.outcome ?? "failed")) : state.status === "Watching" || state.status === "Paused" ? "waiting" : "running";
+			const status = state.status === "Ended" ? (state.outcome === null ? "failed" : endedStatus(state.outcome)) : state.status === "Watching" || state.status === "Paused" ? "waiting" : "running";
 			return {
 				summary: summarize(name, { ...row, status, ...(state.endedAt !== null && { endedAt: state.endedAt }) }),
 				paidBy: state.paidBy as PaidBy,
@@ -213,14 +213,13 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		if ((await run(runs.get(id))).status === "None") return undefined;
 		return async () => {
 			const state = await run(runs.get(id));
-			const status = state.status === "Ended" ? (state.outcome === "done" ? "completed" : (state.outcome ?? "failed")) : "running";
-			const pr = /^(.+)#(\d+)$/.exec(state.pullRequest);
+			const status = state.status === "Ended" ? (state.outcome === null ? "failed" : endedStatus(state.outcome)) : "running";
 			const row: RunRow = {
 				kind: "openship.classifier",
 				owner: id,
 				status,
 				paidBy: state.paidBy,
-				...(pr && { repo: pr[1]!, pullRequest: Number(pr[2]) }),
+				...pullRequestFields(state.pullRequest),
 				headSha: state.headSha,
 				agent: "approvals",
 				...(state.startedAt !== null && { startedAt: state.startedAt }),

@@ -6,8 +6,8 @@ export type RunStatus = "running" | "waiting" | "completed" | "stopped" | "faile
 
 export interface RunSummary {
 	readonly name: string;
-	/** The workflow name, such as `openship.review`. */
-	readonly workflow: string;
+	/** The Run kind, such as `openship.review`. */
+	readonly kind: string;
 	/** The Agent the Run spends for; `undefined` for a Run that makes no model calls. */
 	readonly agent: SpendAgent | undefined;
 	/** `owner/name`. */
@@ -30,7 +30,7 @@ export interface RunMessage {
 	readonly isError?: boolean;
 }
 
-/** One subagent conversation of a Run (a Lens, the verifier, a Steward round). */
+/** One agent conversation of a Run (a Lens, the verifier, a Steward round). */
 export interface RunAgentView {
 	readonly id: number;
 	readonly key: string | undefined;

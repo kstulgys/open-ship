@@ -1,6 +1,7 @@
 // Why a Run ends before its next step: a Spend limit, a Run that nothing pays for, a Personal sign-in that the
 // provider rejected, or a model call that the provider refused with HTTP 402. The saga or the session of the Run
 // stops the Run, or pauses it when the limit can lift later.
+import * as Schema from "effect/Schema";
 import type { PaidBy } from "../models/models.ts";
 import type { SpendStop } from "../spend/spend.ts";
 
@@ -20,6 +21,14 @@ export interface RunStop {
 	 */
 	readonly pausable?: boolean;
 }
+
+/** A `RunStop` as a Schema, for a saga that keeps a stop in its journal. */
+export const RunStopSchema = Schema.Struct({
+	reason: Schema.Literals(["spend", "not-paid", "sign-in-rejected", "payment"]),
+	title: Schema.String,
+	message: Schema.String,
+	pausable: Schema.optional(Schema.Boolean),
+});
 
 /**
  * A model provider refused a model call with HTTP 402: the model payment limit of the account that pays for the call
@@ -41,11 +50,11 @@ export function spendStop(limit: SpendStop): RunStop {
 type PersonalPaidBy = Extract<PaidBy, { type: "personal" }>;
 
 /**
- * An error that stops a Run with a `RunStop` and does not fail it. `agent` and `agentWithin` throw one; a step that
- * catches errors must throw it on, so that the runtime stops the Run (or pauses it, for a pausable stop).
+ * An error that stops a Run with a `RunStop` and does not fail it. An agent call of a Run throws one. A step that
+ * catches errors must throw it on, so that the saga stops the Run (or pauses it, for a pausable stop).
  */
 export abstract class RunStopError extends Error {
-	/** The stop that the runtime gives the workflow. `mySignInUrl` is the "My AI subscription" page of the dashboard. */
+	/** The stop that ends the Run. `mySignInUrl` is the "My AI subscription" page of the dashboard. */
 	abstract runStop(mySignInUrl: string): RunStop;
 }
 
@@ -62,7 +71,7 @@ export class PersonalSignInRejected extends RunStopError {
 }
 
 /**
- * A model response of a subagent reached a Spend limit of its Run, so the subagent was stopped before its next model
+ * A model response of an agent reached a Spend limit of its Run, so the agent was stopped before its next model
  * call. The Run ends with the Spend limit comment.
  */
 export class SpendLimitReached extends RunStopError {
@@ -76,7 +85,7 @@ export class SpendLimitReached extends RunStopError {
 	}
 }
 
-/** A model provider refused a model call of a subagent with HTTP 402. The Run stops or pauses, as at a monthly Spend limit. */
+/** A model provider refused a model call of an agent with HTTP 402. The Run stops or pauses, as at a monthly Spend limit. */
 export class ModelPaymentRefused extends RunStopError {
 	constructor() {
 		super("The model payment limit is reached");

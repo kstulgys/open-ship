@@ -1,5 +1,6 @@
-// The Steward push rules of ADR 0003 are invariants of the StewardPushes aggregate. The Domain prover reads the
-// aggregate and checks that no command, with any input, records a push to another branch, a force-push or a tag.
+// The Steward push rules of ADR 0003 are rules of the StewardPushes aggregate. The Domain prover reads the aggregate and
+// checks that no command, with any input, records a push to another branch, a force-push, a tag, a push while no round
+// runs, or a push that does not go on top of the head commit of the round.
 import * as Verify from "@alchemy.run/domain/Verify";
 import { NodeServices } from "@effect/platform-node";
 import * as Effect from "effect/Effect";
@@ -18,6 +19,8 @@ describe("The Steward push rules", () => {
 			NoForcePush: "proved",
 			NoTag: "proved",
 			EachPushKeepsTheRules: "proved",
+			NoPushAfterEnd: "proved",
+			PushOnTopOfHead: "proved",
 		});
 	}, 120_000);
 });

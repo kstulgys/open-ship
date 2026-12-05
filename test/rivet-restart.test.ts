@@ -112,7 +112,8 @@ it("continues a Review Run that a restart cuts off during verification, and post
 	await engine.until(() => reached, 60_000, "the model call of the verifier");
 
 	await stopProcess(node);
-	models.replyWithToolCall("submit_verdict", { verdict: "confirmed", severity: "important", reason: "sum([]) returns 1." });
+	// The verifier of the new node gives another severity than the Lens, so the Finding shows which one it took.
+	models.replyWithToolCall("submit_verdict", { verdict: "confirmed", severity: "nit", reason: "sum([]) returns 1." });
 	node = await engine.startNode(env);
 
 	// The objects of the killed node move to the new node one at a time, about 30 s apart: about 65 s in all on a
@@ -122,7 +123,12 @@ it("continues a Review Run that a restart cuts off during verification, and post
 	const reviews = forge.reviews(REPO, 1);
 	expect(reviews).toHaveLength(1);
 	expect(reviews[0]!.comments).toMatchObject([{ path: "src/sum.ts", line: 2 }]);
-	expect(forge.checks(REPO).filter((c) => c.name === "Open Ship Review")).toHaveLength(1);
+	// The Finding has the verdict of the verifier after the SIGKILL: its severity, and no note of a missing verdict.
+	expect(reviews[0]!.comments[0]!.body).toContain("**Nit**");
+	const checks = forge.checks(REPO).filter((c) => c.name === "Open Ship Review");
+	expect(checks).toHaveLength(1);
+	expect(checks[0]!.output?.summary).toContain("Nit (1)");
+	expect(checks[0]!.output?.summary).not.toContain("gave no verdict");
 	const lensCalls = models.requests.filter((r) => JSON.stringify(r.body.messages).includes("Lens: general"));
 	expect(lensCalls).toHaveLength(1);
 }, 360_000);

@@ -9,7 +9,6 @@ import type { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Domain from "@alchemy.run/domain";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
-import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -23,7 +22,8 @@ import { Forge, ForgeFailed, forgeErrorOf, forgeFailed, forgeOf, type LocalForge
 import type { Forge as ForgeApi, RepoRef } from "../forge/forge.ts";
 import { checkRepoConfig, type RepoConfigCheckRequest, reportCheckFailure } from "../repo-config/config-check.ts";
 import type { RepoConfigOptions } from "../repo-config/repo-config.ts";
-import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
+import { errorText, ForgeAccessError, isTransientError } from "../shared/errors.ts";
+import { retryStep, STEP_ATTEMPTS, STEP_RETRY_SCHEDULE, TransientStepError } from "./saga-runs.ts";
 import { type InstanceId, instanceOfKey, objectKey } from "./instance-id.ts";
 import { ConfigCheckRequested, EndConfigCheck, EndStamp, Repo, RepoId, repoId, type RepoRunOutcome, RequestConfigCheck, RequestStamp, StampRequested } from "./repo.ts";
 
@@ -69,17 +69,13 @@ const noLocalOps: LocalForgeOps = {
 	pushCommits: () => Promise.reject(new Error("A Run of the Repo pushes no commit")),
 };
 
-/** The waits before the second and the third try of a Forge call that failed with a transient error. */
-const RETRY_DELAYS: readonly Duration.Input[] = ["1 second", "5 seconds"];
-
-/** Run `work` again after a transient error (a 5xx, a 429 or a network failure), up to 3 times in all. */
-function withRetries<A>(work: () => Promise<A>, delays: readonly Duration.Input[] = RETRY_DELAYS): Effect.Effect<A, unknown> {
+/**
+ * Run `work` again after a transient error (a 5xx, a 429 or a network failure), up to `STEP_ATTEMPTS` times in all,
+ * with the waits of a saga step on the Effect clock. A policy has no workflow, so it uses `Effect.retry`.
+ */
+function withRetries<A>(work: () => Promise<A>): Effect.Effect<A, unknown> {
 	return Effect.tryPromise({ try: work, catch: (error) => error }).pipe(
-		Effect.catch((error) => {
-			const [delay, ...rest] = delays;
-			if (delay === undefined || !isTransientError(error)) return Effect.fail(error);
-			return Effect.andThen(Effect.sleep(delay), withRetries(work, rest));
-		}),
+		Effect.retry({ schedule: STEP_RETRY_SCHEDULE, times: STEP_ATTEMPTS - 1, while: isTransientError }),
 	);
 }
 
@@ -152,15 +148,19 @@ export const StampMergeGroupLive = StampMergeGroup.toLayer(
 			if (found === undefined) return;
 			const { instance, repo } = found;
 			const group = { headSha, headRef, baseRef };
-			const outcome = yield* Activity.make({
-				name: "stamp",
-				error: ForgeFailed,
-				execute: Effect.gen(function* () {
-					const { setting, stamp } = yield* engineOf(instance);
-					if (!setting.approvals) return;
-					yield* withRetries(() => stamp.stamp(repo, group)).pipe(Effect.mapError(forgeFailed));
+			const outcome = yield* retryStep("stamp", (attempt) =>
+				Activity.make({
+					name: "stamp",
+					error: Schema.Union([ForgeFailed, TransientStepError]),
+					execute: Effect.gen(function* () {
+						const { setting, stamp } = yield* engineOf(instance);
+						if (!setting.approvals) return;
+						yield* Effect.tryPromise({ try: () => stamp.stamp(repo, group), catch: (error) => error }).pipe(
+							Effect.mapError((error) => (!attempt.last && isTransientError(error) ? new TransientStepError({ message: errorText(error) }) : forgeFailed(error))),
+						);
+					}),
 				}),
-			}).pipe(
+			).pipe(
 				Effect.as<RepoRunOutcome>("done"),
 				Effect.catchTag("ForgeFailed", (failed) =>
 					Activity.make({

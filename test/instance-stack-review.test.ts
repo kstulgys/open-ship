@@ -18,6 +18,7 @@ import { FakeForge } from "./harness/fake-forge.ts";
 import { FakeGitHubRestApi } from "./harness/fake-github-rest-api.ts";
 import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
 import { pullRequestPayload, signPayload } from "./harness/webhooks.ts";
+import { until } from "./harness/until.ts";
 import { HostRelay } from "./stack/host-relay.ts";
 import { StackCli } from "./stack/stack-cli.ts";
 
@@ -158,12 +159,3 @@ describe(`The Instance stack on Docker (${DOCKER}), with a pool of 2 nodes`, () 
 		expect(models.requests.filter((r) => JSON.stringify(r.body.messages).includes("Lens: general"))).toHaveLength(2);
 	}, 480_000);
 });
-
-async function until(check: () => Promise<boolean> | boolean, ms: number, what: string, detail?: () => Promise<string>): Promise<void> {
-	const end = Date.now() + ms;
-	while (Date.now() < end) {
-		if (await Promise.resolve().then(check).catch(() => false)) return;
-		await new Promise((resolve) => setTimeout(resolve, 500));
-	}
-	throw new Error(`Timed out: ${what}.${detail ? `\n${await detail()}` : ""}`);
-}

@@ -96,11 +96,6 @@ export interface AgentAsked {
 	readonly maxTurns?: number;
 }
 
-/** The record in which a Run keeps what it asked of the agent `<Run name>/<agent key>`. */
-export function agentAskedKey(agent: string): string {
-	return `${agent}/agent`;
-}
-
 /** The models of the session `<Instance id>/<Run name>/<agent key>`, for its Run. */
 export class RunModels extends Context.Service<
 	RunModels,
@@ -649,6 +644,11 @@ export interface AgentAsk {
 	readonly scope?: unknown;
 	/** The time budget: the agent stops at `at` on the Instance clock, which `now` reads. */
 	readonly deadline?: { readonly at: number; readonly now: () => number };
+	/**
+	 * The session ran before, and a stop of the host cut it off. A SIGKILL can end the turn of the session with no output:
+	 * the model call that the kill cut off does not run again. Such a session gets one more prompt that asks for the output.
+	 */
+	readonly resumed?: boolean;
 }
 
 /** The output of an agent, or why it has none. */
@@ -676,11 +676,6 @@ export interface LiveAgent {
 	readonly role: ModelRoleName;
 	/** Set for a Review agent or a Classifier: what the Run asked of it. */
 	readonly ask?: Pick<AgentAsk, "role" | "output" | "checkout" | "tools">;
-}
-
-/** The record key of the `LiveAgent` record of the agent `<run>/<key>`. */
-export function liveAgentKey(agent: string): string {
-	return `${agent}/live`;
 }
 
 /**
@@ -793,6 +788,9 @@ export const ReviewAgentsLive = Layer.effect(
 							return { value: undefined, over: "time" as const };
 						}
 					}
+					const value = yield* outputOf(session, ask.output.name);
+					if (value !== undefined || !ask.resumed) return { value };
+					yield* session.prompt(`You did not call ${ask.output.name}. Call ${ask.output.name} now with your answer.`, { requestId: "again" });
 					return { value: yield* outputOf(session, ask.output.name) };
 				}),
 		};

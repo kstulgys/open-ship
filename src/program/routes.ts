@@ -33,11 +33,11 @@ export const handle = (request: Request) =>
 		if (Option.isNone(loaded)) return text(404, "not found");
 		const [, instance] = loaded.value;
 		if (instance.kind === "setup") {
-			if (request.method === "GET" && path === HEALTH_PATH) return json(200, { status: "setup" });
+			if (request.method === "GET" && path === HEALTH_PATH) return yield* health("setup");
 			if (isSetupPath(path)) return yield* Effect.promise(() => instance.setup.handle(request));
 			return text(503, SETUP_WAIT_TEXT);
 		}
-		if (request.method === "GET" && path === HEALTH_PATH) return yield* health;
+		if (request.method === "GET" && path === HEALTH_PATH) return yield* health("ok");
 		// The setup page answers only while no GitHub App is set.
 		if (isSetupPath(path) || path === WEBHOOK_PATH) return text(404, "not found");
 		const dashboard = yield* dashboardOf(loaded.value[0]);
@@ -131,13 +131,15 @@ const webhook = (request: Request) =>
 	});
 
 /**
- * The health check, with no sign-in and no log line, because the platform calls it often. 200 when the control plane
+ * The health check, with no sign-in and no log line, because the platform calls it often. 200 when the Rivet engine
  * that holds the state of the Instance answers, 503 when not.
  */
-const health = Effect.gen(function* () {
-	const ok = yield* (yield* ControlPlane).answers;
-	return json(ok ? 200 : 503, { status: ok ? "ok" : "failing" });
-});
+/** The health check: `status` while the Rivet engine answers, and 503 `failing` when it does not, also in setup state. */
+const health = (status: "ok" | "setup") =>
+	Effect.gen(function* () {
+		const ok = yield* (yield* ControlPlane).answers;
+		return json(ok ? 200 : 503, { status: ok ? status : "failing" });
+	});
 
 const loadInstance = (id: Option.Option<InstanceId>) =>
 	Effect.gen(function* () {

@@ -24,7 +24,7 @@ import { type InstanceModels, type PaidBy } from "../models/models.ts";
 import type { Json } from "../shared/json.ts";
 import { Forge, forgeOf } from "../forge/forge.external.ts";
 import { notPaidStop, RunStopError, type RunStop, spendStop } from "../runs/stops.ts";
-import { ForgeAccessError, isTransientError } from "../shared/errors.ts";
+import { errorText, ForgeAccessError, isTransientError } from "../shared/errors.ts";
 import type { SpendGuard } from "../spend/spend.ts";
 import { phaseOf, type StepOutcome, type StewardWork as Work } from "../steward/session-state.ts";
 import type { StewardInput, StewardPhase, StewardRun, StewardSessions, StewardStepResult, StewardSteps } from "../steward/steward.ts";
@@ -34,7 +34,7 @@ import { type AgentStop, stopOnAnswer } from "./agent-stop.ts";
 import { type InstanceId, instanceOfKey } from "./instance-id.ts";
 import { pullRequestOf } from "./pull-request.ts";
 import type { RunList } from "./run-list.ts";
-import { HostStops, untilStopped } from "./saga-runs.ts";
+import { gatedRun, HostStoppedError, HostStops, retryStep, type StepAttempt, stopGate, TransientStepError, untilStopped } from "./saga-runs.ts";
 import { type RoundAs, StewardAgents } from "./steward-agent.ts";
 import {
 	ClaimStewardRerun,
@@ -55,6 +55,7 @@ import {
 	UpdateStewardRoundScope,
 	receiveEvent,
 	recordStep,
+	STEWARD_KIND,
 	stewardSessionId,
 } from "./steward-session.ts";
 // A cycle with review-program.ts: the Instance runtimes are read only when a step runs.
@@ -62,9 +63,6 @@ import { InstanceRuntimes } from "./review-program.ts";
 
 type Sessions = Context.Service.Shape<typeof StewardSession>;
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
-
-/** The Run kind of a Steward session, as the dashboard and its URLs name it. */
-export const STEWARD_KIND = "openship.steward";
 
 /** Whether a session in this status runs: it takes events, and no new session starts. */
 export function activeSession(status: StewardSessionState["status"]): boolean {
@@ -90,8 +88,8 @@ export class StewardWork extends Domain.Policy("StewardWork", {
 
 /**
  * Carry a session on from its status: start the saga of the step that runs (a saga of the same key runs once), or arm
- * the deadlines of a session that waits (a deadline of the same command id is armed once). Also used at a boot of the
- * in-memory test host, which does not deliver again an event whose policy run a stop cut off.
+ * the deadlines of a session that waits. A deadline replaces the one of the same command id that was armed before, so
+ * a new wait moves the deadline. The test harness also calls it at a boot (`resumeStewardSessions`).
  */
 export const sessionDriver = Effect.gen(function* () {
 	const sessions = yield* StewardSession;
@@ -131,13 +129,6 @@ export const sessionDriver = Effect.gen(function* () {
 	});
 });
 
-/** Carry on each session of `ids`: a boot of the in-memory test host calls it, as the durable host needs no such call. */
-export const resumeStewardSessions = (ids: Iterable<string>) =>
-	Effect.gen(function* () {
-		const drive = yield* sessionDriver;
-		for (const id of new Set(ids)) yield* drive(id);
-	}).pipe(Effect.orDie);
-
 const StewardWorkLive = StewardWork.toLayer(
 	Effect.gen(function* () {
 		const drive = yield* sessionDriver;
@@ -150,8 +141,9 @@ const StewardWorkLive = StewardWork.toLayer(
 
 /**
  * The saga of one step: one activity that runs the step, if the session still waits for it, and records its outcome.
- * The step reaches the Forge through the Forge External System. A stop of the host suspends the activity; a boot runs
- * it again, and the step code is safe to run again.
+ * The step reaches the Forge through the Forge External System. A transient error runs the activity again (`retryStep`).
+ * A stop of the host suspends the activity, and its Promise code makes no more calls (`stopGate`). A boot runs the
+ * activity again, and the step code is safe to run again.
  */
 const stepHandler = Effect.gen(function* () {
 	const sessions = yield* StewardSession;
@@ -160,25 +152,31 @@ const stepHandler = Effect.gen(function* () {
 	const stops = yield* HostStops;
 	const ops = yield* Forge;
 	return ({ key, session, number, step }: { readonly key: string; readonly session: string; readonly number: number; readonly step: number }) =>
-		Activity.make({
-			name: "step",
-			execute: untilStopped(
-				Effect.gen(function* () {
-					const state = yield* sessions.get(session);
-					if (state.session !== number || state.step !== step) return;
-					const phase = phaseOf(state.status, state.step);
-					const instance = instanceOfKey(session);
-					if (phase === undefined || instance === undefined) return;
-					const runtime = yield* runtimes.of(instance);
-					const forge = yield* forgeOf(instance, runtime.forge).pipe(Effect.provideService(Forge, ops));
-					const context = yield* Effect.context<RuntimeContext>();
-					const run: RunPromise = (effect) => Effect.runPromiseWith(context)(effect);
-					const steps = runtime.steward.withForge(forge).session;
-					const outcome = yield* Effect.promise(() => runPhase({ instance, id: session, state, phase, steps, runtime, sessions, agents, run }));
-					yield* sessions.send(recordStep(session, number, step, outcome, runtime.now()), { commandId: `${key}/record` });
-				}).pipe(Effect.orDie),
-			).pipe(Effect.provideService(HostStops, stops)),
-		});
+		retryStep("step", (attempt) =>
+			Activity.make({
+				name: "step",
+				error: TransientStepError,
+				execute: untilStopped(
+					Effect.gen(function* () {
+						const state = yield* Effect.orDie(sessions.get(session));
+						if (state.session !== number || state.step !== step) return;
+						const phase = phaseOf(state.status, state.step);
+						const instance = instanceOfKey(session);
+						if (phase === undefined || instance === undefined) return;
+						const runtime = yield* Effect.orDie(runtimes.of(instance));
+						const forge = stopGate(yield* forgeOf(instance, runtime.forge).pipe(Effect.provideService(Forge, ops)), stops.isStopped);
+						const context = yield* Effect.context<RuntimeContext>();
+						const run: RunPromise = gatedRun((effect) => Effect.runPromiseWith(context)(effect), stops.isStopped);
+						const steps = runtime.steward.withForge(forge).session;
+						const outcome = yield* Effect.tryPromise({
+							try: () => runPhase({ instance, id: session, state, phase, steps, runtime, sessions, agents, run, attempt }),
+							catch: (error) => error,
+						}).pipe(Effect.catch((error) => (error instanceof TransientStepError ? Effect.fail(error) : Effect.die(error))));
+						yield* Effect.orDie(sessions.send(recordStep(session, number, step, outcome, runtime.now()), { commandId: `${key}/record` }));
+					}),
+				).pipe(Effect.provideService(HostStops, stops)),
+			}),
+		);
 });
 
 type Runtime = Effect.Success<ReturnType<Context.Service.Shape<typeof InstanceRuntimes>["of"]>>;
@@ -194,11 +192,12 @@ async function runPhase(options: {
 	readonly sessions: Sessions;
 	readonly agents: Context.Service.Shape<typeof StewardAgents>;
 	readonly run: RunPromise;
+	readonly attempt: StepAttempt;
 }): Promise<StepOutcome> {
 	const { state, runtime, steps } = options;
 	const context = stepRun(options);
 	const input = state.input as StewardInput;
-	const step = (phase: StewardPhase, work: Work) => runStewardStep(steps, input, work, phase, context, runtime);
+	const step = (phase: StewardPhase, work: Work) => runStewardStep(steps, input, work, phase, context, runtime, options.attempt);
 	let outcome = await step(options.phase, state.work);
 	// The first step of a session starts it, then looks at once.
 	if (options.phase === "start" && "next" in outcome && outcome.next === "look") outcome = await step("look", outcome.work);
@@ -209,15 +208,12 @@ async function runPhase(options: {
 	return outcome;
 }
 
-/** How many times a step runs before its transient error ends the session, and the wait before each retry. */
-const STEP_ATTEMPTS = 3;
-const STEP_RETRY_DELAYS_MS = [1_000, 5_000];
-
 /**
- * Run one step of a session: a transient error runs it again, up to `STEP_ATTEMPTS` times in all. When it still fails,
- * `fail` completes what the session owns on the Forge, and the session ends as failed. Without access to the Forge,
- * the session ends, and the next request starts a new one. A limit that can lift later (a monthly Spend limit, a 402)
- * pauses the session; any other stop ends it.
+ * Run one attempt of a step of a session. A transient error before the last attempt fails with `TransientStepError`,
+ * and `retryStep` runs the step again. On the last attempt, `fail` completes what the session owns on the Forge, and
+ * the session ends as failed. Without access to the Forge, the session ends, and the next request starts a new one. A
+ * limit that can lift later (a monthly Spend limit, a 402) pauses the session; any other stop ends it. After a stop of
+ * the host, the step ends with `HostStoppedError` and writes nothing.
  */
 export async function runStewardStep(
 	steps: StewardSteps,
@@ -226,6 +222,7 @@ export async function runStewardStep(
 	phase: StewardPhase,
 	run: StewardRun,
 	host: { readonly log: (message: string, error?: unknown) => void; readonly models: InstanceModels; readonly spend: { readonly guard: SpendGuard }; readonly mySignInUrl: string },
+	attempt: StepAttempt,
 ): Promise<StepOutcome> {
 	const { log } = host;
 	const state = work as Types.DeepMutable<Work>;
@@ -241,6 +238,7 @@ export async function runStewardStep(
 			if (stop.pausable) return outcomeOf(await steps.pause(input, state, run, stop));
 			await steps.stop(input, state, run, stop);
 		} catch (error) {
+			if (error instanceof HostStoppedError) throw error;
 			log(`Run ${run.runName}: the stop at the step ${phase} failed`, error);
 			return { end: "failed" };
 		}
@@ -250,32 +248,31 @@ export async function runStewardStep(
 	if (phase !== "start" && run.paidBy.type === "none") return stopRun(notPaidStop(run.paidBy, host.mySignInUrl));
 	// The Spend limits count only what the Instance pays: they apply when a model call can go to the Instance Credential.
 	const limited = !steps.free.includes(phase) && host.models.instanceMayPay(run.paidBy, steps.roles);
-	for (let attempt = 1; ; attempt++) {
-		try {
-			// The Spend check can read the Repo config. When the Forge fails, the check fails as the step does.
-			const limit = limited ? await host.spend.guard.check(steps.account(input)) : undefined;
-			if (limit) return stopRun(spendStop(limit));
-			return outcomeOf(await steps.steps[phase](input, state, run));
-		} catch (error) {
-			// A Spend limit, a 402 or a rejected Personal sign-in stops the session: the step does not run again.
-			if (error instanceof RunStopError) return stopRun(error.runStop(host.mySignInUrl));
-			if (error instanceof ForgeAccessError) {
-				log(`${error.message}. The Run stopped; the next event starts it again.`);
-				return { end: "failed" };
-			}
-			if (attempt < STEP_ATTEMPTS && isTransientError(error)) {
-				log(`Run ${run.runName}: the step ${phase} failed, and runs again`, error);
-				await new Promise((resolve) => setTimeout(resolve, STEP_RETRY_DELAYS_MS[attempt - 1]));
-				continue;
-			}
-			log(`Run ${run.runName}: the step ${phase} failed`, error);
-			try {
-				await steps.fail(input, state, run, error);
-			} catch (failure) {
-				log(`Run ${run.runName}: the fail handler of the Steward failed`, failure);
-			}
+	try {
+		// The Spend check can read the Repo config. When the Forge fails, the check fails as the step does.
+		const limit = limited ? await host.spend.guard.check(steps.account(input)) : undefined;
+		if (limit) return stopRun(spendStop(limit));
+		return outcomeOf(await steps.steps[phase](input, state, run));
+	} catch (error) {
+		if (error instanceof HostStoppedError) throw error;
+		// A Spend limit, a 402 or a rejected Personal sign-in stops the session: the step does not run again.
+		if (error instanceof RunStopError) return stopRun(error.runStop(host.mySignInUrl));
+		if (error instanceof ForgeAccessError) {
+			log(`${error.message}. The Run stopped; the next event starts it again.`);
 			return { end: "failed" };
 		}
+		if (!attempt.last && isTransientError(error)) {
+			log(`Run ${run.runName}: the step ${phase} failed, and runs again`, error);
+			throw new TransientStepError({ message: errorText(error) });
+		}
+		log(`Run ${run.runName}: the step ${phase} failed`, error);
+		try {
+			await steps.fail(input, state, run, error);
+		} catch (failure) {
+			if (failure instanceof HostStoppedError) throw failure;
+			log(`Run ${run.runName}: the fail handler of the Steward failed`, failure);
+		}
+		return { end: "failed" };
 	}
 }
 

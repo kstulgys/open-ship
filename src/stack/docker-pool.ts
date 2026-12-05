@@ -1,6 +1,7 @@
-// The pool of nodes on the Docker host. It is the swarm pool of Alchemy (RivetDocker.SwarmPool) with two changes, so
-// that the nodes can run a Steward round with the `docker` Sandbox backend: the node image has git, the docker CLI and
-// the pi-env daemon builds (src/stack/node-image/Dockerfile), and each node mounts the socket of the Docker daemon of the host.
+// The pool of nodes on the Docker host. It is the swarm pool of Alchemy (RivetDocker.SwarmPool) with two changes. With
+// them, the nodes can run a Steward round with the `docker` Sandbox backend:
+// - The node image has git, the docker CLI and the pi-env daemon builds (src/stack/node-image/Dockerfile).
+// - Each node mounts the socket of the Docker daemon of the host.
 //
 // The socket gives the nodes root access to the Docker host: a node can start any container there. The Sandbox
 // containers that the `docker` backend starts run beside the stack, on the same daemon.
@@ -33,7 +34,7 @@ export const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
 /** The socket of the Docker daemon on the host: OPEN_SHIP_DOCKER_SOCKET, /var/run/docker.sock when it is not set. */
 const dockerSocket = Config.String("OPEN_SHIP_DOCKER_SOCKET").pipe(Config.withDefault(DOCKER_SOCKET_TARGET));
 
-/** `replicas` nodes on the Docker swarm of the control plane (RivetDocker.SwarmControlPlane). */
+/** `replicas` nodes on the Docker swarm of the Rivet engine (RivetDocker.SwarmControlPlane). */
 export function DockerPool(id: string, options: { readonly replicas: number }): Layer.Layer<PoolHost, never, any> {
 	return Layer.unwrap(
 		Effect.map(dockerSocket, (socket) =>

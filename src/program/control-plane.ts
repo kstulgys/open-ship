@@ -1,5 +1,5 @@
-// The control plane that holds the Durable Objects of the Instances: a Rivet engine, or memory in tests. The health
-// check of an Instance asks it.
+// Whether the store of the Durable Objects of the Instances answers: the Rivet engine, or memory in tests. The health
+// check of an Instance asks it. The name `ControlPlane` is from before the GLOSSARY named the Rivet engine.
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 export class ControlPlane extends Context.Service<
 	ControlPlane,
 	{
-		/** Whether the control plane answers now. */
+		/** Whether the Rivet engine answers now. */
 		readonly answers: Effect.Effect<boolean>;
 	}
 >()("open-ship/ControlPlane") {}

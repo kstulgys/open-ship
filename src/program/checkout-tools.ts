@@ -1,4 +1,4 @@
-// Read-only checkout tools for Review subagents: read, grep, find and ls over one folder, and no shell.
+// Read-only checkout tools for the agents of a Review: read, grep, find and ls over one folder, and no shell.
 // The checkout is untrusted pull request content, so every path must resolve inside the checkout after symlinks.
 // They are pi tools: the Pi harness of each agent session runs them, as @alchemy.run/pi runs its own coding tools.
 import { realpath } from "node:fs/promises";
@@ -191,7 +191,7 @@ const lsTool = defineTool({
 /** The read tool, safe to run again after a restart. Checkout and Sandbox agents share it: it reads through the env. */
 export const READ_TOOL = { ...createReadTool(), replay: "safe" } as ToolRegistration;
 
-/** read, grep, find and ls: the tools of a subagent that has a read-only checkout. */
+/** read, grep, find and ls: the tools of an agent that has a read-only checkout. */
 export const CHECKOUT_TOOLS: readonly ToolRegistration[] = [
 	READ_TOOL,
 	grepTool as ToolRegistration,

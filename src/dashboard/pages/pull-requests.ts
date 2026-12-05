@@ -20,7 +20,7 @@ import {
 } from "./parts.ts";
 
 /** The Agents that get a badge on a row, in the order of the badges. The Repo config check and the Classifier do not. */
-const BADGE_WORKFLOWS = ["openship.review", "openship.steward", "openship.approvals"] as const;
+const BADGE_KINDS = ["openship.review", "openship.steward", "openship.approvals"] as const;
 
 /** One row: the Runs of one pull request, or one Run with no pull request. `runs` is newest first. */
 interface PullRow {
@@ -74,8 +74,8 @@ function pullCell(row: PullRow): string {
 /** A badge for each Agent that ran: the status of its newest Run. A row with no pull request shows its one Run. */
 function badgesCell(row: PullRow): string {
 	if (row.pullRequest === undefined) return `<div class="agent-badges">${agentBadge(agentName(row.runs[0]!), row.runs[0]!.status)}</div>`;
-	const badges = BADGE_WORKFLOWS.flatMap((workflow) => {
-		const newest = row.runs.find((r) => r.workflow === workflow);
+	const badges = BADGE_KINDS.flatMap((kind) => {
+		const newest = row.runs.find((r) => r.kind === kind);
 		return newest ? [agentBadge(agentName(newest), newest.status)] : [];
 	});
 	return badges.length > 0 ? `<div class="agent-badges">${badges.join("")}</div>` : "";

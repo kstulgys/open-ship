@@ -18,6 +18,7 @@ import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Domain from "@alchemy.run/domain";
+import * as Duration from "effect/Duration";
 import { Activity } from "effect/workflow";
 import { forgeOf } from "../forge/forge.external.ts";
 import { type Forge as ForgeApi, type PullRequestRef, repoFullName } from "../forge/forge.ts";
@@ -26,7 +27,7 @@ import type { AgentResult, Finding, LastReview, ReviewAgentAsk, ReviewFacts, Rev
 import { initialReviewState } from "../review/review.ts";
 import type { LensName } from "../review/lenses.ts";
 import type { ReviewRecords } from "../review/result.ts";
-import { ModelPaymentRefused, notPaidStop, PersonalSignInRejected, type RunStop, spendStop } from "../runs/stops.ts";
+import { ModelPaymentRefused, notPaidStop, PersonalSignInRejected, type RunStop, RunStopSchema, spendStop } from "../runs/stops.ts";
 import type { Json } from "../shared/json.ts";
 import type { StartRunResult } from "../runs/start.ts";
 import type { SpendAccount, SpendGuard } from "../spend/spend.ts";
@@ -63,13 +64,9 @@ import {
 } from "./review-slice.ts";
 import type { RunRow } from "./run-list.ts";
 import { RunAgents, StartRunAgent } from "./run-agents.ts";
-import { untilStopped } from "./saga-runs.ts";
+import { retryStep, type StepAttempt, TransientStepError, untilStopped } from "./saga-runs.ts";
 import { RefuseSessionPayment, SessionStops, StopSession } from "./session-stops.ts";
 import type { AgentStop } from "./agent-stop.ts";
-
-/** How many times a step runs before its transient error fails the Run, and the wait before each retry. */
-const STEP_ATTEMPTS = 3;
-const STEP_RETRY_DELAYS_MS = [1_000, 5_000];
 
 /** A Review Run name: `owner/repo#n/review/<sha>`, or `.../<count>` for a Run that a person asked for again. */
 const REVIEW_RUN = /^[^/#\s]+\/[^/#\s]+#\d+\/review\/[^/]+(?:\/\d+)?$/;
@@ -104,12 +101,6 @@ export class ReviewRunHosts extends Context.Service<ReviewRunHosts, { readonly o
 ) {}
 
 const SpendStopSchema = Schema.Struct({ message: Schema.String, skip: Schema.optional(Schema.Boolean), monthly: Schema.optional(Schema.Boolean) });
-const RunStopSchema = Schema.Struct({
-	reason: Schema.Literals(["spend", "not-paid", "sign-in-rejected", "payment"]),
-	title: Schema.String,
-	message: Schema.String,
-	pausable: Schema.optional(Schema.Boolean),
-});
 
 /** A stop ended the Run before its next step: the saga runs its stop branch. */
 export class ReviewStopped extends Schema.TaggedError<ReviewStopped>()("ReviewStopped", { stop: RunStopSchema }) {}
@@ -249,38 +240,37 @@ export const ReviewRunSagaLive = ReviewRunSaga.toLayer(
 			});
 
 			/**
-			 * Run `body` with the attempts of a step: a transient error runs it again, up to `STEP_ATTEMPTS` times in all.
-			 * Then the step fails with `ReviewStepFailed`.
+			 * Run `body` as one attempt of a step. A transient error before the last attempt fails with
+			 * `TransientStepError`, and `retryStep` runs the step again. Any other error fails the step with `ReviewStepFailed`.
 			 */
-			const attempts = <A>(name: string, host: ReviewRunHost, body: () => Promise<A>) =>
+			const attempts = <A>(name: string, host: ReviewRunHost, attempt: StepAttempt, body: () => Promise<A>) =>
 				Effect.gen(function* () {
-					for (let attempt = 1; ; attempt++) {
-						const exit = yield* Effect.exit(Effect.tryPromise({ try: body, catch: (error) => error }));
-						if (Exit.isSuccess(exit)) return exit.value;
-						const error = Cause.squash(exit.cause);
-						if (error instanceof ForgeAccessError) {
-							host.log(`${error.message}. The Run stopped; the next event starts it again.`);
-							return yield* new ReviewStepFailed({ message: error.message, access: true });
-						}
-						if (attempt < STEP_ATTEMPTS && isTransientError(error)) {
-							host.log(`Run ${runName}: the step ${name} failed, and runs again`, error);
-							yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, STEP_RETRY_DELAYS_MS[attempt - 1])));
-							continue;
-						}
-						host.log(`Run ${runName}: the step ${name} failed`, error);
-						return yield* new ReviewStepFailed({ message: errorText(error), access: false });
+					const exit = yield* Effect.exit(Effect.tryPromise({ try: body, catch: (error) => error }));
+					if (Exit.isSuccess(exit)) return exit.value;
+					const error = Cause.squash(exit.cause);
+					if (error instanceof ForgeAccessError) {
+						host.log(`${error.message}. The Run stopped; the next event starts it again.`);
+						return yield* new ReviewStepFailed({ message: error.message, access: true });
 					}
+					if (!attempt.last && isTransientError(error)) {
+						host.log(`Run ${runName}: the step ${name} failed, and runs again`, error);
+						return yield* new TransientStepError({ message: errorText(error) });
+					}
+					host.log(`Run ${runName}: the step ${name} failed`, error);
+					return yield* new ReviewStepFailed({ message: errorText(error), access: false });
 				});
 
 			/** One step of the engine in an activity of its own; its result is journaled through `success`. */
 			const step = <S extends Schema.Top>(name: string, success: S, body: (c: Effect.Success<typeof context>) => Promise<S["Type"]>) =>
-				Activity.make({
-					name,
-					success,
-					error: ReviewStepFailed,
-					// A stop of the host cuts off any activity, also a short one: the next boot runs it again, on its own services.
-					execute: untilStopped(Effect.flatMap(context, (c) => attempts(name, c.host, () => body(c)))),
-				});
+				retryStep(name, (attempt) =>
+					Activity.make({
+						name,
+						success,
+						error: Schema.Union([ReviewStepFailed, TransientStepError]),
+						// A stop of the host cuts off any activity, also a short one: the next boot runs it again, on its own services.
+						execute: untilStopped(Effect.flatMap(context, (c) => attempts(name, c.host, attempt, () => body(c)))),
+					}),
+				);
 
 			/** The Spend check before a step that calls a model: it applies when the Instance Credential may pay. */
 			const spendCheck = (phase: string) =>
@@ -293,20 +283,21 @@ export const ReviewRunSagaLive = ReviewRunSaga.toLayer(
 
 			/** One agent session in an activity of its own. A stop of the host cuts it off, and the next boot runs it again. */
 			const agent = <T>(ask: ReviewAgentAsk) =>
-				Effect.map(Activity.make({
+				Effect.map(retryStep(ask.key, (attempt) => Activity.make({
 					name: ask.key,
 					success: AgentAnswer,
-					error: Schema.Union([ReviewStopped, ReviewStepFailed]),
+					error: Schema.Union([ReviewStopped, ReviewStepFailed, TransientStepError]),
 					execute: untilStopped(
 						Effect.gen(function* () {
 							const { host, forge, run } = yield* context;
 							// An agent that this Run started before: the activity runs again after a stop of the host.
 							const seen = yield* Effect.orDie(agentsOfRuns.get(id));
-							if (host.resumedAgentGraceMs > 0 && seen.agents.some((agent) => agent.key === ask.key)) {
-								yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, host.resumedAgentGraceMs)));
+							const resumed = seen.agents.some((agent) => agent.key === ask.key);
+							if (host.resumedAgentGraceMs > 0 && resumed) {
+								yield* Effect.sleep(Duration.millis(host.resumedAgentGraceMs));
 							}
-							const prompt = yield* attempts(ask.key, host, () => ask.prompt(forge));
-							yield* attempts(ask.key, host, () =>
+							const prompt = yield* attempts(ask.key, host, attempt, () => ask.prompt(forge));
+							yield* attempts(ask.key, host, attempt, () =>
 								run(
 									agentsOfRuns.send(
 										new StartRunAgent({ run: id, agent: { key: ask.key, role: ask.role, output: ask.output, checkout: ask.checkout ?? null } }),
@@ -315,7 +306,7 @@ export const ReviewRunSagaLive = ReviewRunSaga.toLayer(
 								),
 							);
 							const answer = yield* agents
-								.run(instance, runName, ask.key, { role: ask.role, prompt, output: { name: ask.output }, ...(ask.checkout !== undefined && { checkout: ask.checkout }) })
+								.run(instance, runName, ask.key, { role: ask.role, prompt, output: { name: ask.output }, resumed, ...(ask.checkout !== undefined && { checkout: ask.checkout }) })
 								.pipe(Effect.mapError((error) => new ReviewStepFailed({ message: errorText(error), access: false })));
 							if (answer.value !== undefined) return { value: answer.value };
 							const told = yield* Effect.orDie(sessionStops.get(objectKey(instance, `${runName}/${ask.key}`)));
@@ -336,7 +327,7 @@ export const ReviewRunSagaLive = ReviewRunSaga.toLayer(
 							return stop?.reason === "model-error" ? { error: stop.error } : {};
 						}),
 					),
-				}), (answer) => answer as AgentResult<T>);
+				})), (answer) => answer as AgentResult<T>);
 
 			/** Run agents in parallel; a stop or a failure of one ends the step once every agent ended. */
 			const inParallel = <T>(asks: readonly (ReviewAgentAsk | undefined)[]) =>

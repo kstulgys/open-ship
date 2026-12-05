@@ -197,7 +197,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	}
 
 	async function findingsOf(run: RunSummary): Promise<Json> {
-		return run.workflow === "openship.review" ? await runs.reviews.findings(run.name) : null;
+		return run.kind === "openship.review" ? await runs.reviews.findings(run.name) : null;
 	}
 
 	/** The Review numbers of one Repo, from its Review Runs. The average cost counts only the Reviews with a cost. */
@@ -342,10 +342,10 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			if (!run || !(await canRead(user, run.repo))) return notFound();
 			const findings = await findingsOf(run);
 			const pushes =
-				run.workflow === "openship.steward" && run.repo && run.pullRequest !== undefined
+				run.kind === "openship.steward" && run.repo && run.pullRequest !== undefined
 					? (await pushesOf(run.repo, run.pullRequest)).filter((p) => p.run === run.name)
 					: [];
-			const setupScripts = run.workflow === "openship.steward" ? await runs.setupScripts(run.name) : [];
+			const setupScripts = run.kind === "openship.steward" ? await runs.setupScripts(run.name) : [];
 			const data = { run: withSpend(spend, run), findings, pushes, setupScripts };
 			return send(200, data, () => renderRun(page, data, personal?.signIns.providers));
 		}
@@ -388,7 +388,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			const month = monthParam(spend, url);
 			// A Review counts in the month (UTC) when it started, and only in the Repos this person can read.
 			const reviews = (await runs.listRuns()).filter(
-				(r) => r.workflow === "openship.review" && r.startedAt !== undefined && monthOf(new Date(r.startedAt)) === month,
+				(r) => r.kind === "openship.review" && r.startedAt !== undefined && monthOf(new Date(r.startedAt)) === month,
 			);
 			const readable = await readableRepos(user);
 			const repos = await Promise.all(readable.map((repo) => reviewStats(spend, repo, reviews.filter((r) => r.repo?.toLowerCase() === repo))));

@@ -3,7 +3,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
-import { ENGINE_IMAGE } from "../src/stack/instance-pool.ts";
+import { ENGINE_IMAGE } from "../src/stack/engine-image.ts";
 import { PI_ENV_PACKAGE, rivetCloudNodeDockerfile } from "../src/stack/node-pools.ts";
 import { alchemyPoolHost } from "../src/stack/pool-host.js";
 import { isProtectedStage, secretNames } from "../src/stack/host.ts";
@@ -19,7 +19,7 @@ describe("Protected stages", () => {
 	});
 });
 
-describe("The Rivet engine of the control plane", () => {
+describe("The Rivet engine of an Instance stack", () => {
 	// An engine of another version than rivetkit answers each node with HTTP 500, so no node connects to it.
 	it("runs the engine image of the rivetkit version that the nodes run", async () => {
 		const rivetkit = JSON.parse(await readFile(new URL("../node_modules/rivetkit/package.json", import.meta.url), "utf8"));

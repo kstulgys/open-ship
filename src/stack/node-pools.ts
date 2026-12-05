@@ -36,7 +36,7 @@ export function FlyPool(id: string, options: { readonly replicas: number; readon
 		label: "Open Ship FlyPool",
 		id,
 		settings: {},
-		expected: "a reachable control plane",
+		expected: "a reachable Rivet engine",
 		network: () => ({ kind: "none" as const }),
 		nodes: (nodes) =>
 			Effect.gen(function* () {
@@ -63,7 +63,7 @@ export function HetznerPool(id: string, options: { readonly replicas: number; re
 		label: "Open Ship HetznerPool",
 		id,
 		settings: {},
-		expected: "a reachable control plane",
+		expected: "a reachable Rivet engine",
 		network: () => ({ kind: "none" as const }),
 		nodes: (nodes) =>
 			Effect.gen(function* () {

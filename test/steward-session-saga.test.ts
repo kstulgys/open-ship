@@ -44,8 +44,8 @@ describe("The Steward sessions of a pull request", () => {
 		await open.forge.waitFor(() => commentsMatching(open, pr, /waits for/i) === 2);
 
 		const { browser } = await signIn(open, "alice");
-		const runs = (await browser.json("/")).runs as { name: string; workflow: string; status: string }[];
-		const steward = runs.filter((r) => r.workflow === "openship.steward").map((r) => [r.name, r.status]);
+		const runs = (await browser.json("/")).runs as { name: string; kind: string; status: string }[];
+		const steward = runs.filter((r) => r.kind === "openship.steward").map((r) => [r.name, r.status]);
 		expect(steward.sort()).toEqual([
 			["acme/app#131/steward", "stopped"],
 			["acme/app#131/steward/2", "waiting"],

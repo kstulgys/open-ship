@@ -16,5 +16,5 @@ export class Deliveries extends Context.Service<
 	}
 >()("open-ship/Deliveries") {}
 
-/** The Instance could not keep a delivery, as when its control plane does not answer. */
+/** The Instance could not keep a delivery, as when its Rivet engine does not answer. */
 export class DeliveryNotKept extends Schema.TaggedError<DeliveryNotKept>()("DeliveryNotKept", { deliveryId: Schema.String }) {}

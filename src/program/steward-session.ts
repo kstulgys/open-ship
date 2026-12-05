@@ -42,6 +42,9 @@ export function sessionRunName(base: string, number: number): string {
 }
 
 /** The pull request of a session, and its base branch, where the Repo config with the Spend limits is read. */
+/** The Run kind of a Steward session, as the dashboard and its URLs name it. */
+export const STEWARD_KIND = "openship.steward";
+
 export const SessionInput = Schema.Struct({ owner: Schema.String, repo: Schema.String, number: Schema.Int, baseRef: Schema.String });
 export type SessionInput = typeof SessionInput.Type;
 

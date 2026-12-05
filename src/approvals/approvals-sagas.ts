@@ -17,7 +17,7 @@ import * as Schema from "effect/Schema";
 import { Activity, DurableDeferred } from "effect/workflow";
 import type { PullRequestRef, RepoRef } from "../forge/forge.ts";
 import { type InstanceId, instanceOfKey, objectKey } from "../program/instance-id.ts";
-import { untilStopped } from "../program/saga-runs.ts";
+import { retryStep, TransientStepError, untilStopped } from "../program/saga-runs.ts";
 import type { Json } from "../shared/json.ts";
 import type { ApprovalsRequest, ApprovalsRequests } from "./approvals.ts";
 import {
@@ -37,7 +37,7 @@ import {
 	RequestApprovals,
 } from "./approvals-state.ts";
 import { EndPolicyChange, PolicyChangeStarted, Repo, StartPolicyChange } from "../program/repo.ts";
-import { type ApprovalsFacts, pullRequestKey } from "./records.ts";
+import { type ApprovalsFacts, pullRequestKey, pullRequestOfKey } from "./records.ts";
 
 /** What a Policy change Run works on (`PolicyChangeListing` of `policy-change.ts`). */
 const PolicyChangeListing = Schema.Struct({
@@ -47,15 +47,17 @@ const PolicyChangeListing = Schema.Struct({
 });
 
 /**
- * The Approvals engine of each Instance, as the sagas call it. `evaluate` runs the evaluation of one request of the
- * queue of a pull request (`owner/repo#n`), and never fails: an error ends it as `failed`, after it wrote the
+ * The Approvals engine of each Instance, as the sagas call it. `evaluate` runs one attempt of the evaluation of one
+ * request of the queue of a pull request (`owner/repo#n`). A transient error before the last attempt (`last`) fails it
+ * with `TransientStepError`, and the saga runs it again. Any other error ends it as `failed`, after it wrote the
  * unfinished result. `listPolicyChange` gives what a Policy change Run of the Repo (`owner/repo`) works on; `null`
  * with Approvals off.
  */
 export class ApprovalsWork extends Domain.ExternalSystem("ApprovalsWork", {
 	evaluate: {
-		args: { instance: Schema.String, pullRequest: Schema.String, request: RequestEntry },
+		args: { instance: Schema.String, pullRequest: Schema.String, request: RequestEntry, last: Schema.Boolean },
 		success: { outcome: EvaluationOutcome },
+		error: TransientStepError,
 	},
 	listPolicyChange: {
 		args: { instance: Schema.String, repo: Schema.String },
@@ -65,7 +67,7 @@ export class ApprovalsWork extends Domain.ExternalSystem("ApprovalsWork", {
 
 /** The Approvals engine of an Instance, as `ApprovalsWork` needs it. */
 export interface ApprovalsEngineOf {
-	runEvaluation(ref: PullRequestRef, request: ApprovalsRequestEntry): Promise<EvaluationOutcome>;
+	runEvaluation(ref: PullRequestRef, request: ApprovalsRequestEntry, attempt: { readonly last: boolean }): Promise<EvaluationOutcome | "retry">;
 	listPolicyChange(repo: RepoRef): Promise<{ branch: string; rooted: boolean; pulls: readonly { number: number; headSha: string }[] } | null>;
 }
 
@@ -77,9 +79,9 @@ export class ApprovalsEngines extends Context.Service<
 
 /** The pull request of `owner/repo#n`. */
 function refOf(pullRequest: string): PullRequestRef {
-	const match = /^([^/]+)\/([^#]+)#(\d+)$/.exec(pullRequest);
-	if (!match) throw new Error(`Not a pull request: ${pullRequest}`);
-	return { repo: { owner: match[1]!, name: match[2]! }, number: Number(match[3]) };
+	const ref = pullRequestOfKey(pullRequest);
+	if (!ref) throw new Error(`Not a pull request: ${pullRequest}`);
+	return ref;
 }
 
 /** The Repo of `owner/repo`. */
@@ -92,12 +94,13 @@ export const ApprovalsWorkLive = ApprovalsWork.toLayer(
 	Effect.gen(function* () {
 		const engines = yield* ApprovalsEngines;
 		return {
-			evaluate: ({ instance, pullRequest, request }) =>
+			evaluate: ({ instance, pullRequest, request, last }) =>
 				Effect.gen(function* () {
 					const engine = yield* engines.of(instance as InstanceId);
-					const outcome = yield* Effect.promise(() => engine.runEvaluation(refOf(pullRequest), request).catch(() => "failed" as const));
+					const outcome = yield* Effect.promise(() => engine.runEvaluation(refOf(pullRequest), request, { last }).catch(() => "failed" as const));
+					if (outcome === "retry") return yield* new TransientStepError({ message: `The evaluation ${request.run} failed` });
 					return { outcome };
-				}).pipe(Effect.catch(() => Effect.succeed({ outcome: "failed" as const }))),
+				}).pipe(Effect.catch((error) => (error instanceof TransientStepError ? Effect.fail(error) : Effect.succeed({ outcome: "failed" as const })))),
 			listPolicyChange: ({ instance, repo }) =>
 				Effect.gen(function* () {
 					const engine = yield* engines.of(instance as InstanceId);
@@ -122,13 +125,16 @@ export const EvaluateApprovalsLive = EvaluateApprovals.toLayer(
 		const queues = yield* ApprovalsQueue;
 		return Effect.fn(function* ({ key, pullRequest, request }) {
 			const instance = instanceOfKey(pullRequest) ?? "";
-			const outcome = yield* Activity.make({
-				name: "evaluate",
-				success: EvaluationOutcome,
-				execute: untilStopped(
-					Effect.map(work.evaluate({ instance, pullRequest: pullRequest.slice(instance.length + 1), request }), (r) => r.outcome),
-				),
-			});
+			const outcome = yield* retryStep("evaluate", (attempt) =>
+				Activity.make({
+					name: "evaluate",
+					success: EvaluationOutcome,
+					error: TransientStepError,
+					execute: untilStopped(
+						Effect.map(work.evaluate({ instance, pullRequest: pullRequest.slice(instance.length + 1), request, last: attempt.last }), (r) => r.outcome),
+					),
+				}),
+			);
 			yield* Activity.make({
 				name: "finish",
 				// A stop of the host suspends this step too, so a boot sends the end of the evaluation again.

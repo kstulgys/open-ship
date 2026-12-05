@@ -693,7 +693,7 @@ export interface ClassifierRunContext {
 	/** The Instance clock, in epoch milliseconds. */
 	now(): number;
 	/**
-	 * Run the agent of the run inside its budget, as `RunContext.agentWithin` does. A Spend limit, a 402 or a rejected
+	 * Run the agent of the run inside its budget. A Spend limit, a 402 or a rejected
 	 * Personal sign-in throws a `RunStopError`.
 	 */
 	agentWithin<T>(key: string, request: AgentRequest<T>, budget: AgentBudget): Promise<BudgetedResult<T>>;
@@ -885,7 +885,6 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 	const checkoutOf = (run: ClassifierRunContext) => ((run.input.definition as ClassifierDefinition).tools.includes("code") ? folderOf(run.runName) : undefined);
 
 	return {
-		outputs: [ClassificationOutput],
 		/** The host tools of Classifier runs: the Classifier sagas give them to the agent of each run. */
 		tools: [...findingTools, commentTool],
 

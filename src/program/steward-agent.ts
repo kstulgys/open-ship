@@ -34,11 +34,6 @@ export interface RoundAs {
 
 export class Round extends Context.Service<Round, RoundAs>()("open-ship/StewardRound") {}
 
-/** The record in which a Run keeps the round of its Steward agent `<Run name>/<agent key>`. */
-export function roundKey(agent: string): string {
-	return `${agent}/round`;
-}
-
 /** What the Steward tools need from the Instance program. */
 export interface StewardToolsShape {
 	/** The round of the session with this key, from the record of its Run; `undefined` when the Run kept none. */

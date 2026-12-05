@@ -1,8 +1,12 @@
 // The review slice of the pull request aggregate: the facts of the Reviews of one pull request that outlive one Review
-// Run. Which Review Runs started and which still run (so a request starts at most one), the Review subscription, the
-// last Review (Reuse), the newest Review Run of each head commit, the Review level and the answer time of each Review
-// Check, the Finding threads that a follow-up disproved, and the threads that each Run resolved. The pull request
-// aggregate holds the slice; this module gives its schema, its commands and events, and the rules of a start.
+// Run. The slice keeps:
+// - which Review Runs started and which still run, so a request starts at most one;
+// - the Review subscription and the last Review (Reuse);
+// - the newest Review Run of each head commit;
+// - the Review level and the answer time of each Review Check;
+// - the Finding threads that a follow-up disproved, and the threads that each Run resolved.
+// The pull request aggregate holds the slice. This module gives its schema, its commands and events, and the rules of a
+// start.
 import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
 import { REVIEW_LEVELS } from "../instance-config/instance-config.ts";

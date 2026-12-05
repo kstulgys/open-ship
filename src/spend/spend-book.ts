@@ -1,6 +1,5 @@
-// The Spend book: the Spend entries and the completed Reviews of one Instance, as plain data, with the same sums as the
-// Spend ledger file. The Instance aggregate of the Instance program keeps these rows, and the Spend limits and the
-// dashboard read them through this book.
+// The Spend book: the Spend entries and the completed Reviews of one Instance, as plain data. The Instance aggregate of
+// the Instance program keeps these rows, and the Spend limits and the dashboard read them through this book.
 import type { ReviewLevel } from "../instance-config/instance-config.ts";
 import {
 	EXPECTED_COST_REVIEWS,
@@ -97,7 +96,7 @@ function sum(rows: Iterable<SpendRow>): SpendTotal {
 	return total;
 }
 
-/** The Spend of one Instance, read from its rows. It answers what the Spend ledger file answers for the same entries. */
+/** The Spend of one Instance, read from its rows. */
 export class SpendBook implements SpendReader {
 	readonly #rows: readonly SpendRow[];
 	readonly #reviews: readonly ReviewRow[];

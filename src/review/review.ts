@@ -1,5 +1,5 @@
-// The Review engine. A Review has four steps. Find: the Lenses of the Review level run in parallel as subagents,
-// each with the diff and a read-only checkout of the head commit. Verify: a verifier subagent tries to disprove each
+// The Review engine. A Review has four steps. Find: the Lenses of the Review level run in parallel as agents,
+// each with the diff and a read-only checkout of the head commit. Verify: a verifier agent tries to disprove each
 // Candidate finding. Rank: Findings get their final Severity and an order. Post: inline comments, a summary in the
 // review body, and an "Open Ship Review" Check that always ends neutral.
 //
@@ -250,8 +250,11 @@ export interface ReviewEngineOptions {
 	 * it for the expected cost of one Review. A restart can repeat the call.
 	 */
 	readonly onReviewed?: (runName: string, repo: string, level: ReviewLevel) => unknown;
-	/** Called when a Review has completed its Check, so that a Policy that reads the Review is evaluated again. */
-	readonly onDone?: (pr: PullRequestRef, headSha: string, runName: string) => Promise<unknown>;
+	/**
+	 * Called when a Review has completed its Check, so that a Policy that reads the Review is evaluated again. `forge`:
+	 * the Forge of the step, so the Approvals engine reads through the same Forge External System.
+	 */
+	readonly onDone?: (pr: PullRequestRef, headSha: string, runName: string, forge: Forge) => Promise<unknown>;
 	/**
 	 * Called after a Review posted at least one Important Finding, so the Steward session of the pull request can act
 	 * on it. `requestId` is the same when a restart repeats the call.
@@ -309,9 +312,6 @@ export interface ReviewEngine {
 	skip(request: ReviewRequest, stop: SpendStop): Promise<void>;
 	readonly steps: ReviewSteps;
 }
-
-/** The Steps names that make no model call, so a Spend limit does not stop them. */
-export const FREE_REVIEW_STEPS = ["start", "checkout", "instructions", "post"] as const;
 
 export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): ReviewEngine {
 	function verifierRole(level: ReviewLevel): ModelRoleName {
@@ -550,7 +550,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			const nearby = candidates.map((_, index) => nearbyCandidates(candidates, index));
 			const verdicts = results.map((result) => result?.value);
 			// A verifier that gives no verdict did not disprove the Candidate finding, so it stays. Its error goes in the
-			// Check. A Candidate finding that Quick does not verify has no subagent, so it has no error.
+			// Check. A Candidate finding that Quick does not verify has no agent, so it has no error.
 			const verifierErrors = [...new Set(results.map((result) => (result?.value === undefined ? result?.error : undefined)).filter((e) => e !== undefined))];
 			const lines = commentableLines(diff);
 			const kept = candidates.map((candidate, index): Finding | undefined => {
@@ -593,7 +593,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 						...(state.reused.output.text !== undefined && { text: state.reused.output.text }),
 					});
 				}
-				await options.onDone?.(pr, input.headSha, run.runName);
+				await options.onDone?.(pr, input.headSha, run.runName, run.forge);
 				return;
 			}
 			// Each Finding gets its ID here; a Finding that repeats the open thread of an earlier Review keeps that thread's ID.
@@ -639,7 +639,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 			await removeCheckout(state);
 			if (findings !== null) await run.facts.recordAnswer(externalId, last);
 			if (state.checkId !== null) await completeCheck(run, repo, state.checkId, output);
-			await options.onDone?.(pr, input.headSha, run.runName);
+			await options.onDone?.(pr, input.headSha, run.runName, run.forge);
 		},
 
 		async stop(input, state, run, stop) {
@@ -656,7 +656,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					summary: `Open Ship ${stopVerb(stop)} this Review: ${stop.message}\n\n${payerLine(run.paidBy)}`,
 				});
 			}
-			await options.onDone?.(pr, input.headSha, run.runName);
+			await options.onDone?.(pr, input.headSha, run.runName, run.forge);
 		},
 
 		// The Review Check never fails, so a Review that a Forge error ends completes it neutral and says why.
@@ -683,7 +683,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				});
 				await run.facts.recordCheckCompleted();
 			}
-			await options.onDone?.({ repo, number: input.number }, input.headSha, run.runName);
+			await options.onDone?.({ repo, number: input.number }, input.headSha, run.runName, run.forge);
 		},
 	};
 

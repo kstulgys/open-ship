@@ -66,7 +66,7 @@ describe("The Instance stack on Docker, on the protected stage prod", () => {
 		const state = await readTree(join(stack.folder, ".alchemy", "state"));
 		expect(state.length).toBeGreaterThan(0);
 		for (const value of Object.values(SECRETS)) expect(state).not.toContain(value);
-		// The admin token of the control plane is a secret too: the engine got it, and the state holds it sealed.
+		// The admin token of the Rivet engine is a secret too: the engine got it, and the state holds it sealed.
 		const calls = await readFile(join(stack.folder, "docker", "calls.log"), "utf8");
 		const token = /RIVET__AUTH__ADMIN_TOKEN=([^"]+)/.exec(calls)?.[1];
 		expect(token).toBeDefined();
@@ -83,7 +83,7 @@ describe("The Instance stack on Docker, on the protected stage prod", () => {
 		expect(nodes.Spec.Mode.Replicated.Replicas).toBe(1);
 	}, DEPLOY_MS);
 
-	it("refuses to destroy the control plane of a protected stage, and the Instance still answers", async () => {
+	it("refuses to destroy the Rivet engine of a protected stage, and the Instance still answers", async () => {
 		const destroyed = await stack.destroy();
 		expect(destroyed.code).not.toBe(0);
 		expect(destroyed.output).toMatch(/ProtectedResource|protect/i);

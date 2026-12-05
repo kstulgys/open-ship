@@ -16,7 +16,7 @@
       },
       "StewardPushes.EachPushKeepsTheRules": {
         "kind": "transition",
-        "source": "({ events }) =>\n\t\t\tevents.every((event) => event.branch === event.headRef && !event.force && event.tag === null)"
+        "source": "({ events }) =>\n\t\t\tevents.every((event) => event._tag !== \"PushAuthorized\" || (event.branch === event.headRef && !event.force && event.tag === null))"
       },
       "StewardSession.NothingAfterEnded": {
         "kind": "transition",
@@ -53,6 +53,14 @@
       "ReviewRun.EndedStaysEnded": {
         "kind": "transition",
         "source": "({ before, after }) => before.status !== \"Ended\" || after.status === \"Ended\""
+      },
+      "StewardPushes.NoPushAfterEnd": {
+        "kind": "transition",
+        "source": "({ before, events }) => events.every((event) => event._tag !== \"PushAuthorized\" || before.round !== null)"
+      },
+      "StewardPushes.PushOnTopOfHead": {
+        "kind": "transition",
+        "source": "({ before, events }) => events.every((event) => event._tag !== \"PushAuthorized\" || event.oldSha === before.round)"
       }
     }
   }

@@ -1,5 +1,5 @@
 // The in-memory hosts that the Instance test harness boots the Instance program on: the Domain model in memory, the
-// AI sessions on an object host in memory, a control plane that a test can take down, and the Effect test clock.
+// AI sessions on an object host in memory, a stand-in for the Rivet engine that a test can take down, and the Effect clock of the test.
 import * as Domain from "@alchemy.run/domain";
 import * as DomainInMemory from "@alchemy.run/domain/InMemory";
 import * as Pi from "@alchemy.run/pi";
@@ -17,26 +17,53 @@ import {
 	reportDefects,
 	type Stub,
 } from "alchemy/Workers/ObjectHost";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { WorkflowEngine } from "effect/workflow";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
-import * as TestClock from "effect/testing/TestClock";
 import { ControlPlane } from "../../src/program/control-plane.ts";
 import { instanceOfKey } from "../../src/program/instance-id.ts";
 import { ObjectName } from "../../src/program/review-agents.ts";
+import { sessionDriver } from "../../src/program/steward-work.ts";
 import { type CutRun, HostStops } from "../../src/program/saga-runs.ts";
+import type { TestClock } from "./test-clock.ts";
 
 /**
  * The hosts of the Instances in `instances`, all in this process. `kept`: the state that outlives a stop of the
- * Instance, as a data volume does (see `KeptState`); default none, so each boot starts empty.
+ * Instance, as a data volume does (see `KeptState`); default none, so each boot starts empty. `clock`: the Instance
+ * clock of the test, which the Effect clock of the program follows; default the system clock.
  */
-export function inMemoryHosts(options: { readonly instances: ReadonlySet<string>; readonly kept?: KeptState }) {
-	const { kept } = options;
-	return Layer.mergeAll(kept?.domain.layer ?? Domain.InMemory, inMemoryObjectHost(options.instances, kept?.objects), TestClock.layer());
+export function inMemoryHosts(options: { readonly instances: ReadonlySet<string>; readonly kept?: KeptState; readonly clock?: TestClock }) {
+	const { kept, clock } = options;
+	const hosts = Layer.mergeAll(kept?.domain.layer ?? Domain.InMemory, inMemoryObjectHost(options.instances, kept?.objects));
+	return clock === undefined ? hosts : Layer.merge(hosts, Layer.succeed(Clock.Clock, effectClockOf(clock)));
+}
+
+/**
+ * The Effect clock on the Instance clock of a test. Its time runs with the system clock, plus each move of the test.
+ * A sleep ends after its time in real time, or at once when the test moves the clock past it. So the retries of a saga
+ * step (1 s, then 5 s) run as on a real host, and a wait of days ends when the test moves the clock.
+ */
+export function effectClockOf(clock: TestClock): Clock.Clock {
+	const nanos = () => BigInt(clock.now()) * 1_000_000n;
+	return {
+		currentTimeMillisUnsafe: () => clock.now(),
+		currentTimeMillis: Effect.sync(() => clock.now()),
+		currentTimeNanosUnsafe: nanos,
+		currentTimeNanos: Effect.sync(nanos),
+		monotonicTimeNanosUnsafe: nanos,
+		monotonicTimeNanos: Effect.sync(nanos),
+		sleep: (duration) =>
+			Effect.callback<void>((resume) => {
+				const disarm = clock.setTimer(() => resume(Effect.void), Duration.toMillis(duration), true);
+				return Effect.sync(disarm);
+			}),
+	};
 }
 
 /**
@@ -100,16 +127,21 @@ export class SagaStops {
 	/** The saga runs that a stop cut off, and that no boot resumed yet. */
 	readonly cut: CutRun[] = [];
 	#resume: (() => void) | undefined;
+	#markStopped: () => void = () => {};
 
 	/** `HostStops` for one boot of the program. */
 	boot(): Layer.Layer<HostStops> {
 		const stopped = Deferred.makeUnsafe<void>();
 		this.#stopped = stopped;
+		let isStopped = false;
+		this.#markStopped = () => {
+			isStopped = true;
+		};
 		const cut = (run: CutRun) => {
 			this.cut.push(run);
 			this.#resume?.();
 		};
-		return Layer.succeed(HostStops, { stopped: Deferred.await(stopped), cut });
+		return Layer.succeed(HostStops, { stopped: Deferred.await(stopped), isStopped: () => isStopped, cut });
 	}
 
 	/**
@@ -123,6 +155,7 @@ export class SagaStops {
 	/** Stop the activities in flight of the current boot. */
 	stop(): void {
 		this.#resume = undefined;
+		this.#markStopped();
 		Deferred.doneUnsafe(this.#stopped, Effect.void);
 	}
 }
@@ -138,10 +171,20 @@ export function resumeSagas(kept: KeptState) {
 	});
 }
 
+/**
+ * Carry on each Steward session of `ids`, as `StewardWork` does. The in-memory platform does not deliver again an event
+ * whose policy run a stop cut off, so a boot of the harness calls this; a durable host gives the policy the event again.
+ */
+export const resumeStewardSessions = (ids: Iterable<string>) =>
+	Effect.gen(function* () {
+		const drive = yield* sessionDriver;
+		for (const id of new Set(ids)) yield* drive(id);
+	}).pipe(Effect.orDie);
+
 /** An in-memory Domain platform, and its control: `drain` sends the scheduled commands that are due. */
 export type InMemoryDomain = ReturnType<typeof DomainInMemory.make>;
 
-/** A control plane in memory. It answers until `down` is called. */
+/** A stand-in for the Rivet engine, in memory. It answers until `down` is called. */
 export class InMemoryControlPlane {
 	#up = true;
 	readonly layer: Layer.Layer<ControlPlane> = Layer.succeed(ControlPlane, { answers: Effect.sync(() => this.#up) });

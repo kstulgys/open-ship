@@ -183,7 +183,7 @@ describe("A model call that the provider refuses with another status", () => {
 		instance = undefined;
 	});
 
-	it("is tried again after a 5xx answer once the Instance clock moves 1 second, and the Review finishes", async () => {
+	it("is tried again 1 second after a 5xx answer on the Instance clock, and the Review finishes", async () => {
 		instance = await TestInstance.start();
 		const i = instance;
 		i.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
@@ -193,9 +193,8 @@ describe("A model call that the provider refuses with another status", () => {
 
 		await i.sendPullRequest("opened", pr);
 		await i.forge.waitFor(() => i.lens.calls === 1);
-		// The wait before the next call runs on the Instance clock: real time alone does not end it.
-		await pause(1_500);
-		expect(i.lens.calls).toBe(1);
+		// The wait before the next call runs on the Instance clock, as on a real host: 1 second, or at once when the
+		// test moves the clock.
 		i.clock.advance(1_000);
 		await i.reviewCompleted(pr);
 

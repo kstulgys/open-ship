@@ -17,6 +17,7 @@ import { type FakeApp, FakeGitHubRestApi } from "./harness/fake-github-rest-api.
 import { readSetupPage } from "./harness/fake-github-api.ts";
 import { OpenAICompatibleServer } from "./harness/openai-compatible-server.ts";
 import { pullRequestPayload, signPayload } from "./harness/webhooks.ts";
+import { until } from "./harness/until.ts";
 import { HostRelay } from "./stack/host-relay.ts";
 import { StackCli } from "./stack/stack-cli.ts";
 
@@ -137,7 +138,7 @@ describe(`The setup page of an Instance stack on Docker (${DOCKER}), with a pool
 		await until(async () => (await health()).status === "ok", 60_000, "the health check after setup", printed);
 		expect((await fetch(new URL("/setup", stack.url))).status).toBe(404);
 
-		// A Review on each of three Repos: the control plane spreads the Runs over both nodes, and each one needs the app.
+		// A Review on each of three Repos: the Rivet engine spreads the Runs over both nodes, and each one needs the app.
 		for (const [index, repo] of REPOS.entries()) {
 			forge.setRepoConfig(repo, { review: { trigger: "once" } });
 			const pr = await forge.addGitPullRequest({ repo, number: index + 1 }, { base: { "src/sum.ts": BASE_SUM }, head: { "src/sum.ts": BROKEN_SUM } });
@@ -170,13 +171,4 @@ async function readTree(folder: string): Promise<string> {
 	const files = await readdir(folder, { recursive: true, withFileTypes: true });
 	const texts = await Promise.all(files.filter((f) => f.isFile()).map((f) => readFile(join(f.parentPath, f.name), "utf8")));
 	return texts.join("\n");
-}
-
-async function until(check: () => Promise<boolean> | boolean, ms: number, what: string, detail?: () => Promise<string>): Promise<void> {
-	const end = Date.now() + ms;
-	while (Date.now() < end) {
-		if (await Promise.resolve().then(check).catch(() => false)) return;
-		await new Promise((resolve) => setTimeout(resolve, 500));
-	}
-	throw new Error(`Timed out: ${what}.${detail ? `\n${await detail()}` : ""}`);
 }

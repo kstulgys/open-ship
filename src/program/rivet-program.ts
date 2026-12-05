@@ -1,12 +1,12 @@
 // The Instance program on Rivet: the pull request aggregate, the Instance aggregate, their policy and the agent sessions
 // are Durable Objects of one class, `OpenShip`, and the sessions keep their conversations in `RivetStorage`. A node of the
 // pool loads this module and hosts the objects of its default export. A caller, such as `open-ship serve` or
-// `import-0.3`, builds `selfHostedProgram` to reach the objects through the gateway of the control plane, with the
+// `import-0.3`, builds `selfHostedProgram` to reach the objects through the gateway of the Rivet engine, with the
 // gateway that `gatewayRuntime` binds. A stack that serves many Instances (Open Ship Cloud) builds `rivetProgram` with
 // its own config source, and its nodes load its own module (`objectHost`).
 //
 // The class deploys to the pool that `ProgramPool` names: the Instance stack gives `InstancePool`. With no
-// `ProgramPool`, the control plane and its pool run already, and building the class deploys nothing.
+// `ProgramPool`, the Rivet engine and its pool run already, and building the class deploys nothing.
 //
 // A process that runs this module without a bundle (a node or caller of a test, `open-ship serve`) imports
 // ./runtime-phase.ts first. The Instance stack imports this module to deploy, so the module itself must not.
@@ -16,6 +16,7 @@ import * as Rivet from "@alchemy.run/rivet";
 import { PoolHost } from "@alchemy.run/rivet/Host";
 import { RuntimeContext, unwrapRedactedMarker } from "alchemy/RuntimeContext";
 import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -56,17 +57,20 @@ export interface RivetProgramOptions<E> {
 	readonly log: (message: string, error?: unknown) => void;
 	/** The folder of the git mirror and the temporary files of the Forge of an Instance. Default: its data folder. */
 	readonly workDir?: (instance: InstanceId, config: InstanceConfig) => string;
-	/** Whether the control plane answers, for the health check. The default says yes. */
+	/** Whether the Rivet engine answers, for the health check. The default says yes. */
 	readonly controlPlane?: Layer.Layer<ControlPlane>;
 	/** The host of the `OpenShip` objects. Default: `OpenShipObjects`, for nodes that load this module. */
 	readonly objects?: typeof OpenShipObjects;
+	/** How long the platform keeps a command receipt. Default: `RECEIPT_WINDOW`. A test sets a short window. */
+	readonly receipts?: Duration.Input;
 }
 
 /**
- * How long the platform keeps a command receipt: a webhook delivery is a command whose ID is the delivery ID, so a
- * redelivery within 30 days decides nothing.
+ * How long the platform keeps a command receipt. A webhook delivery is a command whose ID is the delivery ID, so a
+ * redelivery within 30 days decides nothing. The platform deletes a receipt past its window when the same object keeps
+ * a later receipt.
  */
-const RETENTION = { receipts: "30 days" } as const;
+export const RECEIPT_WINDOW: Duration.Input = "30 days";
 
 /** The Instance program on Rivet, with the Instance configs and secrets of `config`. */
 export function rivetProgram<E>(options: RivetProgramOptions<E>) {
@@ -83,7 +87,7 @@ export function rivetProgram<E>(options: RivetProgramOptions<E>) {
 	const Answers = options.controlPlane ?? Layer.succeed(ControlPlane, { answers: Effect.succeed(true) });
 	return reviewProgram(RivetStorage).pipe(
 		Layer.provideMerge(Layer.mergeAll(options.config, Options, Answers)),
-		Layer.provide(DomainRivet.layerDurableObjects({ retention: RETENTION }).pipe(Layer.provideMerge(options.objects ?? OpenShipObjects))),
+		Layer.provide(DomainRivet.layerDurableObjects({ retention: { receipts: options.receipts ?? RECEIPT_WINDOW } }).pipe(Layer.provideMerge(options.objects ?? OpenShipObjects))),
 	);
 }
 
@@ -93,11 +97,13 @@ export function selfHostedProgram(options: {
 	readonly env: Record<string, string | undefined>;
 	readonly log: (message: string, error?: unknown) => void;
 	readonly controlPlane?: Layer.Layer<ControlPlane>;
+	readonly receipts?: Duration.Input;
 }) {
 	return rivetProgram({
 		config: selfHostConfigSource({ configPath: options.configPath, env: options.env, log: options.log }),
 		log: options.log,
 		...(options.controlPlane && { controlPlane: options.controlPlane }),
+		...(options.receipts !== undefined && { receipts: options.receipts }),
 	});
 }
 
@@ -119,7 +125,7 @@ const nodeEnv = nodeEnvironment(process.env);
 export default selfHostedProgram({ configPath: nodeEnv.OPEN_SHIP_CONFIG ?? "open-ship.yml", env: nodeEnv, log });
 
 /**
- * What a deploy binds into the environment of a caller of the `OpenShip` objects: the gateway of the control plane, from
+ * What a deploy binds into the environment of a caller of the `OpenShip` objects: the gateway of the Rivet engine, from
  * RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL.
  */
 export function gatewayRuntime(env: Record<string, string | undefined>): Layer.Layer<RuntimeContext> {
