@@ -167,6 +167,12 @@ export interface RunContext {
 	 * no secret in it), the missing model, or the turn limit. `undefined` when it gave an output or no failure is known.
 	 */
 	agentError(key: string): Promise<string | undefined>;
+	/**
+	 * Say that this Run has only its last writes left, such as its completed Check. From then on, a request with
+	 * `again: "when-idle"` starts the next Run of the name, and does not wait until this Run ends. Call it after the
+	 * Run wrote each record that the next Run reads.
+	 */
+	finishing(): Promise<void>;
 }
 
 /** The time and the cost that one subagent may spend. */
@@ -302,8 +308,18 @@ async function startBlocked(tx: any, run: { readonly name: string; readonly requ
 	if (index.conversationId === null) return undefined;
 	if (run.again !== "when-idle") return "run-exists";
 	const series = await tx.doc(RunSeries, run.name, null);
-	const tasks = await tx.scanTasks({ conversationId: series.latest ?? index.conversationId }, 10);
-	return tasks.items.some((t: any) => t.state.status !== "terminal" && t.state.status !== "completing") ? "run-active" : undefined;
+	return (await latestRunActive(tx, run.name, series, index.conversationId)) ? "run-active" : undefined;
+}
+
+/**
+ * Whether the latest Run of the series of `name` still runs. A Run that called `RunContext.finishing` does not count:
+ * it has only its last writes left.
+ */
+async function latestRunActive(tx: any, name: string, series: { count: number; latest: number | null }, first: number): Promise<boolean> {
+	const latestName = series.latest === null ? name : `${name}/${series.count}`;
+	if ((await tx.doc(RunFinishing, latestName, null)).finishing) return false;
+	const tasks = await tx.scanTasks({ conversationId: series.latest ?? first }, 10);
+	return tasks.items.some((t: any) => t.state.status !== "terminal" && t.state.status !== "completing");
 }
 
 async function claim(tx: any, requestId: string, now: number): Promise<boolean> {
@@ -337,6 +353,16 @@ const RunSeries = defineDocFamily<{ count: number; latest: number | null }, null
 	scope: "session",
 	family: true,
 	initial: () => ({ count: 1, latest: null }),
+	checkpointWhen: () => true,
+});
+
+/** The Runs that called `RunContext.finishing`, by Run name. */
+const RunFinishing = defineDocFamily<{ finishing: boolean }, null>({
+	kind: "openship.run-finishing",
+	version: 1,
+	scope: "session",
+	family: true,
+	initial: () => ({ finishing: false }),
 	checkpointWhen: () => true,
 });
 
@@ -393,7 +419,8 @@ export interface DurableRuntime {
 			readonly input: I;
 			/**
 			 * `never` (default): a Run named `name` that exists blocks the start. `when-idle`: when every earlier Run of
-			 * the name has ended, start another one, named `<name>/2` and so on; while one runs, start nothing.
+			 * the name has ended, start another one, named `<name>/2` and so on; while one runs, start nothing. A Run that
+			 * called `RunContext.finishing` counts as ended.
 			 */
 			readonly again?: "never" | "when-idle";
 			/**
@@ -596,11 +623,7 @@ export async function openDurableRuntime(options: OpenDurableOptions): Promise<D
 				if (index.conversationId !== null) {
 					if (run.again !== "when-idle") return "run-exists";
 					series = await tx.doc(RunSeries, run.name, null);
-					const latest = (series.latest ?? index.conversationId) as ConversationId;
-					const tasks = await tx.scanTasks({ conversationId: latest }, 10);
-					if (tasks.items.some((t) => t.state.status !== "terminal" && t.state.status !== "completing")) {
-						return "run-active";
-					}
+					if (await latestRunActive(tx, run.name, series, index.conversationId)) return "run-active";
 					series.count += 1;
 					name = `${run.name}/${series.count}`;
 					index = await tx.doc(RunIndex, name, null);
@@ -1123,6 +1146,12 @@ function runContext(
 		async writeRecord(key, value) {
 			await rt.commit(async (tx: any) => {
 				(await tx.doc(Records, key, null)).value = value;
+				return undefined;
+			}, c);
+		},
+		async finishing() {
+			await rt.commit(async (tx: any) => {
+				(await tx.doc(RunFinishing, runName, null)).finishing = true;
 				return undefined;
 			}, c);
 		},

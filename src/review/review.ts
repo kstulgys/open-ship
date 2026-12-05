@@ -557,6 +557,7 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 					const stillOpenFindings = reusedRun === undefined ? [] : await openEarlierFindings(pr, { headSha: state.reused.headSha, runName: reusedRun }, [], (key) => run.readRecord(key));
 					const stillOpen = stillOpenFindings.some((f) => f.severity === "important") ? ", Important Findings still open" : "";
 					await run.writeRecord(reviewAnsweredKey(input.check ?? run.runName), run.now());
+					await run.finishing();
 					if (state.checkId !== null) {
 						await forge.updateCheck(repo, state.checkId, {
 							status: "completed",
@@ -614,6 +615,8 @@ export function createReviewEngine(forge: Forge, options: ReviewEngineOptions): 
 				}
 				await removeCheckout(state);
 				if (findings !== null) await run.writeRecord(reviewAnsweredKey(input.check ?? run.runName), run.now());
+				// A person who sees the completed Check can ask for a new Review at once, so the Run says first that it ends.
+				await run.finishing();
 				if (state.checkId !== null) {
 					await forge.updateCheck(repo, state.checkId, { status: "completed", conclusion: "neutral", output });
 				}
