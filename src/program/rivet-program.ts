@@ -16,6 +16,7 @@ import * as Rivet from "@alchemy.run/rivet";
 import { PoolHost } from "@alchemy.run/rivet/Host";
 import { RuntimeContext, unwrapRedactedMarker } from "alchemy/RuntimeContext";
 import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -60,13 +61,16 @@ export interface RivetProgramOptions<E> {
 	readonly controlPlane?: Layer.Layer<ControlPlane>;
 	/** The host of the `OpenShip` objects. Default: `OpenShipObjects`, for nodes that load this module. */
 	readonly objects?: typeof OpenShipObjects;
+	/** How long the platform keeps a command receipt. Default: `RECEIPT_WINDOW`. A test sets a short window. */
+	readonly receipts?: Duration.Input;
 }
 
 /**
- * How long the platform keeps a command receipt: a webhook delivery is a command whose ID is the delivery ID, so a
- * redelivery within 30 days decides nothing.
+ * How long the platform keeps a command receipt. A webhook delivery is a command whose ID is the delivery ID, so a
+ * redelivery within 30 days decides nothing. The platform deletes a receipt past its window when the same object keeps
+ * a later receipt.
  */
-const RETENTION = { receipts: "30 days" } as const;
+export const RECEIPT_WINDOW: Duration.Input = "30 days";
 
 /** The Instance program on Rivet, with the Instance configs and secrets of `config`. */
 export function rivetProgram<E>(options: RivetProgramOptions<E>) {
@@ -83,7 +87,7 @@ export function rivetProgram<E>(options: RivetProgramOptions<E>) {
 	const Answers = options.controlPlane ?? Layer.succeed(ControlPlane, { answers: Effect.succeed(true) });
 	return reviewProgram(RivetStorage).pipe(
 		Layer.provideMerge(Layer.mergeAll(options.config, Options, Answers)),
-		Layer.provide(DomainRivet.layerDurableObjects({ retention: RETENTION }).pipe(Layer.provideMerge(options.objects ?? OpenShipObjects))),
+		Layer.provide(DomainRivet.layerDurableObjects({ retention: { receipts: options.receipts ?? RECEIPT_WINDOW } }).pipe(Layer.provideMerge(options.objects ?? OpenShipObjects))),
 	);
 }
 
@@ -93,11 +97,13 @@ export function selfHostedProgram(options: {
 	readonly env: Record<string, string | undefined>;
 	readonly log: (message: string, error?: unknown) => void;
 	readonly controlPlane?: Layer.Layer<ControlPlane>;
+	readonly receipts?: Duration.Input;
 }) {
 	return rivetProgram({
 		config: selfHostConfigSource({ configPath: options.configPath, env: options.env, log: options.log }),
 		log: options.log,
 		...(options.controlPlane && { controlPlane: options.controlPlane }),
+		...(options.receipts !== undefined && { receipts: options.receipts }),
 	});
 }
 
