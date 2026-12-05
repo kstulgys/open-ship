@@ -1,9 +1,9 @@
 // What an Approvals evaluation reads and records. The facts of Approvals (the `@open-ship approve` comments, the vouched
-// commits, Withheld, the head commits evaluated) are typed state of the `PullRequestApprovals` aggregate. The records of
-// the Classifier runs and the Reviews that an evaluation reads stay on the pull request aggregate, read through
-// `recordOf`.
+// commits, Withheld, the head commits evaluated) are typed state of the `PullRequestApprovals` aggregate. An evaluation
+// also reads what the Review Runs and the Classifier runs recorded, each from its own aggregates.
 import type { PullRequestRef } from "../forge/forge.ts";
-import type { Json } from "../runs/workflow.ts";
+import type { ReviewRecords } from "../review/result.ts";
+import type { ClassifierRecords } from "./classifiers.ts";
 import type { ApprovalsFact, ApprovalsState } from "./approvals-state.ts";
 
 /** The key prefix of the Approvals records of a pull request: `owner/repo#n`. */
@@ -17,8 +17,10 @@ export interface ApprovalsRun {
 	readonly runName: string;
 	/** The time on the Instance clock, in epoch milliseconds. */
 	now(): number;
-	/** The record of a Classifier run or a Review (`recordOf`); `null` for none. */
-	readRecord(key: string): Promise<Json>;
+	/** What the Review Runs recorded. */
+	readonly reviews: ReviewRecords;
+	/** What the Classifier runs stored. */
+	readonly classifiers: ClassifierRecords;
 	/** The facts of Approvals on the pull request, as they are now. */
 	facts(): Promise<ApprovalsState>;
 	/** Record a fact of Approvals on the pull request. */

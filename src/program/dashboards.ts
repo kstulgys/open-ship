@@ -14,6 +14,7 @@ import { ReviewAgents } from "./review-agents.ts";
 import { programRuns } from "./run-views.ts";
 import { reviewRunView } from "./review-saga.ts";
 import { StewardAgents } from "./steward-agent.ts";
+import { stewardSetupScripts } from "./steward-work.ts";
 
 /** The dashboard of each Instance; `undefined` for an Instance whose Instance config has no `dashboard`. */
 export class Dashboards extends Context.Service<
@@ -45,7 +46,7 @@ export const dashboardsLive = Layer.effect(
 			const { config, forge, models, spend } = runtime;
 			if (!config.dashboard) return undefined;
 			const clients = await late.clients;
-			const { prs, instances, run, runList, legacy, stewardSessions, classifierRuns } = clients;
+			const { instances, run, runList, stewardSessions, classifierRuns } = clients;
 			return createDashboard({
 				settings: config.dashboard,
 				sessionKey: sessionKeyOf({ instance, instances, run }),
@@ -54,15 +55,14 @@ export const dashboardsLive = Layer.effect(
 				signIn: options.signIn?.(instance, config) ?? createGitHubSignIn(config.github),
 				runs: programRuns({
 					instance,
-					prs,
 					runList,
-					legacy,
+					reviews: runtime.reviews,
+					setupScripts: (runName) => stewardSetupScripts(stewardSessions, run, instance, runName),
 					agents,
 					steward,
 					stewardSessions,
 					classifierRuns,
 					run,
-					workflows: runtime.workflows,
 					models,
 					sagaRun: (name) => run(reviewRunView(clients, instance, name)),
 				}),

@@ -1,7 +1,7 @@
 // The shared parts of the dashboard pages: each returns escaped HTML with the classes of the dashboard stylesheet
 // (src/dashboard/assets/dashboard.css), which copies the shadcn base-nova component of the same name. A page module
 // builds its page from these parts; a value from a Run, the Forge or a model goes through escapeHtml first.
-import type { Json } from "../../runs/workflow.ts";
+import type { Json } from "../../shared/json.ts";
 import type { RunSummary } from "../../runs/views.ts";
 import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../../review/findings.ts";
 import { escapeHtml } from "../../shared/html.ts";

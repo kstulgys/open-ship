@@ -6,9 +6,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createDashboard, type Dashboard } from "../src/dashboard/dashboard.ts";
 import { newSessionKey } from "../src/dashboard/session.ts";
-import { type Json, SYSTEM_CLOCK } from "../src/runs/workflow.ts";
+import type { Json } from "../src/shared/json.ts";
+import { SYSTEM_CLOCK } from "../src/shared/clock.ts";
 import type { RunStatus, RunSummary } from "../src/runs/views.ts";
-import { reviewFindingsKey } from "../src/review/result.ts";
 import type { SpendTotal } from "../src/spend/spend.ts";
 import { proxySignInHeader, PROXY_SECRET } from "./harness/dashboard.ts";
 
@@ -38,9 +38,12 @@ function run(fields: Partial<RunSummary> & Pick<RunSummary, "name" | "workflow">
 	};
 }
 
-/** Serve a dashboard with proxy sign-in over these Runs and records; give a function that reads a page as alice. */
-async function serve(options: { repos: string[]; runs: RunSummary[]; records?: Record<string, Json> }): Promise<(path: string) => Promise<string>> {
-	const records = options.records ?? {};
+/**
+ * Serve a dashboard with proxy sign-in over these Runs and the Findings that each Review Run recorded; give a function
+ * that reads a page as alice.
+ */
+async function serve(options: { repos: string[]; runs: RunSummary[]; findings?: Record<string, Json> }): Promise<(path: string) => Promise<string>> {
+	const findings = options.findings ?? {};
 	dashboard = await createDashboard({
 		settings: { signIn: { kind: "proxy", secret: PROXY_SECRET }, publicUrl: undefined },
 		sessionKey: async () => newSessionKey(),
@@ -50,7 +53,8 @@ async function serve(options: { repos: string[]; runs: RunSummary[]; records?: R
 		runs: {
 			listRuns: async () => options.runs,
 			watchRun: async () => undefined,
-			readRecord: async (key) => records[key] ?? null,
+			reviews: { findings: async (runName) => findings[runName] ?? null, resolved: async () => [] },
+			setupScripts: async () => [],
 		},
 		spend: async () => ({ run: () => NO_SPEND, total: () => NO_SPEND, month: () => "2026-12" }),
 		log: () => {},
@@ -93,8 +97,8 @@ describe("the Review card of the pull request page", () => {
 				run({ name: "review-new", workflow: "openship.review", status: "running", startedAt: NOW - 2 * MINUTE }),
 				run({ name: "review-old", workflow: "openship.review", status: "completed", startedAt: NOW - 60 * MINUTE }),
 			],
-			records: {
-				[reviewFindingsKey("review-old")]: [
+			findings: {
+				"review-old": [
 					{ severity: "important", path: "src/sum.ts", line: 2, body: "The total starts at 1." },
 					{ severity: "nit", path: "src/sum.ts", line: 9, body: "The name is not clear." },
 				],

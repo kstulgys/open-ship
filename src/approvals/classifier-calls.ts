@@ -14,7 +14,6 @@ import {
 	type ClassifierRequest,
 	type ClassifierResult,
 	classifierFindingsKey,
-	classifierResultKey,
 	classifierRunName,
 	type LoadedClassifier,
 	openClassifierFindings,
@@ -100,7 +99,7 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 	const startedOn = pr.headSha.toLowerCase();
 	const oneRuns = async () => {
 		for (const name of (await run.facts()).classifierRuns[startedOn] ?? []) {
-			if ((await run.readRecord(classifierResultKey(name))) === null) return true;
+			if ((await run.classifiers.result(name)) === null) return true;
 		}
 		return false;
 	};
@@ -113,12 +112,12 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 		inputs: RunInputs,
 		atOnce: boolean,
 	): Promise<{ value: ClassifierValue; reason?: string }> => {
-		const stored = (await run.readRecord(classifierResultKey(runName))) as ClassifierResult | null;
+		const stored = await run.classifiers.result(runName);
 		if (stored) {
 			const reason = stored.status !== "answered" ? withoutSecrets(stored.reason.split("\n")[0]!.trim()) : undefined;
 			if (stored.status !== "answered" || stored.findingsTool !== true) return { value: answerOf(definition, stored), ...(reason !== undefined && { reason }) };
 			// A run that could post Findings: Rules read the Classifier's open Findings, as they are now.
-			const posted = (await run.readRecord(classifierFindingsKey(ref, definition.name, inputs))) as ClassifierFindingState[] | null;
+			const posted = await run.classifiers.findings(classifierFindingsKey(ref, definition.name, inputs));
 			return { value: answerOf(definition, stored, openClassifierFindings(posted, await readResolutions(run))) };
 		}
 		// The next Classifier starts when the one that runs stored its result, which evaluates the Policy again.
@@ -175,7 +174,7 @@ export async function evaluationClassifiers(context: EvaluationContext): Promise
 				ref,
 				pr.headSha,
 				{
-					review: () => readReviewOfHead(forge, (key) => run.readRecord(key), ref, pr.headSha),
+					review: () => readReviewOfHead(forge, run.reviews, ref, pr.headSha),
 					findings: () => readPullRequestFindings(forge, ref, pr.headSha),
 				},
 				requestReview,

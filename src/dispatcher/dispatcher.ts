@@ -28,7 +28,7 @@ import {
 	type ReviewCommentEvent,
 	type ReviewEvent,
 } from "../forge/webhooks.ts";
-import type { SignalRunResult } from "../runs/workflow.ts";
+import type { SignalRunResult } from "../runs/start.ts";
 import { type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
 import { createAgentGate } from "./agent-gate.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";

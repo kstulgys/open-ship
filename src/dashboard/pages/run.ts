@@ -4,7 +4,7 @@
 // script that opens the WebSocket, draws one card for each conversation with textContent only, folds the tool
 // output in <details>, and connects again after a close. The script is an asset (assets/live-view.js), so the Content
 // Security Policy needs no inline script.
-import type { Json } from "../../runs/workflow.ts";
+import type { Json } from "../../shared/json.ts";
 import type { RunStatus } from "../../runs/views.ts";
 import type { PaidBy } from "../../models/models.ts";
 import type { SetupScriptRun } from "../../steward/setup-record.ts";

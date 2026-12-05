@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { StartRunResult } from "../runs/workflow.ts";
+import type { StartRunResult } from "../runs/start.ts";
 import { type RunStop, stopVerb } from "../runs/stops.ts";
 import { type Forge, type PullRequestRef, type RepoRef, type ReviewThread, shortSha } from "../forge/forge.ts";
 import type { PullRequestInfo } from "../forge/webhooks.ts";

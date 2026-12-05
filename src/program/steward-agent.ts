@@ -14,7 +14,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import type { Json } from "../runs/workflow.ts";
+import type { Json } from "../shared/json.ts";
 import { CODING_TOOLS } from "./coding-tools.ts";
 import { errorText } from "../shared/errors.ts";
 import { type InstanceId, objectKey } from "./instance-id.ts";

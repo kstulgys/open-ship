@@ -14,7 +14,7 @@ import type { SubmittedReviewState } from "../../src/forge/forge.ts";
 import {
 	type PullRequestFinding,
 	readPullRequestFindings,
-	type ReadRecord,
+	type ReviewRecords,
 	readRecordedFindings,
 	readReviewOfHead,
 	readReviewRunResult,
@@ -25,7 +25,7 @@ import {
 import { type FakeCheck, FakeForge, type FakeMergeGroup, type FakePullRequest, type FakePush, type FakeReviewComment } from "./fake-forge.ts";
 import { selfHostConfigSource } from "../../src/program/config-source.ts";
 import { SELF_HOSTED } from "../../src/program/instance-id.ts";
-import { InstanceRuntimes, ProgramOptions, RunRecords, reviewProgram } from "../../src/program/review-program.ts";
+import { InstanceRuntimes, ProgramOptions, reviewProgram } from "../../src/program/review-program.ts";
 import type { InstanceSpend } from "../../src/program/instance-store.ts";
 import type { PersonalSignIns } from "../../src/models/models.ts";
 import { serveProgram } from "../../src/program/serve.ts";
@@ -34,7 +34,7 @@ import { instanceDeviceId, personalSignInsCommand, type SignInCommand, subscript
 import { InstanceAggregate, instanceAggregateId } from "../../src/program/instance-aggregate.ts";
 import type { SignInStore } from "../../src/models/sign-in-store.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
-import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeRuns, resumeSagas } from "./program-hosts.ts";
+import { InMemoryControlPlane, inMemoryHosts, KeptState, resumeSagas } from "./program-hosts.ts";
 import { deliveryPending, resumeDeliveries } from "./delivery-hosts.ts";
 import { resumeStewardSessions } from "../../src/program/steward-work.ts";
 import { TestClock } from "./test-clock.ts";
@@ -156,7 +156,7 @@ export class TestInstance {
 	readonly #controlPlane = new InMemoryControlPlane();
 	#instance: Instance | undefined;
 	/** Reads the Durable records of the running Instance. */
-	#readRecord: ReadRecord | undefined;
+	#reviews: ReviewRecords | undefined;
 	/** The Personal sign-ins of the running Instance program; `undefined` when the config turns them off. */
 	#programSignIns: PersonalSignIns | undefined;
 	/** Runs `import-0.3` against the running Instance program. */
@@ -324,16 +324,9 @@ export class TestInstance {
 			host: "127.0.0.1",
 			port: 0,
 		});
-		this.#readRecord = (key) =>
-			server.run(
-				Effect.gen(function* () {
-					return yield* (yield* RunRecords).read(SELF_HOSTED, key);
-				}).pipe(Effect.orDie),
-			) as never;
 		await server.run(EffectTestClock.setTime(this.clock.now()));
 		kept.sagas.resumeLate(() => void server.run(resumeSagas(kept)));
 		if (kept.booted) {
-			await server.run(resumeRuns(kept.domain));
 			await server.run(resumeSagas(kept));
 			await server.run(resumeStewardSessions(kept.domain.control.commits.filter((c) => c.aggregate === "StewardSession").map((c) => c.id)));
 			await server.run(resumeDeliveries(kept.domain));
@@ -349,6 +342,7 @@ export class TestInstance {
 			)
 			.catch(() => undefined);
 		this.#programSignIns = runtime?.models.personalSignIns;
+		this.#reviews = runtime?.reviews;
 		const spend: InstanceSpend | undefined = runtime?.spend;
 		// The Spend as the Instance aggregate holds it now, also after a restart.
 		await spend?.read();
@@ -459,7 +453,7 @@ export class TestInstance {
 		return check.externalId;
 	}
 
-	/** The Review of the head commit of `pr`, as the Review result module reads it from the Forge and the Durable records. */
+	/** The Review of the head commit of `pr`, as the Review result module reads it from the Forge and the Review Runs. */
 	async reviewOfHead(pr: FakePullRequest): Promise<ReviewOfHead> {
 		return readReviewOfHead(this.forge, this.#records(), refOf(pr), pr.headSha);
 	}
@@ -469,19 +463,19 @@ export class TestInstance {
 		return readPullRequestFindings(this.forge, refOf(pr), pr.headSha);
 	}
 
-	/** The recorded Findings of the head commit of `pr`, as the Review result module reads them from the Durable records. */
+	/** The recorded Findings of the head commit of `pr`, as the Review result module reads them from the Review Runs. */
 	async recordedFindingsOf(pr: FakePullRequest): Promise<RecordedFinding[]> {
 		return readRecordedFindings(this.#records(), refOf(pr), pr.headSha);
 	}
 
-	/** The recorded result of the Review Run `runName`, as the Review result module reads it from the Durable records. */
+	/** The recorded result of the Review Run `runName`, as the Review result module reads it from the Review Runs. */
 	async reviewRunResult(runName: string): Promise<ReviewRunResult> {
 		return readReviewRunResult(this.#records(), runName);
 	}
 
-	#records(): ReadRecord {
-		if (!this.#readRecord) throw new Error("The Instance is stopped or waits for setup");
-		return this.#readRecord;
+	#records(): ReviewRecords {
+		if (!this.#reviews) throw new Error("The Instance is stopped or waits for setup");
+		return this.#reviews;
 	}
 
 	/** Run `check-config`: one small test call per Credential. */
@@ -550,7 +544,7 @@ export class TestInstance {
 	async stop(): Promise<void> {
 		const instance = this.#instance;
 		this.#instance = undefined;
-		this.#readRecord = undefined;
+		this.#reviews = undefined;
 		this.#programSignIns = undefined;
 		this.#importData = undefined;
 		this.#signInCommand = undefined;

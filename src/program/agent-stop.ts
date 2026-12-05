@@ -1,7 +1,9 @@
-// Why an agent session ended with no output. The model of the session tells its Run with the command `AgentStopped`
-// before it answers the session in place of a model call; the Run reads the stop from its aggregate, not from the text
-// of the answer.
+// Why an agent session ended with no output. The model of the session tells its Run with a stop command on the Run's
+// aggregate (such as `StopSession` or `StopStewardRoundAgent`) before it answers the session in place of a model call;
+// the Run reads the stop from its aggregate, not from the text of the answer.
 import * as Schema from "effect/Schema";
+import type { InstanceModels, PaidBy } from "../models/models.ts";
+import { ModelPaymentRefused, PersonalSignInRejected, SpendLimitReached } from "../runs/stops.ts";
 import { ForgeAccessError } from "../shared/errors.ts";
 
 /** A Spend limit that a Run reached, as `SpendStop` of the Spend module. */
@@ -40,4 +42,25 @@ export function stopText(stop: AgentStop): string {
 export function forgeErrorOfStop(stop: { readonly message: string; readonly detail: string }): ForgeAccessError {
 	const head = stop.message.endsWith(`: ${stop.detail}`) ? stop.message.slice(0, -(stop.detail.length + 2)) : stop.message;
 	return new ForgeAccessError(head, stop.detail);
+}
+
+/**
+ * Stop the Run when an agent ended with no output for one of these reasons: a response reached a Spend limit, the
+ * provider rejected the Personal sign-in that pays, or the provider refused a call with 402. The session told its Run
+ * the 402 (`refused`) and the other stops (`stop`) on the Run's aggregate.
+ */
+export async function stopOnAnswer(
+	paidBy: PaidBy,
+	models: InstanceModels,
+	told: { readonly refused: boolean; readonly stop: AgentStop | undefined },
+): Promise<void> {
+	// The Spend check of the session could not read the Forge: the Run stops, and the next event starts it again.
+	if (told.stop?.reason === "forge") throw forgeErrorOfStop(told.stop);
+	if (told.stop?.reason === "spend") throw new SpendLimitReached(told.stop.stop);
+	// A model call that a rejected refresh failed sets the Member's state to needs-reconnect: the Run ends.
+	if (paidBy.type === "personal") {
+		const signIn = await models.personalSignIns?.read(paidBy.login).catch(() => undefined);
+		if (signIn?.state === "needs-reconnect") throw new PersonalSignInRejected(paidBy);
+	}
+	if (told.refused) throw new ModelPaymentRefused();
 }

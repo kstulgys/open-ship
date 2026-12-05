@@ -12,7 +12,9 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { arr, int, obj, oneOf, str } from "@earendil-works/pi-schema";
 import { parse } from "yaml";
-import { type AgentBudget, type AgentRequest, type BudgetedResult, defineAgentOutput, defineHostTool, type HostTool, type Json, type StartRunResult } from "../runs/workflow.ts";
+import { type AgentBudget, type AgentRequest, type BudgetedResult, defineAgentOutput, defineHostTool, type HostTool } from "../runs/agents.ts";
+import type { Json } from "../shared/json.ts";
+import type { StartRunResult } from "../runs/start.ts";
 import { type RunStop, RunStopError, stopVerb } from "../runs/stops.ts";
 import { type Forge, prOf, type PullRequestRef, type RepoRef, shortSha } from "../forge/forge.ts";
 import { upsertMarkedComment } from "../forge/marked-comment.ts";
@@ -675,6 +677,8 @@ export interface ClassifierRunStore {
 	staged(runName: string): Promise<Staged | null>;
 	/** Replace what the tools of a run staged to post. */
 	stage(runName: string, staged: Staged): Promise<void>;
+	/** The result that the run `runName` stored; `null` while it has none. */
+	result(runName: string): Promise<ClassifierResult | null>;
 	/** The Findings of `classifierFindingsKey`; `null` when the Classifier posted none. */
 	findings(key: string): Promise<ClassifierFindingState[] | null>;
 	recordFindings(key: string, findings: readonly ClassifierFindingState[]): Promise<void>;
@@ -711,10 +715,8 @@ export function classifierRunName(pr: PullRequestRef, name: string, headSha: str
 	return round <= 1 ? base : `${base}/rerun-${round - 1}`;
 }
 
-/** The old record key of a Classifier run's result, which `recordOf` answers from the `ClassifierRun` aggregate. */
-export function classifierResultKey(runName: string): string {
-	return `${runName}/result`;
-}
+/** What an Approvals evaluation reads of the Classifier runs: the stored result of a run, and the Findings of a Classifier call. */
+export type ClassifierRecords = Pick<ClassifierRunStore, "result" | "findings">;
 
 /** The result of a run that a stop ended: the Approvals Check shows the reason. */
 export function stoppedResult(stop: RunStop): ClassifierResult {

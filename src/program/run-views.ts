@@ -1,32 +1,30 @@
-// The Runs of an Instance as the dashboard reads them on the Instance program: the list of Runs, the records, and the
-// live view of one Run. The list comes from the `RunList` view of the Instance, and so does the live view of a saga Run
-// with no agent. The live view reads the history and the
-// status of each agent session of the Run again and again, because the live events of a session stay in the object
-// that hosts it: a reader outside it sees only `status` and `history`.
+// The Runs of an Instance as the dashboard reads them on the Instance program: the list of Runs, what the Review Runs
+// and the Steward sessions recorded, and the live view of one Run. The list comes from the `RunList` view of the
+// Instance, and so does the live view of a Run with no agent. The live view reads the history and the status of each
+// agent session of the Run again and again, because the live events of a session stay in the object that hosts it: a
+// reader outside it sees only `status` and `history`.
 import type { RuntimeContext } from "alchemy/RuntimeContext";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { DashboardRuns } from "../dashboard/dashboard.ts";
-import type { Json, Workflow } from "../runs/workflow.ts";
-import type { RunAgentView, RunMessage, RunStatus, RunSummary, RunView, RunWatch } from "../runs/views.ts";
+import type { Json } from "../shared/json.ts";
+import type { ReviewRecords } from "../review/result.ts";
+import type { RunAgentView, RunMessage, RunSummary, RunView, RunWatch } from "../runs/views.ts";
+import type { SetupScriptRun } from "../steward/setup-record.ts";
 import type { InstanceModels, PaidBy } from "../models/models.ts";
 import type { SpendAgent } from "../spend/spend.ts";
 import { stopText } from "./agent-stop.ts";
 import type { ClassifierRun } from "../approvals/classifier-run.ts";
 import { type InstanceId, objectKey } from "./instance-id.ts";
-import type { LegacyRecords } from "./legacy-records.ts";
-import { type PullRequest, type PullRequestState, runOwnerOf } from "./pull-request.ts";
-import { type AgentTranscript, type LiveAgent, liveAgentKey, type ReviewAgents } from "./review-agents.ts";
+import { type AgentTranscript, type LiveAgent, type ReviewAgents } from "./review-agents.ts";
 import type { RunList, RunRow } from "./run-list.ts";
-import { runRecords } from "./runs.ts";
 import type { SagaRunView } from "./review-saga.ts";
 import type { StewardAgents } from "./steward-agent.ts";
 import type { StewardSession } from "./steward-session.ts";
 import type { AgentStop } from "./agent-stop.ts";
 
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
-type StoredRun = PullRequestState["runs"][string];
 
 /** How often the live view reads the sessions of a Run that works, and of a Run that ended, in milliseconds. */
 const POLL_MS = 200;
@@ -36,9 +34,11 @@ const TEXT_LIMIT = 8_000;
 
 export interface ProgramRunsOptions {
 	readonly instance: InstanceId;
-	readonly prs: Context.Service.Shape<typeof PullRequest>;
 	readonly runList: Context.Service.Shape<typeof RunList>;
-	readonly legacy: Context.Service.Shape<typeof LegacyRecords>;
+	/** What the Review Runs recorded. */
+	readonly reviews: ReviewRecords;
+	/** The setup scripts of the rounds of a Steward session, by its Run name. */
+	readonly setupScripts: (runName: string) => Promise<readonly SetupScriptRun[]>;
 	readonly agents: Context.Service.Shape<typeof ReviewAgents>;
 	readonly steward: Context.Service.Shape<typeof StewardAgents>;
 	/** The Steward sessions, which hold the Runs of the Steward. */
@@ -46,7 +46,6 @@ export interface ProgramRunsOptions {
 	/** The Classifier runs, each on its own aggregate. */
 	readonly classifierRuns?: Context.Service.Shape<typeof ClassifierRun>;
 	readonly run: RunPromise;
-	readonly workflows: ReadonlyMap<string, Workflow<any, any>>;
 	readonly models: InstanceModels;
 	/** The live view of a saga Run: its row, Payer, agents and their stops; `undefined` for no saga Run of that name. */
 	readonly sagaRun?: (name: string) => Promise<SagaRunView | undefined>;
@@ -54,8 +53,7 @@ export interface ProgramRunsOptions {
 
 /** What the dashboard reads of the Runs of one Instance on the Instance program. */
 export function programRuns(options: ProgramRunsOptions): DashboardRuns {
-	const { instance, prs, run } = options;
-	const records = runRecords(prs, run, instance, options.legacy);
+	const { instance, run } = options;
 
 	/** Every Run of the Instance as the `RunList` view holds it, newest first. */
 	async function scan(): Promise<{ name: string; row: RunRow }[]> {
@@ -64,53 +62,23 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		return found.sort((a, b) => (b.row.startedAt ?? 0) - (a.row.startedAt ?? 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	}
 
-	/** The summary of a Run: from the workflow and the input of a Run of the step engine, or from the row of a saga Run. */
+	/** The summary of a Run, from its row. */
 	function summarize(name: string, row: RunRow): RunSummary {
-		const workflow = options.workflows.get(row.kind);
 		const input = (row.input ?? {}) as Record<string, Json>;
-		let account: { agent: SpendAgent; repo: string; pullRequest?: number } | undefined;
-		try {
-			account = workflow?.spend?.account(input);
-		} catch {
-			account = undefined;
-		}
 		const { owner, repo, number, headSha } = input;
-		const agent = account?.agent ?? (row.agent as SpendAgent | undefined);
+		const agent = row.agent as SpendAgent | undefined;
 		return {
 			name,
 			workflow: row.kind,
 			agent,
-			repo: account?.repo ?? row.repo ?? (typeof owner === "string" && typeof repo === "string" ? `${owner}/${repo}` : undefined),
-			pullRequest: account?.pullRequest ?? row.pullRequest ?? (typeof number === "number" ? number : undefined),
+			repo: row.repo ?? (typeof owner === "string" && typeof repo === "string" ? `${owner}/${repo}` : undefined),
+			pullRequest: row.pullRequest ?? (typeof number === "number" ? number : undefined),
 			headSha: row.headSha ?? (typeof headSha === "string" ? headSha : undefined),
 			status: row.status,
 			startedAt: row.startedAt,
 			endedAt: row.endedAt,
 			paidBy: agent === undefined ? undefined : ((row.paidBy as PaidBy | null | undefined) ?? { type: "instance" }),
 		};
-	}
-
-	/** The row of a Run of the step engine, from its aggregate: fresher than the view, which follows the aggregate. */
-	function rowOf(name: string, owner: string, stored: StoredRun): RunRow {
-		return {
-			kind: stored.workflow,
-			owner,
-			status: statusOf(stored),
-			input: stored.input,
-			paidBy: stored.paidBy,
-			...(stored.startedAt !== undefined && { startedAt: stored.startedAt }),
-			...(stored.endedAt !== undefined && { endedAt: stored.endedAt }),
-		};
-	}
-
-	/** The agents of a Run, in the order that they started. */
-	function agentsOf(state: PullRequestState, name: string): LiveAgent[] {
-		const found: LiveAgent[] = [];
-		for (const [key, value] of Object.entries(state.records)) {
-			const agent = value as unknown as LiveAgent | null;
-			if (key.endsWith("/live") && agent?.run === name && key === liveAgentKey(`${name}/${agent.key}`)) found.push(agent);
-		}
-		return found;
 	}
 
 	function modelOf(agent: Pick<LiveAgent, "role">, paidBy: PaidBy): string | undefined {
@@ -126,9 +94,10 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		async listRuns() {
 			return (await scan()).map(({ name, row }) => summarize(name, row));
 		},
-		readRecord: (key) => records.read(key),
+		reviews: options.reviews,
+		setupScripts: options.setupScripts,
 		async watchRun(name, listener): Promise<RunWatch | undefined> {
-			const source = (await pullRequestSource(name)) ?? (await stewardSource(name)) ?? (await classifierSource(name)) ?? (await sagaSource(name));
+			const source = (await stewardSource(name)) ?? (await classifierSource(name)) ?? (await sagaSource(name));
 			if (source === undefined) return watchRow(name, listener);
 			let stopped = false;
 			let stop!: () => void;
@@ -208,23 +177,6 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 		  }
 		| undefined
 	>;
-
-	/** A Run of the step engine, which its pull request or its Repo holds. */
-	async function pullRequestSource(name: string): Promise<Source | undefined> {
-		const aggregate = await aggregateOf(name);
-		if (aggregate === undefined) return undefined;
-		return async () => {
-			const state = await run(prs.get(aggregate));
-			const stored = state.runs[name];
-			if (!stored) return undefined;
-			return {
-				summary: summarize(name, rowOf(name, aggregate, stored)),
-				paidBy: (stored.paidBy as PaidBy | null) ?? { type: "instance" as const },
-				agents: agentsOf(state, name),
-				stopOf: (key) => stored.stops?.[key] as AgentStop | undefined,
-			};
-		};
-	}
 
 	/** A Steward session, which the StewardSession aggregate of its pull request holds while it is the last session. */
 	async function stewardSource(name: string): Promise<Source | undefined> {
@@ -339,19 +291,6 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 			},
 		};
 	}
-
-	/** The aggregate that holds the Run `name`: its pull request, or its Repo; `undefined` for no Run of that name. */
-	async function aggregateOf(name: string): Promise<string | undefined> {
-		const owner = runOwnerOf(instance, name);
-		if (owner === undefined) return undefined;
-		return (await run(prs.get(owner))).runs[name] ? owner : undefined;
-	}
-}
-
-function statusOf(stored: StoredRun): RunStatus {
-	if (stored.status === "done") return "completed";
-	if (stored.status === "running") return stored.sleep === undefined ? "running" : "waiting";
-	return stored.status;
 }
 
 /** The messages of the live view for one transcript item of a session. */

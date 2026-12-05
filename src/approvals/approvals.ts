@@ -15,7 +15,6 @@
 // records (`commands.ts`), Withheld (`withheld.ts`), Reuse after a push (`reuse.ts`), the Classifier calls
 // (`classifier-calls.ts`), the people facts (`facts.ts`), the writes (`outcome.ts`), the wakes after a result
 // (`wakes.ts`). The Merge queue stamp (`merge-queue.ts`) runs as a saga of the Repo (src/program/repo-runs.ts).
-import type { Json } from "../runs/workflow.ts";
 import { diffFiles } from "../forge/diff.ts";
 import type { Forge, PullRequest, PullRequestRef, RepoRef, SubmittedReview } from "../forge/forge.ts";
 import type { ReviewStart } from "../review/start.ts";
@@ -23,7 +22,8 @@ import type { StewardEvent } from "../steward/steward.ts";
 import { errorText, ForgeAccessError, isTransientError } from "../shared/errors.ts";
 import type { ApprovalsRequestEntry, EvaluationOutcome } from "./approvals-state.ts";
 import { evaluationClassifiers } from "./classifier-calls.ts";
-import type { ClassifierRequest, LoadedClassifier } from "./classifiers.ts";
+import type { ClassifierRecords, ClassifierRequest, LoadedClassifier } from "./classifiers.ts";
+import type { ReviewRecords } from "../review/result.ts";
 import type { RequestReview } from "./code-review.ts";
 import { answerWithoutPolicy, type ApprovalsAction, applyAction, readCommentApprovals } from "./commands.ts";
 import {
@@ -76,8 +76,10 @@ export interface ApprovalsEngineOptions {
 	readonly requests: ApprovalsRequests;
 	/** The facts of Approvals of each pull request. */
 	readonly facts: ApprovalsFacts;
-	/** The record of a Classifier run or a Review (`recordOf`). */
-	readonly readRecord: (key: string) => Promise<Json>;
+	/** What the Review Runs recorded. */
+	readonly reviews: ReviewRecords;
+	/** What the Classifier runs stored. */
+	readonly classifiers: ClassifierRecords;
 	/** The Instance clock. Default: the system clock. */
 	readonly now?: () => number;
 	readonly log?: (message: string, error?: unknown) => void;
@@ -121,7 +123,8 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 		return {
 			runName,
 			now,
-			readRecord: options.readRecord,
+			reviews: options.reviews,
+			classifiers: options.classifiers,
 			facts: () => options.facts.read(ref),
 			record: (fact) => options.facts.record(ref, fact),
 		};
