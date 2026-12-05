@@ -81,7 +81,7 @@ export const selfHostConfigSource = (options: SelfHostOptions): Layer.Layer<Inst
 	);
 
 /**
- * The source of a caller that serves no Instance, such as `import-0.3 --instance` on a shared pool: it knows no
+ * The source of a caller that serves no Instance, such as `import-0.3 --instance` on a shared Instance stack: it knows no
  * Instance and loads no Instance config. The caller reaches the Durable Objects of an Instance through the gateway, and
  * the nodes that host the objects load the Instance config.
  */

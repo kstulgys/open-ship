@@ -32,7 +32,7 @@ import type { SignalRunResult } from "../runs/start.ts";
 import { type AgentSwitches, connectsRepo } from "../instance-config/instance-config.ts";
 import { createAgentGate } from "./agent-gate.ts";
 import type { RepoConfigCheckRequest } from "../repo-config/config-check.ts";
-import { botLogin, type LoadedRepoConfig, REPO_CONFIG_PATH, type RepoConfig, type RepoConfigLoader } from "../repo-config/repo-config.ts";
+import { botLogin, type LoadedRepoConfig, REPO_CONFIG_PATH, type RepoConfig, type RepoConfigLoader, spendLimitsOf } from "../repo-config/repo-config.ts";
 import { REVIEW_CHECK_NAME, SKIPPED_SUFFIX } from "../review/review.ts";
 import type { ReviewStart } from "../review/start.ts";
 import { postSpendNotice, type RepoSpendLimits, type SpendAccount, type SpendGuard } from "../spend/spend.ts";
@@ -294,7 +294,7 @@ export function createDispatcher(options: {
 		const { baseRef, headSha } = event.pullRequest;
 		const config = await repoConfig(event.repo, baseRef);
 		if (await stewardOff(ref, config, baseRef)) return;
-		const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
+		const limits = spendLimitsOf(config);
 		// The person who added the label pays for the whole session.
 		await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.sender.login }, baseRef, headSha, limits);
 	}
@@ -357,7 +357,7 @@ export function createDispatcher(options: {
 			const pr = await forge.getPullRequest(ref);
 			const config = await repoConfig(event.repo, pr.baseRef);
 			if (await stewardOff(ref, config, pr.baseRef)) return "refused";
-			const limits = config.kind === "ok" ? config.config.spendLimits : undefined;
+			const limits = spendLimitsOf(config);
 			// The commenter pays for the whole session.
 			const result = await startSteward({ pr: ref, deliveryId: event.deliveryId, payer: event.comment.author }, pr.baseRef, pr.headSha, limits);
 			// The Steward refuses a fork, a bot's pull request, a closed pull request and an author without write access.

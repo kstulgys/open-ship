@@ -10,7 +10,8 @@
 // what stays behind.
 //
 // The import writes nothing twice. A Spend entry keeps its key with the prefix `0.3/`, so a Run of the Instance program
-// with the same name does not replace it, and a second import finds it. A Member who has a sign-in record in the Instance
+// with the same name does not replace it, and a second import finds it. A Spend entry or a Review that an import of
+// release 0.4.0 wrote into the Instance aggregate stays there, and this import does not write it again. A Member who has a sign-in record in the Instance
 // aggregate (connected, imported or disconnected) keeps it, and so do Subscription sign-ins that the aggregate has.
 //
 // The sign-in key of the 0.3 Instance opens the sealed sign-ins. When the Instance has another sign-in key, such as an
@@ -168,35 +169,34 @@ async function sealForInstance(
 	keys: SignInKeys,
 ): Promise<{ readonly data: DataFolder; readonly providers: readonly string[] }> {
 	const { old, target } = keys;
-	if (data.subscriptionSignIns !== undefined) {
-		for (const key of [old, target]) {
-			if (key.value === undefined) {
-				const which = key === old ? "the sign-in key of the 0.3 Instance, which opens" : "the sign-in key of this Instance, which seals";
-				throw new ImportError(`The environment variable ${key.env} is not set. Set it to ${which} ${SUBSCRIPTION_FILE}, then import again.`);
-			}
-		}
+	// The 0.3 key has a variable of its own, or it is the key of this Instance. The Operator never sets the variable of
+	// this Instance to the 0.3 key: the Instance keeps its key.
+	if (data.subscriptionSignIns !== undefined && target.value === undefined) {
+		throw new ImportError(`The environment variable ${target.env} is not set. Set it to the sign-in key of this Instance, which seals ${SUBSCRIPTION_FILE}, then import again.`);
 	}
 	if (old.value === undefined) return { data, providers: [] };
+	const fix =
+		old === target
+			? `If the 0.3 Instance had another sign-in key, set ${OLD_SIGN_IN_KEY_ENV} to the sign-in key of the 0.3 Instance, then import again.`
+			: `Set ${old.env} to the sign-in key of the 0.3 Instance, then import again.`;
 	const opener = new Sealer(old.value);
 	const sealer = target.value === undefined || target.value === old.value ? undefined : new Sealer(target.value);
-	const again = (value: unknown, sealed: Sealed) => (sealer === undefined ? Promise.resolve(sealed) : sealer.seal(value));
+	const reseal = (value: unknown, sealed: Sealed) => (sealer === undefined ? Promise.resolve(sealed) : sealer.seal(value));
 	let subscriptionSignIns = data.subscriptionSignIns;
 	let providers: string[] = [];
 	if (subscriptionSignIns !== undefined) {
 		const value = await opener.open<Record<string, unknown>>(subscriptionSignIns).catch(() => {
-			throw new ImportError(`The sign-in key in ${old.env} cannot open ${SUBSCRIPTION_FILE}. Set ${old.env} to the sign-in key of the 0.3 Instance, then import again.`);
+			throw new ImportError(`The sign-in key in ${old.env} cannot open ${SUBSCRIPTION_FILE}. ${fix}`);
 		});
 		providers = Object.keys(value);
-		subscriptionSignIns = await again(value, subscriptionSignIns);
+		subscriptionSignIns = await reseal(value, subscriptionSignIns);
 	}
 	const signIns: { login: string; sealed: Sealed }[] = [];
 	for (const { login, sealed } of data.signIns) {
 		const value = await opener.open(sealed).catch(() => {
-			throw new ImportError(
-				`The sign-in key in ${old.env} cannot open the Personal sign-in of ${login}. Set ${old.env} to the sign-in key of the 0.3 Instance, then import again.`,
-			);
+			throw new ImportError(`The sign-in key in ${old.env} cannot open the Personal sign-in of ${login}. ${fix}`);
 		});
-		signIns.push({ login, sealed: await again(value, sealed) });
+		signIns.push({ login, sealed: await reseal(value, sealed) });
 	}
 	return { data: { ...data, signIns, subscriptionSignIns }, providers };
 }

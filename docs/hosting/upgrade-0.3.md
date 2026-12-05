@@ -75,7 +75,7 @@ The import uses two sign-in keys. The key of the 0.3 Instance opens the sealed s
 
 | Key | Variable |
 | --- | --- |
-| The sign-in key of the 0.3 Instance | `OPEN_SHIP_0_3_SIGN_IN_KEY`. When it is not set, the import uses the sign-in key of the new Instance. |
+| The sign-in key of the 0.3 Instance | `OPEN_SHIP_0_3_SIGN_IN_KEY`. Without `--instance`, when it is not set, the import uses the sign-in key of the new Instance. With `--instance`, it must be set. |
 | The sign-in key of the new Instance | The variable that `sign_in_key_env` of the Instance config names (default `OPEN_SHIP_SIGN_IN_KEY`). With `--instance`, always `OPEN_SHIP_SIGN_IN_KEY`. |
 
 When you keep `OPEN_SHIP_SIGN_IN_KEY` of 0.3, do not set `OPEN_SHIP_0_3_SIGN_IN_KEY`. The import then writes the sealed sign-ins as they are. The command never prints a key.
@@ -88,7 +88,7 @@ An Instance stack that serves many Instances, such as Open Ship Cloud, gives eac
 bun src/cli.ts import-0.3 ./data-0.3 --instance <Instance id>
 ```
 
-The import writes to the Durable Objects whose keys start with that Instance id. Without `OPEN_SHIP_SIGN_IN_KEY`, the command exits with code 1 and imports nothing.
+The import writes to the Durable Objects whose keys start with that Instance id. Without `OPEN_SHIP_SIGN_IN_KEY` or `OPEN_SHIP_0_3_SIGN_IN_KEY`, the command exits with code 1 and imports nothing.
 
 ## 4. Point the GitHub App at the new Instance
 

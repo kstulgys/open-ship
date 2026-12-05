@@ -212,6 +212,9 @@ describe("import-0.3", () => {
 
 		expect(output.code).toBe(1);
 		expect(output.stderr).toContain("OPEN_SHIP_SIGN_IN_KEY cannot open the Personal sign-in of alice");
+		// The sign-in key of the Instance stays: the Operator gives the key of the 0.3 Instance in its own variable.
+		expect(output.stderr).toContain(`set ${OLD_KEY_ENV} to the sign-in key of the 0.3 Instance`);
+		expect(output.stderr).not.toContain("Set OPEN_SHIP_SIGN_IN_KEY to the sign-in key of the 0.3 Instance");
 		expect(output.stderr).toContain("Nothing was imported.");
 		expect(open.spend.total().cost).toBeNull();
 	});
@@ -297,6 +300,26 @@ describe("import-0.3", () => {
 		expect(output.code).toBe(1);
 		expect(output.stderr).toContain(`The sign-in key in ${OLD_KEY_ENV} cannot open the Personal sign-in of alice`);
 		expect(open.spend.total().cost).toBeNull();
+	});
+
+	it("names only the variable of the Instance sign-in key when that variable is not set", async () => {
+		const folder = await mkdtemp(join(tmpdir(), "open-ship-0.3-login-"));
+		try {
+			await writeDataFolder03(folder, {
+				subscriptionSignIns: { "scripted-sub": { type: "oauth", access: "access-login-0.3", refresh: "refresh-login-0.3", expires: Date.now() + 3_600_000 } },
+				signInKey: SIGN_IN_KEY.OPEN_SHIP_SIGN_IN_KEY,
+			});
+			const open = await TestInstance.start({ env: {} });
+			instance = open;
+
+			const output = await open.importData(folder);
+
+			expect(output.code).toBe(1);
+			expect(output.stderr).toContain("The environment variable OPEN_SHIP_SIGN_IN_KEY is not set. Set it to the sign-in key of this Instance");
+			expect(output.stderr).not.toContain("Set it to the sign-in key of the 0.3 Instance");
+		} finally {
+			await rm(folder, { recursive: true, force: true });
+		}
 	});
 
 	it("refuses a folder with no 0.3 data", async () => {

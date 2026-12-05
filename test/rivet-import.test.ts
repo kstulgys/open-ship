@@ -151,7 +151,7 @@ it("lists and removes the Personal sign-ins of the Instance on Rivet, and reads 
 	expect(existsSync(join(folder, "data", "personal-sign-ins"))).toBe(false);
 }, 120_000);
 
-it("imports into one Hosted Instance of a shared pool with --instance, seals the sign-ins with its key, and imports nothing on a second run", async () => {
+it("imports into one Instance of a shared Instance stack with --instance, seals the sign-ins with its key, and imports nothing on a second run", async () => {
 	const old = join(folder, "data-0.3-hosted");
 	const run = "acme/app#2/review/head2";
 	const connectedAt = Date.parse("2026-12-02T10:00:00Z");
@@ -160,8 +160,8 @@ it("imports into one Hosted Instance of a shared pool with --instance, seals the
 		signIns: [{ login: "dave", provider: "scripted-sub", credential: { type: "api_key", key: "dave-access" }, connectedAt }],
 		signInKey: SIGN_IN_KEY,
 	});
-	// A shared pool gives each Hosted Instance its own sign-in key. The command reads no Instance config.
-	const hosted = { ...env, OPEN_SHIP_CONFIG: undefined, OPEN_SHIP_SIGN_IN_KEY: "the sign-in key of the Hosted Instance", OPEN_SHIP_0_3_SIGN_IN_KEY: SIGN_IN_KEY };
+	// A shared Instance stack gives each Instance its own sign-in key. The command reads no Instance config.
+	const hosted = { ...env, OPEN_SHIP_CONFIG: undefined, OPEN_SHIP_SIGN_IN_KEY: "the sign-in key of the Instance acme-hosted", OPEN_SHIP_0_3_SIGN_IN_KEY: SIGN_IN_KEY };
 	const month = new Date(`${monthOf(new Date())}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 
 	const first = await openShipWith(hosted, ["import-0.3", old, "--instance", "acme-hosted"]);
@@ -177,11 +177,11 @@ it("imports into one Hosted Instance of a shared pool with --instance, seals the
 	expect(second.stdout).toContain("Nothing to import");
 	expect(second.stdout).toContain("Personal sign-ins: 1 already on this Instance (dave).");
 	expect(second.stdout).toContain(`Spend of ${month} (UTC): 1 entry already on this Instance, $0.75.`);
-	// The objects of the Hosted Instance have keys that start with its Instance id: the self-hosted Instance has none of it.
+	// The objects of the Instance acme-hosted have keys that start with its Instance id: the self-hosted Instance has none of it.
 	expect(selfHosted.stdout).not.toContain("dave");
 }, 120_000);
 
-it("refuses --instance with no sign-in key of the Hosted Instance, and names the variable", async () => {
+it("refuses --instance with no sign-in key of the Instance, and names the variable", async () => {
 	const old = join(folder, "data-0.3-hosted");
 	const hosted = { ...env, OPEN_SHIP_CONFIG: undefined, OPEN_SHIP_SIGN_IN_KEY: undefined };
 
@@ -189,4 +189,15 @@ it("refuses --instance with no sign-in key of the Hosted Instance, and names the
 
 	expect(run.code).toBe(1);
 	expect(run.stderr).toContain("OPEN_SHIP_SIGN_IN_KEY");
+}, 120_000);
+
+it("refuses --instance with no sign-in key of the 0.3 Instance, and names its variable", async () => {
+	const old = join(folder, "data-0.3-hosted");
+	const hosted = { ...env, OPEN_SHIP_CONFIG: undefined, OPEN_SHIP_SIGN_IN_KEY: "the sign-in key of the Instance acme-hosted", OPEN_SHIP_0_3_SIGN_IN_KEY: undefined };
+
+	const run = await openShipWith(hosted, ["import-0.3", old, "--instance", "acme-hosted-2"]);
+
+	expect(run.code).toBe(1);
+	expect(run.stdout).toBe("");
+	expect(run.stderr).toContain("The environment variable OPEN_SHIP_0_3_SIGN_IN_KEY is not set.");
 }, 120_000);

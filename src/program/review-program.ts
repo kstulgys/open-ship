@@ -26,7 +26,7 @@ import { Forge as ForgeOps, forgeOf } from "../forge/forge.external.ts";
 import { type InstanceConfig, mappedRole, type ModelRoleName, repoConfigOptions } from "../instance-config/instance-config.ts";
 import { createInstanceModels, INSTANCE_PAYS, type InstanceModels } from "../models/models.ts";
 import { PersonalSignInRecords } from "../models/personal-sign-ins.ts";
-import { repoConfigLoader } from "../repo-config/repo-config.ts";
+import { repoConfigLoader, spendLimitsOf } from "../repo-config/repo-config.ts";
 import { createReviewEngine, type ReviewEngine } from "../review/review.ts";
 import { createReviewStart, type ReviewStart } from "../review/start.ts";
 import { createApprovalsEngine } from "../approvals/approvals.ts";
@@ -390,7 +390,9 @@ const instanceRuntimesLive = Layer.effect(
 				personalProvidersAtStart: false,
 			});
 			const forge = options.forge(instance, config);
-			const repoConfigOf = repoConfigLoader(forge, config.repoDefaults, repoConfigOptions(config.sandbox));
+			/** The Repo configs, read on the Forge `on`. */
+			const repoConfigsOn = (on: Forge) => repoConfigLoader(on, config.repoDefaults, repoConfigOptions(config.sandbox));
+			const repoConfigOf = repoConfigsOn(forge);
 			const spend = instanceSpend({
 				instance,
 				instances,
@@ -399,14 +401,13 @@ const instanceRuntimesLive = Layer.effect(
 				now: options.spendNow ?? (() => new Date()),
 				instanceLimit: config.spendLimit,
 			});
-			const spendGuard = (on: Forge): SpendGuard => {
-				const configOf = repoConfigLoader(on, config.repoDefaults, repoConfigOptions(config.sandbox));
-				return spend.guard(async (repo, ref) => {
+			/** The Spend guard over the Repo configs that `configOf` reads. */
+			const guardWith = (configOf: ReturnType<typeof repoConfigsOn>): SpendGuard =>
+				spend.guard(async (repo, ref) => {
 					const [owner = "", name = ""] = repo.split("/");
-					const loaded = await configOf({ owner, name }, ref);
-					return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
+					return spendLimitsOf(await configOf({ owner, name }, ref));
 				});
-			};
+			const spendGuard = (on: Forge): SpendGuard => guardWith(repoConfigsOn(on));
 			// The engines call each other through these callbacks.
 			const review = createReviewEngine(forge, {
 				checkoutDir: join(config.dataDir, "checkouts"),
@@ -469,8 +470,8 @@ const instanceRuntimesLive = Layer.effect(
 			const classifierStore = classifierRunStore({ instance, models, runs: classifierRuns, findings: classifierFindings, run });
 			const requests = approvalsRequests({ instance, ...approvalsClients, run, now: options.now ?? Date.now });
 			function enginesWith(on: Forge): ForgeEngines {
-				const configOf = repoConfigLoader(on, config.repoDefaults, repoConfigOptions(config.sandbox));
-				const guard = spendGuard(on);
+				const configOf = repoConfigsOn(on);
+				const guard = guardWith(configOf);
 				const reviewStart = createReviewStart({
 					forge: on,
 					repoConfigOf: configOf,
@@ -503,8 +504,7 @@ const instanceRuntimesLive = Layer.effect(
 					wakeSteward: (pr, requestId, event) => steward.signal(pr, requestId, event),
 					// A custom Classifier runs on the Approvals Spend limit; at the limit it has no result.
 					async startClassifier(request) {
-						const loaded = await configOf(request.pr.repo, request.baseRef);
-						const limits = loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
+						const limits = spendLimitsOf(await configOf(request.pr.repo, request.baseRef));
 						const account = { agent: "approvals" as const, repo: repoFullName(request.pr.repo), pullRequest: request.pr.number, baseRef: request.baseRef };
 						const started = await classifiers.start(request, async () => (await guard.check(account, limits)) !== undefined);
 						return started !== "spend-stopped";
