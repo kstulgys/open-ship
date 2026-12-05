@@ -1,6 +1,6 @@
 # 01: A first Review on a pull request
 
-This tutorial takes you from an empty Fly account to a Review on a pull request in `acme/app`. You deploy the Instance stack to Fly with `bun alchemy deploy` from a clone of this repository. Fly runs the control plane, the nodes and the server, so you need no server and no Docker on your computer. You create the GitHub App in the organization `acme` with `setup` on your computer. Then you install the app on `acme/app`, and open a pull request. The later tutorials continue on this Instance.
+This tutorial takes you from an empty Fly account to a Review on a pull request in `acme/app`. You deploy the Instance stack to Fly with `bun alchemy deploy` from a clone of this repository. Fly runs the Rivet engine, the nodes and the server, so you need no server and no Docker on your computer. You create the GitHub App in the organization `acme` with `setup` on your computer. Then you install the app on `acme/app`, and open a pull request. The later tutorials continue on this Instance.
 
 ## Before you start
 
@@ -78,7 +78,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    Open the local page that `setup` prints, `http://localhost:3000`. Select **Continue to GitHub**. GitHub can first ask you to confirm access with the page **Confirm access**. GitHub then shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App for acme**. GitHub sends you back to the local page.
 
-   **Done when:** `setup` prints the link that installs the app, `data/github-app/` in the clone has `private-key.pem`, `webhook-secret` and `client-secret`, and `open-ship.yml` has a `github` block with `app_id`.
+   **Done when:** `setup` prints the link that installs the app. In the clone, `data/github-app/` has `private-key.pem`, `webhook-secret` and `client-secret`, and `open-ship.yml` has a `github` block with `app_id`.
 
 6. Give the keys of the app to the deploy, and deploy again. Add the keys to `.env`:
 

@@ -1,12 +1,13 @@
 # Fly
 
-With `OPEN_SHIP_HOST=fly`, the Instance stack runs on Fly.io: the Rivet control plane on Fly Machines with a volume each and a Tigris bucket, the pool of nodes on Fly Machines, and the server as a Fly app at `https://<app>.fly.dev`. Fly builds the images, so your computer needs no Docker. [Tutorial 01](../tutorials/01-first-review.md) follows these steps.
+With `OPEN_SHIP_HOST=fly`, the Instance stack runs on Fly.io. The Rivet engine runs on Fly Machines with a volume each, and keeps its object data in a Tigris bucket. The pool of nodes runs on Fly Machines, and the server is a Fly app at `https://<app>.fly.dev`. Fly builds the images, so your computer needs no Docker. [Tutorial 01](../tutorials/01-first-review.md) follows these steps.
 
 ## Before you start
 
 - A Fly account with a card on file.
 - A Fly organization token in `FLY_API_TOKEN`. Make one in the Fly dashboard under **Tokens**, or with `fly tokens create org`.
-- Bun 1.4.5 or later and git, and a clone of this repository at the release tag, with `bun install` done (see [What an Instance stack needs](../hosting.md#what-an-instance-stack-needs)).
+- Bun 1.4.5 or later, and git.
+- A clone of this repository at the release tag, with `bun install` done (see [What an Instance stack needs](../hosting.md#what-an-instance-stack-needs)).
 
 ## Deploy
 
@@ -33,7 +34,7 @@ With `OPEN_SHIP_HOST=fly`, the Instance stack runs on Fly.io: the Rivet control 
 
    **Done when:** `curl https://<app>.fly.dev/healthz` answers `{"status":"ok"}`.
 
-To change the Instance config, see [Change the Instance config](../hosting.md#change-the-instance-config). Each secret of the deploy becomes a secret of the Fly app, out of the Machine config. To read the `RIVET_*` values for `import-0.3`, see [Reach the Instance stack from your computer](../hosting.md#reach-the-instance-stack-from-your-computer): on Fly, `RIVET_ENDPOINT` is the public URL of the control plane.
+To change the Instance config, see [Change the Instance config](../hosting.md#change-the-instance-config). Each secret of the deploy becomes a secret of the Fly app, out of the Machine config. To read the `RIVET_*` values for `import-0.3`, see [Reach the Instance stack from your computer](../hosting.md#reach-the-instance-stack-from-your-computer): on Fly, `RIVET_ENDPOINT` is the public URL of the Rivet engine.
 
 ## The Steward on Fly
 
@@ -41,7 +42,7 @@ A Fly Machine has no Docker daemon, so the Steward runs its Sandboxes off the no
 
 ## Remove the stack
 
-The stage `prod` is protected, so a destroy keeps the control plane and its storage. To remove everything, deploy once with another list of protected stages, then destroy:
+The stage `prod` is protected, so a destroy keeps the Rivet engine and its storage. To remove everything, deploy once with another list of protected stages, then destroy:
 
 ```sh
 OPEN_SHIP_PROTECTED_STAGES=none bun alchemy deploy --stage prod

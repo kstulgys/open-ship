@@ -1,6 +1,6 @@
 # Host an Instance
 
-From release 0.4.0, an Operator deploys an Instance as an Instance stack: a Rivet control plane, a pool of nodes that run the Instance program, and an HTTP server that takes the webhooks, the health check, the setup page and the dashboard. The file `alchemy.run.ts` in this repository defines the stack, and one command, `bun alchemy deploy`, creates or updates all of it. The stack replaces the Docker image of 0.3. To move a 0.3 Instance, see [Upgrade from 0.3](hosting/upgrade-0.3.md). [ADR 0011](adr/0011-open-ship-is-an-alchemy-program-and-its-runs-live-on-rivet.md) records why.
+From release 0.4.0, an Operator deploys an Instance as an Instance stack. The stack has a Rivet engine, a pool of nodes that run the Instance program, and an HTTP server. The server takes the webhooks, and serves the health check, the setup page and the dashboard. The file `alchemy.run.ts` in this repository defines the stack, and one command, `bun alchemy deploy`, creates or updates all of it. The stack replaces the Docker image of 0.3. To move a 0.3 Instance, see [Upgrade from 0.3](hosting/upgrade-0.3.md). [ADR 0011](adr/0011-open-ship-is-an-alchemy-program-and-its-runs-live-on-rivet.md) records why.
 
 ## What an Instance stack needs
 
@@ -8,7 +8,7 @@ From release 0.4.0, an Operator deploys an Instance as an Instance stack: a Rive
 - An account on the host that runs the stack. Docker on one machine needs no account. See [Platforms](#platforms).
 - The Instance config, a YAML file: `open-ship.yml` in the clone, or the file that `OPEN_SHIP_CONFIG` names. Start from `open-ship.example.yml`. The file holds no secrets: it names the environment variables that hold them. The deploy gives the whole file to the server and the nodes as `OPEN_SHIP_CONFIG_YAML`.
 - The secrets that the Instance config names, such as `ANTHROPIC_API_KEY`, `GITHUB_APP_PRIVATE_KEY` and `GITHUB_WEBHOOK_SECRET`, in the environment of the deploy or in `.env` in the clone. The deploy copies each one to the server and the nodes. It never writes a secret to `alchemy.run.ts` or to `open-ship.yml`.
-- `OPEN_SHIP_SIGN_IN_KEY` (or the variable that `sign_in_key_env` names), for the setup page and for `open-ship login`: the Instance seals the GitHub App of the setup page and the Subscription sign-ins with it. Make it once, such as with `openssl rand -base64 32`, and keep it in a secret manager.
+- `OPEN_SHIP_SIGN_IN_KEY` (or the variable that `sign_in_key_env` names), for the setup page and for `open-ship login`. The Instance seals the GitHub App of the setup page and the Subscription sign-ins with it. Make it once, such as with `openssl rand -base64 32`, and keep it in a secret manager.
 - `ALCHEMY_STATE_PASSPHRASE`: the key that encrypts each secret in `.alchemy/`. Make it once, such as with `openssl rand -base64 32`, and keep it in a secret manager. A deploy with another passphrase cannot read the state.
 - A public HTTPS URL that forwards to the server. GitHub sends webhooks to `<public URL>/webhooks/github`. On Fly, the server has `https://<app>.fly.dev`. On Docker, the server listens on port 3000 of the machine, and you give it a public URL, such as with Tailscale Funnel or Caddy.
 
@@ -24,7 +24,7 @@ bun alchemy destroy --stage prod   # removes the stack
 
 `deploy` prints the plan and asks you to approve it. `--yes` approves with no question. A deploy that changes the program rolls out to the nodes. The Runs on a node that stops continue on the new nodes, so a deploy loses no Run. At the end, the deploy prints the outputs of the stack, such as `url` on Fly.
 
-The stages `prod` and `production` are protected. A deploy, a plan or a destroy of a protected stage refuses to replace or delete the control plane or its storage, so a typing error cannot delete the Runs and the Spend of the Instance. `OPEN_SHIP_PROTECTED_STAGES` changes the list. To destroy a protected stage, deploy it once with a list that does not name it, then destroy it.
+The stages `prod` and `production` are protected. A deploy, a plan or a destroy of a protected stage refuses to replace or delete the Rivet engine or its storage. So a typing error cannot delete the Runs and the Spend of the Instance. `OPEN_SHIP_PROTECTED_STAGES` changes the list. To destroy a protected stage, deploy it once with a list that does not name it, then destroy it.
 
 The deploy reads these variables from the environment, then from `.env` in the clone. A value in the environment wins.
 
@@ -34,7 +34,7 @@ The deploy reads these variables from the environment, then from `.env` in the c
 | `OPEN_SHIP_CONFIG` | The Instance config file. The default is `open-ship.yml`. |
 | `OPEN_SHIP_NODES` | The number of nodes in the pool. The default is 1. |
 | `OPEN_SHIP_PORT` | Docker: the port of the server on the machine. The default is 3000. |
-| `OPEN_SHIP_RIVET_PORT` | Docker: the port of the control plane API on the machine. The default is 6420. |
+| `OPEN_SHIP_RIVET_PORT` | Docker: the port of the API of the Rivet engine on the machine. The default is 6420. |
 | `OPEN_SHIP_DOCKER_SOCKET` | Docker: the socket of the Docker daemon that each node mounts, for the `docker` Sandbox backend. The default is `/var/run/docker.sock`. |
 | `OPEN_SHIP_REGION` | Fly: the region. Hetzner: the location. |
 | `OPEN_SHIP_PROTECTED_STAGES` | The protected stages, separated by commas. The default is `prod,production`. |
@@ -64,7 +64,7 @@ bun alchemy deploy --stage prod
 
 The nodes of the pool write to GitHub, so they need the GitHub App. There are two ways to give it to them:
 
-- The setup page of the Instance (see [On the Instance: the setup page](configure.md#on-the-instance-the-setup-page)). Deploy with no `github.app_id` and with `OPEN_SHIP_SIGN_IN_KEY` in `.env`, then open the setup URL from the log of the server. The setup page seals the keys of the new app with the sign-in key and keeps them in the Instance aggregate on the control plane. The server and every node read the app from there, and the Instance runs with it in a few seconds, with no new deploy. A later deploy keeps the app.
+- The setup page of the Instance (see [On the Instance: the setup page](configure.md#on-the-instance-the-setup-page)). Deploy with no `github.app_id` and with `OPEN_SHIP_SIGN_IN_KEY` in `.env`, then open the setup URL from the log of the server. The setup page seals the keys of the new app with the sign-in key and keeps them in the Instance aggregate on the Rivet engine. The server and every node read the app from there, and the Instance runs with it in a few seconds, with no new deploy. A later deploy keeps the app.
 - The `setup` command on the computer of the deploy, then the keys in `.env`. Use it when the keys must be in your secret manager.
 
 To use `setup`:
@@ -99,20 +99,20 @@ When the Instance config sets `github.app_id`, the Instance uses that app, and t
 
 ## Reach the Instance stack from your computer
 
-`open-ship login`, `open-ship import-0.3` and `open-ship personal-sign-ins` work on the Instance through the control plane. `open-ship check-config` also reads the GitHub App of the setup page and the Subscription sign-ins there. They read four variables: `RIVET_ENDPOINT`, `RIVET_TOKEN`, `RIVET_NAMESPACE` and `RIVET_POOL`. On each host, the state of the deploy holds all four in the record of the pool `Nodes`. Read them in the clone, with the passphrase of the state in `.env`:
+`open-ship login`, `open-ship import-0.3` and `open-ship personal-sign-ins` work on the Instance through the Rivet engine. `open-ship check-config` also reads the GitHub App of the setup page and the Subscription sign-ins there. They read four variables: `RIVET_ENDPOINT`, `RIVET_TOKEN`, `RIVET_NAMESPACE` and `RIVET_POOL`. On each host, the state of the deploy holds all four in the record of the pool `Nodes`. Read them in the clone, with the passphrase of the state in `.env`:
 
 ```sh
 bun alchemy state read OpenShip/prod/Nodes --reveal | bun scripts/rivet-env.ts > rivet.env
 set -a; . ./rivet.env; set +a
 ```
 
-Use the stage of your deploy in place of `prod`. `RIVET_TOKEN` is the admin token of the control plane: it gives full access to the Runs and the Spend of the Instance. Keep `rivet.env` out of git, and delete it after use.
+Use the stage of your deploy in place of `prod`. `RIVET_TOKEN` is the admin token of the Rivet engine: it gives full access to the Runs and the Spend of the Instance. Keep `rivet.env` out of git, and delete it after use.
 
 `RIVET_ENDPOINT` must be an address that your computer can reach:
 
 - Docker: `http://localhost:6420` (`OPEN_SHIP_RIVET_PORT`). Run the command on the machine of the stack, or open an SSH tunnel to that port first.
-- Fly: the public URL of the control plane on Fly.
-- Hetzner: the address of the control plane, as the record gives it.
+- Fly: the public URL of the Rivet engine on Fly.
+- Hetzner: the address of the Rivet engine, as the record gives it.
 - Rivet Cloud: the endpoint of your Rivet Cloud cluster.
 
 ## Health check
@@ -121,14 +121,14 @@ Use the stage of your deploy in place of `prod`. `RIVET_TOKEN` is the admin toke
 
 ## More than one node
 
-`OPEN_SHIP_NODES` sets the number of nodes in the pool. Each Run lives in a Rivet Durable Object, and the control plane puts each object on one node at a time, so two nodes never handle the same Run. More nodes let a busy Instance run more Reviews and Steward rounds at the same time. Change the variable and deploy.
+`OPEN_SHIP_NODES` sets the number of nodes in the pool. Each Run lives in a Rivet Durable Object, and the Rivet engine puts each object on one node at a time, so two nodes never handle the same Run. More nodes let a busy Instance run more Reviews and Steward rounds at the same time. Change the variable and deploy.
 
 ## Platforms
 
-- [Docker on one machine](hosting/docker.md): the control plane, one node and the server as Docker swarm services on one home server, VPS or laptop. It needs no cloud account.
-- [Fly](hosting/fly.md): the control plane, the nodes and the server on Fly Machines, with no Docker on your computer.
-- [Hetzner](hosting/hetzner.md): the control plane, the nodes and the server on Hetzner Cloud servers.
-- [Rivet Cloud](hosting/rivet-cloud.md): the control plane and the nodes on Rivet Cloud, and the server on Fly.
+- [Docker on one machine](hosting/docker.md): the Rivet engine, one node and the server as Docker swarm services on one home server, VPS or laptop. It needs no cloud account.
+- [Fly](hosting/fly.md): the Rivet engine, the nodes and the server on Fly Machines, with no Docker on your computer.
+- [Hetzner](hosting/hetzner.md): the Rivet engine, the nodes and the server on Hetzner Cloud servers.
+- [Rivet Cloud](hosting/rivet-cloud.md): the Rivet engine and the nodes on Rivet Cloud, and the server on Fly.
 - [Kubernetes, AWS and GCP](hosting/kubernetes.md): the edits that a move to one of these clouds takes. This repository does not test them.
 - [Railway](hosting/railway.md): the Railway template of 0.3 is retired. The page says what replaces it.
 - [Upgrade from 0.3](hosting/upgrade-0.3.md): move a 0.3 Instance to an Instance stack, with its Personal sign-ins and the Spend of the month.

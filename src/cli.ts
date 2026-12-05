@@ -196,7 +196,7 @@ function terminalInteraction(rl: Interface): AuthInteraction {
 
 /** What `login` prints when no Instance stack is named. */
 const LOGIN_WITHOUT_STACK = `login stores the Subscription sign-in in the Instance aggregate of the Instance stack, where every node reads it.
-Set RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL to its control plane: bun scripts/rivet-env.ts prints them.`;
+Set RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL to its Rivet engine: bun scripts/rivet-env.ts prints them.`;
 
 async function checkConfig(args: string[]): Promise<number> {
 	const { values } = parseArgs({ args, options: { config: { type: "string", short: "c" }, "skip-sandbox": { type: "boolean" } } });
@@ -325,7 +325,7 @@ async function runCommand(configPath: string, command: (config: InstanceConfig) 
 }
 
 /** What `serve` prints when no Instance stack is named. */
-const SERVE_WITHOUT_STACK = `serve needs the Instance stack: set RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL to its control plane.
+const SERVE_WITHOUT_STACK = `serve needs the Instance stack: set RIVET_ENDPOINT, RIVET_TOKEN, RIVET_NAMESPACE and RIVET_POOL to its Rivet engine.
 To create an Instance stack, run: bun alchemy deploy --stage <stage>`;
 
 async function serve(args: string[]): Promise<number> {

@@ -1,6 +1,6 @@
 # Back up and restore an Instance stack
 
-The control plane of the Instance stack holds all state of the Instance: the Runs, the Spend, the Personal sign-ins and the sign-in keys of the dashboard. Its storage depends on the host. The deploy also keeps the state of the stack on your computer: the folder `.alchemy/`, which needs `ALCHEMY_STATE_PASSPHRASE` to read its secrets. On each host, back up these four with the storage:
+The Rivet engine of the Instance stack holds all state of the Instance: the Runs, the Spend, the Personal sign-ins and the sign-in keys of the dashboard. Its storage depends on the host. The deploy also keeps the state of the stack on your computer: the folder `.alchemy/`, which needs `ALCHEMY_STATE_PASSPHRASE` to read its secrets. On each host, back up these four with the storage:
 
 - `.alchemy/` in the clone,
 - `.env` and `open-ship.yml`,
@@ -34,7 +34,7 @@ docker service scale "$engine=1"
 
 The Runs that were in progress continue from where they stopped. The server of the stack keeps no state that a restore needs.
 
-Release 0.4.0 has no tested way to move a Docker stack to a new machine: the maintainers have not restored `.alchemy/` on a machine where its resources do not exist. Keep the old machine until a later release gives the steps.
+Release 0.4.0 has no tested way to move a Docker stack to a new machine. The maintainers have not restored `.alchemy/` on a machine where its resources do not exist. Keep the old machine until a later release gives the steps.
 
 ## On Fly
 
@@ -46,4 +46,4 @@ The engine keeps its data on a Hetzner Volume. Take a snapshot of the Volume, or
 
 ## On Rivet Cloud
 
-Rivet runs the storage of the control plane and its backups. Keep `.alchemy/` and the passphrase: the deploy needs them to update the server on Fly and the pool.
+Rivet Cloud runs the Rivet engine, its storage and its backups. Keep `.alchemy/` and the passphrase: the deploy needs them to update the server on Fly and the pool.

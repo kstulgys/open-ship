@@ -1,13 +1,14 @@
 # Rivet Cloud
 
-With `OPEN_SHIP_HOST=rivet-cloud`, Rivet Cloud runs the control plane and the pool of nodes, and the server of the Instance runs on Fly at `https://<app>.fly.dev`. Rivet runs the engines, their storage and their backups. The deploy builds the image of the nodes with the docker CLI on your computer.
+With `OPEN_SHIP_HOST=rivet-cloud`, Rivet Cloud runs the Rivet engine and the pool of nodes, and the server of the Instance runs on Fly at `https://<app>.fly.dev`. Rivet runs the engines, their storage and their backups. The deploy builds the image of the nodes with the docker CLI on your computer.
 
 ## Before you start
 
 - A Rivet Cloud cluster: `RIVET_CLOUD_TOKEN` and `RIVET_CLOUD_CLUSTER`.
 - A Fly organization token in `FLY_API_TOKEN`, for the server (see [Fly](fly.md)).
 - Docker on your computer, for the build of the node image.
-- Bun 1.4.5 or later and git, and a clone of this repository at the release tag, with `bun install` done (see [What an Instance stack needs](../hosting.md#what-an-instance-stack-needs)).
+- Bun 1.4.5 or later, and git.
+- A clone of this repository at the release tag, with `bun install` done (see [What an Instance stack needs](../hosting.md#what-an-instance-stack-needs)).
 
 ## Deploy
 
@@ -36,4 +37,4 @@ The maintainers checked this host with a plan only, which stops at the first cal
 
 ## Nodes on Railway
 
-Rivet Cloud can take nodes from any cloud that reaches it, Railway too. Alchemy has a Railway pool, `RivetRailway.ServicePool` from `@alchemy.run/rivet/Railway`. To use it, change the `rivet-cloud` line of `pools` in `src/stack/instance-pool.ts` to that pool, and add `@alchemy.run/railway` and its token. This repository does not test that change. Railway keeps the token of the control plane and each secret of the nodes as plain service variables, which each person who can read the variables of the project can read.
+Rivet Cloud can take nodes from any cloud that reaches it, Railway too. Alchemy has a Railway pool, `RivetRailway.ServicePool` from `@alchemy.run/rivet/Railway`. To use it, change the `rivet-cloud` line of `pools` in `src/stack/instance-pool.ts` to that pool, and add `@alchemy.run/railway` and its token. This repository does not test that change. Railway keeps the token of the Rivet engine and each secret of the nodes as plain service variables. Each person who can read the variables of the project can read them.
