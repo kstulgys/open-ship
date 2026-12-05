@@ -93,7 +93,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
    bun src/cli.ts setup --url https://<machine>.<tailnet>.ts.net --org acme
    ```
 
-   Open the local page that `setup` prints, `http://localhost:3000`. Select **Continue to GitHub**. GitHub can first ask you to confirm access with the page **Confirm access**. GitHub then shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App for acme**. GitHub sends you back to the local page.
+   Open the local page that `setup` prints, `http://localhost:3000`. The page sends you on to GitHub. When it stays open, select **Continue to GitHub**. GitHub can first ask you to confirm access with the page **Confirm access**. GitHub then shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App for acme**. GitHub sends you back to the local page.
 
    **Done when:** `setup` prints the link that installs the app. In the clone, `data/github-app/` has `private-key.pem`, `webhook-secret` and `client-secret`, and `open-ship.yml` has a `github` block with `app_id`.
 
@@ -131,7 +131,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    **Done when:** the deploy ends with `Done:`, and `curl https://<machine>.<tailnet>.ts.net/healthz` answers `{"status":"ok"}`.
 
-9. Open the link that `setup` printed, and install the app on the organization `acme`. Select the Repo `acme/app`. Open Ship serves only the Repos that `repos` lists.
+9. Open the link that `setup` printed, and install the app on the organization `acme`. Select **Only select repositories**, then the Repo `acme/app`, and select **Install**. Open Ship serves only the Repos that `repos` lists.
 
    **Done when:** the settings of `acme/app` on GitHub list the app under **GitHub Apps**.
 
