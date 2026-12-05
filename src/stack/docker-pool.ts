@@ -1,6 +1,7 @@
-// The pool of nodes on the Docker host. It is the swarm pool of Alchemy (RivetDocker.SwarmPool) with two changes, so
-// that the nodes can run a Steward round with the `docker` Sandbox backend: the node image has git, the docker CLI and
-// the pi-env daemon builds (src/stack/node-image/Dockerfile), and each node mounts the socket of the Docker daemon of the host.
+// The pool of nodes on the Docker host. It is the swarm pool of Alchemy (RivetDocker.SwarmPool) with two changes. With
+// them, the nodes can run a Steward round with the `docker` Sandbox backend:
+// - The node image has git, the docker CLI and the pi-env daemon builds (src/stack/node-image/Dockerfile).
+// - Each node mounts the socket of the Docker daemon of the host.
 //
 // The socket gives the nodes root access to the Docker host: a node can start any container there. The Sandbox
 // containers that the `docker` backend starts run beside the stack, on the same daemon.

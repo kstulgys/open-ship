@@ -522,6 +522,22 @@ const instanceRuntimesLive = Layer.effect(
 	}),
 );
 
+/** A model call of a session, on the models of `runtime`. */
+const completeWith =
+	(runtime: InstanceRuntime) =>
+	(model: { readonly provider: string; readonly modelId: string }, context: unknown) => {
+		const found = runtime.models.collection.getModel(model.provider, model.modelId);
+		if (!found) return Promise.reject(new Error(`provider ${model.provider} has no model ${model.modelId}`));
+		return runtime.models.collection.complete(found, context as never);
+	};
+
+/** The Spend that the session `rest` of an Instance recorded, by `provider/model`. */
+async function recordedUsage(runtime: InstanceRuntime, rest: string): Promise<Map<string, ConversationUsage>> {
+	const usage = new Map<string, ConversationUsage>();
+	for (const row of (await runtime.spend.read()).rows(rest)) usage.set(`${row.provider}/${row.model}`, { ...row, cost: row.cost ?? 0 });
+	return usage;
+}
+
 /**
  * The models of the session of a saga Run (a Steward round, a Classifier run), with its Payer, Spend account and stops
  * from the aggregate of the Run. `roles`: the Model roles of the Run, which decide whether the Spend limits apply.
@@ -537,16 +553,8 @@ function sagaRunModels(
 	return {
 		asked: steward.asked as AgentAsked,
 		model: (role: Parameters<InstanceModels["role"]>[0]) => runtime.models.role(role, paidBy),
-		complete: (model: { readonly provider: string; readonly modelId: string }, context: unknown) => {
-			const found = runtime.models.collection.getModel(model.provider, model.modelId);
-			if (!found) return Promise.reject(new Error(`provider ${model.provider} has no model ${model.modelId}`));
-			return runtime.models.collection.complete(found, context as never);
-		},
-		async recorded() {
-			const usage = new Map<string, ConversationUsage>();
-			for (const row of (await runtime.spend.read()).rows(rest)) usage.set(`${row.provider}/${row.model}`, { ...row, cost: row.cost ?? 0 });
-			return usage;
-		},
+		complete: completeWith(runtime),
+		recorded: () => recordedUsage(runtime, rest),
 		async record(role: Parameters<InstanceModels["role"]>[0], provider: string, modelId: string, usage: ConversationUsage) {
 			const model = runtime.models.role(role, paidBy);
 			await runtime.spend.record({
@@ -596,18 +604,8 @@ const runModelsLive = Layer.effect(
 					return {
 						asked: {} as AgentAsked,
 						model: (role) => runtime.models.role(role, paidBy),
-						complete: (model, context) => {
-							const found = runtime.models.collection.getModel(model.provider, model.modelId);
-							if (!found) return Promise.reject(new Error(`provider ${model.provider} has no model ${model.modelId}`));
-							return runtime.models.collection.complete(found, context as never);
-						},
-						async recorded() {
-							const usage = new Map<string, ConversationUsage>();
-							for (const row of (await runtime.spend.read()).rows(rest)) {
-								usage.set(`${row.provider}/${row.model}`, { ...row, cost: row.cost ?? 0 });
-							}
-							return usage;
-						},
+						complete: completeWith(runtime),
+						recorded: () => recordedUsage(runtime, rest),
 						async record(role, provider, modelId, usage) {
 							if (runName === undefined || account === undefined) return;
 							const model = runtime.models.role(role, paidBy);
