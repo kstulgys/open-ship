@@ -743,11 +743,15 @@ export function createStewardEngine(options: {
 						runName: name,
 						session: run.runName,
 					};
+					// The merge push is a push round of its own: StewardPushes refuses a push outside a round.
+					await options.pushRound?.open(prOf(input), head.sha);
 					try {
 						await pushSandbox(scope, environment, `Merge branch '${update.baseRef}' into ${head.ref}`);
 					} catch (error) {
 						// The head branch moved while the merge was made: `look` sees the new head commit.
 						if (!(error instanceof PushRejected)) throw error;
+					} finally {
+						await options.pushRound?.close(prOf(input));
 					}
 					return { next: "look", state: next };
 				});
