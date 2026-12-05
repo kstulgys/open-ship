@@ -95,7 +95,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    Open the local page that `setup` prints, `http://localhost:3000`. Select **Continue to GitHub**. GitHub can first ask you to confirm access with the page **Confirm access**. GitHub then shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App for acme**. GitHub sends you back to the local page.
 
-   **Done when:** `setup` prints the link that installs the app, `data/github-app/` in the clone has `private-key.pem`, `webhook-secret` and `client-secret`, and `open-ship.yml` has a `github` block with `app_id`.
+   **Done when:** `setup` prints the link that installs the app. In the clone, `data/github-app/` has `private-key.pem`, `webhook-secret` and `client-secret`, and `open-ship.yml` has a `github` block with `app_id`.
 
 8. Give the keys of the app to the deploy. Add the keys to `.env`:
 
@@ -123,7 +123,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    **Done when:** `check-config` prints `Instance config open-ship.yml is valid.` and `Credential anthropic (api_key) on anthropic/claude-haiku-4-5: working`.
 
-9. Deploy the Instance stack. The deploy prints the plan and asks you to approve it. The first deploy builds two images on the computer and starts three Docker services: the control plane, one node and the server. It takes some minutes:
+9. Deploy the Instance stack. The deploy prints the plan and asks you to approve it. The first deploy builds two images on the computer and starts three Docker services: the Rivet engine, one node and the server. It takes some minutes:
 
    ```sh
    bun alchemy deploy --stage prod

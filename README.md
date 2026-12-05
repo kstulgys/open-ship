@@ -10,7 +10,7 @@ It has three Agents:
 
 ## Deploy
 
-An Instance runs as an Instance stack: a Rivet control plane, a pool of nodes that run the Instance program, and an HTTP server for the webhooks and the dashboard. You deploy it from a clone of this repository with one command, `bun alchemy deploy`, on Docker on one machine, on Fly, on Hetzner or on Rivet Cloud. The stack keeps each Run in the control plane, so a deploy or a node restart loses no Run.
+An Instance runs as an Instance stack of three parts: a Rivet engine, a pool of nodes and an HTTP server. The nodes run the Instance program, and the server takes the webhooks and serves the dashboard. You deploy the stack from a clone of this repository with one command, `bun alchemy deploy`. It runs on Docker on one machine, on Fly, on Hetzner or on Rivet Cloud. The stack keeps each Run in the Rivet engine, so a deploy or a node restart loses no Run.
 
 Start with [tutorial 01](docs/tutorials/01-first-review.md). It deploys the Instance stack to Fly, and ends on a Review of a pull request. It needs Bun, a Fly account, an Anthropic API key and a GitHub organization.
 

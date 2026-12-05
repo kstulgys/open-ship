@@ -1,11 +1,12 @@
 # Hetzner
 
-With `OPEN_SHIP_HOST=hetzner`, the Instance stack runs on Hetzner Cloud: the Rivet control plane on a server with a volume, the pool of nodes on servers, and the server of the Instance on a `cx23` server of its own at `http://<address>:3000`. The deploy sends the secrets over SSH into an env file that only root on the server can read.
+With `OPEN_SHIP_HOST=hetzner`, the Instance stack runs on Hetzner Cloud. The Rivet engine runs on a server with a volume, and the pool of nodes runs on servers. The server of the Instance runs on a `cx23` server of its own at `http://<address>:3000`. The deploy sends the secrets over SSH into an env file that only root on the server can read.
 
 ## Before you start
 
 - A Hetzner Cloud project and an API token of it in `HCLOUD_TOKEN`.
-- Bun 1.4.5 or later and git, and a clone of this repository at the release tag, with `bun install` done (see [What an Instance stack needs](../hosting.md#what-an-instance-stack-needs)).
+- Bun 1.4.5 or later, and git.
+- A clone of this repository at the release tag, with `bun install` done (see [What an Instance stack needs](../hosting.md#what-an-instance-stack-needs)).
 - A domain, and HTTPS in front of port 3000 of the server, such as Caddy on that server or a load balancer with a certificate. GitHub sends webhooks only to a URL that it can reach.
 
 ## Deploy

@@ -10,7 +10,7 @@
    bun src/cli.ts login anthropic --config open-ship.yml
    ```
 
-   `login` stores the sign-in in the Instance aggregate on the control plane, where every node reads it. Without `RIVET_ENDPOINT`, `login` stores nothing and names the variables it needs.
+   `login` stores the sign-in in the Instance aggregate on the Rivet engine, where every node reads it. Without `RIVET_ENDPOINT`, `login` stores nothing and names the variables it needs.
 
    | Provider | Subscription | On a server without a browser |
    |---|---|---|
@@ -37,4 +37,4 @@
 
 4. Run `open-ship check-config`.
 
-The sign-ins are in the Instance aggregate, encrypted with AES-256-GCM. When an access token expires, Open Ship refreshes it before the next model call and writes the new token with a revision check, so Runs on two nodes at the same time refresh it once. The Instance does not start when the config names a Subscription sign-in and the key variable is not set. `check-config` on the Instance stack exits with code 1 when the key cannot decrypt the sign-ins, or when no sign-in is stored for the provider. Keep the key: with another key, the Instance and `login` cannot open the stored sign-ins.
+The sign-ins are in the Instance aggregate, encrypted with AES-256-GCM. When an access token expires, Open Ship refreshes it before the next model call. It writes the new token with a revision check, so Runs on two nodes at the same time refresh it once. The Instance does not start when the config names a Subscription sign-in and the key variable is not set. `check-config` on the Instance stack exits with code 1 when the key cannot decrypt the sign-ins, or when no sign-in is stored for the provider. Keep the key: with another key, the Instance and `login` cannot open the stored sign-ins.

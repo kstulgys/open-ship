@@ -103,7 +103,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    Open the local page that `setup` prints, `http://localhost:3000`. Select **Continue to GitHub**. GitHub can first ask you to confirm access with the page **Confirm access**. GitHub then shows the app settings with the name `open-ship-acme`. When GitHub says that the name is taken, change it. Select **Create GitHub App for acme**. GitHub sends you back to the local page.
 
-   **Done when:** `setup` prints the link that installs the app, `data/github-app/` in the clone has `private-key.pem`, `webhook-secret` and `client-secret`, and `open-ship.yml` has a `github` block with `app_id`.
+   **Done when:** `setup` prints the link that installs the app. In the clone, `data/github-app/` has `private-key.pem`, `webhook-secret` and `client-secret`, and `open-ship.yml` has a `github` block with `app_id`.
 
 8. Give the keys of the app to the deploy. Add the keys to `.env`:
 
@@ -131,7 +131,7 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
    **Done when:** `check-config` prints `Instance config open-ship.yml is valid.` and `Credential anthropic (api_key) on anthropic/claude-haiku-4-5: working`.
 
-9. Deploy the Instance stack. The deploy prints the plan and asks you to approve it. The first deploy builds two images on the computer and starts three Docker services: the control plane, one node and the server. It takes some minutes:
+9. Deploy the Instance stack. The deploy prints the plan and asks you to approve it. The first deploy builds two images on the computer and starts three Docker services: the Rivet engine, one node and the server. It takes some minutes:
 
    ```sh
    bun alchemy deploy --stage prod
@@ -149,16 +149,16 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
 
 ## What you have now
 
-An Instance stack runs on your computer, with the server at `https://<machine>.<tailnet>.ts.net` and the GitHub App `open-ship-acme` in the organization `acme`. Docker starts its services again after a reboot or a power failure. Each new pull request in `acme/app` gets one Review. The Review posts the `Open Ship Review` Check and its Findings. The Instance config is `open-ship.yml` in the clone, the secrets are in `.env`, and the state of the control plane is in a Docker volume. Keep the folder `.alchemy/` of the clone and the passphrase: each later deploy needs them.
+An Instance stack runs on your computer, with the server at `https://<machine>.<tailnet>.ts.net` and the GitHub App `open-ship-acme` in the organization `acme`. Docker starts its services again after a reboot or a power failure. Each new pull request in `acme/app` gets one Review. The Review posts the `Open Ship Review` Check and its Findings. The Instance config is `open-ship.yml` in the clone, the secrets are in `.env`, and the state of the Rivet engine is in a Docker volume. Keep the folder `.alchemy/` of the clone and the passphrase: each later deploy needs them.
 
 ## Tutorials 02 to 07 on a home server
 
-Tutorials 02 to 07 continue on the Fly Instance of tutorial 01. Their steps work the same on a home server: a change of the Instance config is an edit of `open-ship.yml` or `.env`, a `check-config`, and `bun alchemy deploy --stage prod` in the clone (see [Change the Instance config](../hosting.md#change-the-instance-config)). Use the Funnel URL in place of `https://<app>.fly.dev`. In tutorial 03, the Steward runs its Sandboxes on Fly Sprites: a Sprites token works from any host. On a home server, the `docker` Sandbox backend also works: the node starts the Sandbox containers on the Docker of the computer (see [The Steward on Docker](../hosting/docker.md#the-steward-on-docker)).
+Tutorials 02 to 07 continue on the Fly Instance of tutorial 01. Their steps work the same on a home server. To change the Instance config, edit `open-ship.yml` or `.env`, run `check-config`, and run `bun alchemy deploy --stage prod` in the clone (see [Change the Instance config](../hosting.md#change-the-instance-config)). Use the Funnel URL in place of `https://<app>.fly.dev`. In tutorial 03, the Steward runs its Sandboxes on Fly Sprites: a Sprites token works from any host. On a home server, the `docker` Sandbox backend also works: the node starts the Sandbox containers on the Docker of the computer (see [The Steward on Docker](../hosting/docker.md#the-steward-on-docker)).
 
 ## Next
 
 - [Docker on one machine](../hosting/docker.md): the logs, what the machine exposes, and how to remove the stack.
-- [Back up and restore an Instance stack](../hosting/backup.md#on-docker): copy the volume of the control plane.
+- [Back up and restore an Instance stack](../hosting/backup.md#on-docker): copy the volume of the Rivet engine.
 - [Configure an Instance](../configure.md): `setup`, `check-config`, and how to turn an Agent off.
 - [Review](../review.md): when a Review starts, the Review Commands, and Review instructions.
 - [02: A Review tuned for your team](02-tune-review.md): the next tutorial.
