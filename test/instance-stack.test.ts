@@ -118,7 +118,7 @@ describe("The hetzner host", () => {
 		const server = one(resources, "Hetzner.Server");
 		expect(server.props).toMatchObject({ image: "ubuntu-24.04", location: "nbg1" });
 		expect(server.props.userData).toContain("install -y docker.io");
-		expect(one(resources, "Hetzner.Volume").props).toMatchObject({ format: "ext4", server: { resource: "InstanceServerHost" } });
+		expect(one(resources, "Hetzner.Volume").props).toMatchObject({ format: "ext4", server: { resource: "InstanceServer" } });
 		const container = one(resources, "OpenShip.HostedContainer").props;
 		expect(container).toMatchObject({ image: RELEASE_IMAGE, port: 3000, internalPort: 3000 });
 		const environment = container.environment as Record<string, unknown>;

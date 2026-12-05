@@ -9,7 +9,7 @@ import { containerEnvFile } from "alchemy/Util/envFile";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
-import { DATA_DIR } from "./instance.ts";
+import { DATA_DIR, type Instance } from "./instance.ts";
 
 export interface HostedContainerProps {
 	/** The public IPv4 address of the server. */
@@ -25,7 +25,7 @@ export interface HostedContainerProps {
 	/** The port that the process listens on in its container. */
 	internalPort: number;
 	/** The environment of the process. Each `Redacted` value stays encrypted in the stack state. */
-	environment: Record<string, string | Redacted.Redacted<string>>;
+	environment: Instance["environment"];
 }
 
 export type HostedContainer = Resource<
@@ -52,6 +52,13 @@ const IMAGE_UID = 1000;
 
 const quote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
 
+/** The commands that install Docker from Ubuntu's package, with a retry while apt is busy or a mirror fails. */
+export const INSTALL_DOCKER = `for attempt in 1 2 3 4 5; do
+  apt-get -o DPkg::Lock::Timeout=300 update && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y docker.io && break
+  sleep 5
+done
+systemctl enable --now docker`;
+
 /** The commands that prepare the server: Docker (cloud-init installs it; this waits for it), the volume, the env file. */
 export function prepareScript(device: string): string {
 	return [
@@ -59,10 +66,7 @@ export function prepareScript(device: string): string {
 		"export HOME=/root",
 		"if command -v cloud-init >/dev/null 2>&1; then cloud-init status --wait >/dev/null 2>&1 || true; fi",
 		"if ! command -v docker >/dev/null 2>&1; then",
-		"  for attempt in 1 2 3 4 5; do",
-		"    apt-get -o DPkg::Lock::Timeout=300 update && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y docker.io && break",
-		"    sleep 5",
-		"  done",
+		INSTALL_DOCKER,
 		"fi",
 		"systemctl enable --now docker",
 		`mkdir -p ${MOUNT}`,

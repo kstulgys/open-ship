@@ -16,6 +16,12 @@ export const hostName: Effect.Effect<HostName> = Effect.gen(function* () {
 	return yield* Effect.die(new Error(`OPEN_SHIP_HOST is "${name}". Set it to ${HOSTS.join(", ")}, or leave it out for docker.`));
 }).pipe(Effect.orDie);
 
+/** OPEN_SHIP_PORT: the port of the Instance on the machine, 3000 when it is not set. */
+export const publishedPort: Config.Config<number> = Config.Int("OPEN_SHIP_PORT").pipe(Config.withDefault(3000));
+
+/** OPEN_SHIP_REGION: the Fly region or the Hetzner location of the stack, `fallback` when it is not set. */
+export const region = (fallback: string): Config.Config<string> => Config.String("OPEN_SHIP_REGION").pipe(Config.withDefault(fallback));
+
 /** OPEN_SHIP_PROTECTED_STAGES, or undefined when it is not set. */
 export const protectedStages: Config.Config<string | undefined> = Config.String("OPEN_SHIP_PROTECTED_STAGES").pipe(
 	Config.withDefault(undefined),

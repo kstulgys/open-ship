@@ -26,7 +26,10 @@ import { dockerHost } from "./stack/docker.ts";
 import { flyHost } from "./stack/fly.ts";
 import { HostedContainerProvider } from "./stack/hetzner-container.ts";
 import { hetznerHost } from "./stack/hetzner.ts";
-import { hostName } from "./stack/host.ts";
+import { type HostName, hostName } from "./stack/host.ts";
+
+/** The resources of each host. */
+const hosts = { docker: dockerHost, fly: flyHost, hetzner: hetznerHost } satisfies Record<HostName, unknown>;
 
 export default Alchemy.Stack(
 	"OpenShip",
@@ -37,9 +40,6 @@ export default Alchemy.Stack(
 		secrets: [Alchemy.Secrets.DotEnv(), Alchemy.Secrets.ProcessEnv()],
 	},
 	Effect.gen(function* () {
-		const host = yield* hostName;
-		if (host === "fly") return yield* flyHost;
-		if (host === "hetzner") return yield* hetznerHost;
-		return yield* dockerHost;
+		return yield* hosts[yield* hostName];
 	}),
 );

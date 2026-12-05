@@ -6,6 +6,7 @@ import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import { publishedPort } from "./host.ts";
 import { DATA_DIR, instance, REPO, currentStageIsProtected } from "./instance.ts";
 
 /** The socket of the Docker daemon, on the machine and in the container. */
@@ -26,7 +27,7 @@ const dockerSocketGroup = Effect.gen(function* () {
 
 export const dockerHost = Effect.gen(function* () {
 	const { environment, port } = yield* instance;
-	const published = yield* Config.Int("OPEN_SHIP_PORT").pipe(Config.withDefault(3000));
+	const published = yield* publishedPort;
 	const socketGroup = yield* dockerSocketGroup;
 	// With no provenance attestation, a build of the same files gives the same image id, so a deploy with no change
 	// leaves the container as it is.

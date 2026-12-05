@@ -312,13 +312,13 @@ async function startBlocked(tx: any, run: { readonly name: string; readonly requ
 }
 
 /**
- * Whether the latest Run of the series of `name` still runs. A Run that called `RunContext.finishing` does not count:
- * it has only its last writes left.
+ * Whether the latest Run of the series of `name` still runs. `firstConversationId` is the conversation of the first Run
+ * of the series. A Run that called `RunContext.finishing` does not count: it has only its last writes left.
  */
-async function latestRunActive(tx: any, name: string, series: { count: number; latest: number | null }, first: number): Promise<boolean> {
+async function latestRunActive(tx: any, name: string, series: { count: number; latest: number | null }, firstConversationId: number): Promise<boolean> {
 	const latestName = series.latest === null ? name : `${name}/${series.count}`;
 	if ((await tx.doc(RunFinishing, latestName, null)).finishing) return false;
-	const tasks = await tx.scanTasks({ conversationId: series.latest ?? first }, 10);
+	const tasks = await tx.scanTasks({ conversationId: series.latest ?? firstConversationId }, 10);
 	return tasks.items.some((t: any) => t.state.status !== "terminal" && t.state.status !== "completing");
 }
 
