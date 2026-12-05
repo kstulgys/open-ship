@@ -28,6 +28,7 @@ import {
 	timeTag,
 	viewRunButton,
 } from "./parts.ts";
+import { RunKind } from "../../runs/kinds.ts";
 
 export interface PullPageData {
 	repo: string;
@@ -58,7 +59,7 @@ function reviewCard(data: PullPageData, now: number): string {
 	const reviews = [...data.findings].sort((a, b) => (startedAt(b.run) ?? 0) - (startedAt(a.run) ?? 0));
 	const [newest, ...earlier] = reviews;
 	// A Review that is not over: it works now, or it waits for its next event.
-	const unfinishedReviews = data.runs.filter((r) => r.kind === "openship.review" && isUnfinished(r.status));
+	const unfinishedReviews = data.runs.filter((r) => r.kind === RunKind.review && isUnfinished(r.status));
 	if (!newest && unfinishedReviews.length > 0)
 		return card({
 			title: "Review",

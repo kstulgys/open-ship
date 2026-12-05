@@ -18,9 +18,10 @@ import {
 	table,
 	timeTag,
 } from "./parts.ts";
+import { RunKind } from "../../runs/kinds.ts";
 
 /** The Agents that get a badge on a row, in the order of the badges. The Repo config check and the Classifier do not. */
-const BADGE_KINDS = ["openship.review", "openship.steward", "openship.approvals"] as const;
+const BADGE_KINDS = [RunKind.review, RunKind.steward, RunKind.approvals] as const;
 
 /** One row: the Runs of one pull request, or one Run with no pull request. `runs` is newest first. */
 interface PullRow {

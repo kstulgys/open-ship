@@ -37,7 +37,6 @@ import { type InstanceId, instanceOfKey, objectKey } from "./instance-id.ts";
 import { PullRequest, handledBefore, pullRequestOf } from "./pull-request.ts";
 import { ReviewAgents, type LiveAgent } from "./review-agents.ts";
 import {
-	REVIEW_KIND,
 	CompleteReviewCheck,
 	EndReviewRun,
 	OpenReviewRun,
@@ -67,6 +66,7 @@ import { RunAgents, StartRunAgent } from "./run-agents.ts";
 import { retryStep, type StepAttempt, TransientStepError, untilStopped } from "./saga-runs.ts";
 import { RefuseSessionPayment, SessionStops, StopSession } from "./session-stops.ts";
 import type { AgentStop } from "./agent-stop.ts";
+import { RunKind } from "../runs/kinds.ts";
 
 /** A Review Run name: `owner/repo#n/review/<sha>`, or `.../<count>` for a Run that a person asked for again. */
 const REVIEW_RUN = /^[^/#\s]+\/[^/#\s]+#\d+\/review\/[^/]+(?:\/\d+)?$/;
@@ -614,7 +614,7 @@ export function reviewRunRow(id: string, state: ReviewRunState): RunRow | undefi
 	if (facts === null) return undefined;
 	const status = state.status !== "Ended" ? ("running" as const) : state.outcome === "done" ? ("completed" as const) : (state.outcome ?? "failed");
 	return {
-		kind: REVIEW_KIND,
+		kind: RunKind.review,
 		owner: id,
 		status,
 		paidBy: JSON.parse(facts.paidBy),

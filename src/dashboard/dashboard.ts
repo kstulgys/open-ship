@@ -42,6 +42,7 @@ import {
 import { checkProxyCsrf, PROXY_SIGN_IN_HEADER, proxyCsrfToken, readProxySignIn } from "./proxy-sign-in.ts";
 import { cookie, readCookies, SESSION_COOKIE, SESSION_SECONDS, SessionKeys, type SessionUser, STATE_COOKIE } from "./session.ts";
 import { assetResponse } from "./assets.ts";
+import { RunKind } from "../runs/kinds.ts";
 
 /** What the dashboard reads of the Runs of the Instance. */
 export interface DashboardRuns {
@@ -197,7 +198,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	}
 
 	async function findingsOf(run: RunSummary): Promise<Json> {
-		return run.kind === "openship.review" ? await runs.reviews.findings(run.name) : null;
+		return run.kind === RunKind.review ? await runs.reviews.findings(run.name) : null;
 	}
 
 	/** The Review numbers of one Repo, from its Review Runs. The average cost counts only the Reviews with a cost. */
@@ -342,10 +343,10 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			if (!run || !(await canRead(user, run.repo))) return notFound();
 			const findings = await findingsOf(run);
 			const pushes =
-				run.kind === "openship.steward" && run.repo && run.pullRequest !== undefined
+				run.kind === RunKind.steward && run.repo && run.pullRequest !== undefined
 					? (await pushesOf(run.repo, run.pullRequest)).filter((p) => p.run === run.name)
 					: [];
-			const setupScripts = run.kind === "openship.steward" ? await runs.setupScripts(run.name) : [];
+			const setupScripts = run.kind === RunKind.steward ? await runs.setupScripts(run.name) : [];
 			const data = { run: withSpend(spend, run), findings, pushes, setupScripts };
 			return send(200, data, () => renderRun(page, data, personal?.signIns.providers));
 		}
@@ -388,7 +389,7 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			const month = monthParam(spend, url);
 			// A Review counts in the month (UTC) when it started, and only in the Repos this person can read.
 			const reviews = (await runs.listRuns()).filter(
-				(r) => r.kind === "openship.review" && r.startedAt !== undefined && monthOf(new Date(r.startedAt)) === month,
+				(r) => r.kind === RunKind.review && r.startedAt !== undefined && monthOf(new Date(r.startedAt)) === month,
 			);
 			const readable = await readableRepos(user);
 			const repos = await Promise.all(readable.map((repo) => reviewStats(spend, repo, reviews.filter((r) => r.repo?.toLowerCase() === repo))));

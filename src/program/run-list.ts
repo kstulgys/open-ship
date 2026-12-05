@@ -12,8 +12,9 @@ import { ClassifierRun } from "../approvals/classifier-run.ts";
 import { pullRequestOfKey } from "../approvals/records.ts";
 import { instanceOfKey } from "./instance-id.ts";
 import { Repo } from "./repo.ts";
-import { STEWARD_KIND, StewardSession } from "./steward-session.ts";
-import { REVIEW_KIND, ReviewRun } from "./review-run.ts";
+import { StewardSession } from "./steward-session.ts";
+import { ReviewRun } from "./review-run.ts";
+import { RunKind } from "../runs/kinds.ts";
 
 /** The status of a Run as the dashboard shows it (`RunStatus` of `src/runs/views.ts`). */
 const RunListStatus = Schema.Literals(["running", "waiting", "completed", "stopped", "failed"]);
@@ -109,17 +110,17 @@ export class RunList extends Domain.View("RunList", {
 	initial: { runs: {} },
 	evolve: {
 		ConfigCheckRequested: (state, event, { source }) => ({
-			runs: { ...state.runs, [event.run]: repoRunRow("openship.repo-config-check", source, event, event.pullRequest) },
+			runs: { ...state.runs, [event.run]: repoRunRow(RunKind.repoConfigCheck, source, event, event.pullRequest) },
 		}),
 		ConfigCheckEnded: (state, event) => changed(state, event.run, { status: endedStatus(event.outcome), endedAt: event.at }),
-		StampRequested: (state, event, { source }) => ({ runs: { ...state.runs, [event.run]: repoRunRow("openship.merge-queue-stamp", source, event) } }),
+		StampRequested: (state, event, { source }) => ({ runs: { ...state.runs, [event.run]: repoRunRow(RunKind.mergeQueueStamp, source, event) } }),
 		StampEnded: (state, event) => changed(state, event.run, { status: endedStatus(event.outcome), endedAt: event.at }),
 		// A Steward session: one Run for each session of a pull request.
 		StewardSessionStarted: (state, event, { source }) => ({
 			runs: {
 				...state.runs,
 				[event.run]: {
-					kind: STEWARD_KIND,
+					kind: RunKind.steward,
 					owner: source.id,
 					status: "running" as const,
 					input: event.input,
@@ -142,7 +143,7 @@ export class RunList extends Domain.View("RunList", {
 				runs: {
 					...state.runs,
 					[request.run]: {
-						kind: "openship.approvals",
+						kind: RunKind.approvals,
 						owner: source.id,
 						status: "running" as const,
 						...pullRequestFields(runOfId(source.id)),
@@ -157,7 +158,7 @@ export class RunList extends Domain.View("RunList", {
 		PolicyChangeStarted: (state, event, { source }) => ({
 			runs: {
 				...state.runs,
-				[event.run]: { kind: "openship.policy-change", owner: source.id, status: "running" as const, repo: repoOf(source.id), startedAt: event.at },
+				[event.run]: { kind: RunKind.policyChange, owner: source.id, status: "running" as const, repo: repoOf(source.id), startedAt: event.at },
 			},
 		}),
 		PolicyChangeEnded: (state, event) => changed(state, event.run, { status: "completed", endedAt: event.at }),
@@ -167,7 +168,7 @@ export class RunList extends Domain.View("RunList", {
 				runs: {
 					...state.runs,
 					[event.run]: {
-						kind: "openship.classifier",
+						kind: RunKind.classifier,
 						owner: source.id,
 						status: "running" as const,
 						paidBy: event.paidBy,
@@ -185,7 +186,7 @@ export class RunList extends Domain.View("RunList", {
 			runs: {
 				...state.runs,
 				[run.name]: {
-					kind: REVIEW_KIND,
+					kind: RunKind.review,
 					owner: source.id,
 					status: "running" as const,
 					paidBy: JSON.parse(run.paidBy),

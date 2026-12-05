@@ -55,11 +55,11 @@ import {
 	UpdateStewardRoundScope,
 	receiveEvent,
 	recordStep,
-	STEWARD_KIND,
 	stewardSessionId,
 } from "./steward-session.ts";
 // A cycle with review-program.ts: the Instance runtimes are read only when a step runs.
 import { InstanceRuntimes } from "./review-program.ts";
+import { RunKind } from "../runs/kinds.ts";
 
 type Sessions = Context.Service.Shape<typeof StewardSession>;
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
@@ -407,7 +407,7 @@ export function stewardSessionsPort(options: {
 			const list = await run(Effect.map(options.runList.get(instance), Option.getOrUndefined));
 			const numbers = new Set<number>();
 			for (const row of Object.values(list?.runs ?? {})) {
-				if (row.kind !== STEWARD_KIND || row.status === "completed" || row.status === "stopped" || row.status === "failed") continue;
+				if (row.kind !== RunKind.steward || row.status === "completed" || row.status === "stopped" || row.status === "failed") continue;
 				if (row.repo !== repoFullName(repo) || row.pullRequest === undefined) continue;
 				numbers.add(row.pullRequest);
 			}
