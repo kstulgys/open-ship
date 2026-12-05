@@ -23,8 +23,8 @@ import {
 	listPersonalSignInsCommand,
 	removePersonalSignInCommand,
 } from "./operator-commands.ts";
-import { importDataFolder } from "./program/import-0-3.ts";
-import { SELF_HOSTED } from "./program/instance-id.ts";
+import { importDataFolder, signInKeys } from "./program/import-0-3.ts";
+import { type InstanceId, instanceId, SELF_HOSTED } from "./program/instance-id.ts";
 import { type ProgramServer, serveProgram } from "./program/serve.ts";
 import type { SignInCommand } from "./program/sign-in-commands.ts";
 
@@ -56,12 +56,19 @@ Commands:
   personal-sign-ins remove <login> [--config <path>]
                             Delete the Personal sign-in of a Member. When RIVET_ENDPOINT is set, both commands
                             use the Instance on the Instance stack, as import-0.3 does; else the data folder.
-  import-0.3 <data folder> [--config <path>]
+  import-0.3 <data folder> [--config <path> | --instance <Instance id>]
                             Import the Personal sign-ins and the Spend of the current month (UTC) from the data
                             folder of a 0.3 Instance into the Instance on the Instance stack. Run history, Findings
                             records and sleeping Runs are not imported. A second run imports nothing again. The
                             command reaches the Instance stack at RIVET_ENDPOINT, with RIVET_TOKEN, RIVET_NAMESPACE
-                            and RIVET_POOL.
+                            and RIVET_POOL. OPEN_SHIP_0_3_SIGN_IN_KEY gives the sign-in key of the 0.3 Instance,
+                            which opens its sign-ins. The import seals them again with the sign-in key of the
+                            Instance. When OPEN_SHIP_0_3_SIGN_IN_KEY is not set, the two keys are the same.
+                            Without --instance, the sign-in key of the Instance is in the variable that the
+                            Instance config names (default OPEN_SHIP_SIGN_IN_KEY). --instance imports into one
+                            Instance of an Instance stack that serves many Instances, such as Open Ship Cloud. It
+                            reads no Instance config, and OPEN_SHIP_SIGN_IN_KEY gives the sign-in key of that
+                            Instance.
 
 The config path defaults to $OPEN_SHIP_CONFIG or ./open-ship.yml. When $OPEN_SHIP_CONFIG_YAML is set, the commands
 read the Instance config from it and not from a file, and setup does not run.
@@ -234,16 +241,46 @@ async function personalSignIns(args: string[]): Promise<number> {
 	return runCommand(configPath, (config) => (command.action === "list" ? listPersonalSignInsCommand(config) : removePersonalSignInCommand(config, command.login)));
 }
 
-const IMPORT_USAGE = "Usage: open-ship import-0.3 <data folder of the 0.3 Instance> [--config <path>]";
+const IMPORT_USAGE = "Usage: open-ship import-0.3 <data folder of the 0.3 Instance> [--config <path> | --instance <Instance id>]";
+
+/** The variable that gives the sign-in key of a Hosted Instance to `import-0.3 --instance`. */
+const HOSTED_SIGN_IN_KEY_ENV = "OPEN_SHIP_SIGN_IN_KEY";
 
 async function importFrom03(args: string[]): Promise<number> {
-	const { configPath, positionals } = configPathOf(args);
+	const { values, positionals } = parseArgs({
+		args,
+		options: { config: { type: "string", short: "c" }, instance: { type: "string" } },
+		allowPositionals: true,
+	});
 	const [folder, ...rest] = positionals;
-	if (folder === undefined || rest.length > 0) {
+	if (folder === undefined || rest.length > 0 || (values.instance !== undefined && values.config !== undefined)) {
 		console.error(`${IMPORT_USAGE}\n\n${USAGE}`);
 		return 1;
 	}
-	return stackCommand(configPath, async (config) => importDataFolder({ folder: resolve(folder), instance: SELF_HOSTED, config, now: () => new Date() }));
+	const now = () => new Date();
+	if (values.instance === undefined) {
+		const configPath = values.config ?? process.env.OPEN_SHIP_CONFIG ?? "open-ship.yml";
+		return stackCommand(configPath, async (config) =>
+			importDataFolder({ folder: resolve(folder), instance: SELF_HOSTED, keys: signInKeys(process.env, { env: config.signIns.keyEnv, value: config.signIns.key }), now }),
+		);
+	}
+	// One Hosted Instance of a shared pool: the command reads no Instance config. The Operator gives the keys.
+	let instance: InstanceId;
+	try {
+		instance = instanceId(values.instance);
+	} catch (error) {
+		console.error((error as Error).message);
+		return 1;
+	}
+	const target = { env: HOSTED_SIGN_IN_KEY_ENV, value: process.env[HOSTED_SIGN_IN_KEY_ENV] || undefined };
+	if (target.value === undefined) {
+		console.error(`The environment variable ${HOSTED_SIGN_IN_KEY_ENV} is not set. Set it to the sign-in key of the Instance ${instance}, then import again.`);
+		return 1;
+	}
+	const output = await onInstanceStack(undefined, async () => importDataFolder({ folder: resolve(folder), instance, keys: signInKeys(process.env, target), now }));
+	process.stdout.write(output.stdout);
+	process.stderr.write(output.stderr);
+	return output.code;
 }
 
 /**
@@ -293,14 +330,19 @@ async function stackCommand(
 
 /**
  * Run `command` on the Instance stack at RIVET_ENDPOINT: the Instance program reaches its Durable Objects through the
- * gateway of the stack.
+ * gateway of the stack. With a `configPath`, the program is the self-hosted Instance with that Instance config. With
+ * none, the program loads no Instance config, as for one Hosted Instance of a shared pool.
  */
-async function onInstanceStack<A>(configPath: string, command: () => Promise<Effect.Effect<A, unknown, any>>): Promise<A> {
+async function onInstanceStack<A>(configPath: string | undefined, command: () => Promise<Effect.Effect<A, unknown, any>>): Promise<A> {
 	// Loaded only here: this process enters Alchemy's runtime phase, where Durable Objects bind.
 	await import("./program/runtime-phase.ts");
-	const { gatewayRuntime, selfHostedProgram } = await import("./program/rivet-program.ts");
+	const { gatewayRuntime, rivetProgram, selfHostedProgram } = await import("./program/rivet-program.ts");
+	const { noInstanceConfigs } = await import("./program/config-source.ts");
 	const runtime = gatewayRuntime(process.env);
-	const program = selfHostedProgram({ configPath, env: process.env, log: (message) => console.error(message) }).pipe(Layer.provide(runtime));
+	const log = (message: string) => console.error(message);
+	const program = (
+		configPath === undefined ? rivetProgram({ config: noInstanceConfigs, log }) : selfHostedProgram({ configPath, env: process.env, log })
+	).pipe(Layer.provide(runtime));
 	const effect = await command();
 	// The object host asks for the deploy providers in its type only: a caller deploys nothing.
 	return Effect.runPromise(effect.pipe(Effect.provide(Layer.merge(program, runtime))) as Effect.Effect<A, unknown>);

@@ -29,7 +29,7 @@ import { InstanceRuntimes, ProgramOptions, reviewProgram } from "../../src/progr
 import type { InstanceSpend } from "../../src/program/instance-store.ts";
 import type { PersonalSignIns } from "../../src/models/models.ts";
 import { serveProgram } from "../../src/program/serve.ts";
-import { importDataFolder } from "../../src/program/import-0-3.ts";
+import { importDataFolder, signInKeys } from "../../src/program/import-0-3.ts";
 import { instanceDeviceId, personalSignInsCommand, type SignInCommand, subscriptionSignInsOf } from "../../src/program/sign-in-commands.ts";
 import { InstanceAggregate, instanceAggregateId } from "../../src/program/instance-aggregate.ts";
 import { RunList } from "../../src/program/run-list.ts";
@@ -162,7 +162,7 @@ export class TestInstance {
 	/** The Personal sign-ins of the running Instance program; `undefined` when the config turns them off. */
 	#programSignIns: PersonalSignIns | undefined;
 	/** Runs `import-0.3` against the running Instance program. */
-	#importData: ((folder: string) => Promise<CommandOutput>) | undefined;
+	#importData: ((folder: string, env: Record<string, string>) => Promise<CommandOutput>) | undefined;
 	/** Runs `personal-sign-ins` against the running Instance program. */
 	#signInCommand: ((command: SignInCommand) => Promise<CommandOutput>) | undefined;
 	#login: ((provider: string, interaction: ReturnType<typeof scriptedInteraction>) => Promise<void>) | undefined;
@@ -380,9 +380,10 @@ export class TestInstance {
 			const config = await loadInstanceConfig(this.configPath, this.env);
 			return server.run(personalSignInsCommand({ instance: SELF_HOSTED, config, command }));
 		};
-		this.#importData = async (folder) => {
+		this.#importData = async (folder, env) => {
 			const config = await loadInstanceConfig(this.configPath, this.env);
-			const output = await server.run(importDataFolder({ folder, instance: SELF_HOSTED, config, now: () => this.now ?? new Date() }));
+			const keys = signInKeys({ ...this.env, ...env }, { env: config.signIns.keyEnv, value: config.signIns.key });
+			const output = await server.run(importDataFolder({ folder, instance: SELF_HOSTED, keys, now: () => this.now ?? new Date() }));
 			await spend?.read();
 			return output;
 		};
@@ -528,10 +529,13 @@ export class TestInstance {
 		}
 	}
 
-	/** Run `import-0.3 <folder>` against the running Instance program, and return what it prints. */
-	async importData(folder: string): Promise<CommandOutput> {
+	/**
+	 * Run `import-0.3 <folder>` against the running Instance program, and return what it prints. `env` adds variables to
+	 * the environment of the command, such as the sign-in key of the 0.3 Instance.
+	 */
+	async importData(folder: string, env: Record<string, string> = {}): Promise<CommandOutput> {
 		if (!this.#importData) throw new Error("import-0.3 imports into a running Instance program");
-		return this.#importData(folder);
+		return this.#importData(folder, env);
 	}
 
 	/** Run `personal-sign-ins list` against the Instance aggregate of the running Instance, and return what it prints. */

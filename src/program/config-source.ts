@@ -81,6 +81,18 @@ export const selfHostConfigSource = (options: SelfHostOptions): Layer.Layer<Inst
 	);
 
 /**
+ * The source of a caller that serves no Instance, such as `import-0.3 --instance` on a shared pool: it knows no
+ * Instance and loads no Instance config. The caller reaches the Durable Objects of an Instance through the gateway, and
+ * the nodes that host the objects load the Instance config.
+ */
+export const noInstanceConfigs: Layer.Layer<InstanceConfigSource> = Layer.succeed(InstanceConfigSource, {
+	byInstallation: () => Effect.succeed(Option.none()),
+	byHost: () => Effect.succeed(Option.none()),
+	load: (instance) => Effect.fail(new UnknownInstance({ instance })),
+	started: () => Effect.void,
+});
+
+/**
  * An Instance as the Instance config at `configPath` (or in `OPEN_SHIP_CONFIG_YAML` of `env`) and the secrets in `env`
  * give it: ready, or in setup state with the sign-in key and `withApp` filled in. A config source that reads the config
  * from elsewhere, such as the Control plane of Open Ship Cloud, gives the YAML in `OPEN_SHIP_CONFIG_YAML`. Rejects with
