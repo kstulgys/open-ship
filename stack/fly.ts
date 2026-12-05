@@ -6,7 +6,7 @@ import * as Output from "alchemy/Output";
 import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
-import { DATA_DIR, instance, plainOf, releaseImage, secretsOf, stageIsProtected } from "./instance.ts";
+import { DATA_DIR, instance, plainOf, releaseImage, secretsOf, currentStageIsProtected } from "./instance.ts";
 
 /** The size of the Fly volume of the data folder, in GB. The Operator can grow it later; Fly cannot shrink a volume. */
 const VOLUME_GB = 1;
@@ -16,7 +16,7 @@ export const flyHost = Effect.gen(function* () {
 	const region = yield* Config.String("OPEN_SHIP_REGION").pipe(Config.withDefault("iad"));
 	const image = yield* releaseImage;
 	// The Machine holds the volume, and a delete of the App deletes its volumes too. So a protected stage protects both.
-	const keep = RemovalPolicy.protect(stageIsProtected);
+	const keep = RemovalPolicy.protect(currentStageIsProtected);
 	const app = yield* Fly.App("InstanceApp", {}).pipe(keep);
 	yield* Fly.IpAssignment("InstanceIpv4", { app, type: "shared_v4" });
 	yield* Fly.IpAssignment("InstanceIpv6", { app, type: "v6" });

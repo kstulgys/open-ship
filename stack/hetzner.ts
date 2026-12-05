@@ -8,7 +8,7 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import { HostedContainer } from "./hetzner-container.ts";
-import { instance, releaseImage, stageIsProtected } from "./instance.ts";
+import { instance, releaseImage, currentStageIsProtected } from "./instance.ts";
 
 /** The size of the volume of the data folder, in GB: the smallest that Hetzner makes. */
 const VOLUME_GB = 10;
@@ -29,7 +29,7 @@ export const hetznerHost = Effect.gen(function* () {
 	const published = yield* Config.Int("OPEN_SHIP_PORT").pipe(Config.withDefault(3000));
 	const image = yield* releaseImage;
 	const server = yield* Hetzner.Server("InstanceServerHost", { serverType: "cx23", image: "ubuntu-24.04", location, userData: USER_DATA });
-	const volume = yield* Hetzner.Volume("InstanceData", { size: VOLUME_GB, format: "ext4", server }).pipe(RemovalPolicy.protect(stageIsProtected));
+	const volume = yield* Hetzner.Volume("InstanceData", { size: VOLUME_GB, format: "ext4", server }).pipe(RemovalPolicy.protect(currentStageIsProtected));
 	const process = yield* HostedContainer("InstanceServer", {
 		host: server.ipv4.pipe(Output.map((ip) => ip ?? "")),
 		privateKey: server.privateKey.pipe(Output.map((key) => key ?? Redacted.make(""))),

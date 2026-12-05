@@ -1,6 +1,7 @@
 // What the Instance stack reads from the deploy environment: the host, the protected stages, and the names of the
 // variables that hold secrets of the Instance config. The Operator sets them in the environment or in .env.
 import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
 import { parse } from "yaml";
 import { DEFAULT_SIGN_IN_KEY_ENV } from "../src/instance-config/instance-config.ts";
 
@@ -8,8 +9,12 @@ import { DEFAULT_SIGN_IN_KEY_ENV } from "../src/instance-config/instance-config.
 export const HOSTS = ["docker", "fly", "hetzner"] as const;
 export type HostName = (typeof HOSTS)[number];
 
-/** The host of the stack: OPEN_SHIP_HOST, `docker` when it is not set. */
-export const hostName: Config.Config<HostName> = Config.Literals(HOSTS, "OPEN_SHIP_HOST").pipe(Config.withDefault("docker" as const));
+/** The host of the stack: OPEN_SHIP_HOST, `docker` when it is not set. Another value stops the deploy with a message. */
+export const hostName: Effect.Effect<HostName> = Effect.gen(function* () {
+	const name = yield* Config.String("OPEN_SHIP_HOST").pipe(Config.withDefault("docker"));
+	if ((HOSTS as readonly string[]).includes(name)) return name as HostName;
+	return yield* Effect.die(new Error(`OPEN_SHIP_HOST is "${name}". Set it to ${HOSTS.join(", ")}, or leave it out for docker.`));
+}).pipe(Effect.orDie);
 
 /** OPEN_SHIP_PROTECTED_STAGES, or undefined when it is not set. */
 export const protectedStages: Config.Config<string | undefined> = Config.String("OPEN_SHIP_PROTECTED_STAGES").pipe(
@@ -20,10 +25,11 @@ export const protectedStages: Config.Config<string | undefined> = Config.String(
 export const DEFAULT_PROTECTED_STAGES = ["prod", "production"];
 
 /**
- * Whether a deploy, plan or destroy of `stage` must refuse to replace or delete the volume of the data folder.
- * `protectedStages` is OPEN_SHIP_PROTECTED_STAGES, a comma-separated list of stage names.
+ * Whether `stage` is in the list of protected stages. `protectedStages` is OPEN_SHIP_PROTECTED_STAGES, a
+ * comma-separated list of stage names; undefined gives DEFAULT_PROTECTED_STAGES. A deploy of a stage in the list
+ * protects the volume of the data folder (see `currentStageIsProtected` in instance.ts).
  */
-export function isProtectedStage(stage: string, protectedStages: string | undefined): boolean {
+export function stageInProtectedList(stage: string, protectedStages: string | undefined): boolean {
 	const names = protectedStages === undefined ? DEFAULT_PROTECTED_STAGES : protectedStages.split(",").map((name) => name.trim());
 	return names.includes(stage);
 }

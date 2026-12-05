@@ -6,7 +6,7 @@ import { readdir, readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { isProtectedStage, secretNames } from "../stack/host.ts";
+import { stageInProtectedList, secretNames } from "../stack/host.ts";
 
 const REPO = resolve(import.meta.dirname, "..");
 /** The image of the fly and hetzner hosts when OPEN_SHIP_IMAGE is not set: the release image of this version. */
@@ -125,6 +125,26 @@ describe("The hetzner host", () => {
 		for (const name of Object.keys(SECRETS)) expect(environment[name], name).toEqual({ redacted: true });
 		expectNoSecretValue(text);
 	});
+
+	it("puts the server in the location of OPEN_SHIP_REGION, and the volume with it", async () => {
+		const { resources } = await declare("plan", { OPEN_SHIP_HOST: "hetzner", HCLOUD_TOKEN: "fake", OPEN_SHIP_REGION: "hel1" });
+
+		expect(one(resources, "Hetzner.Server").props).toMatchObject({ location: "hel1" });
+		// A volume with a server and no location is made in the location of the server.
+		expect(one(resources, "Hetzner.Volume").props.location).toBeUndefined();
+	});
+});
+
+describe("OPEN_SHIP_HOST", () => {
+	it("stops the deploy with a message that names the variable when the host is unknown", async () => {
+		const result = await declare("plan", { OPEN_SHIP_HOST: "aws" }).then(
+			() => "evaluated",
+			(error: Error) => error.message,
+		);
+
+		expect(result).toMatch(/OPEN_SHIP_HOST/);
+		expect(result).toMatch(/aws/);
+	});
 });
 
 describe("The docker host", () => {
@@ -144,12 +164,12 @@ describe("The docker host", () => {
 
 describe("Protected stages", () => {
 	it("protects prod and production when OPEN_SHIP_PROTECTED_STAGES is not set", () => {
-		expect(["prod", "production", "dev", "smoke"].filter((stage) => isProtectedStage(stage, undefined))).toEqual(["prod", "production"]);
+		expect(["prod", "production", "dev", "smoke"].filter((stage) => stageInProtectedList(stage, undefined))).toEqual(["prod", "production"]);
 	});
 
 	it("protects the stages that OPEN_SHIP_PROTECTED_STAGES lists, and only those", () => {
-		expect(["prod", "live", "acme"].filter((stage) => isProtectedStage(stage, "live, acme"))).toEqual(["live", "acme"]);
-		expect(isProtectedStage("prod", "none")).toBe(false);
+		expect(["prod", "live", "acme"].filter((stage) => stageInProtectedList(stage, "live, acme"))).toEqual(["live", "acme"]);
+		expect(stageInProtectedList("prod", "none")).toBe(false);
 	});
 
 	// A deploy or destroy that would delete a resource with the policy "protect" fails before it changes anything. On Fly
@@ -199,6 +219,17 @@ describe("Secrets of the Instance config", () => {
 		].join("\n");
 		expect(secretNames(yaml)).toEqual(expect.arrayContaining(["OPENAI_KEY", "SIGN_IN_KEY", "PROXY_SECRET", "MY_SPRITES", "NPM_TOKEN", "PYPI_TOKEN"]));
 		expect(secretNames(yaml)).not.toContain("OPEN_SHIP_SIGN_IN_KEY");
+	});
+});
+
+describe("The words of the stack", () => {
+	// In GLOSSARY.md an Instance stack is one server and one volume, and a Control plane is only the cloud service.
+	it("never call the Instance stack a cluster or a control plane", async () => {
+		const files = ["alchemy.run.ts", ...(await readdir(join(REPO, "stack"))).map((name) => join("stack", name))];
+		const found: string[] = [];
+		for (const path of files) if (/cluster|control plane/i.test(await readFile(join(REPO, path), "utf8"))) found.push(path);
+
+		expect(found).toEqual([]);
 	});
 });
 

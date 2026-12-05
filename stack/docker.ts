@@ -4,7 +4,7 @@ import * as Docker from "@alchemy.run/docker";
 import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
-import { DATA_DIR, instance, REPO, stageIsProtected } from "./instance.ts";
+import { DATA_DIR, instance, REPO, currentStageIsProtected } from "./instance.ts";
 
 export const dockerHost = Effect.gen(function* () {
 	const { environment, port } = yield* instance;
@@ -12,7 +12,7 @@ export const dockerHost = Effect.gen(function* () {
 	// With no provenance attestation, a build of the same files gives the same image id, so a deploy with no change
 	// leaves the container as it is.
 	const image = yield* Docker.Image("InstanceImage", { build: { context: REPO, options: ["--provenance=false"] } });
-	const data = yield* Docker.Volume("InstanceData", {}).pipe(RemovalPolicy.protect(stageIsProtected));
+	const data = yield* Docker.Volume("InstanceData", {}).pipe(RemovalPolicy.protect(currentStageIsProtected));
 	const server = yield* Docker.Container("InstanceServer", {
 		image: { imageRef: image.imageRef, imageId: image.imageId },
 		ports: [{ external: published, internal: port }],

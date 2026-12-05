@@ -6,7 +6,7 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
-import { isProtectedStage, protectedStages, secretNames, serverPort } from "./host.ts";
+import { stageInProtectedList, protectedStages, secretNames, serverPort } from "./host.ts";
 
 /** The root of the repository: the build context of the image. */
 export const REPO = resolve(import.meta.dirname, "..");
@@ -65,9 +65,9 @@ export const releaseImage: Effect.Effect<string> = Effect.gen(function* () {
 	return yield* Config.String("OPEN_SHIP_IMAGE").pipe(Config.withDefault(`ghcr.io/kstulgys/open-ship:${pkg.version}`));
 }).pipe(Effect.orDie);
 
-/** Whether the stage that deploys is protected (see `isProtectedStage`). */
-export const stageIsProtected: Effect.Effect<boolean> = Effect.gen(function* () {
+/** Whether the stage of this deploy, plan or destroy is in OPEN_SHIP_PROTECTED_STAGES (see `stageInProtectedList`). */
+export const currentStageIsProtected: Effect.Effect<boolean> = Effect.gen(function* () {
 	const stack = yield* Effect.serviceOption(Stack);
 	if (Option.isNone(stack)) return false;
-	return isProtectedStage(stack.value.stage, yield* protectedStages);
+	return stageInProtectedList(stack.value.stage, yield* protectedStages);
 }).pipe(Effect.orDie);
