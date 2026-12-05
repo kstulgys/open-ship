@@ -50,6 +50,16 @@ describe("Setup page on an Instance with no GitHub App", () => {
 		expect(setupUrlIn(instance.logs).searchParams.get("token")).toMatch(/^[0-9a-f]{64}$/);
 	});
 
+	it("answers 503 to /healthz in setup state when the Rivet engine does not answer", async () => {
+		instance = await startWithNoConfig();
+		await instance.breakStorage();
+
+		const health = await fetch(new URL("/healthz", instance.url));
+
+		expect(health.status).toBe(503);
+		expect(await health.json()).toEqual({ status: "failing" });
+	});
+
 	it("logs the setup URL once at start, and keeps the Setup token across a restart until setup ends", async () => {
 		instance = await startWithNoConfig();
 		const first = setupUrlIn(instance.logs);
