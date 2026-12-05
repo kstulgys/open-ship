@@ -29,6 +29,7 @@ import * as Semaphore from "effect/Semaphore";
 import { ControlPlane } from "../../src/program/control-plane.ts";
 import { instanceOfKey } from "../../src/program/instance-id.ts";
 import { ObjectName } from "../../src/program/review-agents.ts";
+import { sessionDriver } from "../../src/program/steward-work.ts";
 import { type CutRun, HostStops } from "../../src/program/saga-runs.ts";
 import type { TestClock } from "./test-clock.ts";
 
@@ -169,6 +170,16 @@ export function resumeSagas(kept: KeptState) {
 		for (const run of kept.sagas.cut.splice(0)) yield* engine.resume(run.workflow, run.executionId);
 	});
 }
+
+/**
+ * Carry on each Steward session of `ids`, as `StewardWork` does. The in-memory platform does not deliver again an event
+ * whose policy run a stop cut off, so a boot of the harness calls this; a durable host gives the policy the event again.
+ */
+export const resumeStewardSessions = (ids: Iterable<string>) =>
+	Effect.gen(function* () {
+		const drive = yield* sessionDriver;
+		for (const id of new Set(ids)) yield* drive(id);
+	}).pipe(Effect.orDie);
 
 /** An in-memory Domain platform, and its control: `drain` sends the scheduled commands that are due. */
 export type InMemoryDomain = ReturnType<typeof DomainInMemory.make>;

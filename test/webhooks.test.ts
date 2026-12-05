@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { FakePullRequest } from "./harness/fake-forge.ts";
+import { type FakePullRequest, forgeHttpError } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 import { pullRequestPayload } from "./harness/webhooks.ts";
 
@@ -86,6 +86,27 @@ describe("Webhook deliveries", () => {
 		expect(instance.forge.comments("acme/app", 31).filter((c) => /did not resolve any Finding/.test(c.body))).toHaveLength(1);
 	});
 
+	it("dispatches a delivery again after its dispatch failed, and only once", async () => {
+		instance = await TestInstance.start();
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 32 });
+		// The Forge does not answer the reply to the Command once: the dispatch fails.
+		instance.forge.failNext("postComment", forgeHttpError(502, "Bad Gateway"));
+		const { status, commentId } = await instance.sendComment(pr, "@open-ship approvals resolve nonsense");
+		const replies = () => instance!.forge.comments("acme/app", 32).filter((c) => /did not resolve any Finding/.test(c.body));
+		expect(replies()).toEqual([]);
+		expect(instance.forge.reactions("acme/app", commentId)).toEqual([]);
+
+		instance.clock.advance(MINUTE);
+		await instance.forge.waitFor((f) => f.reactions("acme/app", commentId).length > 0);
+		instance.clock.advance(DAY);
+		await instance.restart();
+		await instance.settle();
+
+		expect(status).toBe(202);
+		expect(instance.forge.reactions("acme/app", commentId)).toEqual(["confused"]);
+		expect(replies()).toHaveLength(1);
+	});
+
 	// The platform keeps the receipt of each delivery ID for the redelivery window: 30 days on Rivet (`rivetProgram`).
 	// The in-memory platform of the harness keeps it with no end, so no test here sees the end of the window.
 	it("ignores a redelivery inside the redelivery window, also after a restart", async () => {
@@ -129,4 +150,5 @@ describe("Webhook signatures", () => {
 	});
 });
 
-const DAY = 24 * 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const DAY = 24 * MINUTE * 60;

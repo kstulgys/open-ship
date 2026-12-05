@@ -1,8 +1,9 @@
 // The webhook deliveries of an Instance as commands. The route checks the signature of a delivery and sends
 // `ReceiveDelivery` to the inbox of its pull request (or of its Repo, for an event of a whole Repo), with the delivery
 // ID as the command ID: a redelivery gets the receipt of the first one and decides nothing. The `Dispatch` policy then
-// runs the Dispatcher on the delivery and marks it dispatched. A delivery whose dispatch a stop cut off stays pending,
-// and a durable host gives the policy the event again, so the delivery is not lost.
+// runs the Dispatcher on the delivery and marks it dispatched. A dispatch that fails stays pending and waits: the policy
+// schedules `RetryDispatch`, which gives the delivery to the Dispatcher again. A delivery whose dispatch a stop cut
+// off stays pending too, and a durable host gives the policy the event again, so the delivery is not lost.
 import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
 import { repoFullName } from "../forge/forge.ts";
@@ -18,8 +19,11 @@ export type DispatchableEvent = Exclude<ForgeEvent, { readonly kind: "unhandled"
  */
 const DeliveryEvent = Schema.Unknown;
 
-/** A delivery that the inbox received and that the Dispatcher did not finish yet. */
-const PendingDelivery = Schema.Struct({ deliveryId: Schema.String, event: DeliveryEvent });
+/**
+ * A delivery that the inbox received and that the Dispatcher did not finish yet. `failures`: how many dispatches of it
+ * failed. `waiting`: its last dispatch failed, and it waits for its `RetryDispatch`.
+ */
+const PendingDelivery = Schema.Struct({ deliveryId: Schema.String, event: DeliveryEvent, failures: Schema.Int, waiting: Schema.Boolean });
 
 /**
  * The inbox of a delivery: the pull request that it is about (`<instance>/owner/repo#n`), or the Repo
@@ -33,8 +37,10 @@ export function inboxIdOf(instance: InstanceId, event: DispatchableEvent): strin
 
 export class DeliveryReceived extends Domain.Event("DeliveryReceived", { deliveryId: Schema.String, event: DeliveryEvent }) {}
 export class DeliveryDispatched extends Domain.Event("DeliveryDispatched", { deliveryId: Schema.String }) {}
-/** A pending delivery goes to the Dispatcher again. */
-export class DispatchRetried extends Domain.Event("DispatchRetried", { deliveryId: Schema.String, event: DeliveryEvent }) {}
+/** A dispatch of a delivery failed: the delivery waits for its retry. */
+export class DispatchFailed extends Domain.Event("DispatchFailed", { deliveryId: Schema.String }) {}
+/** A pending delivery goes to the Dispatcher again. `failures`: how many dispatches of it failed before. */
+export class DispatchRetried extends Domain.Event("DispatchRetried", { deliveryId: Schema.String, event: DeliveryEvent, failures: Schema.Int }) {}
 
 /** A webhook delivery whose signature the route checked. Send it with the delivery ID as the command ID. */
 export class ReceiveDelivery extends Domain.Command("ReceiveDelivery", {
@@ -48,9 +54,16 @@ export class MarkDispatched extends Domain.Command("MarkDispatched", {
 	events: [DeliveryDispatched],
 }) {}
 
+/** A dispatch of a delivery failed. The `Dispatch` policy then schedules its `RetryDispatch`. */
+export class FailDispatch extends Domain.Command("FailDispatch", {
+	input: { inbox: Schema.String, deliveryId: Schema.String },
+	events: [DispatchFailed],
+}) {}
+
 /**
- * Give a pending delivery to the Dispatcher again. A durable host does this by itself when a stop cuts a dispatch off;
- * the in-memory host of the tests does not, so its harness sends this command at a boot.
+ * Give a pending delivery to the Dispatcher again. The `Dispatch` policy schedules it after a dispatch that failed. A
+ * durable host gives the policy the event again by itself when a stop cuts a dispatch off. The in-memory host of the
+ * tests does not, so its harness sends this command at a boot.
  */
 export class RetryDispatch extends Domain.Command("RetryDispatch", {
 	input: { inbox: Schema.String, deliveryId: Schema.String },
@@ -61,22 +74,27 @@ export class DeliveryInbox extends Domain.Aggregate("DeliveryInbox", {
 	id: Schema.String,
 	state: Schema.Struct({ pending: Schema.Array(PendingDelivery) }),
 	initial: { pending: [] },
-	commands: [ReceiveDelivery, MarkDispatched, RetryDispatch],
+	commands: [ReceiveDelivery, MarkDispatched, FailDispatch, RetryDispatch],
 	keyOf: (command) => command.inbox,
 	decide: {
 		ReceiveDelivery: (state, { deliveryId, event }) =>
 			state.pending.some((p) => p.deliveryId === deliveryId) ? [] : [new DeliveryReceived({ deliveryId, event })],
 		MarkDispatched: (state, { deliveryId }) =>
 			state.pending.some((p) => p.deliveryId === deliveryId) ? [new DeliveryDispatched({ deliveryId })] : [],
+		FailDispatch: (state, { deliveryId }) =>
+			state.pending.some((p) => p.deliveryId === deliveryId && !p.waiting) ? [new DispatchFailed({ deliveryId })] : [],
 		RetryDispatch: (state, { deliveryId }) => {
 			const pending = state.pending.find((p) => p.deliveryId === deliveryId);
-			return pending === undefined ? [] : [new DispatchRetried({ deliveryId, event: pending.event })];
+			return pending === undefined ? [] : [new DispatchRetried({ deliveryId, event: pending.event, failures: pending.failures })];
 		},
 	},
 	evolve: {
-		DeliveryReceived: (state, { deliveryId, event }) => ({ pending: [...state.pending, { deliveryId, event }] }),
+		DeliveryReceived: (state, { deliveryId, event }) => ({ pending: [...state.pending, { deliveryId, event, failures: 0, waiting: false }] }),
 		DeliveryDispatched: (state, { deliveryId }) => ({ pending: state.pending.filter((p) => p.deliveryId !== deliveryId) }),
-		DispatchRetried: (state) => state,
+		DispatchFailed: (state, { deliveryId }) => ({
+			pending: state.pending.map((p) => (p.deliveryId === deliveryId ? { ...p, failures: p.failures + 1, waiting: true } : p)),
+		}),
+		DispatchRetried: (state, { deliveryId }) => ({ pending: state.pending.map((p) => (p.deliveryId === deliveryId ? { ...p, waiting: false } : p)) }),
 	},
 }) {}
 

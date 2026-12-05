@@ -90,8 +90,8 @@ export class StewardWork extends Domain.Policy("StewardWork", {
 
 /**
  * Carry a session on from its status: start the saga of the step that runs (a saga of the same key runs once), or arm
- * the deadlines of a session that waits (a deadline of the same command id is armed once). Also used at a boot of the
- * in-memory test host, which does not deliver again an event whose policy run a stop cut off.
+ * the deadlines of a session that waits. A deadline replaces the one of the same command id that was armed before, so
+ * a new wait moves the deadline. The test harness also calls it at a boot (`resumeStewardSessions`).
  */
 export const sessionDriver = Effect.gen(function* () {
 	const sessions = yield* StewardSession;
@@ -130,13 +130,6 @@ export const sessionDriver = Effect.gen(function* () {
 		}
 	});
 });
-
-/** Carry on each session of `ids`: a boot of the in-memory test host calls it, as the durable host needs no such call. */
-export const resumeStewardSessions = (ids: Iterable<string>) =>
-	Effect.gen(function* () {
-		const drive = yield* sessionDriver;
-		for (const id of new Set(ids)) yield* drive(id);
-	}).pipe(Effect.orDie);
 
 const StewardWorkLive = StewardWork.toLayer(
 	Effect.gen(function* () {
