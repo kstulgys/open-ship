@@ -87,7 +87,12 @@ describe("Pull requests page", () => {
 		await open.settle();
 
 		const { browser } = await signIn(open, "alice");
-		const runs = (await browser.json("/")).runs as { name: string; workflow: string }[];
+		// The Policy change Run is a saga that runs beside the Review of settle(), so it can end after that Review.
+		let runs: { name: string; workflow: string; status: string }[] = [];
+		for (const deadline = Date.now() + 30_000; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 100))) {
+			runs = (await browser.json("/")).runs;
+			if (runs.some((r) => r.workflow === "openship.policy-change" && r.status === "completed")) break;
+		}
 		expect(runs.map((r) => r.workflow)).toContain("openship.repo-config-check");
 		const policyChange = runs.find((r) => r.workflow === "openship.policy-change")!;
 		const page = await browser.page("/");
