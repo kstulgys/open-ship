@@ -5,19 +5,15 @@ Open Ship is a self-hosted service that reviews, fixes and approves pull request
 ## Deployment
 
 **Instance**:
-Open Ship serving one team, with its own **Instance config**, **Runs**, **Spend** and sign-ins. One **Instance stack** can run many Instances.
+Open Ship serving one team, with its own **Instance config**, **Runs**, **Spend** and sign-ins. One **Instance stack** runs one Instance.
 _Avoid_: tenant, server, installation
 
 **Instance stack**:
-The deployment that runs one or more **Instances**: where their state lives, where their code runs, and the address that the **Forge** sends webhooks to. The **Operator** deploys it.
+The deployment that runs one **Instance**: the server that runs its process, the volume that keeps its data folder, and the address that the **Forge** sends webhooks to. The **Operator** deploys it.
 _Avoid_: cluster, infra, template, image
 
-**Rivet engine**:
-The Rivet server of an **Instance stack**. It keeps the state of each **Instance** on the stack, and it puts each **Run** on one node of the pool at a time. It is not a **Control plane**.
-_Avoid_: Rivet control plane, control plane
-
 **Operator**:
-The person who deploys an **Instance stack** and edits the **Instance config** of each **Instance** on it.
+The person who deploys an **Instance stack** and edits the **Instance config** of its **Instance**.
 _Avoid_: admin, owner
 
 **Control plane**:
