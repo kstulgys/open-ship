@@ -389,8 +389,9 @@ describe("The README and the docs", () => {
 		expect(found).toEqual([]);
 	});
 
-	it("give links that lead to files and headings that exist", () => {
-		const problems = pages.flatMap((page) => checkLinks(readFileSync(page, "utf8"), page).map((p) => `${relative(ROOT, page)}: ${p}`));
+	// The release notes keep their links: a page that a later release removed is linked at the tag of its release.
+	it("give links that lead to files and headings that exist, in the release notes too", () => {
+		const problems = [...pages, ...markdownFiles(join(ROOT, "docs", "releases"))].flatMap((page) => checkLinks(readFileSync(page, "utf8"), page).map((p) => `${relative(ROOT, page)}: ${p}`));
 		expect(problems).toEqual([]);
 	});
 });
