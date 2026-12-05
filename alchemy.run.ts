@@ -1,4 +1,4 @@
-// The Instance stack: a Rivet control plane, a pool of nodes that run the Instance program, and the HTTP server of the
+// The Instance stack: a Rivet engine, a pool of nodes that run the Instance program, and the HTTP server of the
 // Instance.
 //   bun alchemy plan --stage <stage>      shows what a deploy would change, and changes nothing
 //   bun alchemy deploy --stage <stage>    creates or updates the stack
@@ -9,9 +9,9 @@
 //                               file names, such as ANTHROPIC_API_KEY, to the server and the nodes.
 //   OPEN_SHIP_NODES             the number of nodes in the pool (default 1)
 //   OPEN_SHIP_PORT              docker: the port of the server on the machine (default 3000)
-//   OPEN_SHIP_RIVET_PORT        docker: the port of the control plane API on the machine (default 6420)
+//   OPEN_SHIP_RIVET_PORT        docker: the port of the API of the Rivet engine on the machine (default 6420)
 //   OPEN_SHIP_REGION            fly: the region; hetzner: the location. The Rivet engine, the nodes and the server go there.
-//   OPEN_SHIP_PROTECTED_STAGES  the stages whose control plane and storage a deploy or destroy must not delete
+//   OPEN_SHIP_PROTECTED_STAGES  the stages whose Rivet engine and storage a deploy or destroy must not delete
 //                               (default prod,production). To destroy a protected stage, deploy it once with a list
 //                               that does not name it, then destroy it.
 //   ALCHEMY_STATE_PASSPHRASE    the key of each secret in the stack state, in .alchemy/. Keep it in a secret manager.
