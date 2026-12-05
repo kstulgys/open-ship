@@ -31,7 +31,9 @@ import type { PersonalSignIns } from "../../src/models/models.ts";
 import { serveProgram } from "../../src/program/serve.ts";
 import { importDataFolder, signInKeys } from "../../src/program/import-0-3.ts";
 import { instanceDeviceId, personalSignInsCommand, type SignInCommand, subscriptionSignInsOf } from "../../src/program/sign-in-commands.ts";
-import { InstanceAggregate, instanceAggregateId } from "../../src/program/instance-aggregate.ts";
+import { InstanceAggregate, instanceAggregateId, RecordReview, RecordSpend } from "../../src/program/instance-aggregate.ts";
+import { RecordMonthReview, SpendMonth, spendMonthId } from "../../src/program/spend-month.ts";
+import type { ReviewRow, SpendRow } from "../../src/spend/spend-book.ts";
 import { RunList } from "../../src/program/run-list.ts";
 import type { SignInStore } from "../../src/models/sign-in-store.ts";
 import { FakeGitHubRestApi } from "./fake-github-rest-api.ts";
@@ -61,6 +63,15 @@ export interface InstanceSpendView {
 	run(name: string): ReturnType<ReturnType<InstanceSpend["latest"]>["run"]>;
 	total(filter?: Parameters<ReturnType<InstanceSpend["latest"]>["total"]>[0]): ReturnType<ReturnType<InstanceSpend["latest"]>["total"]>;
 	month(): string;
+}
+
+/**
+ * Spend rows and Reviews to write into the aggregates of an Instance. `instance`: as release 0.4.0 left them in the
+ * Instance aggregate, also from an import of 0.3 data. `months`: Reviews in the Spend month aggregate of each month.
+ */
+export interface SpendSeed {
+	readonly instance?: { readonly spend?: readonly SpendRow[]; readonly reviews?: readonly ReviewRow[] };
+	readonly months?: Readonly<Record<string, { readonly reviews: readonly ReviewRow[] }>>;
 }
 
 // biome-ignore lint: the config is free-form YAML that tests edit.
@@ -167,6 +178,8 @@ export class TestInstance {
 	#signInCommand: ((command: SignInCommand) => Promise<CommandOutput>) | undefined;
 	#login: ((provider: string, interaction: ReturnType<typeof scriptedInteraction>) => Promise<void>) | undefined;
 	#instanceState: (() => Promise<unknown>) | undefined;
+	#spendMonthState: ((month: string) => Promise<unknown>) | undefined;
+	#seedSpend: ((seed: SpendSeed) => Promise<void>) | undefined;
 	#subscriptionSignIns: ((secret: string) => SignInStore) | undefined;
 
 	private constructor(
@@ -268,9 +281,13 @@ export class TestInstance {
 		return this.#instance.url;
 	}
 
-	async boot(): Promise<void> {
+	/**
+	 * `readSpend: false`: the harness does not read every month of Spend at boot, as a new node that has not served the
+	 * dashboard yet. Then `spend` shows only what the node read or wrote since.
+	 */
+	async boot(options: { readonly readSpend?: boolean } = {}): Promise<void> {
 		if (this.#instance) throw new Error("The Instance is already running");
-		this.#instance = await this.#bootProgram();
+		this.#instance = await this.#bootProgram(options.readSpend ?? true);
 	}
 
 	#forgeFor(config: { readonly github: Parameters<typeof createGitHubForge>[0]; readonly dataDir: string }) {
@@ -301,7 +318,7 @@ export class TestInstance {
 	 * Boot the Instance program on the in-memory hosts, with the Review on it, the fake Forge and the scripted models. Its
 	 * Effect clock is the Instance clock (see `effectClockOf`).
 	 */
-	async #bootProgram(): Promise<Instance> {
+	async #bootProgram(readSpend: boolean): Promise<Instance> {
 		const options = Layer.succeed(ProgramOptions, {
 			forge: (_instance, config) => this.#forgeFor(config),
 			extraProviders: this.#extraProviders(),
@@ -354,7 +371,7 @@ export class TestInstance {
 		};
 		const spend: InstanceSpend | undefined = runtime?.spend;
 		// The Spend as the Instance aggregate holds it now, also after a restart.
-		await spend?.read({ all: true });
+		if (readSpend) await spend?.read({ all: true });
 		const extraProviders = this.#extraProviders();
 		this.#login = async (provider, interaction) => {
 			const config = await loadInstanceConfig(this.configPath, this.env);
@@ -376,6 +393,27 @@ export class TestInstance {
 					return yield* (yield* InstanceAggregate).get(instanceAggregateId(SELF_HOSTED));
 				}),
 			);
+		this.#spendMonthState = (month) =>
+			server.run(
+				Effect.gen(function* () {
+					return yield* (yield* SpendMonth).get(spendMonthId(SELF_HOSTED, month));
+				}),
+			);
+		this.#seedSpend = async (seed) => {
+			await server.run(
+				Effect.gen(function* () {
+					const instances = yield* InstanceAggregate;
+					const months = yield* SpendMonth;
+					const instance = instanceAggregateId(SELF_HOSTED);
+					for (const row of seed.instance?.spend ?? []) yield* instances.send(new RecordSpend({ instance, row }));
+					for (const review of seed.instance?.reviews ?? []) yield* instances.send(new RecordReview({ instance, review }));
+					for (const [month, { reviews }] of Object.entries(seed.months ?? {})) {
+						for (const review of reviews) yield* months.send(new RecordMonthReview({ spendMonth: spendMonthId(SELF_HOSTED, month), review: { ...review, month } }));
+					}
+				}),
+			);
+			await spend?.read({ all: true });
+		};
 		this.#signInCommand = async (command) => {
 			const config = await loadInstanceConfig(this.configPath, this.env);
 			return server.run(personalSignInsCommand({ instance: SELF_HOSTED, config, command }));
@@ -454,6 +492,18 @@ export class TestInstance {
 	async instanceState(): Promise<unknown> {
 		if (!this.#instanceState) throw new Error("The Instance is stopped");
 		return this.#instanceState();
+	}
+
+	/** The state of the Spend month aggregate of `month` (`YYYY-MM`) of the running Instance, as the aggregate keeps it. */
+	async spendMonthState(month: string): Promise<unknown> {
+		if (!this.#spendMonthState) throw new Error("The Instance is stopped");
+		return this.#spendMonthState(month);
+	}
+
+	/** Write Spend rows and Reviews into the aggregates of the running Instance, such as the rows that release 0.4.0 left. */
+	async seedSpend(seed: SpendSeed): Promise<void> {
+		if (!this.#seedSpend) throw new Error("The Instance is stopped");
+		await this.#seedSpend(seed);
 	}
 
 	/** The name of the Review Run of the head commit of `pr`, as its "Open Ship Review" Check on the Forge carries it. */
@@ -564,6 +614,8 @@ export class TestInstance {
 		this.#signInCommand = undefined;
 		this.#login = undefined;
 		this.#instanceState = undefined;
+		this.#spendMonthState = undefined;
+		this.#seedSpend = undefined;
 		this.#subscriptionSignIns = undefined;
 		// A saga activity in flight keeps no result, as at a crash; the next boot runs it again.
 		if (instance) this.#kept.sagas.stop();
@@ -571,9 +623,9 @@ export class TestInstance {
 	}
 
 	/** Stop the Instance and boot it again on the same storage. */
-	async restart(): Promise<void> {
+	async restart(options: { readonly readSpend?: boolean } = {}): Promise<void> {
 		await this.stop();
-		await this.boot();
+		await this.boot(options);
 	}
 
 	async close(): Promise<void> {

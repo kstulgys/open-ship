@@ -72,7 +72,7 @@ export const InstanceState = Schema.Struct({
 	spend: Schema.Record(Schema.String, SpendRowSchema),
 	/** The completed Reviews that release 0.4.0 recorded, oldest first. */
 	reviews: Schema.Array(ReviewRowSchema),
-	/** The months that have Spend of each pull request, by `spendIndexKey`, oldest first. */
+	/** The months that have Spend or a completed Review of each pull request, by `spendIndexKey`, oldest first. */
 	spendMonths: Schema.optional(Schema.Record(Schema.String, Schema.Array(Schema.String))),
 	/** The Personal sign-ins, by lower-case login. */
 	signIns: Schema.Record(Schema.String, SignInRecordSchema),
@@ -112,15 +112,19 @@ export class StaleSignIn extends Domain.Rejection("StaleSignIn") {}
 export class GitHubAppExists extends Domain.Rejection("GitHubAppExists") {}
 
 /**
- * Record the Spend of one conversation on one model, for a row that release 0.4.0 recorded here. The row replaces the row of the same key, provider and model, and
- * keeps the month and the account of its first record, so a step that runs again counts nothing twice.
+ * Record the Spend of one conversation on one model, for a row that release 0.4.0 recorded here. The row replaces the
+ * row of the same key, provider and model. It keeps the month and the account of its first record, so a step that runs
+ * again counts nothing twice.
  */
 export class RecordSpend extends Domain.Command("RecordSpend", {
 	input: { instance: Schema.String, row: SpendRowSchema },
 	events: [SpendRecorded],
 }) {}
 
-/** Note that a pull request (`spendIndexKey`) has Spend in `month`. Noting a month again changes nothing. */
+/**
+ * Note that a pull request (`spendIndexKey`) has Spend or a completed Review in `month`. Noting a month again changes
+ * nothing.
+ */
 export class NoteSpendMonth extends Domain.Command("NoteSpendMonth", {
 	input: { instance: Schema.String, pullRequest: Schema.String, month: Schema.String },
 	events: [SpendMonthNoted],

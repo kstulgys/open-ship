@@ -23,26 +23,12 @@ import * as Effect from "effect/Effect";
 import type { Sealed } from "../models/sign-in-store.ts";
 import { Sealer } from "../models/sign-in-store.ts";
 import type { CommandOutput } from "../operator-commands.ts";
-import { type ReviewRow, rowKey, type SpendRow } from "../spend/spend-book.ts";
+import type { ReviewRow, SpendRow } from "../spend/spend-book.ts";
 import { monthOf } from "../spend/spend.ts";
-import {
-	InstanceAggregate,
-	type InstanceState,
-	instanceAggregateId,
-	NoteSpendMonth,
-	WriteSignIn,
-	WriteSubscriptionSignIns,
-} from "./instance-aggregate.ts";
+import { INITIAL_INSTANCE_STATE, InstanceAggregate, type InstanceState, instanceAggregateId, WriteSignIn, WriteSubscriptionSignIns } from "./instance-aggregate.ts";
 import type { InstanceId } from "./instance-id.ts";
-import {
-	INITIAL_SPEND_MONTH,
-	RecordMonthReview,
-	RecordMonthSpend,
-	SpendMonth,
-	spendIndexKey,
-	spendMonthId,
-	type SpendMonthState,
-} from "./spend-month.ts";
+import { recordReviewRow, recordSpendRow } from "./instance-store.ts";
+import { INITIAL_SPEND_MONTH, SpendMonth, spendMonthId, type SpendMonthState } from "./spend-month.ts";
 
 /** The prefix of the key and the Run of each imported Spend entry. */
 export const IMPORT_PREFIX = "0.3/";
@@ -250,7 +236,7 @@ export function importDataFolder(options: ImportOptions) {
 		});
 		const instances = yield* InstanceAggregate;
 		const id = instanceAggregateId(options.instance);
-		const state = ((yield* instances.get(id)) as InstanceState | undefined) ?? { spend: {}, reviews: [], signIns: {} };
+		const state = ((yield* instances.get(id)) as InstanceState | undefined) ?? INITIAL_INSTANCE_STATE;
 
 		const signInsOn = options.keys.target.value !== undefined;
 		const newSignIns = signInsOn ? data.signIns.filter(({ login }) => state.signIns[login] === undefined) : [];
@@ -265,18 +251,32 @@ export function importDataFolder(options: ImportOptions) {
 			if (written) importedSignIns.push(login);
 			else beforeSignIns.push(login);
 		}
-		// The Spend of the month goes to the Spend month aggregate of the month, and the index of its pull request names it.
+		// Each Spend entry goes where the Instance keeps the Spend of its conversation, as a Run of the Instance records it.
 		const months = yield* SpendMonth;
-		const spendMonth = spendMonthId(options.instance, month);
-		const monthState = ((yield* months.get(spendMonth)) as SpendMonthState | undefined) ?? INITIAL_SPEND_MONTH;
-		const imported = (row: SpendRow) => state.spend[rowKey(row)] !== undefined || monthState.spend[rowKey(row)] !== undefined;
-		const newSpend = data.spend.filter((row) => !imported(row));
-		for (const pullRequest of new Set(newSpend.map((row) => spendIndexKey(row.repo, row.pullRequest)))) {
-			yield* instances.send(new NoteSpendMonth({ instance: id, pullRequest, month }));
+		const stores = { instance: options.instance, instances, months };
+		const read = new Map<string, SpendMonthState>();
+		const readMonth = (m: string) =>
+			Effect.suspend(() => {
+				const kept = read.get(m);
+				if (kept !== undefined) return Effect.succeed(kept);
+				return months.get(spendMonthId(options.instance, m)).pipe(
+					Effect.map((got) => (got as SpendMonthState | undefined) ?? INITIAL_SPEND_MONTH),
+					Effect.tap((got) => Effect.sync(() => read.set(m, got))),
+				);
+			});
+		let index = state;
+		const newSpend: SpendRow[] = [];
+		const beforeSpend: SpendRow[] = [];
+		for (const row of data.spend) {
+			const place = yield* recordSpendRow(stores, index, readMonth, row, { newOnly: true });
+			index = place.index;
+			(place.before ? beforeSpend : newSpend).push(row);
 		}
-		for (const row of newSpend) yield* months.send(new RecordMonthSpend({ spendMonth, row }));
-		for (const review of data.reviews) yield* months.send(new RecordMonthReview({ spendMonth, review: { ...review, month } }));
-		const beforeSpend = data.spend.filter(imported);
+		// A Review that an import of release 0.4.0 recorded in the Instance aggregate is not recorded again.
+		const pullRequestOf = new Map(data.spend.map((row) => [row.run, row.pullRequest]));
+		for (const review of data.reviews) {
+			index = (yield* recordReviewRow(stores, index, { ...review, month }, pullRequestOf.get(review.run) ?? null)).index;
+		}
 		// Subscription sign-ins that the Instance has, from `open-ship login` or an earlier import, stay.
 		let subscription: "none" | "imported" | "before" = "none";
 		if (data.subscriptionSignIns !== undefined) {

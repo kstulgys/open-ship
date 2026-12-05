@@ -9,6 +9,7 @@ import { DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
 import { type SpendRow03, writeDataFolder03 } from "./harness/data-0-3.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import type { SpendRow } from "../src/spend/spend-book.ts";
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 const ENV = { ...DASHBOARD_ENV, ...SIGN_IN_KEY };
@@ -54,6 +55,17 @@ const row = (number: number, role: string, month: string, cost: number | null, p
 const NOVEMBER_SPEND = [row(1, "lens/general", "2026-11", 0.5)];
 const DECEMBER_SPEND = [row(2, "lens/general", "2026-12", 0.4), row(2, "verifier/1", "2026-12", 0.3), row(3, "lens/general", "2026-12", null, "alice")];
 const sum = (rows: readonly SpendRow03[]) => rows.reduce((total, r) => total + (r.cost ?? 0), 0);
+/** A 0.3 Spend row as an import of release 0.4.0 wrote it into the Instance aggregate. */
+const importedBy040 = (r: SpendRow03): SpendRow => ({
+	...r,
+	key: `0.3/${r.key}`,
+	run: `0.3/${r.run}`,
+	input: r.tokens,
+	output: 0,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: r.tokens,
+});
 
 let oldFolder: string;
 
@@ -161,6 +173,24 @@ describe("import-0.3", () => {
 		await commandReview(open, 6, "alice");
 		expect(open.subscription.accessTokens).toEqual([]);
 		expect(open.lens.calls).toBe(1);
+	});
+
+	it("stores nothing twice after an import of release 0.4.0 in the same month", async () => {
+		const open = await start();
+		await open.seedSpend({
+			instance: { spend: DECEMBER_SPEND.map(importedBy040), reviews: [2, 3].map((number) => ({ run: `0.3/${run(number)}`, repo: "acme/app", level: "quick" })) },
+		});
+		await open.importData(oldFolder);
+		const spent = open.spend.total();
+
+		const again = await open.importData(oldFolder);
+
+		expect(again.stdout).toContain("Spend of December 2026 (UTC): 3 entries already on this Instance");
+		expect(open.spend.total()).toEqual(spent);
+		expect(open.spend.total().cost).toBeCloseTo(sum(DECEMBER_SPEND), 6);
+		const month = (await open.spendMonthState("2026-12")) as { spend: Record<string, unknown>; reviews: unknown[] } | undefined;
+		expect(Object.keys(month?.spend ?? {})).toEqual([]);
+		expect(month?.reviews ?? []).toEqual([]);
 	});
 
 	it("does not import Run history, Findings records or sleeping Runs, and says so", async () => {

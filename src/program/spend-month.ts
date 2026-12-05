@@ -64,7 +64,7 @@ export class SpendMonth extends Domain.Aggregate("SpendMonth", {
 
 /**
  * The key of a pull request in the index of Spend months of the Instance aggregate: `owner/repo#n`, in lower case, or
- * `owner/repo` for Spend of no pull request.
+ * `owner/repo` for Spend or a Review of no known pull request.
  */
 export function spendIndexKey(repo: string, pullRequest: number | null): string {
 	return pullRequest === null ? repo.toLowerCase() : `${repo.toLowerCase()}#${pullRequest}`;

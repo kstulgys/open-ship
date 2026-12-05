@@ -12,8 +12,9 @@ import type { SignInRecords } from "../models/personal-sign-ins.ts";
 import { type Sealed, type SealedCell, SealedRecord, Sealer, SignInStore, SignInStoreError } from "../models/sign-in-store.ts";
 import type { AppConversion } from "../forge/setup.ts";
 import type { StoredGitHubApp } from "../instance-config/instance-config.ts";
+import { pullRequestOfKey } from "../approvals/records.ts";
 import { keepFirst, type ReviewRow, recordedRow, rowKey, SpendBook, type SpendRow } from "../spend/spend-book.ts";
-import { createSpendGuard, monthOf, type RepoSpendLimits, type SpendEntry, type SpendGuard } from "../spend/spend.ts";
+import { createSpendGuard, EXPECTED_COST_REVIEWS, monthOf, type RepoSpendLimits, type SpendEntry, type SpendGuard } from "../spend/spend.ts";
 import {
 	INITIAL_INSTANCE_STATE,
 	ClaimDeviceId,
@@ -48,6 +49,12 @@ export interface SpendScope {
 	readonly pullRequest?: { readonly repo: string; readonly number: number | null };
 	/** Every month that has Spend, as the dashboard needs. */
 	readonly all?: boolean;
+	/**
+	 * The Repo and the Review level of a Review whose expected cost the read needs. The read goes back one month at a
+	 * time, from the newest month of the Repo in the index, until it has `EXPECTED_COST_REVIEWS` Reviews with a cost
+	 * at that level, or no month is left.
+	 */
+	readonly review?: { readonly repo: string; readonly level: ReviewLevel };
 }
 
 /** The Spend of one Instance in its Spend month aggregates. */
@@ -95,12 +102,101 @@ function previousMonth(month: string): string {
 
 /** The pull request of a conversation key or a Run name (`owner/repo#n/...`), as the Spend index names it. */
 function pullRequestOfRun(key: string): SpendScope["pullRequest"] {
-	const match = /^([^/#\s]+\/[^/#\s]+)#(\d+)\//.exec(key);
-	return match ? { repo: match[1]!, number: Number(match[2]) } : undefined;
+	const end = key.indexOf("/", key.indexOf("#"));
+	const ref = end < 0 ? undefined : pullRequestOfKey(key.slice(0, end));
+	return ref && { repo: `${ref.repo.owner}/${ref.repo.name}`, number: ref.number };
+}
+
+/** The aggregates that keep the Spend of an Instance. */
+export interface SpendStores {
+	readonly instance: InstanceId;
+	readonly instances: Instances;
+	readonly months: Months;
+}
+
+/** Where a write of one Spend row or one Review left it. */
+export interface SpendPlace {
+	/** The month whose Spend month aggregate keeps it; `undefined`: the Instance aggregate, where release 0.4.0 put it. */
+	readonly month: string | undefined;
+	/** It was there before the write. */
+	readonly before: boolean;
+	/** The Instance aggregate as the caller read it, with the write applied, for the next write. */
+	readonly index: InstanceState;
+}
+
+/** `index` with `month` in the index of the Spend months of `pullRequest` (`spendIndexKey`). */
+function withMonth(index: InstanceState, pullRequest: string, month: string): InstanceState {
+	const noted = index.spendMonths?.[pullRequest] ?? [];
+	return noted.includes(month) ? index : { ...index, spendMonths: { ...index.spendMonths, [pullRequest]: [...noted, month] } };
+}
+
+/**
+ * Note `month` in the index of the Spend months of `pullRequest` (`spendIndexKey`) in the Instance aggregate, unless
+ * `index`, the Instance aggregate as the caller read it, has it already.
+ */
+function noteMonth(stores: SpendStores, index: InstanceState, pullRequest: string, month: string) {
+	return index.spendMonths?.[pullRequest]?.includes(month)
+		? Effect.succeed(index)
+		: stores.instances
+				.send(new NoteSpendMonth({ instance: instanceAggregateId(stores.instance), pullRequest, month }))
+				.pipe(Effect.as(withMonth(index, pullRequest, month)));
+}
+
+/**
+ * Record `row`, the Spend of one conversation on one model, where the conversation keeps its row. A conversation that
+ * release 0.4.0 started keeps its row in the Instance aggregate. Any other conversation keeps its row in the month of
+ * its first record: the index of its pull request names that month. A new conversation goes to `row.month`, and the
+ * index gets that month. `index` is the Instance aggregate as the caller read it, and `readMonth` reads a Spend
+ * month aggregate. `newOnly`: write nothing for a row that is there already.
+ */
+export function recordSpendRow(
+	stores: SpendStores,
+	index: InstanceState,
+	readMonth: (month: string) => Effect.Effect<SpendMonthState, unknown, RuntimeContext>,
+	row: SpendRow,
+	options: { readonly newOnly?: boolean } = {},
+): Effect.Effect<SpendPlace, unknown, RuntimeContext> {
+	return Effect.gen(function* () {
+		const key = rowKey(row);
+		const kept = index.spend[key];
+		if (kept !== undefined) {
+			if (options.newOnly) return { month: undefined, before: true, index };
+			yield* stores.instances.send(new RecordSpend({ instance: instanceAggregateId(stores.instance), row }));
+			return { month: undefined, before: true, index: { ...index, spend: { ...index.spend, [key]: keepFirst(kept, row) } } };
+		}
+		const pullRequest = spendIndexKey(row.repo, row.pullRequest);
+		const noted = index.spendMonths?.[pullRequest] ?? [];
+		const states = yield* Effect.forEach(noted, readMonth, { concurrency: "unbounded" });
+		const found = noted.find((_, i) => states[i]!.spend[key] !== undefined);
+		const month = found ?? row.month;
+		if (found !== undefined && options.newOnly) return { month, before: true, index };
+		const next = yield* noteMonth(stores, index, pullRequest, month);
+		yield* stores.months.send(new RecordMonthSpend({ spendMonth: spendMonthId(stores.instance, month), row: { ...row, month } }));
+		return { month, before: found !== undefined, index: next };
+	});
+}
+
+/**
+ * Record a completed Review in the Spend month aggregate of its month, and note that month in the index of its pull
+ * request, so that a read of every month, or of the months of the Repo, finds the Review. A Review that release 0.4.0
+ * recorded in the Instance aggregate stays there and is not recorded again. `pullRequest`: the number of the pull
+ * request of the Review. `index` is the Instance aggregate as the caller read it.
+ */
+export function recordReviewRow(
+	stores: SpendStores,
+	index: InstanceState,
+	review: ReviewRow & { readonly month: string },
+	pullRequest: number | null,
+): Effect.Effect<SpendPlace, unknown, RuntimeContext> {
+	return Effect.gen(function* () {
+		if (index.reviews.some((r) => r.run === review.run)) return { month: undefined, before: true, index };
+		const next = yield* noteMonth(stores, index, spendIndexKey(review.repo, pullRequest), review.month);
+		yield* stores.months.send(new RecordMonthReview({ spendMonth: spendMonthId(stores.instance, review.month), review }));
+		return { month: review.month, before: false, index: next };
+	});
 }
 
 export function instanceSpend(options: InstanceStoreOptions): InstanceSpend {
-	const id = instanceAggregateId(options.instance);
 	const current = () => monthOf(options.now());
 	let index: InstanceState = INITIAL_INSTANCE_STATE;
 	/** Each month as this process last read or wrote it. */
@@ -108,10 +204,16 @@ export function instanceSpend(options: InstanceStoreOptions): InstanceSpend {
 	const bookOf = () => {
 		const rows: Record<string, SpendRow> = { ...index.spend };
 		const reviews: ReviewRow[] = [...index.reviews];
+		// A Review that is in the Instance aggregate and in a month, or in two months, counts once, where it is first.
+		const runs = new Set(reviews.map((review) => review.run));
 		for (const month of [...months.keys()].sort()) {
 			const state = months.get(month)!;
 			Object.assign(rows, state.spend);
-			reviews.push(...state.reviews);
+			for (const review of state.reviews) {
+				if (runs.has(review.run)) continue;
+				runs.add(review.run);
+				reviews.push(review);
+			}
 		}
 		return new SpendBook(rows, reviews, options.now);
 	};
@@ -120,13 +222,14 @@ export function instanceSpend(options: InstanceStoreOptions): InstanceSpend {
 	const readIndex = async () => {
 		index = await readState(options);
 	};
-	const readMonths = (list: Iterable<string>) =>
-		Promise.all(
-			[...new Set(list)].map(async (month) => {
-				const state = (await options.run(options.months.get(spendMonthId(options.instance, month)))) as SpendMonthState | undefined;
-				months.set(month, state ?? INITIAL_SPEND_MONTH);
-			}),
+	const stores: SpendStores = options;
+	/** Read the Spend month aggregate of `month`, and keep it in `months`. */
+	const readMonth = (month: string) =>
+		options.months.get(spendMonthId(options.instance, month)).pipe(
+			Effect.map((state) => (state as SpendMonthState | undefined) ?? INITIAL_SPEND_MONTH),
+			Effect.tap((state) => Effect.sync(() => months.set(month, state))),
 		);
+	const readMonths = (list: Iterable<string>) => Promise.all([...new Set(list)].map((month) => options.run(readMonth(month))));
 	const read = async (scope: SpendScope = {}) => {
 		await readIndex();
 		const now = current();
@@ -134,6 +237,16 @@ export function instanceSpend(options: InstanceStoreOptions): InstanceSpend {
 		if (scope.all) for (const list of Object.values(index.spendMonths ?? {})) for (const month of list) wanted.add(month);
 		if (scope.pullRequest) for (const month of monthsOf(spendIndexKey(scope.pullRequest.repo, scope.pullRequest.number))) wanted.add(month);
 		await readMonths(wanted);
+		if (scope.review) {
+			const { level } = scope.review;
+			const repo = scope.review.repo.toLowerCase();
+			const ofRepo = Object.entries(index.spendMonths ?? {}).filter(([key]) => key === repo || key.startsWith(`${repo}#`));
+			const earlier = [...new Set(ofRepo.flatMap(([, list]) => list))].filter((month) => !wanted.has(month)).sort().reverse();
+			for (const month of earlier) {
+				if ((bookOf().expectedReviewCost(repo, level)?.reviews ?? 0) >= EXPECTED_COST_REVIEWS) break;
+				await readMonths([month]);
+			}
+		}
 		latest = bookOf();
 		return latest;
 	};
@@ -142,42 +255,35 @@ export function instanceSpend(options: InstanceStoreOptions): InstanceSpend {
 		latest: () => latest,
 		async record(entry) {
 			await readIndex();
-			const draft = recordedRow(undefined, entry, current());
-			const key = rowKey(draft);
-			if (index.spend[key] !== undefined) {
-				// A conversation that release 0.4.0 started keeps its row in the Instance aggregate.
-				await options.run(options.instances.send(new RecordSpend({ instance: id, row: draft })));
-				await readIndex();
-				latest = bookOf();
-				return;
+			const row = recordedRow(undefined, entry, current());
+			const place = await options.run(recordSpendRow(stores, index, readMonth, row));
+			index = place.index;
+			if (place.month !== undefined) {
+				const key = rowKey(row);
+				const before = months.get(place.month) ?? INITIAL_SPEND_MONTH;
+				const kept = before.spend[key];
+				months.set(place.month, { ...before, spend: { ...before.spend, [key]: kept ? keepFirst(kept, row) : { ...row, month: place.month } } });
 			}
-			// A conversation keeps its row in the month of its first record, which the index of its pull request names.
-			const pullRequest = spendIndexKey(draft.repo, draft.pullRequest);
-			const noted = monthsOf(pullRequest);
-			await readMonths(noted);
-			const month = noted.find((m) => months.get(m)?.spend[key] !== undefined) ?? draft.month;
-			if (!noted.includes(month)) {
-				await options.run(options.instances.send(new NoteSpendMonth({ instance: id, pullRequest, month })));
-				index = { ...index, spendMonths: { ...index.spendMonths, [pullRequest]: [...noted, month] } };
-			}
-			const row = { ...draft, month };
-			await options.run(options.months.send(new RecordMonthSpend({ spendMonth: spendMonthId(options.instance, month), row })));
-			const before = months.get(month) ?? INITIAL_SPEND_MONTH;
-			const kept = before.spend[key];
-			months.set(month, { ...before, spend: { ...before.spend, [key]: kept ? keepFirst(kept, row) : row } });
 			latest = bookOf();
 		},
 		async recordReview(runName, repo, level) {
-			const month = current();
-			const review = { run: runName, repo: repo.toLowerCase(), level, month };
-			await options.run(options.months.send(new RecordMonthReview({ spendMonth: spendMonthId(options.instance, month), review })));
-			const before = months.get(month) ?? INITIAL_SPEND_MONTH;
-			if (!before.reviews.some((r) => r.run === runName)) months.set(month, { ...before, reviews: [...before.reviews, review] });
+			await readIndex();
+			const review = { run: runName, repo: repo.toLowerCase(), level, month: current() };
+			const place = await options.run(recordReviewRow(stores, index, review, pullRequestOfRun(runName)?.number ?? null));
+			index = place.index;
+			const before = months.get(review.month) ?? INITIAL_SPEND_MONTH;
+			if (place.month !== undefined && !before.reviews.some((r) => r.run === runName)) {
+				months.set(review.month, { ...before, reviews: [...before.reviews, review] });
+			}
 			latest = bookOf();
 		},
 		guard: (repoLimits) =>
 			createSpendGuard({
-				ledger: (account) => read({ pullRequest: { repo: account.repo, number: account.pullRequest ?? null } }),
+				ledger: (account, level) =>
+					read({
+						pullRequest: { repo: account.repo, number: account.pullRequest ?? null },
+						...(level !== undefined && { review: { repo: account.repo, level } }),
+					}),
 				instanceLimit: options.instanceLimit,
 				repoLimits,
 			}),
