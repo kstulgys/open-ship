@@ -50,7 +50,7 @@ export interface DispatchTargets {
 	setReviewSubscription(pr: PullRequestRef, payer: string | null): Promise<void>;
 	/**
 	 * Start a Steward session on a pull request: a person with write access asked, or the Repo config's Steward mode.
-	 * The Durable runtime calls `spendStopped` only when the Instance Credential may pay for it.
+	 * The Steward session calls `spendStopped` only when the Instance Credential may pay for it.
 	 */
 	startSteward(request: StewardRequest, spendStopped: SpendStopped): Promise<StewardRequestResult>;
 	/** Send an event to the Steward session of a pull request, when one runs; `no-run` when none runs. */

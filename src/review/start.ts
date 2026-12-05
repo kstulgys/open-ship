@@ -151,7 +151,7 @@ export function createReviewStart(options: {
 		const ref: PullRequestRef = { repo, number: info.number };
 		const account: SpendAccount = { agent: "review", repo: repoFullName(repo), pullRequest: info.number, baseRef: info.baseRef };
 		const reviewLevel = request.level ?? options.reviewLevel;
-		// The Durable runtime calls this check only when the Instance Credential may pay for the Review.
+		// The Review saga calls this check only when the Instance Credential may pay for the Review.
 		const spendStopped = async (): Promise<boolean> => {
 			const stop = await options.spend?.check(account, limits, { reviewLevel });
 			if (!stop) return false;

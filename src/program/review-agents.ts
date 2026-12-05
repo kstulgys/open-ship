@@ -638,7 +638,7 @@ function classifierLayer(tag: any, form: ClassifierForm): ProcessLayer {
 	return tag.toLayer({ description: "Answer the question of one custom Classifier about one pull request." })(template, ...mentions);
 }
 
-/** What one agent of a Run is asked: as `AgentRequest` of the Durable runtime gives it. */
+/** What one agent of a Run is asked, as an `AgentRequest` (`src/runs/agents.ts`) gives it. */
 export interface AgentAsk {
 	readonly role: ModelRoleName;
 	readonly prompt: string;

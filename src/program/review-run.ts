@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import { REVIEW_LEVELS } from "../instance-config/instance-config.ts";
 import { type InstanceId, objectKey } from "./instance-id.ts";
 
-/** The Run kind of a Review on the dashboard and in the Run list: the workflow name of the step engine before. */
+/** The Run kind of a Review on the dashboard and in the Run list: the same name that 0.3 gave it. */
 export const REVIEW_KIND = "openship.review";
 
 /** The id of the Review Run aggregate of the Run `run` of an Instance. */

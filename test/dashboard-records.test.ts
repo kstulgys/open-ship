@@ -1,5 +1,5 @@
 // The dashboard, asked with web requests as the Instance program asks it, with Run listings that the test gives in place
-// of the Durable runtime. These cases cover states
+// of the Run list. These cases cover states
 // that a TestInstance does not reach on its own: a Run whose payer record has a Model role and no payer, a Review that
 // runs while an earlier one has Findings, connected Repos whose owner has two spellings, a Steward session that waits for
 // its next event, and the month picker on the current month.
@@ -119,7 +119,7 @@ describe("the organization in the top bar with proxy sign-in", () => {
 });
 
 describe("a Run that waits for its next event", () => {
-	// The Durable runtime records a Run that waits as "waiting"; an older record can say "sleeping".
+	// The Run list records a Run that waits as "waiting"; an older record can say "sleeping".
 	for (const status of ["waiting", "sleeping"] as RunStatus[]) {
 		it(`shows as Waiting, with no pulsing dot, when its status is ${status}`, async () => {
 			const page = await serve({

@@ -244,6 +244,9 @@ const bindDomain = Layer.effectDiscard(
  * each load reads the aggregate again, so a setup that one node or server finishes ends setup state on every node, with
  * no restart. The setup page keeps the new app in the aggregate, sealed with the sign-in key.
  */
+/** How many more times a server that starts asks the control plane for the GitHub App before it prints the setup URL. */
+const SETUP_ANSWER_ATTEMPTS = 24;
+
 const setupEndsLive = Layer.effect(
 	InstanceConfigSource,
 	Effect.gen(function* () {
@@ -251,6 +254,8 @@ const setupEndsLive = Layer.effect(
 		const late = yield* LateDomain;
 		const options = yield* ProgramOptions;
 		const ready = new Map<InstanceId, LoadedInstance>();
+		/** The Instances whose last load got no answer about the GitHub App in time: the control plane did not answer. */
+		const unanswered = new Set<InstanceId>();
 		const reported = new Set<string>();
 		/** Log a problem once, not at each load. */
 		const report = (message: string) => {
@@ -287,9 +292,13 @@ const setupEndsLive = Layer.effect(
 				// The control plane may not answer yet, as a stack starts: the Instance then waits for setup a little longer.
 				const app = yield* Effect.tryPromise(async () => (await storeOf(instance, secret)).read()).pipe(
 					Effect.timeout("5 seconds"),
+					Effect.tap(() => Effect.sync(() => unanswered.delete(instance))),
 					Effect.catchCause((cause) => {
 						const error = Cause.squash(cause);
-						if (error instanceof SignInStoreError) report(`The GitHub App of the setup page: the key in ${loaded.signInKey.env} ${error.message}`);
+						if (error instanceof SignInStoreError) {
+							unanswered.delete(instance);
+							report(`The GitHub App of the setup page: the key in ${loaded.signInKey.env} ${error.message}`);
+						} else unanswered.add(instance);
 						return Effect.succeed(undefined);
 					}),
 				);
@@ -308,15 +317,29 @@ const setupEndsLive = Layer.effect(
 		return {
 			...source,
 			load,
-			// The setup URL is news only while the Instance waits for setup.
+			// The setup URL is news only while the Instance waits for setup. As a stack starts, or as a deploy replaces its
+			// nodes, the control plane may not answer yet. The URL then waits for an answer in the background, so a server
+			// that starts beside new nodes does not print it again for an Instance that has its app.
 			started: (url) =>
 				Effect.gen(function* () {
 					const instance = yield* source.byHost("");
-					if (Option.isSome(instance)) {
-						const loaded = yield* load(instance.value).pipe(Effect.catch(() => Effect.succeed(undefined)));
-						if (loaded?.kind === "ready") return;
-					}
-					yield* source.started(url);
+					if (Option.isNone(instance)) return yield* source.started(url);
+					const id = instance.value;
+					const waitsForSetup = load(id).pipe(
+						Effect.map((loaded) => loaded.kind !== "ready"),
+						Effect.catch(() => Effect.succeed(true)),
+					);
+					if (!(yield* waitsForSetup)) return;
+					if (!unanswered.has(id)) return yield* source.started(url);
+					yield* Effect.forkDetach(
+						Effect.gen(function* () {
+							for (let attempt = 0; attempt < SETUP_ANSWER_ATTEMPTS && unanswered.has(id); attempt++) {
+								yield* Effect.sleep("5 seconds");
+								if (!(yield* waitsForSetup)) return;
+							}
+							yield* source.started(url);
+						}),
+					);
 				}),
 		};
 	}),

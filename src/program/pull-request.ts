@@ -18,18 +18,6 @@ export function pullRequestOf(instance: InstanceId, key: string): string | undef
 	return match ? objectKey(instance, match[1]!) : undefined;
 }
 
-/**
- * The aggregate that a Run name or a record key belongs to: its pull request, or the Repo for a Run that no one pull
- * request owns, such as a Policy change Run (`owner/repo/policy-change/...`). A Repo has an aggregate of the same kind,
- * with the id `<Instance id>/<owner>/<repo>`. The Merge queue stamps are on the `Repo` aggregate (`repo.ts`).
- */
-export function runOwnerOf(instance: InstanceId, key: string): string | undefined {
-	const pullRequest = pullRequestOf(instance, key);
-	if (pullRequest !== undefined) return pullRequest;
-	const match = /^([^/#\s]+\/[^/#\s]+)\//.exec(key);
-	return match ? objectKey(instance, match[1]!) : undefined;
-}
-
 export const PullRequestState = Schema.Struct({
 	/** The request IDs (webhook deliveries) that started a Review Run in the last `REQUEST_RETENTION_MS`. */
 	requests: Schema.Array(Schema.String),

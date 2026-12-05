@@ -886,7 +886,7 @@ export function createClassifierEngine(forge: Forge, options: ClassifierEngineOp
 
 	return {
 		outputs: [ClassificationOutput],
-		/** The host tools of Classifier runs: register them with the Durable runtime. */
+		/** The host tools of Classifier runs: the Classifier sagas give them to the agent of each run. */
 		tools: [...findingTools, commentTool],
 
 		/** Start the run of a Classifier on a head commit, unless it exists. */
