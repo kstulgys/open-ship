@@ -65,7 +65,13 @@ export const releaseImage: Effect.Effect<string> = Effect.gen(function* () {
 	return yield* Config.String("OPEN_SHIP_IMAGE").pipe(Config.withDefault(`ghcr.io/kstulgys/open-ship:${pkg.version}`));
 }).pipe(Effect.orDie);
 
-/** Whether the stage of this deploy, plan or destroy is in OPEN_SHIP_PROTECTED_STAGES (see `stageInProtectedList`). */
+/**
+ * Whether the stage of this deploy, plan or destroy is in OPEN_SHIP_PROTECTED_STAGES (see `stageInProtectedList`).
+ * Each host protects only the resources that hold the data folder. Alchemy refuses the whole plan before it applies
+ * any change when the plan would delete or replace a protected resource. So a destroy of a protected stage removes
+ * nothing: not the container, the Machine or the server either. A deploy can still replace the container or the server
+ * on a protected stage, such as for a new image.
+ */
 export const currentStageIsProtected: Effect.Effect<boolean> = Effect.gen(function* () {
 	const stack = yield* Effect.serviceOption(Stack);
 	if (Option.isNone(stack)) return false;

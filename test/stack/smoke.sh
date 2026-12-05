@@ -5,7 +5,8 @@
 #   - the process in the container reaches the Docker daemon of the machine through the socket, for the docker Sandbox
 #     backend;
 #   - the stack state holds no secret value in plain text;
-#   - the stage is protected, so a destroy fails and a second deploy keeps the volume and the files in it;
+#   - the stage is protected, so a destroy fails and leaves the container running, and a second deploy keeps the volume
+#     and the files in it;
 #   - once the stage is not protected, a destroy removes the container and the volume.
 # Usage: test/stack/smoke.sh   (run from the repository root; needs Bun, Docker, curl and openssl)
 set -euo pipefail
@@ -111,6 +112,8 @@ volume=$(docker volume ls -q --filter "label=alchemy::stage=$stage")
 docker exec "$(container)" sh -c 'echo kept > /data/smoke-marker'
 ! alchemy destroy "$stage" 2>/dev/null || fail "the destroy of a protected stage did not fail"
 [ "$(docker volume ls -q --filter "label=alchemy::stage=$stage")" = "$volume" ] || fail "the destroy of a protected stage removed the volume"
+[ -n "$(container)" ] || fail "the destroy of a protected stage removed the container"
+wait_for_health
 GITHUB_WEBHOOK_SECRET=$webhook_secret-2 alchemy deploy "$stage" || fail "the second deploy failed"
 wait_for_health
 [ "$(docker volume ls -q --filter "label=alchemy::stage=$stage")" = "$volume" ] || fail "the second deploy replaced the volume"
