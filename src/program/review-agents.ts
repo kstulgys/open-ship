@@ -644,6 +644,11 @@ export interface AgentAsk {
 	readonly scope?: unknown;
 	/** The time budget: the agent stops at `at` on the Instance clock, which `now` reads. */
 	readonly deadline?: { readonly at: number; readonly now: () => number };
+	/**
+	 * The session ran before, and a stop of the host cut it off. A SIGKILL can end the turn of the session with no output:
+	 * the model call that the kill cut off does not run again. Such a session gets one more prompt that asks for the output.
+	 */
+	readonly resumed?: boolean;
 }
 
 /** The output of an agent, or why it has none. */
@@ -783,6 +788,9 @@ export const ReviewAgentsLive = Layer.effect(
 							return { value: undefined, over: "time" as const };
 						}
 					}
+					const value = yield* outputOf(session, ask.output.name);
+					if (value !== undefined || !ask.resumed) return { value };
+					yield* session.prompt(`You did not call ${ask.output.name}. Call ${ask.output.name} now with your answer.`, { requestId: "again" });
 					return { value: yield* outputOf(session, ask.output.name) };
 				}),
 		};

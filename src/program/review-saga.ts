@@ -27,7 +27,7 @@ import type { AgentResult, Finding, LastReview, ReviewAgentAsk, ReviewFacts, Rev
 import { initialReviewState } from "../review/review.ts";
 import type { LensName } from "../review/lenses.ts";
 import type { ReviewRecords } from "../review/result.ts";
-import { ModelPaymentRefused, notPaidStop, PersonalSignInRejected, type RunStop, spendStop } from "../runs/stops.ts";
+import { ModelPaymentRefused, notPaidStop, PersonalSignInRejected, type RunStop, RunStopSchema, spendStop } from "../runs/stops.ts";
 import type { Json } from "../shared/json.ts";
 import type { StartRunResult } from "../runs/start.ts";
 import type { SpendAccount, SpendGuard } from "../spend/spend.ts";
@@ -101,12 +101,6 @@ export class ReviewRunHosts extends Context.Service<ReviewRunHosts, { readonly o
 ) {}
 
 const SpendStopSchema = Schema.Struct({ message: Schema.String, skip: Schema.optional(Schema.Boolean), monthly: Schema.optional(Schema.Boolean) });
-const RunStopSchema = Schema.Struct({
-	reason: Schema.Literals(["spend", "not-paid", "sign-in-rejected", "payment"]),
-	title: Schema.String,
-	message: Schema.String,
-	pausable: Schema.optional(Schema.Boolean),
-});
 
 /** A stop ended the Run before its next step: the saga runs its stop branch. */
 export class ReviewStopped extends Schema.TaggedError<ReviewStopped>()("ReviewStopped", { stop: RunStopSchema }) {}
@@ -298,7 +292,8 @@ export const ReviewRunSagaLive = ReviewRunSaga.toLayer(
 							const { host, forge, run } = yield* context;
 							// An agent that this Run started before: the activity runs again after a stop of the host.
 							const seen = yield* Effect.orDie(agentsOfRuns.get(id));
-							if (host.resumedAgentGraceMs > 0 && seen.agents.some((agent) => agent.key === ask.key)) {
+							const resumed = seen.agents.some((agent) => agent.key === ask.key);
+							if (host.resumedAgentGraceMs > 0 && resumed) {
 								yield* Effect.sleep(Duration.millis(host.resumedAgentGraceMs));
 							}
 							const prompt = yield* attempts(ask.key, host, attempt, () => ask.prompt(forge));
@@ -311,7 +306,7 @@ export const ReviewRunSagaLive = ReviewRunSaga.toLayer(
 								),
 							);
 							const answer = yield* agents
-								.run(instance, runName, ask.key, { role: ask.role, prompt, output: { name: ask.output }, ...(ask.checkout !== undefined && { checkout: ask.checkout }) })
+								.run(instance, runName, ask.key, { role: ask.role, prompt, output: { name: ask.output }, resumed, ...(ask.checkout !== undefined && { checkout: ask.checkout }) })
 								.pipe(Effect.mapError((error) => new ReviewStepFailed({ message: errorText(error), access: false })));
 							if (answer.value !== undefined) return { value: answer.value };
 							const told = yield* Effect.orDie(sessionStops.get(objectKey(instance, `${runName}/${ask.key}`)));
