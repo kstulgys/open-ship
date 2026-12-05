@@ -94,6 +94,11 @@ export type LoadedRepoConfig =
 			readonly fromDefaults?: true;
 	  };
 
+/** The Spend limits of a loaded Repo config; `undefined` when the Repo has no valid Repo config. */
+export function spendLimitsOf(loaded: LoadedRepoConfig): RepoConfig["spendLimits"] | undefined {
+	return loaded.kind === "ok" ? loaded.config.spendLimits : undefined;
+}
+
 /** What the Repo config is checked against besides its own schema. */
 export interface RepoConfigOptions {
 	/**

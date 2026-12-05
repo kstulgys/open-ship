@@ -21,8 +21,9 @@ import { type AgentTranscript, type LiveAgent, type ReviewAgents } from "./revie
 import { endedStatus, pullRequestFields, type RunList, type RunRow } from "./run-list.ts";
 import type { SagaRunView } from "./review-saga.ts";
 import type { StewardAgents } from "./steward-agent.ts";
-import { STEWARD_KIND, type StewardSession } from "./steward-session.ts";
+import { type StewardSession } from "./steward-session.ts";
 import type { AgentStop } from "./agent-stop.ts";
+import { RunKind } from "../runs/kinds.ts";
 
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
 
@@ -181,7 +182,7 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 	/** A Steward session, which the StewardSession aggregate of its pull request holds while it is the last session. */
 	async function stewardSource(name: string): Promise<Source | undefined> {
 		const row = (await scan()).find((r) => r.name === name)?.row;
-		if (row === undefined || row.kind !== STEWARD_KIND) return undefined;
+		if (row === undefined || row.kind !== RunKind.steward) return undefined;
 		return async () => {
 			const state = await run(options.stewardSessions.get(row.owner));
 			if (state.run !== name) return { summary: summarize(name, row), paidBy: (row.paidBy as PaidBy) ?? { type: "instance" }, agents: [], stopOf: () => undefined };
@@ -215,7 +216,7 @@ export function programRuns(options: ProgramRunsOptions): DashboardRuns {
 			const state = await run(runs.get(id));
 			const status = state.status === "Ended" ? (state.outcome === null ? "failed" : endedStatus(state.outcome)) : "running";
 			const row: RunRow = {
-				kind: "openship.classifier",
+				kind: RunKind.classifier,
 				owner: id,
 				status,
 				paidBy: state.paidBy,

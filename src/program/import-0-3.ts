@@ -1,37 +1,35 @@
 // Import from 0.3: the `import-0.3` command of an Operator who moves an Instance from 0.3 to the Instance program. A 0.3
 // Instance keeps each Personal sign-in in a sealed file under `personal-sign-ins/`, the Subscription sign-ins of
 // `open-ship login` in the sealed file `sign-ins.enc`, and its Spend in `spend.sqlite`, all in the data folder. The
-// import reads them and writes the sign-ins and the Spend of the current calendar month (UTC) into the Instance
-// aggregate, so that Members and the Operator do not sign in again and the monthly Spend limits stay correct.
+// import reads them. It writes the sign-ins into the Instance aggregate, and the Spend of the current calendar month (UTC)
+// into the Spend month aggregate of that month, so that Members and the Operator do not sign in again and the monthly
+// Spend limits stay correct.
 //
 // The Runs, the Durable records (such as the Findings records) and the sleeping Runs in `state.sqlite` stay behind: an
 // open pull request gets a new Review at its next push or Command. The import counts them, so that the Operator sees
 // what stays behind.
 //
 // The import writes nothing twice. A Spend entry keeps its key with the prefix `0.3/`, so a Run of the Instance program
-// with the same name does not replace it, and a second import finds it. A Member who has a sign-in record in the Instance
+// with the same name does not replace it, and a second import finds it. A Spend entry or a Review that an import of
+// release 0.4.0 wrote into the Instance aggregate stays there, and this import does not write it again. A Member who has a sign-in record in the Instance
 // aggregate (connected, imported or disconnected) keeps it, and so do Subscription sign-ins that the aggregate has.
+//
+// The sign-in key of the 0.3 Instance opens the sealed sign-ins. When the Instance has another sign-in key, such as an
+// Instance of a stack that gives each Instance its own key, the import seals each sign-in again with that key.
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import * as Effect from "effect/Effect";
-import type { InstanceConfig } from "../instance-config/instance-config.ts";
 import type { Sealed } from "../models/sign-in-store.ts";
 import { Sealer } from "../models/sign-in-store.ts";
 import type { CommandOutput } from "../operator-commands.ts";
-import { type ReviewRow, rowKey, type SpendRow } from "../spend/spend-book.ts";
+import type { ReviewRow, SpendRow } from "../spend/spend-book.ts";
 import { monthOf } from "../spend/spend.ts";
-import {
-	InstanceAggregate,
-	type InstanceState,
-	instanceAggregateId,
-	RecordReview,
-	RecordSpend,
-	WriteSignIn,
-	WriteSubscriptionSignIns,
-} from "./instance-aggregate.ts";
+import { INITIAL_INSTANCE_STATE, InstanceAggregate, type InstanceState, instanceAggregateId, WriteSignIn, WriteSubscriptionSignIns } from "./instance-aggregate.ts";
 import type { InstanceId } from "./instance-id.ts";
+import { recordReviewRow, recordSpendRow } from "./instance-store.ts";
+import { INITIAL_SPEND_MONTH, SpendMonth, spendMonthId, type SpendMonthState } from "./spend-month.ts";
 
 /** The prefix of the key and the Run of each imported Spend entry. */
 export const IMPORT_PREFIX = "0.3/";
@@ -137,27 +135,70 @@ async function readDataFolder(folder: string, month: string): Promise<DataFolder
 	return { ...readSpend(folder, month), signIns: await readSignIns(folder), subscriptionSignIns, ...readRuns(folder) };
 }
 
-/** Each 0.3 sign-in must open with the sign-in key of the Instance, or the Member or the Model role could not pay with it. */
-async function checkSignIns(data: DataFolder, config: InstanceConfig): Promise<void> {
-	const { key, keyEnv } = config.signIns;
-	if (key === undefined) {
-		if (data.subscriptionSignIns === undefined) return;
-		throw new ImportError(`The environment variable ${keyEnv} is not set. Set it to the sign-in key of the 0.3 Instance, which opens ${SUBSCRIPTION_FILE}, then import again.`);
+/** A sign-in key, and the variable that gives it. */
+export interface SignInKey {
+	readonly env: string;
+	/** The key; undefined when the variable is not set. */
+	readonly value: string | undefined;
+}
+
+/** The two sign-in keys of an import. They are the same key when the variable `OLD_SIGN_IN_KEY_ENV` is not set. */
+export interface SignInKeys {
+	/** The sign-in key of the 0.3 Instance: it opens the sealed files of the data folder. */
+	readonly old: SignInKey;
+	/** The sign-in key of the Instance that the import writes to: it seals the imported sign-ins. */
+	readonly target: SignInKey;
+}
+
+/** The variable that gives the sign-in key of the 0.3 Instance, when it is not the sign-in key of the new Instance. */
+export const OLD_SIGN_IN_KEY_ENV = "OPEN_SHIP_0_3_SIGN_IN_KEY";
+
+/** The sign-in keys of an import into the Instance whose sign-in key is `target`, with the variables in `env`. */
+export function signInKeys(env: Record<string, string | undefined>, target: SignInKey): SignInKeys {
+	const old = env[OLD_SIGN_IN_KEY_ENV] || undefined;
+	return { old: old === undefined ? target : { env: OLD_SIGN_IN_KEY_ENV, value: old }, target };
+}
+
+/**
+ * Open each 0.3 sign-in with the 0.3 sign-in key, or the Member or the Model role could not pay with it. When the
+ * Instance has another sign-in key, seal each sign-in again with that key. Give the sign-ins as the Instance keeps
+ * them, and the providers of the Subscription sign-ins.
+ */
+async function sealForInstance(
+	data: DataFolder,
+	keys: SignInKeys,
+): Promise<{ readonly data: DataFolder; readonly providers: readonly string[] }> {
+	const { old, target } = keys;
+	// The 0.3 key has a variable of its own, or it is the key of this Instance. The Operator never sets the variable of
+	// this Instance to the 0.3 key: the Instance keeps its key.
+	if (data.subscriptionSignIns !== undefined && target.value === undefined) {
+		throw new ImportError(`The environment variable ${target.env} is not set. Set it to the sign-in key of this Instance, which seals ${SUBSCRIPTION_FILE}, then import again.`);
 	}
-	const sealer = new Sealer(key);
-	if (data.subscriptionSignIns !== undefined) {
-		await sealer.open(data.subscriptionSignIns).catch(() => {
-			throw new ImportError(`The sign-in key in ${keyEnv} cannot open ${SUBSCRIPTION_FILE}. Set ${keyEnv} to the sign-in key of the 0.3 Instance, then import again.`);
+	if (old.value === undefined) return { data, providers: [] };
+	const fix =
+		old === target
+			? `If the 0.3 Instance had another sign-in key, set ${OLD_SIGN_IN_KEY_ENV} to the sign-in key of the 0.3 Instance, then import again.`
+			: `Set ${old.env} to the sign-in key of the 0.3 Instance, then import again.`;
+	const opener = new Sealer(old.value);
+	const sealer = target.value === undefined || target.value === old.value ? undefined : new Sealer(target.value);
+	const reseal = (value: unknown, sealed: Sealed) => (sealer === undefined ? Promise.resolve(sealed) : sealer.seal(value));
+	let subscriptionSignIns = data.subscriptionSignIns;
+	let providers: string[] = [];
+	if (subscriptionSignIns !== undefined) {
+		const value = await opener.open<Record<string, unknown>>(subscriptionSignIns).catch(() => {
+			throw new ImportError(`The sign-in key in ${old.env} cannot open ${SUBSCRIPTION_FILE}. ${fix}`);
 		});
+		providers = Object.keys(value);
+		subscriptionSignIns = await reseal(value, subscriptionSignIns);
 	}
-	const { signIns } = data;
-	for (const { login, sealed } of signIns) {
-		await sealer.open(sealed).catch(() => {
-			throw new ImportError(
-				`The sign-in key in ${keyEnv} cannot open the Personal sign-in of ${login}. Set ${keyEnv} to the sign-in key of the 0.3 Instance, then import again.`,
-			);
+	const signIns: { login: string; sealed: Sealed }[] = [];
+	for (const { login, sealed } of data.signIns) {
+		const value = await opener.open(sealed).catch(() => {
+			throw new ImportError(`The sign-in key in ${old.env} cannot open the Personal sign-in of ${login}. ${fix}`);
 		});
+		signIns.push({ login, sealed: await reseal(value, sealed) });
 	}
+	return { data: { ...data, signIns, subscriptionSignIns }, providers };
 }
 
 function plural(count: number, one: string, many = `${one}s`): string {
@@ -176,32 +217,28 @@ export interface ImportOptions {
 	/** The 0.3 data folder. */
 	readonly folder: string;
 	readonly instance: InstanceId;
-	/** The Instance config of the Instance: its sign-in key opens the 0.3 sign-ins. */
-	readonly config: InstanceConfig;
+	/** The sign-in key of the 0.3 Instance and the sign-in key of the Instance. */
+	readonly keys: SignInKeys;
 	/** The time that sets the current month. */
 	readonly now: () => Date;
 }
 
 /**
  * `import-0.3 <folder>`: import the Personal sign-ins and the Spend of the current month (UTC) of a 0.3 data folder into
- * the Instance aggregate, and say what it imported, what the Instance had already and what it does not import.
+ * the Instance aggregate of `instance`, and say what it imported, what the Instance had already and what it does not import.
  */
 export function importDataFolder(options: ImportOptions) {
 	return Effect.gen(function* () {
 		const month = monthOf(options.now());
-		const data = yield* Effect.tryPromise({
-			try: async () => {
-				const data = await readDataFolder(options.folder, month);
-				await checkSignIns(data, options.config);
-				return data;
-			},
+		const { data, providers } = yield* Effect.tryPromise({
+			try: async () => sealForInstance(await readDataFolder(options.folder, month), options.keys),
 			catch: (error) => error,
 		});
 		const instances = yield* InstanceAggregate;
 		const id = instanceAggregateId(options.instance);
-		const state = ((yield* instances.get(id)) as InstanceState | undefined) ?? { spend: {}, reviews: [], signIns: {} };
+		const state = ((yield* instances.get(id)) as InstanceState | undefined) ?? INITIAL_INSTANCE_STATE;
 
-		const signInsOn = options.config.signIns.key !== undefined;
+		const signInsOn = options.keys.target.value !== undefined;
 		const newSignIns = signInsOn ? data.signIns.filter(({ login }) => state.signIns[login] === undefined) : [];
 		const importedSignIns: string[] = [];
 		const beforeSignIns = data.signIns.filter(({ login }) => state.signIns[login] !== undefined).map(({ login }) => login);
@@ -214,10 +251,32 @@ export function importDataFolder(options: ImportOptions) {
 			if (written) importedSignIns.push(login);
 			else beforeSignIns.push(login);
 		}
-		const newSpend = data.spend.filter((row) => state.spend[rowKey(row)] === undefined);
-		for (const row of newSpend) yield* instances.send(new RecordSpend({ instance: id, row }));
-		for (const review of data.reviews) yield* instances.send(new RecordReview({ instance: id, review }));
-		const beforeSpend = data.spend.filter((row) => state.spend[rowKey(row)] !== undefined);
+		// Each Spend entry goes where the Instance keeps the Spend of its conversation, as a Run of the Instance records it.
+		const months = yield* SpendMonth;
+		const stores = { instance: options.instance, instances, months };
+		const read = new Map<string, SpendMonthState>();
+		const readMonth = (m: string) =>
+			Effect.suspend(() => {
+				const kept = read.get(m);
+				if (kept !== undefined) return Effect.succeed(kept);
+				return months.get(spendMonthId(options.instance, m)).pipe(
+					Effect.map((got) => (got as SpendMonthState | undefined) ?? INITIAL_SPEND_MONTH),
+					Effect.tap((got) => Effect.sync(() => read.set(m, got))),
+				);
+			});
+		let index = state;
+		const newSpend: SpendRow[] = [];
+		const beforeSpend: SpendRow[] = [];
+		for (const row of data.spend) {
+			const place = yield* recordSpendRow(stores, index, readMonth, row, { newOnly: true });
+			index = place.index;
+			(place.before ? beforeSpend : newSpend).push(row);
+		}
+		// A Review that an import of release 0.4.0 recorded in the Instance aggregate is not recorded again.
+		const pullRequestOf = new Map(data.spend.map((row) => [row.run, row.pullRequest]));
+		for (const review of data.reviews) {
+			index = (yield* recordReviewRow(stores, index, { ...review, month }, pullRequestOf.get(review.run) ?? null)).index;
+		}
 		// Subscription sign-ins that the Instance has, from `open-ship login` or an earlier import, stay.
 		let subscription: "none" | "imported" | "before" = "none";
 		if (data.subscriptionSignIns !== undefined) {
@@ -230,9 +289,6 @@ export function importDataFolder(options: ImportOptions) {
 				));
 			subscription = written ? "imported" : "before";
 		}
-		const providers = data.subscriptionSignIns === undefined || options.config.signIns.key === undefined
-			? []
-			: Object.keys(yield* Effect.promise(() => new Sealer(options.config.signIns.key!).open<Record<string, unknown>>(data.subscriptionSignIns!)));
 
 		const lines: string[] = [];
 		if (importedSignIns.length === 0 && newSpend.length === 0 && subscription !== "imported") {

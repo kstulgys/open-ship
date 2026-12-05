@@ -30,6 +30,7 @@ import {
 	statusLook,
 	stewardFixesCard,
 } from "./parts.ts";
+import { RunKind } from "../../runs/kinds.ts";
 
 /** What the Run worked on: the pull request (a link to its page), else the Repo, else nothing. */
 function subjectHtml(run: RunRow): string {
@@ -73,7 +74,7 @@ export function payerSentence(paidBy: PaidBy, providers: readonly ProviderName[]
 
 /** What a waiting Run waits for, after its status badge: a Steward session waits for the next change on its pull request. */
 function waitClause(run: RunRow): string {
-	return run.kind === "openship.steward" && isWaiting(run.status) ? " for the next change" : "";
+	return run.kind === RunKind.steward && isWaiting(run.status) ? " for the next change" : "";
 }
 
 function headerHtml(run: RunRow, providers: readonly ProviderName[]): string {
@@ -131,9 +132,9 @@ export function renderRun(
 ): string {
 	const { run } = data;
 	const details =
-		run.kind === "openship.review"
+		run.kind === RunKind.review
 			? findingsCard(run, data.findings)
-			: run.kind === "openship.steward"
+			: run.kind === RunKind.steward
 				? stewardFixesCard({ repo: run.repo, pushes: data.pushes, canStillPush: isUnfinished(run.status) }) + setupScriptsCard(data.setupScripts)
 				: "";
 	const title = run.repo !== undefined && run.pullRequest !== undefined ? `${agentName(run)} of ${run.repo}#${run.pullRequest}` : agentName(run);

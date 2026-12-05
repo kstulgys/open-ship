@@ -6,6 +6,7 @@ import type { RunSummary } from "../../runs/views.ts";
 import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../../review/findings.ts";
 import { escapeHtml } from "../../shared/html.ts";
 import { monthOf, type SpendAgent, type SpendTotal } from "../../spend/spend.ts";
+import { RunKind } from "../../runs/kinds.ts";
 
 /** A Run with its Spend, as the pages list it. */
 export type RunRow = RunSummary & { spend: SpendTotal };
@@ -111,13 +112,13 @@ export function agentBadge(agent: string, status: string): string {
 }
 
 const AGENT_NAMES: Readonly<Record<string, string>> = {
-	"openship.review": "Review",
-	"openship.steward": "Steward",
-	"openship.repo-config-check": "Repo config check",
-	"openship.approvals": "Approvals",
-	"openship.classifier": "Classifier",
-	"openship.policy-change": "Policy change",
-	"openship.merge-queue-stamp": "Merge queue stamp",
+	[RunKind.review]: "Review",
+	[RunKind.steward]: "Steward",
+	[RunKind.repoConfigCheck]: "Repo config check",
+	[RunKind.approvals]: "Approvals",
+	[RunKind.classifier]: "Classifier",
+	[RunKind.policyChange]: "Policy change",
+	[RunKind.mergeQueueStamp]: "Merge queue stamp",
 };
 
 /** The name of the Agent of a Run, as GitHub shows it. */

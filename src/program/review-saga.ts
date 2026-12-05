@@ -37,7 +37,6 @@ import { type InstanceId, instanceOfKey, objectKey } from "./instance-id.ts";
 import { PullRequest, handledBefore, pullRequestOf } from "./pull-request.ts";
 import { ReviewAgents, type LiveAgent } from "./review-agents.ts";
 import {
-	REVIEW_KIND,
 	CompleteReviewCheck,
 	EndReviewRun,
 	OpenReviewRun,
@@ -67,6 +66,7 @@ import { RunAgents, StartRunAgent } from "./run-agents.ts";
 import { retryStep, type StepAttempt, TransientStepError, untilStopped } from "./saga-runs.ts";
 import { RefuseSessionPayment, SessionStops, StopSession } from "./session-stops.ts";
 import type { AgentStop } from "./agent-stop.ts";
+import { RunKind } from "../runs/kinds.ts";
 
 /** A Review Run name: `owner/repo#n/review/<sha>`, or `.../<count>` for a Run that a person asked for again. */
 const REVIEW_RUN = /^[^/#\s]+\/[^/#\s]+#\d+\/review\/[^/]+(?:\/\d+)?$/;
@@ -82,7 +82,8 @@ export interface ReviewRunHost {
 	/** The Forge of the Instance, for the git ops that stay on the node (the checkout). */
 	readonly forge: ForgeApi;
 	readonly models: InstanceModels;
-	readonly spend: SpendGuard;
+	/** The Spend guard, which reads the Spend limits of a Repo config on `forge`: the saga gives the Forge External System. */
+	readonly spend: (forge: ForgeApi) => SpendGuard;
 	/** The "My AI subscription" page of the dashboard, which the comment of a Run that nothing pays for links to. */
 	readonly mySignInUrl: string;
 	readonly now: () => number;
@@ -275,8 +276,8 @@ export const ReviewRunSagaLive = ReviewRunSaga.toLayer(
 			/** The Spend check before a step that calls a model: it applies when the Instance Credential may pay. */
 			const spendCheck = (phase: string) =>
 				Effect.flatMap(
-					step(`spend/${phase}`, Schema.NullOr(SpendStopSchema), async ({ host }) =>
-						host.models.instanceMayPay(paidBy, host.steps.roles(input)) ? ((await host.spend.check(host.steps.account(input))) ?? null) : null,
+					step(`spend/${phase}`, Schema.NullOr(SpendStopSchema), async ({ host, forge }) =>
+						host.models.instanceMayPay(paidBy, host.steps.roles(input)) ? ((await host.spend(forge).check(host.steps.account(input))) ?? null) : null,
 					),
 					(limit) => (limit === null ? Effect.void : Effect.fail(new ReviewStopped({ stop: spendStop(limit) }))),
 				);
@@ -613,7 +614,7 @@ export function reviewRunRow(id: string, state: ReviewRunState): RunRow | undefi
 	if (facts === null) return undefined;
 	const status = state.status !== "Ended" ? ("running" as const) : state.outcome === "done" ? ("completed" as const) : (state.outcome ?? "failed");
 	return {
-		kind: REVIEW_KIND,
+		kind: RunKind.review,
 		owner: id,
 		status,
 		paidBy: JSON.parse(facts.paidBy),

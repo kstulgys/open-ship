@@ -10,7 +10,7 @@ Follow the page of your host under [Platforms](../hosting.md#platforms), with th
 
 - Use your 0.3 `open-ship.yml`, changed as the next section tells.
 - Keep the GitHub App of 0.3. Do not run `setup`. Put its keys in `.env` as [The GitHub App on an Instance stack](../hosting.md#the-github-app-on-an-instance-stack) tells. When the setup page of 0.3 made the app, the keys are in `github-app/` of the 0.3 data folder, and `github-app/app.json` has the app ID.
-- Keep `OPEN_SHIP_SIGN_IN_KEY` of 0.3. The import opens each Personal sign-in and the Subscription sign-ins of `open-ship login` with it.
+- Keep `OPEN_SHIP_SIGN_IN_KEY` of 0.3. The import opens each Personal sign-in and the Subscription sign-ins of `open-ship login` with it. When the new Instance has another sign-in key, see [The two sign-in keys](#the-two-sign-in-keys).
 
 Do not change the webhook URL of the GitHub App yet. Until step 4, the 0.3 Instance takes the webhooks.
 
@@ -68,6 +68,27 @@ bun src/cli.ts import-0.3 ./data-0.3
 `import-0.3` opens each Personal sign-in and `sign-ins.enc` with the sign-in key before it writes anything. When one does not open, it exits with code 1 and imports nothing. When the Instance config has no sign-in key, it imports the Spend and says that the Personal sign-ins are not imported. It imports `sign-ins.enc` only when the Instance has no Subscription sign-ins yet, so a sign-in from `login` on the new Instance stays. A second run imports nothing again, so a run that stopped part way can run again.
 
 **Done when:** `import-0.3` prints what it imported, and `bun src/cli.ts personal-sign-ins list` lists the Personal sign-ins of 0.3. Delete `rivet.env`.
+
+### The two sign-in keys
+
+The import uses two sign-in keys. The key of the 0.3 Instance opens the sealed sign-ins of the data folder. The key of the new Instance seals them again, so that the new Instance can open them. These variables give the two keys:
+
+| Key | Variable |
+| --- | --- |
+| The sign-in key of the 0.3 Instance | `OPEN_SHIP_0_3_SIGN_IN_KEY`. Without `--instance`, when it is not set, the import uses the sign-in key of the new Instance. With `--instance`, it must be set. |
+| The sign-in key of the new Instance | The variable that `sign_in_key_env` of the Instance config names (default `OPEN_SHIP_SIGN_IN_KEY`). With `--instance`, always `OPEN_SHIP_SIGN_IN_KEY`. |
+
+When you keep `OPEN_SHIP_SIGN_IN_KEY` of 0.3, do not set `OPEN_SHIP_0_3_SIGN_IN_KEY`. The import then writes the sealed sign-ins as they are. The command never prints a key.
+
+### Import into one Instance of a shared Instance stack
+
+An Instance stack that serves many Instances, such as Open Ship Cloud, gives each Instance an Instance id and its own sign-in key. To import into one of them, give its Instance id with `--instance`. The command then reads no Instance config. Give the `RIVET_*` values of that stack, the sign-in key of the Instance in `OPEN_SHIP_SIGN_IN_KEY`, and the sign-in key of 0.3 in `OPEN_SHIP_0_3_SIGN_IN_KEY`:
+
+```sh
+bun src/cli.ts import-0.3 ./data-0.3 --instance <Instance id>
+```
+
+The import writes to the Durable Objects whose keys start with that Instance id. Without `OPEN_SHIP_SIGN_IN_KEY` or `OPEN_SHIP_0_3_SIGN_IN_KEY`, the command exits with code 1 and imports nothing.
 
 ## 4. Point the GitHub App at the new Instance
 

@@ -23,7 +23,7 @@ One engine on one disk is what Alchemy calls a development setup of Rivet. Open 
    ```sh
    git clone https://github.com/kstulgys/open-ship.git
    cd open-ship
-   git checkout v0.4.0
+   git checkout v0.4.1
    bun install
    ```
 

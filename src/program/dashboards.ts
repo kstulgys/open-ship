@@ -66,7 +66,7 @@ export const dashboardsLive = Layer.effect(
 					models,
 					sagaRun: (name) => run(reviewRunView(clients, instance, name)),
 				}),
-				spend: () => spend.read(),
+				spend: () => spend.read({ all: true }),
 				log: options.log,
 				...(models.personalSignIns &&
 					config.personalSignIns && {

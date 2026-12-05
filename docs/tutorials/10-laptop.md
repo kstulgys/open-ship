@@ -39,11 +39,11 @@ This tutorial sets up no Sandbox. The Steward is off in the Default Repo config,
    ```sh
    git clone https://github.com/kstulgys/open-ship.git
    cd open-ship
-   git checkout v0.4.0
+   git checkout v0.4.1
    bun install
    ```
 
-   **Done when:** `bun install` ends with no error, and `git describe --tags` prints `v0.4.0`.
+   **Done when:** `bun install` ends with no error, and `git describe --tags` prints `v0.4.1`.
 
 4. Write `.env` in the clone, with the host, a new passphrase for the state of the stack, and the Anthropic API key. Keep a copy of the passphrase in a secret manager:
 

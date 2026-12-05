@@ -151,9 +151,10 @@ export interface SpendReader {
 /**
  * A limit is reached when the Spend is at or above it, so a limit of 0 turns the Agent off. `ledger` is the Spend, or a
  * function that reads it again for each check, as the Instance program does: another node can record Spend at any time.
+ * The function gets the Review level of a Review that is about to start, whose expected cost the check needs.
  */
 export function createSpendGuard(options: {
-	readonly ledger: SpendReader | (() => Promise<SpendReader>);
+	readonly ledger: SpendReader | ((account: SpendAccount, reviewLevel: ReviewLevel | undefined) => Promise<SpendReader>);
 	/** The Instance Spend limit in US dollars per calendar month (UTC); `undefined` for no limit. */
 	readonly instanceLimit: number | undefined;
 	/** The Spend limits of the Repo config on a branch; `undefined` when the Repo has no valid Repo config. */
@@ -161,11 +162,11 @@ export function createSpendGuard(options: {
 }): SpendGuard {
 	return {
 		async check(account, limits, checkOptions) {
-			const ledger = typeof options.ledger === "function" ? await options.ledger() : options.ledger;
+			const level = account.agent === "review" ? checkOptions?.reviewLevel : undefined;
+			const ledger = typeof options.ledger === "function" ? await options.ledger(account, level) : options.ledger;
 			const month = ledger.month();
 			const when = `for ${monthName(month)}`;
 			const resets = `Spend starts again on ${nextMonthName(month)} (UTC).`;
-			const level = account.agent === "review" ? checkOptions?.reviewLevel : undefined;
 			// A Repo with no earlier Review at the level has no estimate, so its Review starts as long as no limit is reached.
 			const expected = level === undefined ? undefined : ledger.expectedReviewCost(account.repo, level);
 			const belowExpected = (left: number): string | undefined =>

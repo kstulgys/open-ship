@@ -9,9 +9,14 @@ import { DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
 import { type SpendRow03, writeDataFolder03 } from "./harness/data-0-3.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
+import type { SpendRow } from "../src/spend/spend-book.ts";
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 const ENV = { ...DASHBOARD_ENV, ...SIGN_IN_KEY };
+/** The sign-in key of the new Instance, when it is not the key of the 0.3 Instance. */
+const NEW_KEY = "the new sign-in key of this Instance";
+/** The variable that gives the sign-in key of the 0.3 Instance, when it is not the key of the new Instance. */
+const OLD_KEY_ENV = "OPEN_SHIP_0_3_SIGN_IN_KEY";
 const NOVEMBER = new Date("2026-11-20T10:00:00Z");
 const DECEMBER = new Date("2026-12-10T10:00:00Z");
 
@@ -50,6 +55,17 @@ const row = (number: number, role: string, month: string, cost: number | null, p
 const NOVEMBER_SPEND = [row(1, "lens/general", "2026-11", 0.5)];
 const DECEMBER_SPEND = [row(2, "lens/general", "2026-12", 0.4), row(2, "verifier/1", "2026-12", 0.3), row(3, "lens/general", "2026-12", null, "alice")];
 const sum = (rows: readonly SpendRow03[]) => rows.reduce((total, r) => total + (r.cost ?? 0), 0);
+/** A 0.3 Spend row as an import of release 0.4.0 wrote it into the Instance aggregate. */
+const importedBy040 = (r: SpendRow03): SpendRow => ({
+	...r,
+	key: `0.3/${r.key}`,
+	run: `0.3/${r.run}`,
+	input: r.tokens,
+	output: 0,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: r.tokens,
+});
 
 let oldFolder: string;
 
@@ -159,6 +175,24 @@ describe("import-0.3", () => {
 		expect(open.lens.calls).toBe(1);
 	});
 
+	it("stores nothing twice after an import of release 0.4.0 in the same month", async () => {
+		const open = await start();
+		await open.seedSpend({
+			instance: { spend: DECEMBER_SPEND.map(importedBy040), reviews: [2, 3].map((number) => ({ run: `0.3/${run(number)}`, repo: "acme/app", level: "quick" })) },
+		});
+		await open.importData(oldFolder);
+		const spent = open.spend.total();
+
+		const again = await open.importData(oldFolder);
+
+		expect(again.stdout).toContain("Spend of December 2026 (UTC): 3 entries already on this Instance");
+		expect(open.spend.total()).toEqual(spent);
+		expect(open.spend.total().cost).toBeCloseTo(sum(DECEMBER_SPEND), 6);
+		const month = (await open.spendMonthState("2026-12")) as { spend: Record<string, unknown>; reviews: unknown[] } | undefined;
+		expect(Object.keys(month?.spend ?? {})).toEqual([]);
+		expect(month?.reviews ?? []).toEqual([]);
+	});
+
 	it("does not import Run history, Findings records or sleeping Runs, and says so", async () => {
 		const open = await start();
 
@@ -178,6 +212,9 @@ describe("import-0.3", () => {
 
 		expect(output.code).toBe(1);
 		expect(output.stderr).toContain("OPEN_SHIP_SIGN_IN_KEY cannot open the Personal sign-in of alice");
+		// The sign-in key of the Instance stays: the Operator gives the key of the 0.3 Instance in its own variable.
+		expect(output.stderr).toContain(`set ${OLD_KEY_ENV} to the sign-in key of the 0.3 Instance`);
+		expect(output.stderr).not.toContain("Set OPEN_SHIP_SIGN_IN_KEY to the sign-in key of the 0.3 Instance");
 		expect(output.stderr).toContain("Nothing was imported.");
 		expect(open.spend.total().cost).toBeNull();
 	});
@@ -209,6 +246,77 @@ describe("import-0.3", () => {
 			open.subscription.replyWithFindings([]);
 			await commandReview(open, 8, "bob");
 			expect(open.subscription.accessTokens).toEqual(["access-login-0.3"]);
+		} finally {
+			await rm(folder, { recursive: true, force: true });
+		}
+	});
+
+	it("seals each 0.3 sign-in again with the sign-in key of the Instance when the 0.3 Instance had another key", async () => {
+		const open = await start(() => {}, { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: NEW_KEY });
+
+		const output = await open.importData(oldFolder, { [OLD_KEY_ENV]: SIGN_IN_KEY.OPEN_SHIP_SIGN_IN_KEY });
+
+		expect(output.code).toBe(0);
+		expect(output.stdout).toContain("Personal sign-ins: 1 imported (alice)");
+		expect(output.stdout + output.stderr).not.toContain(SIGN_IN_KEY.OPEN_SHIP_SIGN_IN_KEY);
+		expect(output.stdout + output.stderr).not.toContain(NEW_KEY);
+		await commandReview(open, 4, "alice");
+		expect(open.subscription.accessTokens).toEqual(["access-alice"]);
+	});
+
+	it("seals the Subscription sign-ins of 0.3 again with the sign-in key of the Instance", async () => {
+		const folder = await mkdtemp(join(tmpdir(), "open-ship-0.3-login-"));
+		try {
+			await writeDataFolder03(folder, {
+				subscriptionSignIns: { "scripted-sub": { type: "oauth", access: "access-login-0.3", refresh: "refresh-login-0.3", expires: Date.now() + 3_600_000 } },
+				signInKey: SIGN_IN_KEY.OPEN_SHIP_SIGN_IN_KEY,
+			});
+			const open = await TestInstance.start({
+				config: (c) => {
+					c.credentials.sub = { type: "subscription", provider: "scripted-sub" };
+					c.model_roles.lens = { provider: "scripted-sub", model: "scripted", credential: "sub" };
+				},
+				env: { OPEN_SHIP_SIGN_IN_KEY: NEW_KEY },
+			});
+			instance = open;
+			open.forge.setRepoConfig("acme/app", { review: { trigger: "manual" } });
+
+			const output = await open.importData(folder, { [OLD_KEY_ENV]: SIGN_IN_KEY.OPEN_SHIP_SIGN_IN_KEY });
+
+			expect(output.stdout).toContain("Subscription sign-ins: imported (scripted-sub).");
+			open.subscription.replyWithFindings([]);
+			await commandReview(open, 8, "bob");
+			expect(open.subscription.accessTokens).toEqual(["access-login-0.3"]);
+		} finally {
+			await rm(folder, { recursive: true, force: true });
+		}
+	});
+
+	it("names the variable of the 0.3 sign-in key when that key cannot open a 0.3 sign-in", async () => {
+		const open = await start(() => {}, { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: NEW_KEY });
+
+		const output = await open.importData(oldFolder, { [OLD_KEY_ENV]: "a wrong passphrase" });
+
+		expect(output.code).toBe(1);
+		expect(output.stderr).toContain(`The sign-in key in ${OLD_KEY_ENV} cannot open the Personal sign-in of alice`);
+		expect(open.spend.total().cost).toBeNull();
+	});
+
+	it("names only the variable of the Instance sign-in key when that variable is not set", async () => {
+		const folder = await mkdtemp(join(tmpdir(), "open-ship-0.3-login-"));
+		try {
+			await writeDataFolder03(folder, {
+				subscriptionSignIns: { "scripted-sub": { type: "oauth", access: "access-login-0.3", refresh: "refresh-login-0.3", expires: Date.now() + 3_600_000 } },
+				signInKey: SIGN_IN_KEY.OPEN_SHIP_SIGN_IN_KEY,
+			});
+			const open = await TestInstance.start({ env: {} });
+			instance = open;
+
+			const output = await open.importData(folder);
+
+			expect(output.code).toBe(1);
+			expect(output.stderr).toContain("The environment variable OPEN_SHIP_SIGN_IN_KEY is not set. Set it to the sign-in key of this Instance");
+			expect(output.stderr).not.toContain("Set it to the sign-in key of the 0.3 Instance");
 		} finally {
 			await rm(folder, { recursive: true, force: true });
 		}

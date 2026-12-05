@@ -55,11 +55,11 @@ import {
 	UpdateStewardRoundScope,
 	receiveEvent,
 	recordStep,
-	STEWARD_KIND,
 	stewardSessionId,
 } from "./steward-session.ts";
 // A cycle with review-program.ts: the Instance runtimes are read only when a step runs.
 import { InstanceRuntimes } from "./review-program.ts";
+import { RunKind } from "../runs/kinds.ts";
 
 type Sessions = Context.Service.Shape<typeof StewardSession>;
 type RunPromise = <A>(effect: Effect.Effect<A, unknown, RuntimeContext>) => Promise<A>;
@@ -169,7 +169,7 @@ const stepHandler = Effect.gen(function* () {
 						const run: RunPromise = gatedRun((effect) => Effect.runPromiseWith(context)(effect), stops.isStopped);
 						const steps = runtime.steward.withForge(forge).session;
 						const outcome = yield* Effect.tryPromise({
-							try: () => runPhase({ instance, id: session, state, phase, steps, runtime, sessions, agents, run, attempt }),
+							try: () => runPhase({ instance, id: session, state, phase, steps, runtime, guard: runtime.spendGuard(forge), sessions, agents, run, attempt }),
 							catch: (error) => error,
 						}).pipe(Effect.catch((error) => (error instanceof TransientStepError ? Effect.fail(error) : Effect.die(error))));
 						yield* Effect.orDie(sessions.send(recordStep(session, number, step, outcome, runtime.now()), { commandId: `${key}/record` }));
@@ -189,6 +189,8 @@ async function runPhase(options: {
 	readonly phase: StewardPhase;
 	readonly steps: StewardSteps;
 	readonly runtime: Runtime;
+	/** The Spend guard on the Forge External System. */
+	readonly guard: SpendGuard;
 	readonly sessions: Sessions;
 	readonly agents: Context.Service.Shape<typeof StewardAgents>;
 	readonly run: RunPromise;
@@ -197,7 +199,8 @@ async function runPhase(options: {
 	const { state, runtime, steps } = options;
 	const context = stepRun(options);
 	const input = state.input as StewardInput;
-	const step = (phase: StewardPhase, work: Work) => runStewardStep(steps, input, work, phase, context, runtime, options.attempt);
+	const host = { log: runtime.log, models: runtime.models, guard: options.guard, mySignInUrl: runtime.mySignInUrl };
+	const step = (phase: StewardPhase, work: Work) => runStewardStep(steps, input, work, phase, context, host, options.attempt);
 	let outcome = await step(options.phase, state.work);
 	// The first step of a session starts it, then looks at once.
 	if (options.phase === "start" && "next" in outcome && outcome.next === "look") outcome = await step("look", outcome.work);
@@ -221,7 +224,7 @@ export async function runStewardStep(
 	work: Work,
 	phase: StewardPhase,
 	run: StewardRun,
-	host: { readonly log: (message: string, error?: unknown) => void; readonly models: InstanceModels; readonly spend: { readonly guard: SpendGuard }; readonly mySignInUrl: string },
+	host: { readonly log: (message: string, error?: unknown) => void; readonly models: InstanceModels; readonly guard: SpendGuard; readonly mySignInUrl: string },
 	attempt: StepAttempt,
 ): Promise<StepOutcome> {
 	const { log } = host;
@@ -250,7 +253,7 @@ export async function runStewardStep(
 	const limited = !steps.free.includes(phase) && host.models.instanceMayPay(run.paidBy, steps.roles);
 	try {
 		// The Spend check can read the Repo config. When the Forge fails, the check fails as the step does.
-		const limit = limited ? await host.spend.guard.check(steps.account(input)) : undefined;
+		const limit = limited ? await host.guard.check(steps.account(input)) : undefined;
 		if (limit) return stopRun(spendStop(limit));
 		return outcomeOf(await steps.steps[phase](input, state, run));
 	} catch (error) {
@@ -404,7 +407,7 @@ export function stewardSessionsPort(options: {
 			const list = await run(Effect.map(options.runList.get(instance), Option.getOrUndefined));
 			const numbers = new Set<number>();
 			for (const row of Object.values(list?.runs ?? {})) {
-				if (row.kind !== STEWARD_KIND || row.status === "completed" || row.status === "stopped" || row.status === "failed") continue;
+				if (row.kind !== RunKind.steward || row.status === "completed" || row.status === "stopped" || row.status === "failed") continue;
 				if (row.repo !== repoFullName(repo) || row.pullRequest === undefined) continue;
 				numbers.add(row.pullRequest);
 			}

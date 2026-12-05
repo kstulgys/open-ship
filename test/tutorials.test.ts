@@ -563,9 +563,10 @@ describe("The release notes", () => {
 		expect(checkLinks(notes, path)).toEqual([]);
 	});
 
-	it("say that the live view of a Run shows Working and each finished message, with no streamed partial text", () => {
-		expect(notes).toContain("`Working`");
-		expect(notes).toContain("no streamed partial text");
+	it("of 0.4.0 say that the live view of a Run shows Working and each finished message, with no streamed partial text", () => {
+		const notes040 = readFileSync(join(ROOT, "docs", "releases", "0.4.0.md"), "utf8");
+		expect(notes040).toContain("`Working`");
+		expect(notes040).toContain("no streamed partial text");
 	});
 });
 
