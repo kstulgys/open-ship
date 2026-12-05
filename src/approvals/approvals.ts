@@ -49,10 +49,6 @@ import { createWithheld } from "./withheld.ts";
 
 export type { ApprovalsAction } from "./commands.ts";
 
-/** How many times an evaluation runs before its transient error fails it, and the wait before each retry. */
-const EVALUATION_ATTEMPTS = 3;
-const EVALUATION_RETRY_DELAYS_MS = [1_000, 5_000];
-
 export interface ApprovalsRequest {
 	readonly repo: RepoRef;
 	readonly number: number;
@@ -145,38 +141,36 @@ export function createApprovalsEngine(forge: Forge, options: ApprovalsEngineOpti
 	});
 
 	/**
-	 * Run the evaluation of one request of the queue, and say how it ended. A transient error runs it again, up to
-	 * `EVALUATION_ATTEMPTS` times in all; when it still fails, the unfinished result is written. Without access to the
-	 * Forge, it writes nothing, and the next event evaluates again.
+	 * Run one attempt of the evaluation of one request of the queue, and say how it ended. A transient error of an
+	 * evaluation for an event gives `retry` before the last attempt (`last`), and the saga runs it again. On the last
+	 * attempt, the unfinished result is written. Without access to the Forge, it writes nothing, and the next event
+	 * evaluates again.
 	 */
-	async function runEvaluation(ref: PullRequestRef, request: ApprovalsRequestEntry): Promise<EvaluationOutcome> {
+	async function runEvaluation(ref: PullRequestRef, request: ApprovalsRequestEntry, attempt: { readonly last: boolean }): Promise<EvaluationOutcome | "retry"> {
 		if (options.on === false) return "done";
 		const run = runOf(ref, request.run);
 		const { cause, headSha } = request;
-		for (let attempt = 1; ; attempt++) {
-			try {
-				if (cause.type === "policy-wait") await policyChange.wait(ref, headSha, cause.branch);
-				else if (cause.type === "policy-change") await policyChange.evaluate(ref, headSha, cause.branch, run);
-				else {
-					const action = cause.action as ApprovalsAction | undefined;
-					if (action) await applyAction(forge, ref, headSha, action, run);
-					await evaluate(ref, headSha, run, action);
-				}
-				return "done";
-			} catch (error) {
-				if (error instanceof ForgeAccessError) {
-					log(`${error.message}. The evaluation ${request.run} stopped; the next event starts it again.`);
-					return "failed";
-				}
-				if (cause.type === "event" && attempt < EVALUATION_ATTEMPTS && isTransientError(error)) {
-					log(`Evaluation ${request.run} failed, and runs again`, error);
-					await new Promise((resolve) => setTimeout(resolve, EVALUATION_RETRY_DELAYS_MS[attempt - 1]));
-					continue;
-				}
-				log(`Evaluation ${request.run} failed`, error);
-				if (cause.type === "event") await failed(ref, headSha, error).catch((failure: unknown) => log(`Evaluation ${request.run}: the unfinished result failed`, failure));
+		try {
+			if (cause.type === "policy-wait") await policyChange.wait(ref, headSha, cause.branch);
+			else if (cause.type === "policy-change") await policyChange.evaluate(ref, headSha, cause.branch, run);
+			else {
+				const action = cause.action as ApprovalsAction | undefined;
+				if (action) await applyAction(forge, ref, headSha, action, run);
+				await evaluate(ref, headSha, run, action);
+			}
+			return "done";
+		} catch (error) {
+			if (error instanceof ForgeAccessError) {
+				log(`${error.message}. The evaluation ${request.run} stopped; the next event starts it again.`);
 				return "failed";
 			}
+			if (cause.type === "event" && !attempt.last && isTransientError(error)) {
+				log(`Evaluation ${request.run} failed, and runs again`, error);
+				return "retry";
+			}
+			log(`Evaluation ${request.run} failed`, error);
+			if (cause.type === "event") await failed(ref, headSha, error).catch((failure: unknown) => log(`Evaluation ${request.run}: the unfinished result failed`, failure));
+			return "failed";
 		}
 	}
 

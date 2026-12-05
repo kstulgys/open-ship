@@ -23,7 +23,7 @@ import type { InstanceModels, PaidBy } from "../models/models.ts";
 import { type AgentStop, stopOnAnswer } from "../program/agent-stop.ts";
 import { type InstanceId, instanceOfKey, objectKey } from "../program/instance-id.ts";
 import type { AgentAsked, ReviewAgents } from "../program/review-agents.ts";
-import { untilStopped } from "../program/saga-runs.ts";
+import { retryStep, type StepAttempt, TransientStepError, untilStopped } from "../program/saga-runs.ts";
 import { notPaidStop, type RunStop, RunStopError, SpendLimitReached } from "../runs/stops.ts";
 import type { Json } from "../shared/json.ts";
 import type { StartRunResult } from "../runs/start.ts";
@@ -59,10 +59,6 @@ import {
 } from "./classifiers.ts";
 import { pullRequestKey } from "./records.ts";
 
-/** How many times a step runs before its transient error ends the run, and the wait before each retry. */
-const STEP_ATTEMPTS = 3;
-const STEP_RETRY_DELAYS_MS = [1_000, 5_000];
-
 /** Why a run stops before it answers (`RunStop` of `src/runs/stops.ts`). */
 const RunStopSchema = Schema.Struct({
 	reason: Schema.Literals(["spend", "not-paid", "sign-in-rejected", "payment"]),
@@ -84,16 +80,19 @@ export const ClassifierStepOutcome = Schema.Union([
 export type ClassifierStepOutcome = typeof ClassifierStepOutcome.Type;
 
 const RunArgs = { instance: Schema.String, run: Schema.String };
+/** A step that `retryStep` runs: `last` says whether this attempt is the last one. */
+const StepArgs = { ...RunArgs, last: Schema.Boolean };
 
 /**
- * The Classifier engine of each Instance, as the saga calls it. Each step takes the Run name, and never fails: an
- * error comes back as its outcome. `stop` cleans up a run that a stop ended and says why on the pull request; `clean`
- * removes the checkout of a run.
+ * The Classifier engine of each Instance, as the saga calls it. Each step takes the Run name. A transient error before
+ * the last attempt fails the step with `TransientStepError`, and the saga runs it again. Any other error comes back as
+ * the outcome. `stop` cleans up a run that a stop ended and says why on the pull request; `clean` removes the checkout
+ * of a run.
  */
 export class ClassifierWork extends Domain.ExternalSystem("ClassifierWork", {
-	prepare: { args: RunArgs, success: ClassifierStepOutcome },
-	classify: { args: RunArgs, success: ClassifierStepOutcome },
-	post: { args: RunArgs, success: ClassifierStepOutcome },
+	prepare: { args: StepArgs, success: ClassifierStepOutcome, error: TransientStepError },
+	classify: { args: StepArgs, success: ClassifierStepOutcome, error: TransientStepError },
+	post: { args: StepArgs, success: ClassifierStepOutcome, error: TransientStepError },
 	stop: { args: { ...RunArgs, stop: RunStopSchema } },
 	clean: { args: RunArgs },
 }) {}
@@ -119,15 +118,18 @@ export const RunClassifierLive = RunClassifier.toLayer(
 		const runs = yield* ClassifierRun;
 		return Effect.fn(function* ({ key, run }) {
 			const args = { instance: instanceOfKey(key) ?? "", run };
-			// A stop of the host suspends each step, and a boot runs it again: each step is safe to run again.
-			const step = (name: string, op: Effect.Effect<ClassifierStepOutcome, never, RuntimeContext>) =>
-				Activity.make({ name, success: ClassifierStepOutcome, execute: untilStopped(op) });
-			let outcome = yield* step("prepare", work.prepare(args));
-			if (outcome.type === "ok" && outcome.result === null) outcome = yield* step("classify", work.classify(args));
+			// A stop of the host suspends each step, and a boot runs it again: each step is safe to run again. A transient
+			// error runs the step again (`retryStep`).
+			const step = (name: string, op: (args: { readonly instance: string; readonly run: string; readonly last: boolean }) => Effect.Effect<ClassifierStepOutcome, TransientStepError, RuntimeContext>) =>
+				retryStep(name, (attempt) =>
+					Activity.make({ name, success: ClassifierStepOutcome, error: TransientStepError, execute: untilStopped(op({ ...args, last: attempt.last })) }),
+				);
+			let outcome = yield* step("prepare", work.prepare);
+			if (outcome.type === "ok" && outcome.result === null) outcome = yield* step("classify", work.classify);
 			let end: { outcome: "done" | "failed" | "stopped"; result: ClassifierResult | null };
 			if (outcome.type === "ok") {
 				const result = outcome.result ?? { status: "error" as const, reason: "no result" };
-				const posted = yield* step("post", work.post(args));
+				const posted = yield* step("post", work.post);
 				end = posted.type === "ok" ? { outcome: "done", result } : endOf(posted);
 			} else end = endOf(outcome);
 			if (outcome.type === "stop") {
@@ -198,27 +200,30 @@ function accountOf(input: ClassifierInput): SpendAccount {
 }
 
 /**
- * Run one step: a transient error runs it again, up to `STEP_ATTEMPTS` times in all. A stop, no access to the Forge
- * and an error that does not pass come back as the outcome.
+ * Run one attempt of a step. A transient error before the last attempt throws `TransientStepError`, so the saga runs
+ * the step again. A stop, no access to the Forge and an error that does not pass come back as the outcome.
  */
-async function attempt(host: ClassifierHost, runName: string, phase: string, body: () => Promise<ClassifierResult | null>): Promise<ClassifierStepOutcome> {
-	for (let attempt = 1; ; attempt++) {
-		try {
-			return { type: "ok", result: await body() };
-		} catch (error) {
-			if (error instanceof RunStopError) return { type: "stop", stop: { ...error.runStop(host.mySignInUrl) } };
-			if (error instanceof ForgeAccessError) {
-				host.log(`${error.message}. The Run stopped; the next event starts it again.`);
-				return { type: "forge", message: error.message };
-			}
-			if (attempt < STEP_ATTEMPTS && isTransientError(error)) {
-				host.log(`Run ${runName}: the step ${phase} failed, and runs again`, error);
-				await new Promise((resolve) => setTimeout(resolve, STEP_RETRY_DELAYS_MS[attempt - 1]));
-				continue;
-			}
-			host.log(`Run ${runName}: the step ${phase} failed`, error);
-			return { type: "failed", error: errorText(error) };
+async function attempt(
+	host: ClassifierHost,
+	runName: string,
+	phase: string,
+	step: Pick<StepAttempt, "last">,
+	body: () => Promise<ClassifierResult | null>,
+): Promise<ClassifierStepOutcome> {
+	try {
+		return { type: "ok", result: await body() };
+	} catch (error) {
+		if (error instanceof RunStopError) return { type: "stop", stop: { ...error.runStop(host.mySignInUrl) } };
+		if (error instanceof ForgeAccessError) {
+			host.log(`${error.message}. The Run stopped; the next event starts it again.`);
+			return { type: "forge", message: error.message };
 		}
+		if (!step.last && isTransientError(error)) {
+			host.log(`Run ${runName}: the step ${phase} failed, and runs again`, error);
+			throw new TransientStepError({ message: errorText(error) });
+		}
+		host.log(`Run ${runName}: the step ${phase} failed`, error);
+		return { type: "failed", error: errorText(error) };
 	}
 }
 
@@ -233,22 +238,24 @@ export const ClassifierWorkLive = ClassifierWork.toLayer(
 				const promise: RunPromise = (effect) => Effect.runPromiseWith(context)(effect);
 				const run = yield* Effect.tryPromise(() => host.context(runName, promise));
 				if (run === undefined) return none;
-				return yield* Effect.promise(() => body(host, run));
+				return yield* Effect.tryPromise({ try: () => body(host, run), catch: (error) => error });
 			});
 		const failed = (error: unknown): ClassifierStepOutcome => ({ type: "failed", error: errorText(error) });
 		const step = (instance: string, runName: string, body: (host: ClassifierHost, run: ClassifierRunContext) => Promise<ClassifierStepOutcome>) =>
-			withRun(instance, runName, body, failed(new Error(`no Classifier run ${runName}`))).pipe(Effect.catch((error) => Effect.succeed(failed(error))));
+			withRun(instance, runName, body, failed(new Error(`no Classifier run ${runName}`))).pipe(
+				Effect.catch((error) => (error instanceof TransientStepError ? Effect.fail(error) : Effect.succeed(failed(error)))),
+			);
 		return {
-			prepare: ({ instance, run: runName }) =>
+			prepare: ({ instance, run: runName, last }) =>
 				step(instance, runName, async (host, run) => {
-					const outcome = await attempt(host, runName, "prepare", () => host.engine.prepare(run));
+					const outcome = await attempt(host, runName, "prepare", { last }, () => host.engine.prepare(run));
 					// A run that nothing pays for does only its first step, then ends.
 					if (outcome.type === "ok" && run.paidBy.type === "none") return { type: "stop", stop: { ...notPaidStop(run.paidBy, host.mySignInUrl) } };
 					return outcome;
 				}),
-			classify: ({ instance, run: runName }) =>
+			classify: ({ instance, run: runName, last }) =>
 				step(instance, runName, (host, run) =>
-					attempt(host, runName, "classify", async () => {
+					attempt(host, runName, "classify", { last }, async () => {
 						// The Spend limits count only what the Instance pays: they apply when a model call can go to the Instance Credential.
 						const definition = run.input.definition as ClassifierDefinition;
 						if (host.models.instanceMayPay(run.paidBy, [definition.model])) {
@@ -258,8 +265,8 @@ export const ClassifierWorkLive = ClassifierWork.toLayer(
 						return host.engine.classify(run);
 					}),
 				),
-			post: ({ instance, run: runName }) =>
-				step(instance, runName, (host, run) => attempt(host, runName, "post", async () => (await host.engine.post(run), null))),
+			post: ({ instance, run: runName, last }) =>
+				step(instance, runName, (host, run) => attempt(host, runName, "post", { last }, async () => (await host.engine.post(run), null))),
 			stop: ({ instance, run: runName, stop }) =>
 				withRun(
 					instance,

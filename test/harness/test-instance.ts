@@ -5,7 +5,6 @@ import * as Pi from "@alchemy.run/pi";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as EffectTestClock from "effect/testing/TestClock";
 import { stringify } from "yaml";
 import { instanceConfigSource, loadInstanceConfig } from "../../src/instance-config/instance-config.ts";
 import { createGitHubForge } from "../../src/forge/github.ts";
@@ -301,7 +300,7 @@ export class TestInstance {
 
 	/**
 	 * Boot the Instance program on the in-memory hosts, with the Review on it, the fake Forge and the scripted models. Its
-	 * Effect test clock starts at the Instance clock and follows it.
+	 * Effect clock is the Instance clock (see `effectClockOf`).
 	 */
 	async #bootProgram(): Promise<Instance> {
 		const options = Layer.succeed(ProgramOptions, {
@@ -321,14 +320,13 @@ export class TestInstance {
 						selfHostConfigSource({ configPath: this.configPath, env: this.env, log: (message) => this.logs.push(message) }),
 						this.#controlPlane.layer,
 						options,
-						inMemoryHosts({ instances: new Set([SELF_HOSTED]), kept }),
+						inMemoryHosts({ instances: new Set([SELF_HOSTED]), kept, clock: this.clock }),
 					),
 				),
 			),
 			host: "127.0.0.1",
 			port: 0,
 		});
-		await server.run(EffectTestClock.setTime(this.clock.now()));
 		kept.sagas.resumeLate(() => void server.run(resumeSagas(kept)));
 		if (kept.booted) {
 			await server.run(resumeSagas(kept));
@@ -336,7 +334,7 @@ export class TestInstance {
 			await server.run(resumeDeliveries(kept.domain));
 		}
 		kept.booted = true;
-		const unfollow = this.clock.follow((ms) => void server.run(EffectTestClock.adjust(ms)).then(() => server.run(kept.domain.control.drain)));
+		const unfollow = this.clock.follow(() => void server.run(kept.domain.control.drain));
 		// An Instance in setup has no runtime, and no Spend.
 		const runtime = await server
 			.run(
