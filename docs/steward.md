@@ -78,7 +78,7 @@ A session can end while a round runs, for example when a person merges the pull 
 
 ### Disk space of the Steward
 
-The Steward keeps git data in the data folder (`data_dir`) of the node that runs the round. On an Instance stack, that folder is on the node, and a new node starts with an empty folder: its first round of a Repo fetches the mirror again. The folder holds:
+The Steward keeps git data on the data volume of the Instance:
 
 - `forge-git/<owner>/<repo>.git`: one bare mirror for each Repo. Each round fetches the head branch of its pull request into the mirror, and pushes its commits from it. The mirror keeps its copy of the head branch while the session runs, so that the next fetch gets only the new commits. A round that merges the base branch also fetches the base branch. That copy stays, because the sessions of other pull requests use the same base branch.
 - `steward/`: one bare repository for each round that runs. The round deletes it with its Sandbox when it ends.

@@ -1,9 +1,11 @@
-// Setup state: an Instance whose config sets no GitHub App and no token broker. The Instance then answers only the setup page and the
-// health check. The setup page creates the GitHub App from the deployed Instance, so the Operator needs no Docker on their own
-// computer. A one-time Setup token from the Instance log guards the page. The page gives the new app to a store, which keeps it in
-// the Instance aggregate, sealed with the sign-in key: every node of the Instance stack then reads it, with no restart.
+// Setup state: an Instance whose config sets no GitHub App and no token broker. `serve` then answers only the setup page and the health
+// check. The setup page creates the GitHub App from the deployed Instance, so the Operator needs no Docker on their own
+// computer. A one-time Setup token from the Instance log guards the page.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
 import {
@@ -12,12 +14,11 @@ import {
 	DEFAULT_DATA_DIR,
 	DEFAULT_SERVER_HOST,
 	DEFAULT_SERVER_PORT,
-	DEFAULT_SIGN_IN_KEY_ENV,
 	type Env,
 	savedGitHubApp,
 } from "../instance-config/instance-config.ts";
 import { escapeHtml } from "../shared/html.ts";
-import { type AppConversion, appManifest, exchangeCode, githubUrls, manifestForm, newAppUrl, pageResponse } from "./setup.ts";
+import { appManifest, exchangeCode, githubUrls, manifestForm, newAppUrl, page, writeAppKeys, writeGitHubKeys } from "./setup.ts";
 
 export const SETUP_PATH = "/setup";
 export const SETUP_TOKEN_FILE = "setup-token";
@@ -29,8 +30,11 @@ export interface SetupStateSettings {
 	readonly port: number;
 	/** `github.base_url` of the Instance config, for GitHub Enterprise Server. */
 	readonly apiUrl?: string;
-	/** The variable that holds the sign-in key, which seals the keys of the new app, and its value when it is set. */
-	readonly signInKey: { readonly env: string; readonly value: string | undefined };
+	/**
+	 * Where the `github` keys go: the config file when the Instance can write it. Else (`data-folder`) they go nowhere,
+	 * and after a restart the Instance reads the app from the data folder.
+	 */
+	readonly target: { readonly kind: "file"; readonly path: string } | { readonly kind: "data-folder" };
 	/** `dashboard.public_url` of the Instance config, when it is set. The log names the setup URL with it. */
 	readonly publicUrl?: string;
 }
@@ -73,68 +77,78 @@ export async function readSetupState(
 
 	const server = isMapping(raw.server) ? raw.server : {};
 	const dashboard = isMapping(raw.dashboard) ? raw.dashboard : {};
-	const keyEnv = typeof raw.sign_in_key_env === "string" ? raw.sign_in_key_env : DEFAULT_SIGN_IN_KEY_ENV;
+	const writable = !fromEnv && (await canWrite(text === undefined ? dirname(path) : path));
 	return {
 		dataDir: resolve(baseDir, typeof raw.data_dir === "string" ? raw.data_dir : DEFAULT_DATA_DIR),
 		host: typeof server.host === "string" ? server.host : (defaults.host ?? DEFAULT_SERVER_HOST),
 		port: typeof server.port === "number" ? server.port : (defaults.port ?? DEFAULT_SERVER_PORT),
 		...(typeof github.base_url === "string" && { apiUrl: github.base_url }),
 		...(typeof dashboard.public_url === "string" && { publicUrl: dashboard.public_url.replace(/\/+$/, "") }),
-		signInKey: { env: keyEnv, value: env[keyEnv] || undefined },
+		target: writable ? { kind: "file", path } : { kind: "data-folder" },
 	};
 }
 
-/** The text that answers each request other than the setup page and the health check while the Instance waits for setup. */
-export const SETUP_WAIT_TEXT = "Open Ship waits for setup: no GitHub App is set.";
-
-/** Where the setup page gives the new GitHub App: the Instance aggregate of the Instance. */
-export interface SetupAppStore {
-	/** Why the store cannot keep an app, such as a sign-in key that is not set; `undefined` when it can. */
-	readonly missing?: string;
-	/** Keep the new app. `false`: the Instance has an app from an earlier setup, which stays. */
-	save(app: AppConversion): Promise<boolean>;
-}
-
-/** The setup page of an Instance in setup state, with its Setup token. The HTTP routes of the Instance program serve it. */
-export interface SetupState {
-	/** Answer a request to `/setup` or `/setup/callback`. With no `apps`, the page cannot keep a new app and says so. */
-	handle(request: Request, apps?: SetupAppStore): Promise<Response>;
-	/** The log line that names the setup URL with the Setup token, for a server at `serverUrl`. */
-	notice(serverUrl: string): string;
+export interface SetupStateServer {
+	readonly url: string;
+	close(): Promise<void>;
 }
 
 /**
- * Open the setup page. It makes the Setup token, or reads the one that an earlier start made. `log` gets the line that
- * says the GitHub App exists, and each error.
+ * Start the HTTP server of setup state. It answers `/setup`, `/setup/callback` and `/healthz`, and each other path with
+ * 503. At start it makes the Setup token, or reads the one that an earlier start made, and logs the setup URL with it.
  */
-export async function openSetupState(settings: SetupStateSettings, options: { log: (message: string) => void }): Promise<SetupState> {
+export async function startSetupState(
+	settings: SetupStateSettings,
+	options: { log: (message: string) => void; healthPath: string },
+): Promise<SetupStateServer> {
 	const { githubUrl, apiUrl } = githubUrls({ apiUrl: settings.apiUrl });
 	const tokenFile = join(settings.dataDir, SETUP_TOKEN_FILE);
 	let token: string | undefined = await setupToken(tokenFile);
 	let finished = false;
 
-	async function answer(request: Request, apps: SetupAppStore): Promise<Response> {
-		const url = new URL(request.url);
+	const server = createServer((req, res) => {
+		handle(req, res).catch((error) => {
+			options.log(`Setup failed: ${(error as Error).message}`);
+			if (!res.headersSent) page(res, 500, "Setup failed", `<p>${escapeHtml((error as Error).message)}</p>`);
+		});
+	});
+
+	async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+		const url = new URL(req.url ?? "/", "http://localhost");
+		if (req.method === "GET" && url.pathname === options.healthPath) {
+			res
+				.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
+				.end(JSON.stringify({ status: "setup" }));
+			return;
+		}
+		if (url.pathname !== SETUP_PATH && url.pathname !== `${SETUP_PATH}/callback`) {
+			res.writeHead(503, { "content-type": "text/plain; charset=utf-8" }).end("Open Ship waits for setup: no GitHub App is set.");
+			return;
+		}
+		// The setup pages carry the Setup token and the app keys: no cache keeps them, and no link sends their URL on.
+		res.setHeader("cache-control", "no-store");
+		res.setHeader("referrer-policy", "no-referrer");
 		if (finished || token === undefined) {
-			return pageResponse(409, "Setup has ended", "<p>The GitHub App exists. Open Ship starts with it in a few seconds.</p>");
+			page(res, 409, "Setup has ended", "<p>The GitHub App exists. Restart the Instance to start Open Ship with it.</p>");
+			return;
 		}
 		if (url.pathname === SETUP_PATH) {
 			if (!sameSecret(url.searchParams.get("token"), token)) {
-				return pageResponse(403, "Setup token needed", "<p>Open the setup URL with the Setup token from the Instance log.</p>");
+				page(res, 403, "Setup token needed", "<p>Open the setup URL with the Setup token from the Instance log.</p>");
+				return;
 			}
-			// Stop before GitHub creates an app that the Instance cannot keep.
-			if (apps.missing !== undefined) return pageResponse(503, "Setup cannot keep the GitHub App", `<p>${escapeHtml(apps.missing)}</p>`);
-			return setupPage(request, url, token);
+			setupPage(req, res, url, token);
+			return;
 		}
 		const code = url.searchParams.get("code");
 		if (!sameSecret(url.searchParams.get("state"), stateOf(token)) || !code) {
-			return pageResponse(403, "Setup refused", "<p>The answer from GitHub does not belong to this setup. Start again from the setup URL in the Instance log.</p>");
+			page(res, 403, "Setup refused", "<p>The answer from GitHub does not belong to this setup. Start again from the setup URL in the Instance log.</p>");
+			return;
 		}
-		if (apps.missing !== undefined) return pageResponse(503, "Setup cannot keep the GitHub App", `<p>${escapeHtml(apps.missing)}</p>`);
 		finished = true;
 		let done: { body: string; created: string };
 		try {
-			done = await finish(code, apps);
+			done = await finish(code);
 		} catch (error) {
 			finished = false;
 			throw error;
@@ -142,20 +156,21 @@ export async function openSetupState(settings: SetupStateSettings, options: { lo
 		// The Setup token is gone before the answer goes out, so a client that reads the answer never finds it.
 		token = undefined;
 		await rm(tokenFile, { force: true });
+		page(res, 200, "GitHub App created", done.body);
 		options.log(done.created);
-		return pageResponse(200, "GitHub App created", done.body);
 	}
 
-	function setupPage(request: Request, url: URL, token: string): Response {
+	function setupPage(req: IncomingMessage, res: ServerResponse, url: URL, token: string): void {
 		const asked = url.searchParams.get("url")?.trim();
-		const publicUrl = (asked && /^https?:\/\//.test(asked) && URL.canParse(asked) ? asked : requestUrl(request)).replace(/\/+$/, "");
+		const publicUrl = (asked && /^https?:\/\//.test(asked) && URL.canParse(asked) ? asked : requestUrl(req)).replace(/\/+$/, "");
 		const org = url.searchParams.get("org")?.trim() || undefined;
 		const manifest = appManifest({
 			name: org ? `open-ship-${org}` : "open-ship",
 			publicUrl,
 			redirectUrl: `${publicUrl}${SETUP_PATH}/callback`,
 		});
-		return pageResponse(
+		page(
+			res,
 			200,
 			"Create the Open Ship GitHub App",
 			`<p>GitHub opens with the app settings filled in. GitHub sends webhooks to <code>${escapeHtml(publicUrl)}/webhooks/github</code>${
@@ -172,56 +187,49 @@ ${manifestForm(newAppUrl(githubUrl, org, stateOf(token)), manifest)}
 		);
 	}
 
-	/** Create the GitHub App from the code that GitHub sent, give it to `apps`, and return the page that says what comes next. */
-	async function finish(code: string, apps: SetupAppStore): Promise<{ body: string; created: string }> {
+	/** Create the GitHub App from the code that GitHub sent, write its keys, and return the page that says what comes next. */
+	async function finish(code: string): Promise<{ body: string; created: string }> {
 		const app = await exchangeCode(code, apiUrl);
+		const files = await writeAppKeys(settings.dataDir, app);
 		const installUrl = `${app.html_url}/installations/new`;
 		const install = `<p>Next, <a href="${escapeHtml(installUrl)}">install the app</a> on the Repos that Open Ship serves, and add each Repo to <code>repos:</code> in the Instance config.</p>`;
-		if (!(await apps.save(app))) {
+		const appDir = dirname(files.keyFile);
+		if (settings.target.kind === "file") {
+			await writeGitHubKeys(settings.target.path, { appId: app.id, files }, { dataDir: settings.dataDir });
 			return {
-				created: `GitHub created the app ${app.slug ?? app.id} (app ID ${app.id}), but the Instance has a GitHub App from an earlier setup and keeps that one.`,
-				body: `<p>The Instance has a GitHub App from an earlier setup and keeps it. Delete the new app on GitHub: <a href="${escapeHtml(app.html_url)}">${escapeHtml(app.html_url)}</a>.</p>`,
+				created: `Created the GitHub App ${app.slug ?? app.id} (app ID ${app.id}). Restart the Instance to start Open Ship with it.`,
+				body: `<p>Open Ship wrote the app keys to <code>${escapeHtml(appDir)}</code> and the <code>github</code> keys to <code>${escapeHtml(settings.target.path)}</code>. Restart the Instance to start Open Ship with the app.</p>${install}`,
 			};
 		}
 		return {
-			created: `Created the GitHub App ${app.slug ?? app.id} (app ID ${app.id}). Open Ship keeps it in the Instance aggregate and runs with it now, with no restart.`,
-			body: `<p>Open Ship keeps the app in the Instance aggregate, with its keys sealed with the sign-in key. Open Ship runs with the app now: no restart is needed, and the Instance config needs no <code>github</code> keys for it.</p>${install}`,
+			created: `Created the GitHub App ${app.slug ?? app.id} (app ID ${app.id}) in ${appDir}. Restart (redeploy) the Instance: it then reads the app from that folder.`,
+			body: `<p>Open Ship wrote the app ID and keys to <code>${escapeHtml(appDir)}</code>. Restart (redeploy) the Instance: it then reads the app from that folder, so the Instance config needs no <code>github</code> keys.</p>${install}`,
 		};
 	}
 
-	/** What the page says when the program gives it nowhere to keep a new app. */
-	const nowhere: SetupAppStore = {
-		missing: "This Instance program keeps no GitHub App from the setup page.",
-		save: async () => false,
-	};
-
+	await new Promise<void>((resolveListen, reject) => {
+		server.once("error", reject);
+		server.listen(settings.port, settings.host, () => {
+			server.off("error", reject);
+			resolveListen();
+		});
+	});
+	const address = server.address() as AddressInfo;
+	const host = address.family === "IPv6" ? `[${address.address}]` : address.address;
+	const url = `http://${host}:${address.port}`;
+	const base = settings.publicUrl ?? url;
+	options.log(
+		`No GitHub App is set, so Open Ship waits for setup. To create the GitHub App, open ${base}${SETUP_PATH}?token=${token} in a browser.` +
+			(settings.publicUrl ? "" : ` Use the public URL of the Instance in place of ${url}.`),
+	);
 	return {
-		async handle(request, apps = nowhere) {
-			let response: Response;
-			try {
-				response = await answer(request, apps);
-			} catch (error) {
-				options.log(`Setup failed: ${(error as Error).message}`);
-				response = pageResponse(500, "Setup failed", `<p>${escapeHtml((error as Error).message)}</p>`);
-			}
-			// The setup pages carry the Setup token and the app keys: no cache keeps them, and no link sends their URL on.
-			response.headers.set("cache-control", "no-store");
-			response.headers.set("referrer-policy", "no-referrer");
-			return response;
-		},
-		notice(serverUrl) {
-			const base = settings.publicUrl ?? serverUrl;
-			return (
-				`No GitHub App is set, so Open Ship waits for setup. To create the GitHub App, open ${base}${SETUP_PATH}?token=${token} in a browser.` +
-				(settings.publicUrl ? "" : ` Use the public URL of the Instance in place of ${serverUrl}.`)
-			);
-		},
+		url,
+		close: () =>
+			new Promise<void>((resolveClose) => {
+				server.close(() => resolveClose());
+				server.closeAllConnections();
+			}),
 	};
-}
-
-/** Whether `path` is the setup page or its callback. */
-export function isSetupPath(path: string): boolean {
-	return path === SETUP_PATH || path === `${SETUP_PATH}/callback`;
 }
 
 /** The Setup token in `file`, or a new one: 32 random bytes as hex, written with mode 0600. */
@@ -251,12 +259,20 @@ function sameSecret(given: string | null, expected: string): boolean {
 }
 
 /** The URL that the browser used, from the request host. A proxy in front of the Instance names the protocol. */
-function requestUrl(request: Request): string {
-	const first = (value: string | null) => value?.split(",")[0]?.trim() || undefined;
-	const url = new URL(request.url);
-	const proto = first(request.headers.get("x-forwarded-proto")) ?? url.protocol.replace(/:$/, "");
-	const host = first(request.headers.get("x-forwarded-host")) ?? request.headers.get("host") ?? url.host;
+function requestUrl(req: IncomingMessage): string {
+	const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value)?.split(",")[0]?.trim();
+	const proto = first(req.headers["x-forwarded-proto"]) ?? ("encrypted" in req.socket && req.socket.encrypted ? "https" : "http");
+	const host = first(req.headers["x-forwarded-host"]) ?? req.headers.host ?? "localhost";
 	return `${proto}://${host}`;
+}
+
+async function canWrite(path: string): Promise<boolean> {
+	try {
+		await access(path, constants.W_OK);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 function isMapping(value: unknown): value is Record<string, unknown> {

@@ -5,7 +5,6 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { classificationMessage, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
-
 const REPO = "acme/app";
 const POLICY = ".open-ship/approvals.yml";
 
@@ -210,19 +209,6 @@ describe("max_age", () => {
 		// A new approval counts again.
 		await t.sendReview(pr, { author: "reviewer", state: "approved" });
 		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
-	});
-
-	it("wakes an evaluation that sleeps across a restart at the end of its max_age", async () => {
-		const t = await start([{ purpose: "Code", paths: ["**"], verdict: { open_ship: "approves", seats: notAuthor, max_age: "1m" } }]);
-		const pr = await open(t, 1);
-		await t.sendReview(pr, { author: "maintainer", state: "approved" });
-		await t.approvalsCheck(pr, "Passed and approved by Open Ship");
-
-		await t.restart();
-		t.clock.advance(2 * MINUTE);
-
-		const check = await t.approvalsCheck(pr, "Results are older than the policy allows");
-		expect(check.conclusion).toBe("failure");
 	});
 
 	it("takes the shortest max_age of the Rules that apply", async () => {

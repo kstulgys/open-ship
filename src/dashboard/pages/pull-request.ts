@@ -1,6 +1,6 @@
 // The page of one pull request (`/pulls/<owner>/<repo>/<number>`), as a story: the Spend and a link to GitHub at the
 // top, then the Findings of the newest Review by Severity, then the Steward pushes, then all the Runs of the pull request.
-import type { Json } from "../../shared/json.ts";
+import type { Json } from "../../durable/durable.ts";
 import type { SpendTotal } from "../../spend/spend.ts";
 import { escapeHtml } from "../../shared/html.ts";
 import { layout, type PageContext } from "./layout.ts";
@@ -28,7 +28,6 @@ import {
 	timeTag,
 	viewRunButton,
 } from "./parts.ts";
-import { RunKind } from "../../runs/kinds.ts";
 
 export interface PullPageData {
 	repo: string;
@@ -59,7 +58,7 @@ function reviewCard(data: PullPageData, now: number): string {
 	const reviews = [...data.findings].sort((a, b) => (startedAt(b.run) ?? 0) - (startedAt(a.run) ?? 0));
 	const [newest, ...earlier] = reviews;
 	// A Review that is not over: it works now, or it waits for its next event.
-	const unfinishedReviews = data.runs.filter((r) => r.kind === RunKind.review && isUnfinished(r.status));
+	const unfinishedReviews = data.runs.filter((r) => r.workflow === "openship.review" && isUnfinished(r.status));
 	if (!newest && unfinishedReviews.length > 0)
 		return card({
 			title: "Review",

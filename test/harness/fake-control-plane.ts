@@ -28,10 +28,9 @@ export class FakeControlPlane {
 	/** The broker URL, with a path, as a Control plane can serve the broker under one. */
 	url = "";
 
-	/** Start the server on `host`; a container on Docker reaches it only on an address other than 127.0.0.1. */
-	static async start(host = "127.0.0.1"): Promise<FakeControlPlane> {
+	static async start(): Promise<FakeControlPlane> {
 		const plane = new FakeControlPlane();
-		await plane.#listen(host);
+		await plane.#listen();
 		return plane;
 	}
 
@@ -52,7 +51,7 @@ export class FakeControlPlane {
 		if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
 
-	async #listen(host: string): Promise<void> {
+	async #listen(): Promise<void> {
 		this.#server = createServer((req, res) => {
 			const send = (status: number, body: unknown) =>
 				res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -60,7 +59,7 @@ export class FakeControlPlane {
 				.then(({ status, body }) => send(status, body))
 				.catch((error: unknown) => send(500, { message: String(error) }));
 		});
-		await new Promise<void>((resolve) => this.#server!.listen(0, host, resolve));
+		await new Promise<void>((resolve) => this.#server!.listen(0, "127.0.0.1", resolve));
 		this.url = `http://127.0.0.1:${(this.#server.address() as AddressInfo).port}/github`;
 	}
 

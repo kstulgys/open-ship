@@ -4,7 +4,6 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 import { pullRequestReviewPayload } from "./harness/webhooks.ts";
 
-
 const REPO = "acme/app";
 
 function sha(word: string): string {

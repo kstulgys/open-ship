@@ -4,7 +4,6 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { type ToolResultSeen, toolResults, userText } from "./harness/scripted-models.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
-
 const REPO = "acme/app";
 const FILE = "src/big.ts";
 

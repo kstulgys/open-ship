@@ -1,13 +1,12 @@
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
+import { type Browser, connectPersonalSignIn, DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { classificationMessage, findingsMessage, type ScriptedRole } from "./harness/scripted-models.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
 // Each Run gets a Payer when it starts: the opener of the pull request for automatic Runs, and the person who started
 // a Steward session for every round of it. A pull request that a bot opened has no Payer.
-
 
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 const ENV = { ...DASHBOARD_ENV, ...SIGN_IN_KEY };
@@ -66,9 +65,12 @@ async function start(): Promise<TestInstance> {
 	return instance;
 }
 
-/** Connect a "scripted-sub" sign-in of `login` with the code `login`. */
+/** Sign \`login\` in to the dashboard and connect a "scripted-sub" sign-in with the code \`login\`. */
 async function connect(open: TestInstance, login: string): Promise<void> {
-	await open.connectPersonalSignIn(login, "scripted-sub");
+	open.forge.addOrgMember("acme", login);
+	const { status, browser } = await signIn(open, login);
+	expect(status).toBe(302);
+	await connectPersonalSignIn(browser as Browser, "scripted-sub", login);
 }
 
 /** A pull request on a real git repository, for the Steward. */

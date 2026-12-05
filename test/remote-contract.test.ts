@@ -8,7 +8,6 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
 import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
-
 const ENABLED = process.env.OPEN_SHIP_REMOTE_CONTRACT === "1";
 const URL = (process.env.OPEN_SHIP_REMOTE_URL ?? "").replace(/\/+$/, "");
 const TOKEN = process.env.REMOTE_SANDBOX_TOKEN ?? "";

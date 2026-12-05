@@ -6,8 +6,6 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { candidateOf, verdictMessage } from "./harness/scripted-models.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
-
-
 const SIGN_IN_KEY = { OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" };
 const ENV = { ...DASHBOARD_ENV, ...SIGN_IN_KEY };
 
@@ -131,7 +129,7 @@ describe("My AI subscription", () => {
 describe("Command Review on a Personal sign-in", () => {
 	it("calls the model of the personal map on the commenter's sign-in", async () => {
 		const open = await start();
-		await open.connectPersonalSignIn("alice", "scripted-sub");
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
 
 		await commandReview(open, 1, "alice");
 
@@ -143,7 +141,7 @@ describe("Command Review on a Personal sign-in", () => {
 
 	it("uses the Instance Credential for a Member with no Personal sign-in", async () => {
 		const open = await start();
-		await open.connectPersonalSignIn("alice", "scripted-sub");
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
 
 		await commandReview(open, 2, "bob");
 
@@ -153,7 +151,7 @@ describe("Command Review on a Personal sign-in", () => {
 
 	it("uses the Instance Credential for a role with no model for the provider of the sign-in", async () => {
 		const open = await start();
-		await open.connectPersonalSignIn("alice", "scripted-sub-b", "alice-b");
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub-b", "alice-b");
 		open.lens.replyWithFindings([{ path: "src/sum.ts", line: 2, body: "The total starts at 1." }]);
 		open.subscriptionB.fallback((context) => verdictMessage(candidateOf(context), "confirmed"));
 
@@ -166,18 +164,20 @@ describe("Command Review on a Personal sign-in", () => {
 		expect(open.forge.reviews("acme/app", 3)[0]!.comments).toMatchObject([{ path: "src/sum.ts", line: 2 }]);
 	});
 
-	it("keeps no token or pasted code of a Member's sign-in in plain text in the data folder", async () => {
+	it("keeps each Member's sign-in in a separate file, with no token or pasted code in plain text", async () => {
 		const open = await start();
-		await open.connectPersonalSignIn("alice", "scripted-sub", "alice-pasted");
-		await open.connectPersonalSignIn("bob", "scripted-sub", "bob-pasted");
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice-pasted");
+		await connectPersonalSignIn(await member(open, "bob"), "scripted-sub", "bob-pasted");
 
 		await commandReview(open, 4, "alice");
 		await commandReview(open, 5, "bob");
 
 		expect(open.subscription.accessTokens).toEqual(["access-alice-pasted", "access-bob-pasted"]);
-		// The Instance program seals each sign-in into the Instance aggregate: the data folder holds no sign-in file.
-		const files = (await readdir(open.dataDir, { recursive: true }).catch(() => [])).map(String);
-		expect(files.filter((f) => f.startsWith("personal-sign-ins"))).toEqual([]);
+		const files = (await readdir(open.dataDir, { recursive: true })).map(String);
+		expect(files.filter((f) => f.startsWith("personal-sign-ins/")).sort()).toEqual([
+			"personal-sign-ins/alice.enc",
+			"personal-sign-ins/bob.enc",
+		]);
 		for (const name of files) {
 			const bytes = await readFile(join(open.dataDir, name)).catch(() => Buffer.alloc(0));
 			for (const secret of ["alice-pasted", "bob-pasted"]) expect(bytes.includes(secret), `${name} holds ${secret}`).toBe(false);
@@ -189,7 +189,7 @@ describe("Command Review on a Personal sign-in", () => {
 			personalSignIns(c);
 			c.model_roles.verifier.personal = { "scripted-sub": "scripted" };
 		});
-		await open.connectPersonalSignIn("alice", "scripted-sub");
+		await connectPersonalSignIn(await member(open, "alice"), "scripted-sub", "alice");
 		const pr = open.forge.addPullRequest({ repo: "acme/app", number: 6 });
 		const held = open.subscription.hold();
 		await open.sendComment(pr, "@open-ship review", { author: "alice" });

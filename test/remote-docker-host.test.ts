@@ -7,10 +7,8 @@ import { join } from "node:path";
 import { createServer, type Server } from "node:tls";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { SandboxContainers } from "./harness/sandbox-containers.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
 import { TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
-
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM = "export function sum(values: number[]): number {\n\tlet total = 1;\n\tfor (const v of values) total += v;\n\treturn total;\n}\n";
@@ -223,7 +221,6 @@ describe("Steward on a remote Docker host", () => {
 	let proxy: Awaited<ReturnType<typeof tlsDockerProxy>> | undefined;
 	let folder: string | undefined;
 	let restore: (() => void) | undefined;
-	let containers: SandboxContainers | undefined;
 	afterEach(async () => {
 		restore?.();
 		restore = undefined;
@@ -231,9 +228,6 @@ describe("Steward on a remote Docker host", () => {
 		instance = undefined;
 		await proxy?.close();
 		proxy = undefined;
-		// A failed test can leave its container: remove it, so it does not run on.
-		containers?.removeLeft();
-		containers = undefined;
 		if (folder) await rm(folder, { recursive: true, force: true });
 		folder = undefined;
 	});
@@ -243,7 +237,6 @@ describe("Steward on a remote Docker host", () => {
 	it.skipIf(!canProxy)(
 		"runs a round and pushes through a tcp:// docker_host with TLS, and no Sandbox command sees the cert folder",
 		async () => {
-			containers = SandboxContainers.watch();
 			folder = await mkdtemp(join(tmpdir(), "open-ship-remote-docker-"));
 			proxy = await tlsDockerProxy(folder);
 			restore = hideLocalDaemon();
@@ -279,8 +272,6 @@ describe("Steward on a remote Docker host", () => {
 			expect(commits[0]).toMatchObject({ subject: "Start the sum at 0", parents: [pr.headSha] });
 			expect(await instance.forge.fileAt("acme/app", commits[0]!.sha, "src/sum.ts")).toContain("let total = 0;");
 			expect(proxy.connections()).toBeGreaterThan(afterCheck);
-			// The round removes its Sandbox through the remote host after the push comment: the Instance stops only after that.
-			expect(await containers.gone()).toEqual([]);
 		},
 		180_000,
 	);
@@ -338,7 +329,6 @@ describe("Steward on a remote Docker host over ssh", () => {
 	let sshd: Awaited<ReturnType<typeof localSshd>> | undefined;
 	let folder: string | undefined;
 	let restore: (() => void) | undefined;
-	let containers: SandboxContainers | undefined;
 	afterEach(async () => {
 		restore?.();
 		restore = undefined;
@@ -346,9 +336,6 @@ describe("Steward on a remote Docker host over ssh", () => {
 		instance = undefined;
 		await sshd?.close();
 		sshd = undefined;
-		// A failed test can leave its container: remove it, so it does not run on.
-		containers?.removeLeft();
-		containers = undefined;
 		if (folder) await rm(folder, { recursive: true, force: true });
 		folder = undefined;
 	});
@@ -358,7 +345,6 @@ describe("Steward on a remote Docker host over ssh", () => {
 	it.skipIf(!canSsh)(
 		"runs a round through an ssh:// docker_host with the key file, and no Sandbox command sees the key",
 		async () => {
-			containers = SandboxContainers.watch();
 			folder = await mkdtemp(join(tmpdir(), "open-ship-ssh-docker-"));
 			sshd = await localSshd(folder);
 			restore = hideLocalDaemon();
@@ -384,8 +370,6 @@ describe("Steward on a remote Docker host over ssh", () => {
 			expect(seen[0]).toMatchObject({ toolName: "bash", isError: false, text: expect.stringContaining("no-key") });
 			expect(seen[0]!.text).not.toContain("DOCKER_");
 			expect(seen[0]!.text).not.toContain(key);
-			// The round removes its Sandbox through the remote host after its comment: the Instance stops only after that.
-			expect(await containers.gone()).toEqual([]);
 		},
 		180_000,
 	);

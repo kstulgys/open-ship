@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { type FakePullRequest, OPEN_SHIP_LOGIN } from "./harness/fake-forge.ts";
 import { TestInstance } from "./harness/test-instance.ts";
 
-
 // The readers of the Review result module, after real Reviews with scripted Lenses. Each test asserts what a reader
 // gives, not the Check text or a record.
 
@@ -295,4 +294,3 @@ describe("The recorded result of a Review Run", () => {
 		expect(await t.reviewRunResult(t.reviewRunName(pr))).toEqual({ findings: null, resolvedThreads: 0 });
 	});
 });
-

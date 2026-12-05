@@ -12,8 +12,6 @@ export interface DriverFixture {
 	addHalfMade(id: string): Promise<void>;
 	/** From now on, the platform reports the network on for every Sandbox. Only for a driver that enforces the network. */
 	reportNetworkOn(): void;
-	/** From now on, the platform holds at most `count` Sandboxes. Absent for a platform with no Sandbox limit. */
-	limitSandboxes?(count: number): void;
 	dispose(): Promise<void>;
 }
 

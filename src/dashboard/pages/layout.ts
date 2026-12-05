@@ -2,7 +2,7 @@
 // the nav and the avatar menu) over one content column. A sign-in or error page gets the status layout: the mark over
 // one centred card with a title, one sentence and one button. Both link the stylesheet and the mark from the asset route.
 import { escapeHtml } from "../../shared/html.ts";
-import { ASSETS, markSvg } from "../assets.ts";
+import { ASSETS, MARK_SVG } from "../assets.ts";
 import { buttonClass, type ButtonVariant, icon, type IconName } from "./parts.ts";
 
 /** What the shell of a signed-in page shows about the person and the Instance. */
@@ -38,10 +38,7 @@ export interface ShellPage {
 	readonly script?: string;
 }
 
-/** The mark in the top bar, 24 pixels wide. */
-function markIcon(): string {
-	return markSvg().replace("<svg ", '<svg width="24" height="24" aria-hidden="true" focusable="false" ');
-}
+const MARK = MARK_SVG.replace("<svg ", '<svg width="24" height="24" aria-hidden="true" focusable="false" ');
 
 /** The HTML document around a page: the stylesheet and the mark as the favicon. */
 function documentHtml(title: string, bodyClass: string, body: string): string {
@@ -50,7 +47,7 @@ function documentHtml(title: string, bodyClass: string, body: string): string {
 
 /** The Open Ship mark: the ship and the name. With `href`, a link. */
 function mark(href?: string): string {
-	const inner = `${markIcon()}<span>Open Ship</span>`;
+	const inner = `${MARK}<span>Open Ship</span>`;
 	return href ? `<a class="mark" href="${href}">${inner}</a>` : `<span class="mark">${inner}</span>`;
 }
 

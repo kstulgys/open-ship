@@ -82,8 +82,8 @@ export function resolveEnvironment(settings: Settings, descriptor: EnvironmentDe
 }
 
 /**
- * The Sandbox environment of the workspace of an agent, with the values of now. `value` is the descriptor that the
- * durable workspace document keeps. Throws a clear error when the document has no descriptor, as a workspace from before the
+ * The Sandbox environment of a subagent's workspace, with the values of now. `value` is the descriptor that the durable
+ * workspace document keeps. Throws a clear error when the document has no descriptor, as a workspace from before the
  * descriptor has none, and when `resolveEnvironment` throws.
  */
 export function resolveWorkspaceEnvironment(settings: Settings, value: unknown): SandboxEnvironment {

@@ -4,7 +4,6 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { findingsMessage, type ScriptedContext, toolNames, toolResults } from "./harness/scripted-models.ts";
 import { type ConfigObject, TestInstance } from "./harness/test-instance.ts";
 
-
 const SEVERITY_LINE = /<!-- open-ship-severity: (\{.*\}) -->$/;
 
 function level(name: string, edit?: (config: ConfigObject) => void) {
@@ -373,5 +372,24 @@ describe("Review pipeline", () => {
 		});
 	});
 
-});
+	it("finishes a Review cut off during verification, with one Check and one review", async () => {
+		instance = await TestInstance.start(level("standard"));
+		instance.forge.setRepoConfig("acme/app", { review: { trigger: "once" } });
+		const pr = instance.forge.addPullRequest({ repo: "acme/app", number: 30 });
+		instance.lens.findingsByLens({
+			general: [{ path: "src/sum.ts", line: 2, severity: "important", body: "The total starts at 1." }],
+		});
+		const verifying = instance.verifier.hang();
+		await instance.sendPullRequest("opened", pr);
+		await verifying.reached;
 
+		await instance.stop();
+		await instance.boot();
+		await instance.reviewCompleted(pr);
+
+		expect(instance.forge.checks("acme/app")).toHaveLength(1);
+		const reviews = instance.forge.reviews("acme/app", 30);
+		expect(reviews).toHaveLength(1);
+		expect(reviews[0]!.comments).toMatchObject([{ path: "src/sum.ts", line: 2 }]);
+	});
+});

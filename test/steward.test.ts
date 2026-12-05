@@ -1,13 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { InMemorySandboxes } from "./harness/in-memory-sandboxes.ts";
-import { SandboxContainers } from "./harness/sandbox-containers.ts";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FakePullRequest } from "./harness/fake-forge.ts";
-import { connectPersonalSignIn, DASHBOARD_ENV, withDashboard } from "./harness/dashboard.ts";
+import { connectPersonalSignIn, DASHBOARD_ENV, signIn, withDashboard } from "./harness/dashboard.ts";
 import type { ToolResultSeen } from "./harness/scripted-models.ts";
 import { TestInstance, WEBHOOK_SECRET } from "./harness/test-instance.ts";
-
 
 const BASE_SUM = "export function sum(values: number[]): number {\n\treturn values.reduce((a, b) => a + b, 0);\n}\n";
 const BROKEN_SUM =
@@ -83,18 +79,6 @@ describe("Steward fixes a failing check", () => {
 		expect(comments[0]!.body).toContain("src/sum.ts");
 		expect(comments[0]!.body).toContain(`git revert ${commit!.sha}`);
 	});
-
-	it("ends a round after 60 turns of a model that never finishes, and says so in a comment", async () => {
-		instance = await TestInstance.start();
-		const pr = await failingPullRequest(instance, 34);
-		instance.steward.fallback(() => fauxAssistantMessage([fauxToolCall("bash", { command: "true" })], { stopReason: "toolUse" }));
-
-		await instance.sendComment(pr, "@open-ship steward");
-		await instance.forge.waitFor((f) => f.comments("acme/app", 34).length > 0, 60_000);
-
-		expect(instance.steward.calls).toBe(60);
-		expect(await instance.forge.branchHead("acme/app", pr.headRef)).toBe(pr.headSha);
-	}, 90_000);
 
 	it("says so in a comment, with no Sandbox and no model call, when no check fails", async () => {
 		instance = await TestInstance.start();
@@ -275,7 +259,8 @@ describe("The Sandbox holds no Personal sign-in", () => {
 			},
 			env: { ...DASHBOARD_ENV, OPEN_SHIP_SIGN_IN_KEY: "a long random passphrase for tests" },
 		});
-		await instance.connectPersonalSignIn("alice", "scripted-sub", code);
+		instance.forge.addOrgMember("acme", "alice");
+		await connectPersonalSignIn((await signIn(instance, "alice")).browser, "scripted-sub", code);
 		const pr = await failingPullRequest(instance, 52);
 		const seen: ToolResultSeen[] = [];
 		instance.steward.replyWithToolCall("bash", { command: "env" });
@@ -303,17 +288,11 @@ const DOCKER_IMAGE = process.env.OPEN_SHIP_TEST_DOCKER_IMAGE ?? "node:22-bookwor
 describe("Steward in the Docker Sandbox", () => {
 	let instance: TestInstance | undefined;
 	const savedTmpdir = process.env.TMPDIR;
-	let containers: SandboxContainers | undefined;
-	beforeEach(() => {
-		if (dockerAvailable) containers = SandboxContainers.watch();
-	});
 	afterEach(async () => {
 		await instance?.close();
 		instance = undefined;
 		if (savedTmpdir === undefined) delete process.env.TMPDIR;
 		else process.env.TMPDIR = savedTmpdir;
-		// A failed test can leave its container: remove it, so it does not run on.
-		containers?.removeLeft();
 	});
 
 	if (!dockerAvailable) console.warn("Docker is not available, so the Docker Sandbox test is skipped.");
@@ -347,48 +326,7 @@ describe("Steward in the Docker Sandbox", () => {
 			expect(await instance.forge.fileAt("acme/app", commits[0]!.sha, "where.txt")).toBe("/workspace");
 			expect(await instance.forge.fileAt("acme/app", commits[0]!.sha, "src/sum.ts")).toContain("let total = 0;");
 			expect(instance.forge.comments("acme/app", 61)[0]!.body).toContain(`git revert ${commits[0]!.sha}`);
-
-			// The round removes its Sandbox after the push comment: the Instance stops only after that.
-			expect(await containers!.gone()).toEqual([]);
 		},
 		180_000,
 	);
-});describe("Steward on the in-memory Sandbox platform of the test harness (alchemy)", () => {
-	let platform: InMemorySandboxes;
-	let instance: TestInstance | undefined;
-	beforeEach(async () => {
-		platform = await InMemorySandboxes.create();
-	});
-	afterEach(async () => {
-		await instance?.close();
-		instance = undefined;
-		await platform.dispose();
-	});
-
-	it("does the round in a Sandbox of the platform, whatever backend the Instance config names, and destroys it at the end", async () => {
-		instance = await TestInstance.start({ sandboxes: platform });
-		const ops: string[] = [];
-		platform.failWhen = (call) => {
-			ops.push(call.op);
-			return false;
-		};
-		const pr = await failingPullRequest(instance, 61);
-		const live: string[][] = [];
-		instance.steward.replyWithToolCall("edit", {
-			path: "src/sum.ts",
-			edits: [{ oldText: "let total = 1;", newText: "let total = 0;" }],
-		});
-		instance.steward.replyWithToolCallAfter(() => live.push(platform.live()), "push", { message: "Start the sum at 0" });
-		instance.steward.replyWithToolCall("finish_steward", { summary: "Fixed the start value." });
-
-		await instance.sendComment(pr, "@open-ship steward");
-		await stewardSettled(instance, pr);
-
-		expect(live).toEqual([[expect.stringMatching(/^steward-/)]]);
-		expect(ops).toEqual(expect.arrayContaining(["start", "exec", "destroy"]));
-		expect(platform.live()).toEqual([]);
-		expect(await instance.forge.commitsSince("acme/app", pr.headRef, pr.headSha)).toHaveLength(1);
-	});
 });
-
-

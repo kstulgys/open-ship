@@ -1,4 +1,4 @@
-// The dashboard: the HTTP pages and the WebSocket live view of an Instance. A person signs in with GitHub OAuth through the
+// The dashboard: an HTTP and WebSocket server in the Instance process. A person signs in with GitHub OAuth through the
 // GitHub App, or through a trusted proxy in front of the Instance. The proxy names the person's GitHub login in a
 // signed header. With GitHub sign-in, only members of the organization that the Instance config names can sign in.
 // A Member sees the Runs of the Repos they can read, a live view of each Run, Findings, Steward pushes, Spend and
@@ -6,23 +6,20 @@
 // a Member connects and disconnects their own Personal sign-in on "My AI subscription". Each of those writes needs a CSRF
 // token. With GitHub sign-in, the token belongs to the session cookie. With proxy sign-in, it belongs to the login and
 // stops working after one hour.
-//
-// The dashboard answers web requests (`Request` in, `Response` out), so the Instance program serves it from its HTTP
-// API.
 import { randomBytes } from "node:crypto";
-import { type Clock, SYSTEM_CLOCK } from "../shared/clock.ts";
-import type { Json } from "../shared/json.ts";
-import { type RunSummary, type RunView, type RunWatch } from "../runs/views.ts";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
+import { type Clock, type Json, type RunSummary, type RunView, type RunWatch, SYSTEM_CLOCK } from "../durable/durable.ts";
 import type { Forge, ForgeSignIn } from "../forge/forge.ts";
 import { connectsRepo, type DashboardSettings, type PersonalFallback, personalFallback } from "../instance-config/instance-config.ts";
 import type { PersonalSignIns } from "../models/models.ts";
 import { SEVERITIES, type Severity } from "../review/findings.ts";
-import { readReviewRunResult, type ReviewRecords } from "../review/result.ts";
-import type { SetupScriptRun } from "../steward/setup-record.ts";
-import { monthOf, SPEND_AGENTS, type SpendFilter, type SpendTotal } from "../spend/spend.ts";
+import { readFindingsRecord, readReviewRunResult } from "../review/result.ts";
+import { readSetupScripts } from "../steward/setup-record.ts";
+import { monthOf, SPEND_AGENTS, type SpendLedger, type SpendTotal } from "../spend/spend.ts";
 import { escapeHtml } from "../shared/html.ts";
 import { ConnectFlows } from "./connect-flows.ts";
-import { ASSET_PREFIX } from "./assets.ts";
+import { ASSET_PREFIX, serveAsset } from "./assets.ts";
 import { layout, type PageContext } from "./pages/layout.ts";
 import { type MyAiSubscriptionData, renderMyAiSubscription } from "./pages/my-ai-subscription.ts";
 import { renderPull } from "./pages/pull-request.ts";
@@ -41,37 +38,24 @@ import {
 } from "./pages/status.ts";
 import { checkProxyCsrf, PROXY_SIGN_IN_HEADER, proxyCsrfToken, readProxySignIn } from "./proxy-sign-in.ts";
 import { cookie, readCookies, SESSION_COOKIE, SESSION_SECONDS, SessionKeys, type SessionUser, STATE_COOKIE } from "./session.ts";
-import { assetResponse } from "./assets.ts";
-import { RunKind } from "../runs/kinds.ts";
+import { acceptWebSocket, refuseUpgrade, type WebSocketConnection } from "./websocket.ts";
 
-/** What the dashboard reads of the Runs of the Instance. */
+/** What the dashboard reads from the Durable runtime. */
 export interface DashboardRuns {
 	listRuns(): Promise<RunSummary[]>;
 	watchRun(name: string, listener: (view: RunView) => void): Promise<RunWatch | undefined>;
-	/** What each Review Run recorded: its Findings and the threads that it resolved. */
-	readonly reviews: Pick<ReviewRecords, "findings" | "resolved">;
-	/** The setup scripts of the rounds of a Steward session, by its Run name, in round order. */
-	setupScripts(runName: string): Promise<readonly SetupScriptRun[]>;
-}
-
-/** The Spend as the dashboard reads it: the Instance aggregate as it is now. */
-export interface DashboardSpend {
-	run(runName: string): SpendTotal;
-	total(filter?: SpendFilter): SpendTotal;
-	month(): string;
+	readRecord(key: string): Promise<Json>;
 }
 
 export interface DashboardOptions {
 	readonly settings: DashboardSettings;
-	/** The key, in hex, that signs the session cookies: the same on each start and each node of the Instance. */
-	readonly sessionKey: () => Promise<string>;
+	readonly dataDir: string;
 	/** Connected Repos, `owner/name` or `owner/*` in lower case. */
 	readonly repos: readonly string[];
 	readonly forge: Pick<Forge, "getPermission" | "listComments">;
 	readonly signIn: ForgeSignIn;
 	readonly runs: DashboardRuns;
-	/** The Spend as it is now. Each request reads it once. */
-	readonly spend: () => Promise<DashboardSpend>;
+	readonly spend: Pick<SpendLedger, "run" | "total" | "month">;
 	readonly log: (message: string, error?: unknown) => void;
 	/** Personal sign-ins, with the fallback of the Instance config; without it, there is no "My AI subscription" page. */
 	readonly personal?: { readonly signIns: PersonalSignIns } & PersonalFallback;
@@ -79,23 +63,11 @@ export interface DashboardOptions {
 	readonly clock?: Clock;
 }
 
-/** A live view connection: a WebSocket that the server only sends text on. */
-export interface LiveConnection {
-	send(text: string): void;
-	/** Send a close frame and end the connection. */
-	close(code?: number): void;
-	/** Resolves when the connection is closed, from either side. */
-	readonly closed: Promise<void>;
-}
-
 export interface Dashboard {
 	/** Answer a dashboard request. */
-	fetch(request: Request): Promise<Response>;
-	/**
-	 * Check a request for the live Run view. The answer is a refusal to send back, such as 404 for a Run that the person
-	 * cannot read, or the function that serves the view on the connection after the WebSocket handshake.
-	 */
-	live(request: Request): Promise<Response | ((connection: LiveConnection) => Promise<void>)>;
+	handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
+	/** Answer a WebSocket upgrade for the live Run view. */
+	upgrade(req: IncomingMessage, socket: Duplex): void;
 	/** Close every live view. */
 	close(): Promise<void>;
 }
@@ -116,11 +88,11 @@ const STATE_SECONDS = 600;
 const PUSH_MARKER = /<!-- open-ship-steward: (.+?) push ([0-9a-f]{7,64}) -->/;
 
 export async function createDashboard(options: DashboardOptions): Promise<Dashboard> {
-	const { settings, forge, runs } = options;
-	const keys = SessionKeys.fromHex(await options.sessionKey());
+	const { settings, forge, runs, spend } = options;
+	const keys = await SessionKeys.open(options.dataDir);
 	const secure = settings.publicUrl?.startsWith("https://") ?? false;
 	const permissions = new Map<string, { readable: boolean; at: number }>();
-	const watchers = new Set<{ connection: LiveConnection; watch?: RunWatch }>();
+	const live = new Set<{ connection: WebSocketConnection; watch?: RunWatch }>();
 	const personal = options.personal;
 	const clock = options.clock ?? SYSTEM_CLOCK;
 	const flows = personal && new ConnectFlows(personal.signIns, clock);
@@ -166,13 +138,13 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	}
 
 	/** The signed-in user: from the proxy header with proxy sign-in, else from the session cookie. */
-	function userOf(request: Request): SessionUser | undefined {
-		if (proxy) return readProxySignIn(request.headers.get(PROXY_SIGN_IN_HEADER) ?? undefined, proxy.secret, clock.now());
-		return keys.read(sessionOf(request));
+	function userOf(req: IncomingMessage): SessionUser | undefined {
+		if (proxy) return readProxySignIn(req.headers[PROXY_SIGN_IN_HEADER], proxy.secret, clock.now());
+		return keys.read(sessionOf(req));
 	}
 
-	function sessionOf(request: Request): string | undefined {
-		return readCookies(request.headers.get("cookie") ?? undefined).get(SESSION_COOKIE);
+	function sessionOf(req: IncomingMessage): string | undefined {
+		return readCookies(req.headers.cookie).get(SESSION_COOKIE);
 	}
 
 	/**
@@ -180,35 +152,35 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	 * cookie) to the login and a time window. A cross-site page cannot read the token, so it cannot send a write in the
 	 * person's name.
 	 */
-	function csrfToken(request: Request, user: SessionUser): string {
-		return proxy ? proxyCsrfToken(keys, user.login, clock.now()) : keys.csrf(sessionOf(request) ?? "");
+	function csrfToken(req: IncomingMessage, user: SessionUser): string {
+		return proxy ? proxyCsrfToken(keys, user.login, clock.now()) : keys.csrf(sessionOf(req) ?? "");
 	}
 
-	function checkCsrf(request: Request, user: SessionUser, token: string | null | undefined): boolean {
-		return proxy ? checkProxyCsrf(keys, user.login, token, clock.now()) : keys.checkCsrf(sessionOf(request), token);
+	function checkCsrf(req: IncomingMessage, user: SessionUser, token: string | null | undefined): boolean {
+		return proxy ? checkProxyCsrf(keys, user.login, token, clock.now()) : keys.checkCsrf(sessionOf(req), token);
 	}
 
-	function callbackUrl(request: Request): string {
-		const base = settings.publicUrl ?? `http://${request.headers.get("host") ?? "localhost"}`;
+	function callbackUrl(req: IncomingMessage): string {
+		const base = settings.publicUrl ?? `http://${req.headers.host ?? "localhost"}`;
 		return `${base}/auth/callback`;
 	}
 
-	function withSpend(spend: DashboardSpend, run: RunSummary): RunSummary & { spend: SpendTotal } {
+	function withSpend(run: RunSummary): RunSummary & { spend: SpendTotal } {
 		return { ...run, spend: spend.run(run.name) };
 	}
 
 	async function findingsOf(run: RunSummary): Promise<Json> {
-		return run.kind === RunKind.review ? await runs.reviews.findings(run.name) : null;
+		return run.workflow === "openship.review" ? await readFindingsRecord((key) => runs.readRecord(key), run.name) : null;
 	}
 
 	/** The Review numbers of one Repo, from its Review Runs. The average cost counts only the Reviews with a cost. */
-	async function reviewStats(spend: DashboardSpend, repo: string, reviews: readonly RunSummary[]): Promise<ReviewStats> {
+	async function reviewStats(repo: string, reviews: readonly RunSummary[]): Promise<ReviewStats> {
 		const findings = Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as Record<Severity, number>;
 		let resolved = 0;
 		let cost = 0;
 		let costed = 0;
 		for (const run of reviews) {
-			const result = await readReviewRunResult(runs.reviews, run.name);
+			const result = await readReviewRunResult((key) => runs.readRecord(key), run.name);
 			for (const finding of result.findings ?? []) findings[finding.severity] += 1;
 			resolved += result.resolvedThreads;
 			const spent = spend.run(run.name).cost;
@@ -234,68 +206,82 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		return pushes;
 	}
 
-	async function route(request: Request, url: URL): Promise<Response> {
-		const json = (request.headers.get("accept") ?? "").includes("application/json");
-		const send = (status: number, data: unknown, html: () => string): Response =>
-			json
-				? new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } })
-				: new Response(html(), { status, headers: htmlHeaders() });
+	async function route(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+		const json = (req.headers.accept ?? "").includes("application/json");
+		const send = (status: number, data: unknown, html: () => string) => {
+			if (json) {
+				res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(JSON.stringify(data));
+			} else {
+				res.writeHead(status, htmlHeaders()).end(html());
+			}
+		};
 		const path = url.pathname;
 
 		// The assets hold no data, so they need no sign-in.
-		if (path.startsWith(ASSET_PREFIX)) return assetResponse(path);
+		if (path.startsWith(ASSET_PREFIX)) {
+			serveAsset(res, path);
+			return;
+		}
 		if (github && path === "/auth/login") {
 			const state = randomBytes(16).toString("hex");
-			const location = options.signIn.authorizeUrl({ clientId: github.clientId, state, redirectUri: callbackUrl(request) });
-			return new Response(null, { status: 302, headers: { location, "set-cookie": cookie(STATE_COOKIE, state, { maxAge: STATE_SECONDS, secure }) } });
+			const location = options.signIn.authorizeUrl({ clientId: github.clientId, state, redirectUri: callbackUrl(req) });
+			res.writeHead(302, { location, "set-cookie": cookie(STATE_COOKIE, state, { maxAge: STATE_SECONDS, secure }) }).end();
+			return;
 		}
 		if (github && path === "/auth/callback") {
 			const state = url.searchParams.get("state");
 			const code = url.searchParams.get("code");
-			const expected = readCookies(request.headers.get("cookie") ?? undefined).get(STATE_COOKIE);
+			const expected = readCookies(req.headers.cookie).get(STATE_COOKIE);
 			if (!state || !code || !expected || state !== expected) {
-				return new Response(signInFailedPage("The answer from GitHub does not belong to this sign-in."), { status: 400, headers: htmlHeaders() });
+				res.writeHead(400, htmlHeaders()).end(signInFailedPage("The answer from GitHub does not belong to this sign-in."));
+				return;
 			}
 			const clearState = cookie(STATE_COOKIE, "", { maxAge: 0, secure });
 			const user = await options.signIn.signIn({
 				clientId: github.clientId,
 				clientSecret: github.clientSecret,
 				code,
-				redirectUri: callbackUrl(request),
+				redirectUri: callbackUrl(req),
 				organization: github.organization,
 			});
 			if (!user) {
-				return new Response(signInFailedPage("GitHub refused the sign-in code."), { status: 400, headers: { ...htmlHeaders(), "set-cookie": clearState } });
+				res.writeHead(400, { ...htmlHeaders(), "set-cookie": clearState }).end(signInFailedPage("GitHub refused the sign-in code."));
+				return;
 			}
 			if (user.membership !== "member") {
 				const page =
 					user.membership === "not-member"
 						? notMemberPage(user.login, github.organization, settings.homeUrl)
 						: membershipNotConfirmedPage(user.login, github.organization);
-				return new Response(page, { status: 403, headers: { ...htmlHeaders(), "set-cookie": clearState } });
+				res.writeHead(403, { ...htmlHeaders(), "set-cookie": clearState }).end(page);
+				return;
 			}
-			const headers = new Headers({ location: "/" });
-			headers.append("set-cookie", clearState);
-			headers.append("set-cookie", cookie(SESSION_COOKIE, keys.issue(user), { maxAge: SESSION_SECONDS, secure }));
-			return new Response(null, { status: 302, headers });
+			res
+				.writeHead(302, {
+					location: "/",
+					"set-cookie": [clearState, cookie(SESSION_COOKIE, keys.issue(user), { maxAge: SESSION_SECONDS, secure })],
+				})
+				.end();
+			return;
 		}
 		if (github && path === "/auth/logout") {
-			return new Response(signedOutPage(), {
-				status: 200,
-				headers: { ...htmlHeaders(), "set-cookie": cookie(SESSION_COOKIE, "", { maxAge: 0, secure }) },
-			});
+			res
+				.writeHead(200, { ...htmlHeaders(), "set-cookie": cookie(SESSION_COOKIE, "", { maxAge: 0, secure }) })
+				.end(signedOutPage());
+			return;
 		}
 
-		const user = userOf(request);
+		const user = userOf(req);
 		if (!user && proxy) {
 			const message = "This dashboard takes the sign-in from the proxy in front of it. Open the dashboard through that proxy.";
-			return send(401, { error: message }, () => notSignedInPage(settings.homeUrl));
+			send(401, { error: message }, () => notSignedInPage(settings.homeUrl));
+			return;
 		}
 		if (!user) {
-			if (json) return send(401, { error: "Sign in first: /auth/login" }, () => "");
-			return new Response(null, { status: 302, headers: { location: "/auth/login" } });
+			if (json) send(401, { error: "Sign in first: /auth/login" }, () => "");
+			else res.writeHead(302, { location: "/auth/login" }).end();
+			return;
 		}
-		const spend = await options.spend();
 		const page: PageContext = {
 			login: user.login,
 			...(organization !== undefined && { organization }),
@@ -311,17 +297,19 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			const paged = pageOf(await visibleRuns(user), url.searchParams.get("before"));
 			if (!paged) {
 				const message = "The page cursor (before) is not valid. Open the first page of Runs and follow its links.";
-				return send(400, { error: message }, () =>
+				send(400, { error: message }, () =>
 					layout(page, {
 						title: "Bad page cursor",
 						nav: "pulls",
 						body: `<p>${escapeHtml(message)}</p><p class="pager"><a href="/">First page</a></p>`,
 					}),
 				);
+				return;
 			}
 			const { runs: list, next } = paged;
-			const rows = list.map((run) => withSpend(spend, run));
-			return send(200, { user: user.login, runs: rows, next }, () => renderRuns(page, rows, next));
+			const rows = list.map(withSpend);
+			send(200, { user: user.login, runs: rows, next }, () => renderRuns(page, rows, next));
+			return;
 		}
 		const pull = /^\/pulls\/([\w.-]+)\/([\w.-]+)\/(\d+)$/.exec(path);
 		if (pull) {
@@ -330,12 +318,13 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			if (!(await canRead(user, repo))) return notFound();
 			const list = (await runs.listRuns())
 				.filter((r) => r.repo?.toLowerCase() === repo && r.pullRequest === number)
-				.map((run) => withSpend(spend, run));
+				.map(withSpend);
 			const findings = await Promise.all(list.map(async (r) => ({ run: r.name, findings: await findingsOf(r) })));
 			const pushes = await pushesOf(repo, number);
 			const total = spend.total({ repo, pullRequest: number });
 			const data = { repo, pullRequest: number, runs: list, findings: findings.filter((f) => f.findings !== null), pushes, spend: total };
-			return send(200, data, () => renderPull(page, data));
+			send(200, data, () => renderPull(page, data));
+			return;
 		}
 		if (path === "/run") {
 			const name = url.searchParams.get("name") ?? "";
@@ -343,26 +332,28 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			if (!run || !(await canRead(user, run.repo))) return notFound();
 			const findings = await findingsOf(run);
 			const pushes =
-				run.kind === RunKind.steward && run.repo && run.pullRequest !== undefined
+				run.workflow === "openship.steward" && run.repo && run.pullRequest !== undefined
 					? (await pushesOf(run.repo, run.pullRequest)).filter((p) => p.run === run.name)
 					: [];
-			const setupScripts = run.kind === RunKind.steward ? await runs.setupScripts(run.name) : [];
-			const data = { run: withSpend(spend, run), findings, pushes, setupScripts };
-			return send(200, data, () => renderRun(page, data, personal?.signIns.providers));
+			const setupScripts = run.workflow === "openship.steward" ? await readSetupScripts((key) => runs.readRecord(key), run.name) : [];
+			const data = { run: withSpend(run), findings, pushes, setupScripts };
+			send(200, data, () => renderRun(page, data, personal?.signIns.providers));
+			return;
 		}
 		if (path === "/me/sign-in" && personal && flows) {
 			const signIn = await personal.signIns.read(user.login);
 			const data: MyAiSubscriptionData = {
-				csrf: csrfToken(request, user),
+				csrf: csrfToken(req, user),
 				...personalFallback(personal),
 				providers: personal.signIns.providers,
 				signIn: signIn ? { provider: signIn.provider, connectedAt: new Date(signIn.connectedAt).toISOString(), state: signIn.state } : null,
 				flow: flows.view(user.login) ?? null,
 			};
-			return send(200, data, () => renderMyAiSubscription(page, data));
+			send(200, data, () => renderMyAiSubscription(page, data));
+			return;
 		}
 		if (path === "/spend") {
-			const month = monthParam(spend, url);
+			const month = monthParam(url);
 			// Totals sum only the Repos this person can read, so the page tells nothing about the others.
 			const readable = await readableRepos(user);
 			const agents = Object.fromEntries(SPEND_AGENTS.map((agent) => [agent, spend.total({ month, repos: readable, agent })]));
@@ -383,24 +374,26 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 				})),
 			};
 			const data = { month, total: spend.total({ month, repos: readable }), agents, repos, ...(mine && { mine }) };
-			return send(200, data, () => renderSpend(page, data));
+			send(200, data, () => renderSpend(page, data));
+			return;
 		}
 		if (path === "/review") {
-			const month = monthParam(spend, url);
+			const month = monthParam(url);
 			// A Review counts in the month (UTC) when it started, and only in the Repos this person can read.
 			const reviews = (await runs.listRuns()).filter(
-				(r) => r.kind === RunKind.review && r.startedAt !== undefined && monthOf(new Date(r.startedAt)) === month,
+				(r) => r.workflow === "openship.review" && r.startedAt !== undefined && monthOf(new Date(r.startedAt)) === month,
 			);
 			const readable = await readableRepos(user);
-			const repos = await Promise.all(readable.map((repo) => reviewStats(spend, repo, reviews.filter((r) => r.repo?.toLowerCase() === repo))));
+			const repos = await Promise.all(readable.map((repo) => reviewStats(repo, reviews.filter((r) => r.repo?.toLowerCase() === repo))));
 			const data = { month, repos };
-			return send(200, data, () => renderReview(page, data));
+			send(200, data, () => renderReview(page, data));
+			return;
 		}
-		return notFound();
+		notFound();
 	}
 
 	/** The month (UTC, `YYYY-MM`) that the `month` parameter names; the current month when it names none. */
-	function monthParam(spend: DashboardSpend, url: URL): string {
+	function monthParam(url: URL): string {
 		const month = url.searchParams.get("month") ?? "";
 		return /^\d{4}-\d{2}$/.test(month) ? month : spend.month();
 	}
@@ -409,13 +402,14 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 	 * A write of "My AI subscription": the signed-in Member starts their connect flow, answers its prompt or cancels it, or
 	 * disconnects their Personal sign-in.
 	 */
-	async function write(request: Request, path: string, connectFlows: ConnectFlows): Promise<Response> {
-		const text = (status: number, message: string): Response =>
-			new Response(message, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-		const body = await readForm(request);
+	async function write(req: IncomingMessage, res: ServerResponse, path: string, connectFlows: ConnectFlows): Promise<void> {
+		const text = (status: number, message: string): void => {
+			res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" }).end(message);
+		};
+		const body = await readForm(req);
 		if (body === undefined) return text(413, "The form is too large.");
-		const user = userOf(request);
-		if (!user || !checkCsrf(request, user, body.get("csrf"))) {
+		const user = userOf(req);
+		if (!user || !checkCsrf(req, user, body.get("csrf"))) {
 			return text(403, "The request has no valid session or CSRF token. Open My AI subscription again and send the form from there.");
 		}
 		if (path === "/me/sign-in/connect") {
@@ -434,42 +428,26 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 		} else if (!(await connectFlows.answer(user.login, body.get("code") ?? ""))) {
 			return text(409, "No sign-in waits for a code.");
 		}
-		return new Response(null, { status: 303, headers: { location: "/me/sign-in" } });
+		res.writeHead(303, { location: "/me/sign-in" }).end();
 	}
 
-	async function answer(request: Request): Promise<Response> {
-		const url = new URL(request.url);
-		if (request.method === "POST" && flows && SIGN_IN_WRITES.has(url.pathname)) return write(request, url.pathname, flows);
-		if (request.method !== "GET" && request.method !== "HEAD") {
-			return new Response("The dashboard only reads.", { status: 405, headers: { allow: "GET, HEAD", "content-type": "text/plain" } });
-		}
-		return route(request, url);
-	}
-
-	/** Who may watch which Run: the checks of the live view, before the WebSocket handshake. */
-	async function live(request: Request): Promise<Response | ((connection: LiveConnection) => Promise<void>)> {
-		const refuse = (status: number) => new Response(null, { status });
-		const url = new URL(request.url);
-		if (url.pathname !== "/live") return refuse(404);
-		const origin = request.headers.get("origin");
-		if (origin !== null && !sameOrigin(origin, request.headers.get("host") ?? undefined, settings.publicUrl)) return refuse(403);
-		const user = userOf(request);
-		if (!user) return refuse(401);
+	async function upgrade(req: IncomingMessage, socket: Duplex): Promise<void> {
+		const url = new URL(req.url ?? "/", "http://localhost");
+		if (url.pathname !== "/live") return refuseUpgrade(socket, 404, "Not Found");
+		const origin = req.headers.origin;
+		if (origin !== undefined && !sameOrigin(origin, req.headers.host, settings.publicUrl)) return refuseUpgrade(socket, 403, "Forbidden");
+		const user = userOf(req);
+		if (!user) return refuseUpgrade(socket, 401, "Unauthorized");
 		const name = url.searchParams.get("name") ?? "";
 		const run = (await runs.listRuns()).find((r) => r.name === name);
-		if (!run || !(await canRead(user, run.repo))) return refuse(404);
-		if (closing) return refuse(503);
-		return (connection) => watchOn(name, connection);
-	}
-
-	/** Send the views of a Run on a live view connection until either side closes it. */
-	async function watchOn(name: string, connection: LiveConnection): Promise<void> {
-		const entry: { connection: LiveConnection; watch?: RunWatch } = { connection };
-		watchers.add(entry);
-		let gone = false;
+		if (!run || !(await canRead(user, run.repo))) return refuseUpgrade(socket, 404, "Not Found");
+		if (closing) return refuseUpgrade(socket, 503, "Service Unavailable");
+		const connection = acceptWebSocket(req, socket);
+		if (!connection) return;
+		const entry: { connection: WebSocketConnection; watch?: RunWatch } = { connection };
+		live.add(entry);
 		connection.closed.then(async () => {
-			gone = true;
-			watchers.delete(entry);
+			live.delete(entry);
 			await entry.watch?.stop();
 		});
 		const watch = await runs.watchRun(name, (view) => connection.send(JSON.stringify({ type: "view", ...view })));
@@ -478,20 +456,34 @@ export async function createDashboard(options: DashboardOptions): Promise<Dashbo
 			return;
 		}
 		entry.watch = watch;
-		// The connection closed while the watch started: nothing stops the watch later.
-		if (gone) await watch.stop();
 		// The storage closed: the Instance stops. A client connects again and gets the current view.
 		watch.closed.then(() => connection.close(1012));
 	}
 
 	return {
-		fetch: answer,
-		live,
+		async handle(req, res) {
+			const url = new URL(req.url ?? "/", "http://localhost");
+			if (req.method === "POST" && flows && SIGN_IN_WRITES.has(url.pathname)) {
+				await write(req, res, url.pathname, flows);
+				return;
+			}
+			if (req.method !== "GET" && req.method !== "HEAD") {
+				res.writeHead(405, { allow: "GET, HEAD", "content-type": "text/plain" }).end("The dashboard only reads.");
+				return;
+			}
+			await route(req, res, url);
+		},
+		upgrade(req, socket) {
+			upgrade(req, socket).catch((error) => {
+				options.log("Live view failed", error);
+				if (socket.writable) refuseUpgrade(socket, 500, "Internal Server Error");
+			});
+		},
 		async close() {
 			closing = true;
 			flows?.close();
-			const entries = [...watchers];
-			watchers.clear();
+			const entries = [...live];
+			live.clear();
 			for (const entry of entries) entry.connection.close(1001);
 			await Promise.all(entries.map((e) => e.watch?.stop()));
 		},
@@ -532,21 +524,13 @@ function pageOf(runs: readonly RunSummary[], before: string | null): { runs: Run
 }
 
 /** The fields of a form body; `undefined` when the body is larger than `FORM_LIMIT`. */
-async function readForm(request: Request): Promise<URLSearchParams | undefined> {
-	const chunks: Uint8Array[] = [];
+async function readForm(req: IncomingMessage): Promise<URLSearchParams | undefined> {
+	const chunks: Buffer[] = [];
 	let size = 0;
-	if (request.body) {
-		const reader = request.body.getReader();
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			size += value.length;
-			if (size > FORM_LIMIT) {
-				await reader.cancel();
-				return undefined;
-			}
-			chunks.push(value);
-		}
+	for await (const chunk of req) {
+		size += (chunk as Buffer).length;
+		if (size > FORM_LIMIT) return undefined;
+		chunks.push(chunk as Buffer);
 	}
 	return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }

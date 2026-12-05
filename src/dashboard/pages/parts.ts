@@ -1,12 +1,10 @@
 // The shared parts of the dashboard pages: each returns escaped HTML with the classes of the dashboard stylesheet
 // (src/dashboard/assets/dashboard.css), which copies the shadcn base-nova component of the same name. A page module
 // builds its page from these parts; a value from a Run, the Forge or a model goes through escapeHtml first.
-import type { Json } from "../../shared/json.ts";
-import type { RunSummary } from "../../runs/views.ts";
+import type { Json, RunSummary } from "../../durable/durable.ts";
 import { SEVERITIES, SEVERITY_LABELS, type Severity } from "../../review/findings.ts";
 import { escapeHtml } from "../../shared/html.ts";
 import { monthOf, type SpendAgent, type SpendTotal } from "../../spend/spend.ts";
-import { RunKind } from "../../runs/kinds.ts";
 
 /** A Run with its Spend, as the pages list it. */
 export type RunRow = RunSummary & { spend: SpendTotal };
@@ -66,27 +64,29 @@ export function badge(text: string, variant: BadgeVariant = "secondary", dot = f
 
 /**
  * The status words of a Run, in plain words. "Running" means that the Agent works now, so it has the pulsing dot. A Run
- * that waits for its next event is "Waiting", with no dot. Any other status shows as it is.
+ * that waits (sleeps) for its next event is "Waiting", with no dot. Any other status shows as it is.
  */
 const STATUS_WORDS: Readonly<Record<string, { word: string; variant: BadgeVariant; dot?: boolean }>> = {
 	completed: { word: "Done", variant: "secondary" },
 	running: { word: "Running", variant: "outline", dot: true },
 	waiting: { word: "Waiting", variant: "outline" },
+	sleeping: { word: "Waiting", variant: "outline" },
 	failed: { word: "Failed", variant: "destructive" },
 	stopped: { word: "Stopped", variant: "outline" },
+	aborted: { word: "Stopped", variant: "outline" },
 };
 
 /**
- * Whether a Run is not over: the Agent works now, or the Run waits for its next event. Its Spend can still
+ * Whether a Run is not over: the Agent works now, or the Run waits (sleeps) for its next event. Its Spend can still
  * grow, and its records are not all written. The status badge says "Running" or "Waiting".
  */
 export function isUnfinished(status: string): boolean {
 	return status === "running" || isWaiting(status);
 }
 
-/** Whether a Run waits for its next event: the Agent does not work now. The status badge says "Waiting". */
+/** Whether a Run waits (sleeps) for its next event: the Agent does not work now. The status badge says "Waiting". */
 export function isWaiting(status: string): boolean {
-	return status === "waiting";
+	return status === "waiting" || status === "sleeping";
 }
 
 /**
@@ -112,18 +112,18 @@ export function agentBadge(agent: string, status: string): string {
 }
 
 const AGENT_NAMES: Readonly<Record<string, string>> = {
-	[RunKind.review]: "Review",
-	[RunKind.steward]: "Steward",
-	[RunKind.repoConfigCheck]: "Repo config check",
-	[RunKind.approvals]: "Approvals",
-	[RunKind.classifier]: "Classifier",
-	[RunKind.policyChange]: "Policy change",
-	[RunKind.mergeQueueStamp]: "Merge queue stamp",
+	"openship.review": "Review",
+	"openship.steward": "Steward",
+	"openship.repo-config-check": "Repo config check",
+	"openship.approvals": "Approvals",
+	"openship.classifier": "Classifier",
+	"openship.policy-change": "Policy change",
+	"openship.merge-queue-stamp": "Merge queue stamp",
 };
 
 /** The name of the Agent of a Run, as GitHub shows it. */
-export function agentName(run: Pick<RunSummary, "kind">): string {
-	return AGENT_NAMES[run.kind] ?? run.kind;
+export function agentName(run: Pick<RunSummary, "workflow">): string {
+	return AGENT_NAMES[run.workflow] ?? run.workflow;
 }
 
 /** The name of an Agent of the Spend ledger ("review"), as GitHub shows it ("Review"). */

@@ -4,7 +4,6 @@ import type { FakePullRequest } from "./harness/fake-forge.ts";
 import { findingsMessage } from "./harness/scripted-models.ts";
 import { type ConfigObject, TestInstance, type TestInstanceOptions } from "./harness/test-instance.ts";
 
-
 // A Review starts on two paths: a pull request event, through the Dispatcher, and a Policy that reads
 // `open-ship/code_review`, through Approvals. Both paths act the same, and a person sees the same comments and Checks.
 // The Repo REPO has a Policy that reads the Review. The Repo PLAIN has no Policy, so only a pull request event starts
@@ -291,4 +290,3 @@ describe("The Review trigger once", () => {
 		expect(reviewChecks(t, pushed)).toHaveLength(1);
 	});
 });
-

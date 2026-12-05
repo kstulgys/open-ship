@@ -15,13 +15,10 @@ export class OpenAICompatibleServer {
 	readonly requests: RecordedRequest[] = [];
 	readonly #toolCalls: { name: string; arguments: unknown }[] = [];
 	#held: (() => void) | undefined;
-	/** How many requests answer before the held one. */
-	#holdAfter = 0;
 	readonly #server = createServer((req, res) => {
 		readJson(req).then((body) => {
 			this.requests.push({ path: req.url ?? "", authorization: req.headers.authorization, body });
-			if (this.#held && this.#holdAfter > 0) this.#holdAfter--;
-			else if (this.#held) {
+			if (this.#held) {
 				// The request stays open with no answer, as a model call that a restart cuts off.
 				const reached = this.#held;
 				this.#held = undefined;
@@ -63,15 +60,9 @@ export class OpenAICompatibleServer {
 		});
 	});
 
-	/** The next request after `after` more requests gets no answer. `reached` resolves when it arrives. */
-	hold(after = 0): { reached: Promise<void> } {
-		this.#holdAfter = after;
+	/** The next request gets no answer. `reached` resolves when it arrives. */
+	hold(): { reached: Promise<void> } {
 		return { reached: new Promise<void>((resolve) => (this.#held = resolve)) };
-	}
-
-	/** Drop the tool calls that no request took yet. */
-	clearReplies(): void {
-		this.#toolCalls.length = 0;
 	}
 
 	/** The next request answers with a call of this tool. */
@@ -79,9 +70,8 @@ export class OpenAICompatibleServer {
 		this.#toolCalls.push({ name, arguments: args });
 	}
 
-	/** Start the server on `host`; a container on Docker reaches it only on an address other than 127.0.0.1. */
-	async start(host = "127.0.0.1"): Promise<string> {
-		await new Promise<void>((resolve) => this.#server.listen(0, host, resolve));
+	async start(): Promise<string> {
+		await new Promise<void>((resolve) => this.#server.listen(0, "127.0.0.1", resolve));
 		return `http://127.0.0.1:${(this.#server.address() as AddressInfo).port}/v1`;
 	}
 
@@ -98,4 +88,3 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 	for await (const chunk of req) chunks.push(chunk as Buffer);
 	return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
-
