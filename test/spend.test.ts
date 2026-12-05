@@ -213,6 +213,8 @@ describe("Spend limits", () => {
 		instance.steward.replyWithToolCall("finish_steward", { summary: "Read the file." });
 		await instance.sendComment(pr, "@open-ship steward");
 		await instance.forge.waitFor((f) => f.comments("acme/app", 14).some((c) => c.body.includes("Spend limit")));
+		// The session ends at the stop: the Command of December starts a new session, with a new Spend check.
+		await instance.settle();
 		const calls = instance.steward.calls;
 
 		instance.now = new Date("2026-12-01T09:00:00Z");

@@ -1,8 +1,9 @@
 // Import from 0.3: the `import-0.3` command of an Operator who moves an Instance from 0.3 to the Instance program. A 0.3
 // Instance keeps each Personal sign-in in a sealed file under `personal-sign-ins/`, the Subscription sign-ins of
 // `open-ship login` in the sealed file `sign-ins.enc`, and its Spend in `spend.sqlite`, all in the data folder. The
-// import reads them and writes the sign-ins and the Spend of the current calendar month (UTC) into the Instance
-// aggregate, so that Members and the Operator do not sign in again and the monthly Spend limits stay correct.
+// import reads them. It writes the sign-ins into the Instance aggregate, and the Spend of the current calendar month (UTC)
+// into the Spend month aggregate of that month, so that Members and the Operator do not sign in again and the monthly
+// Spend limits stay correct.
 //
 // The Runs, the Durable records (such as the Findings records) and the sleeping Runs in `state.sqlite` stay behind: an
 // open pull request gets a new Review at its next push or Command. The import counts them, so that the Operator sees
